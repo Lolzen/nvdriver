@@ -1,0 +1,72 @@
+# nv615: scope of moving the GA10x/Ada path from GSP-RM 580.178.04 to 615.71.09
+
+Status 2026-12-02: analysis only, nothing implemented. Branch `nv615`, based on the AD102 trial work
+(`HANDOFF.md` section 0: RTX 4090 runs CUDA on nvidia_rs with GSP-RM 580.178.04, parity digests equal to stock).
+
+## Sources
+
+NVIDIA's open kernel modules, tags `580.178.04`, `615.71.09` and `620.70.06`
+(`https://github.com/NVIDIA/open-gpu-kernel-modules`). For the GSP-RM transport, the boot handshake and the
+userspace ABI these are the authoritative source: the kernel-side RM in them is the code that talks to the very
+`gsp_*.bin` of the same release. This is the same evidence class the 620 work used (`tools/oracle_gsp_620.py`,
+compiler-exact header probes). The 580 closed binaries (REA) remain the reference for anything the open modules
+do not contain.
+
+## Finding: 615 belongs to the 620 protocol generation, not to 580
+
+| Area | 580.178.04 (what `ga10x_gsp.rs` speaks) | 615.71.09 | Evidence |
+|---|---|---|---|
+| Queue element framing | 48-byte element header with XOR checksum | MCTP transport header + NVDM type (`mctpMagic`, `mctpPayloadSize`, `mctpCreateTransportHeader`, `mctpCreateNvdmHeader`); no checksum | `src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c:49,501-523` (615) vs `:477-519` (580) |
+| System info to GSP | RPC 72 `GSP_SET_SYSTEM_INFO`, fixed `GspSystemInfo` struct (0x3a8) | RPC 72/73 marked deprecated; system info and registry are NVKV key/value buffers (`NVGMC_SI_*`) sent through GMCAPI | `rpc_global_enums.h`; `kernel_gsp.c:4894-5040` (`_kgspEncodePackedRegistryKeys`, NVKV system info) |
+| Boot handshake | `GSP_INIT_DONE` event after booter-load | GMCAPI commands (`GMCAPI_CMD_GSP_INIT`, `GSP_RESUME_DONE`), GSP-initiated `GSP_LOAD_EXEC_GENERIC_BOOTLOADER` (0x1026) / `GSP_LOAD_EXEC_HS_BINARY` (0x1027) events served by `gmcapiLoadAndExec*` | `kernel_gsp.c:500-549,1989-2009,3298-3304,5221-5334`; `rpc_global_enums.h` |
+| RPC function numbers | 0..228 | unchanged 0..228, three appended (229-231) | `rpc_global_enums.h` |
+| Events | up to 0x1023 | `NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE` moved 0x1023 -> 0x102d, ten inserted | `rpc_global_enums.h` |
+| `GspStaticConfigInfo` | layout used by `ga10x_gsp.rs` `static_info` (0x700, offsets 0x18..0x6c8) | fields removed (ecid*, grCapsBits, fbio/fbp masks, unicode name, displayless params) and added (pdi, vbios revisions, CMP SKU, bus-reset, PCIe power...) | `gsp_static_config.h` diff |
+| `GspFwWprMeta` | as in 580 | 33 lines changed (615 -> 620: 1 line) | `gsp_fw_wpr_meta.h` |
+| Booter / FWSEC | as in 580 | `kernel_gsp_booter.c`, `kernel_gsp_fwsec.c`, `arch/ada/kernel_gsp_ad102.c` unchanged | file diff = 0 lines |
+
+Size of the change in the reference code: `kernel_gsp.c` 3787 changed lines of 7886, `message_queue_cpu.c` 309 of
+822, `arch/turing/kernel_gsp_tu102.c` (boot sequence shared by TU10x..AD10x) 622 of 1392.
+
+## Userspace ABI (libcuda / NVML / nvidia-smi 615.71.09 against nvidia_rs)
+
+| Interface | Change 580 -> 615 |
+|---|---|
+| `nv-ioctl.h` / `nv-ioctl-numbers.h` (escapes) | 4 / 14 lines |
+| `nvos.h` (RM alloc/control/map parameters) | 76 lines |
+| `uvm_ioctl.h` (UVM ioctl structs) | 272 lines |
+| `sdk/nvidia/inc/ctrl/*` (RM control parameters) | 89 files differ |
+| `sdk/nvidia/inc/class/*` (class allocation parameters) | 73 files differ |
+
+nvidia_rs's control/class tables are generated for 580.178.04 (plus the R620 resized controls). Each changed
+control or class that 615 userspace uses needs its 615 size and layout; most controls are forwarded to GSP-RM, so
+only the size check and the kernel-side handled ones matter.
+
+## What the port consists of
+
+1. **Firmware set** for 615: `gsp_ga10x.bin` 615.71.09 (the user's install has it), and the AD102 boot ucode from
+   the 615 `kernel-open` RM object (`tools/extract_gsp_boot_ucode.py --suffix 615`; the booter sources are
+   unchanged, so the same symbols are expected).
+2. **Transport:** MCTP/NVDM element framing in the GA10x path. Core code for the 620 framing exists
+   (`gsp_rpc.rs` `GmcApiHeader`, `gsp_transport.rs` `send_rpc_fragmented_620` / `recv_rpc_620`) but was never run on
+   silicon; it has to be checked against the 615 headers field by field.
+3. **Boot handshake:** GMCAPI `GSP_INIT`, NVKV-encoded system info and registry (new encoder: `nvkv.h`,
+   `gmcapi_system_info.h`), and serving the GSP's load/exec requests for the generic bootloader and HS binaries.
+4. **Static info and the RM objects the kernel side allocates** (`ga10x.rs`, `ga10x_mem.rs`, `ga10x_objects.rs`,
+   `ga10x_events.rs`): new `GspStaticConfigInfo` offsets, class/control parameter layouts of 615.
+5. **Userspace ABI:** escape structs, `nvos.h`, UVM ioctls, control/class size tables for 615.
+6. **Oracle:** a `tools/oracle_gsp_615.py` in the style of `oracle_gsp_620.py` that compiles probes against the 615
+   headers and checks every constant and offset the Rust side uses; unit tests per encoder (NVKV, MCTP, GMCAPI).
+7. **Hardware trials** with `tools/ada_single_gpu_trial.sh` adapted to 615 (firmware paths, `driver_version`,
+   615 userspace instead of an extracted 580 one).
+
+## Assessment
+
+This is a new transport and boot protocol plus a userspace ABI update, not a table refresh. Steps 1, 2, 6 and the
+encoders of step 3 can be built and verified offline against the headers; the boot handshake (step 3) can only be
+proven on silicon, and every hardware iteration costs one blind test boot on the user's machine. A realistic order:
+oracle and encoders first (offline, verifiable), then a boot-only trial (GSP-RM 615 up, static info), then RMAPI and
+UVM for `nvidia-smi`, then CUDA.
+
+Display output (the later goal) is a separate project on either release: nvidia_rs has no live display path on
+Ada yet (`docs/PARITY_AND_UNLOCKS.md`: display-attached silicon unvalidated).
