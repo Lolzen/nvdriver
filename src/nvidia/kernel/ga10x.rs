@@ -8,7 +8,7 @@
 //! memory, the object tables) runs under the RM API node's lock, or in the boot before the slot is published.
 use core::ffi::c_void;
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use crate::ga10x_events::Events;
 use crate::ga10x_gsp::{
@@ -51,6 +51,9 @@ const EMPTY: Slot = Slot {
     gpu: AtomicPtr::new(ptr::null_mut()),
 };
 static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
+/// `ga10x_gsp_rm=615` boots GSP-RM once per module load: every open fails in that boot-only mode, and each
+/// later open would otherwise boot and unload GSP-RM again on the same GPU.
+static R615_TRIED: AtomicBool = AtomicBool::new(false);
 
 /// GR context buffers of a GA102 by `NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID` (GRAPHICS 0,
 /// GRAPHICS_PM 9, PATCH 0x10, BUNDLE_CB 0x11, PAGEPOOL_GLOBAL 0x12, ATTRIBUTE_CB 0x13, RTV_CB_GLOBAL 0x14,
@@ -504,6 +507,17 @@ pub(crate) fn is_ga10x(gpu_id: u32) -> bool {
 }
 #[inline(never)]
 fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
+    if ga10x_gsp::rm615() && R615_TRIED.swap(true, Ordering::AcqRel) {
+        ga10x_gsp::note(
+            pci,
+            b"615: boot-only mode already ran in this module load: open refused without booting\0",
+            0,
+            0,
+            0,
+            0,
+        );
+        return Err(ga10x_gsp::EOPNOTSUPP);
+    }
     // reserve a slot first: a second boot cannot take it, and readers do not see it until it is complete
     let slot = SLOTS
         .iter()

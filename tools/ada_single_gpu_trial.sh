@@ -51,6 +51,16 @@
 # package's open-kernel RM object with tools/extract_gsp_boot_ucode.py. The installed driver stays
 # as it is; only files under /lib/firmware/nvidia/580.178.04/ and /lib/firmware/nvidia/ad102/gsp/
 # are added (an existing file with different content is never overwritten).
+#
+# GSP_RM=615 (branch nv615 only), e.g. `sudo GSP_RM=615 bash tools/ada_single_gpu_trial.sh run`: boots
+# GSP-RM 615.71.09 instead (insmod ... ga10x_gsp_rm=615) from the files the installed 615.71.09 driver
+# put under /lib/firmware/nvidia/615.71.09/ (gsp_ga10x.bin, ucodes_ga10x.bin; nothing is installed or
+# changed there; the AD102 boot ucode of 615 is byte-identical to the 580 files above). This is a
+# boot-only trial: nvidia_rs boots GSP-RM, sends GMCAPI GSP_INIT, logs the static info it answers
+# with, unloads GSP-RM again (GSP_SUSPEND, FWSEC-SB, Booter Unload) and refuses the open, so the
+# first nvidia-smi fails by design. Only that one step runs; nvidia_rs boots GSP-RM at most once per
+# module load in this mode. `prepare` is the same as for 580 (it provides the boot ucode files and the
+# nvidia-smi that triggers the first open).
 set -u
 export PATH="$PATH:/usr/sbin:/sbin"
 LC_ALL=C
@@ -82,6 +92,14 @@ BLACKLIST_REQUIRED="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau"
 CONFLICTING_MODULES="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau nvidia_rs"
 TAINT_STOP_MASK=$(( 16 | 128 | 16384 ))   # M (machine check), D (oops/die), L (soft lockup)
 INSMOD_ARGS="runtime_engines=1 enable_resizable_bar=0 ga10x_gsp=1 gsp_abi=580 driver_version=$NV_VER"
+GSP_RM=${GSP_RM:-580}
+case "$GSP_RM" in
+    580) ;;
+    615) INSMOD_ARGS="$INSMOD_ARGS ga10x_gsp_rm=615" ;;
+    *) echo "ABORT: GSP_RM must be 580 or 615" >&2; exit 1 ;;
+esac
+FW615_DIR=$FW_ROOT/nvidia/615.71.09
+FW615_NAMES="gsp_ga10x.bin ucodes_ga10x.bin"
 # Step budgets in seconds (the watchdog adds 60 s of grace to each).
 B_INSMOD=180 B_NODES=60 B_FIRST_OPEN=240 B_SMI=120 B_CUDA_BASIC=180 B_PARITY=900 B_PERF=600 PERF_RUNS=3
 
@@ -181,7 +199,61 @@ find_gpu() {
     echo "$1"
 }
 
+# .fwversion of a GSP-RM ELF container (the string the driver checks)
+fw_version() {
+    python3 -I - "$1" <<'PY'
+import struct, sys
+b = open(sys.argv[1], "rb").read()
+if b[:4] != b"\x7fELF" or b[4] != 2:
+    sys.exit(2)
+shoff = struct.unpack_from("<Q", b, 40)[0]
+shentsize, shnum, shstrndx = struct.unpack_from("<HHH", b, 58)
+def sh(i):
+    return struct.unpack_from("<IIQQQQ", b, shoff + i * shentsize)
+stroff = sh(shstrndx)[4]
+for i in range(shnum):
+    name, _t, _f, _a, off, size = sh(i)
+    if b[stroff + name:b.index(b"\0", stroff + name)] == b".fwversion":
+        print(b[off:off + size].split(b"\0")[0].decode("ascii", "replace"))
+        sys.exit(0)
+sys.exit(3)
+PY
+}
+
+check_fw615() {
+    local f v
+    for f in $FW615_NAMES; do
+        [ -s "$FW615_DIR/$f" ] || die "$FW615_DIR/$f missing (it comes with the installed 615.71.09 driver)"
+    done
+    v=$(fw_version "$FW615_DIR/gsp_ga10x.bin") || die "$FW615_DIR/gsp_ga10x.bin is not a GSP-RM ELF container"
+    [ "$v" = 615.71.09 ] || die "$FW615_DIR/gsp_ga10x.bin is version '$v', not 615.71.09"
+}
+
+# One line on how far the 615 boot-only trial got, from the kernel log.
+r615_verdict() { # r615_verdict KERNEL_LOG
+    local k=$1 l s u
+    l=$(grep 'ga10x: 615: GSP_INIT answered' "$k" | tail -n 1)
+    if [ -n "$l" ]; then
+        s=$(printf '%s\n' "$l" | sed 's/.*bytes) //' | cut -d' ' -f2)
+        u="unload not confirmed"
+        grep -q 'ga10x: 615: GSP-RM suspended' "$k" && u="GSP-RM suspended on unload"
+        echo "GSP_INIT answered, NV_STATUS 0x$s; $u"
+    elif grep -q 'ga10x: 615: GSP_INIT sent' "$k"; then
+        echo "GSP_INIT sent, no answer"
+    elif grep -q 'ga10x: 615: status queue linked' "$k"; then
+        echo "status queue linked, GSP_INIT not sent"
+    elif grep -q 'booter-load' "$k"; then
+        echo "booter-load ran, status queue not linked"
+    else
+        echo "GSP-RM 615 not started (see the kernel log)"
+    fi
+}
+
 worst_case_minutes() {
+    if [ "$GSP_RM" = 615 ]; then
+        echo $(( (300 + B_INSMOD + B_NODES + B_FIRST_OPEN + 2 * 70 + 240 + 59) / 60 ))
+        return
+    fi
     local perf=0
     [ "${SKIP_PERF:-0}" = 1 ] || perf=$(( PERF_RUNS * (B_PERF + 70) ))
     echo $(( (300 + B_INSMOD + B_NODES + B_FIRST_OPEN + 2 * B_SMI + B_CUDA_BASIC + B_PARITY \
@@ -580,6 +652,7 @@ run() {
     [ ! -e "/sys/bus/pci/devices/$BDF/driver" ] || die "GPU $BDF is bound to $(basename "$(readlink -f "/sys/bus/pci/devices/$BDF/driver")")"
     sha_ok "$GSP_FW_DST" "$GSP_FW_SHA256" || die "$GSP_FW_DST missing or wrong"
     for f in $BOOT_FW_NAMES; do sha_ok "$BOOT_FW_DIR/$f" "$(boot_fw_sha256 "$f")" || die "$BOOT_FW_DIR/$f missing or wrong"; done
+    [ "$GSP_RM" != 615 ] || check_fw615
     for f in lib/libcuda.so.1 bin/nvidia-smi cuda-parity-suite native_hello.ptx nv_ioctl_capture.so; do
         [ -e "$PREP/$f" ] || die "$PREP/$f missing; rerun prepare"
     done
@@ -619,6 +692,10 @@ EOF
         echo "git: $(cfg GIT_REV)"; echo "kernel: $(uname -a)"; echo "cmdline: $(cat /proc/cmdline)"
         echo "tainted before: $TAINT0"; echo "device: $BDF $(cfg DEVID)"
         echo "ko sha256: $ko_sha"; echo "insmod: pci_target=$BDF $INSMOD_ARGS"
+        echo "gsp_rm: $GSP_RM"
+        if [ "$GSP_RM" = 615 ]; then
+            for f in $FW615_NAMES; do echo "fw615 $f sha256: $(sha_of "$FW615_DIR/$f") bytes: $(stat -c %s "$FW615_DIR/$f")"; done
+        fi
         [ -z "$unlock_note" ] || echo "note: $unlock_note"
     } > "$RUN/info.txt"
     command -v lspci > /dev/null && timeout 30 lspci -vv -s "$BDF" > "$RUN/lspci-before.txt" 2>&1
@@ -644,6 +721,17 @@ EOF
     step nodes "$B_NODES" bash -c 'for i in $(seq 60); do [ -c /dev/nvidia-rs-rmapi-ctl ] && ls /dev/nvidia-rs-rmapi-gpu[0-9]* && exit 0; sleep 1; done; ls -l /dev/nvidia-rs-* 2>&1; exit 1'
     [ "$STEP_RC" -eq 0 ] || finish "device nodes did not appear"
 
+    if [ "$GSP_RM" = 615 ]; then
+        # Boot-only: GSP-RM 615 is booted, answers GSP_INIT, is unloaded again, and the open is
+        # refused, so nvidia-smi fails by design. Nothing else runs.
+        step first_open "$B_FIRST_OPEN" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-nvidia-smi.jsonl" \
+            "LD_PRELOAD=$PREP/nv_ioctl_capture.so" "$PREP/bin/nvidia-smi"
+        gate "the first open (615 boot-only)"
+        sleep 2
+        dmesg > "$RUN/dmesg-615.txt" 2>&1
+        grep -E 'ga10x: |nvidia_rs' "$RUN/dmesg-615.txt" > "$RUN/r615.txt"
+        finish "615 boot-only: $(r615_verdict "$RUN/dmesg-615.txt")"
+    fi
     # First open of the GPU node boots GSP-RM; record it, and stop if it fails (a failed boot is
     # retried in full by every later open, on a GPU in an unknown state).
     step first_open "$B_FIRST_OPEN" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-nvidia-smi.jsonl" \
@@ -691,6 +779,10 @@ report() {
     if [ -n "$last" ]; then
         echo "--- kernel messages of interest ($last)"
         grep -iE 'nvidia_rs|nv_rs|gsp|xid|bug|oops|panic|call trace|warning|error|fail' "$last" | tail -n 60
+    fi
+    if [ -f "$run/r615.txt" ]; then
+        echo "--- 615 boot-only ($run/r615.txt)"
+        grep -E 'ga10x: (615|GSP-RM|gsp|ucodes|booter|fwsec|WPR2|boot failed|unload)' "$run/r615.txt" | tail -n 60
     fi
     for f in first_open capture_cuda_basic parity perf1; do
         [ -f "$run/$f.out" ] && { echo "--- $f"; tail -c 2000 "$run/$f.out"; echo; }

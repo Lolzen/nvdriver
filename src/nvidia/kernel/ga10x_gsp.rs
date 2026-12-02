@@ -2923,13 +2923,18 @@ impl Ga10xGsp {
     }
 }
 
+/// Module parameter `ga10x_gsp_rm=615`.
+pub(crate) fn rm615() -> bool {
+    unsafe { nv_rs_ga10x_gsp_rm() == 615 }
+}
+
 /// Boots GSP-RM on the GA102 at `pci`. On failure everything is undone (as far as the hardware allows).
 pub(crate) fn boot(pci: *mut c_void) -> Result<Heap<Ga10xGsp>, i32> {
     // Safety: every field of Ga10xGsp is valid all-zero (integers, bools, raw pointers, `LinuxDma` = no context).
     let mut h = unsafe { Heap::<Ga10xGsp>::zeroed() }.ok_or(ENOMEM)?;
     let g = h.get();
     Ga10xGsp::new_into(g, pci);
-    g.r615 = unsafe { nv_rs_ga10x_gsp_rm() } == 615;
+    g.r615 = rm615();
     if g.r615 {
         note(
             pci,

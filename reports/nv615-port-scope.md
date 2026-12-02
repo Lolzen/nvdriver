@@ -199,8 +199,11 @@ Compared in the open kernel modules at tags 580.178.04 and 615.71.09 (`src/kerne
 1. Queue transport (`msgq.c` 615: register-based head/tail, new `msgqTxHeader`, `msgqRxLink`). **Done** (core,
    oracle-checked, see Progress).
 2. MCTP element send/receive on that transport. **Done** (core, oracle-checked, see Progress).
-3. Boot: 615 `GSP_ARGUMENTS_CACHED`, no pre-boot RPCs, `GSP_INIT` exchange with event handling (sequencer, LibOS
-   prints, `EXEC_HS_BINARY`), static info into the existing kernel-side `StaticInfo`.
-4. Firmware set for 615: `gsp_ga10x.bin` 615.71.09 and the AD102 boot ucode of 615 (extracted from a 615
-   `kernel-open` RM object), trial script adapted.
+3. Boot: 615 `GSP_ARGUMENTS_CACHED`, no pre-boot RPCs, `GSP_INIT` exchange with event handling (LibOS prints,
+   `EXEC_HS_BINARY`; there is no CPU sequencer in 615), static info decoded. **Done as a boot-only mode**
+   (`ga10x_gsp_rm=615`, `src/nvidia/kernel/ga10x_gsp.rs`): unloads again after `GSP_INIT` (`GSP_SUSPEND`); the
+   kernel-side RM objects are not ported. `exec_hs_binary` is checked against the compiled
+   `kgspLoadAndExecuteHsBinary_GA102` (`tools/oracle_hs_binary_615.py`).
+4. Firmware set for 615: `gsp_ga10x.bin` and `ucodes_ga10x.bin` 615.71.09 from the installed driver; the AD102 boot
+   ucode is identical to 580's. **Done**; `tools/ada_single_gpu_trial.sh` has `GSP_RM=615`.
 5. Trial 615-1 (boot only), then the kernel-side RM objects (RM control/alloc parameters of 615), `nvidia-smi`, CUDA.

@@ -4,6 +4,30 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-615. Branch `nv615`: GSP-RM 615.71.09 boot-only mode, trial 615-1 prepared (2026-12-02 UTC, not run yet)
+
+- **Why:** the user's machine runs NVIDIA 615.71.09; 615 belongs to the 620 protocol generation (MCTP/NVDM queue
+  elements, GMCAPI `GSP_INIT` with NVKV system/static info, queue pointers in GSP registers). Scope, the 580 -> 615
+  function-by-function comparison and the integration plan: `reports/nv615-port-scope.md`.
+- **Offline, oracle-checked against NVIDIA's 615.71.09 C compiled from the open kernel modules (`[A]`/`[E]`, no
+  hardware):** `msgq615.rs` (msgq.c, element send/receive), `nvkv.rs`, `gsp_615.rs` (GSP_ARGUMENTS_CACHED, system-info
+  encoder, static-info decoder, GMCAPI request/response/event layer, `EXEC_HS_BINARY` handler), `nvgmc_keys.rs`
+  (generated). Tools: `tools/oracle_*_615.py`, `tools/generate_nvgmc_615.py` (all with `--check`; need
+  `OPEN_GPU_ROOT_615`).
+- **Kernel:** module parameter `ga10x_gsp_rm=615` (default 580, unchanged path): AD10x only; loads
+  `nvidia/615.71.09/{gsp,ucodes}_ga10x.bin` (the installed 615 driver provides them), 615 queues and GSP arguments, no
+  pre-boot RPCs, status-queue link, GMCAPI `GSP_INIT`, static info logged, then unload (`GSP_SUSPEND`, FWSEC-SB,
+  Booter Unload) and the open is refused (EOPNOTSUPP). At most one boot per module load. Kernel-object gate green
+  (largest frame 1000 B, IBT enforced).
+- **AD102 boot ucode of 615 = 580** (byte-identical bootloader, Booter Load/Unload, scrubber), so the pinned
+  `nvidia/ad102/gsp/*-580.bin` files serve both.
+- **Trial 615-1 (boot-only):** `sudo GSP_RM=615 bash tools/ada_single_gpu_trial.sh run` in the same test boot as
+  trial 2 (`prepare` unchanged). Only the first-open step runs; `nvidia-smi` fails by design. Success = kernel log
+  `615: GSP_INIT answered ... NV_STATUS 0` and `615: GSP-RM suspended`, then the usual booter-unload line; the
+  `finish` reason in `summary.txt` carries the verdict. Risks: first execution of the 615 boot on silicon;
+  `EXEC_HS_BINARY` (falcon reset + DMA from FB + core resume) runs if GSP-RM asks for it; the LibOS log set is the
+  580 path's (no MNOC/ROOT/state-monitor buffers); ACPI method data is not sent.
+
 ## 0. Latest status (2026-12-02 UTC): Ada (AD102, RTX 4090) runs CUDA on nvidia_rs, first silicon trial
 
 - **Trial 2 (2026-12-02 09:49 local, `run-20261202-094951`, git `3d52213`, replacement-driver hardware execution):**
