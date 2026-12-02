@@ -4,7 +4,31 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
-## 0. Latest status (2026-12-02 UTC): first Ada (AD102) silicon trial prepared, not yet run
+## 0. Latest status (2026-12-02 UTC): Ada (AD102, RTX 4090) runs CUDA on nvidia_rs, first silicon trial
+
+- **Trial 2 (2026-12-02 09:49 local, `run-20261202-094951`, git `3d52213`, replacement-driver hardware execution):**
+  BIOS Above 4G Decoding + Resizable BAR on (BAR1 32 GiB, `enable_resizable_bar=0` so the driver did not touch it),
+  `gpu_unlock` loaded without targets. Every step passed; taint stayed 12288 (O+E), no stuck tasks, clean sysrq restart.
+  - GSP-RM 580.178.04 up 337 ms after booter-load; heap split, BAR1 identity, runlists (GR0 0, CE2 1, CE3 2), golden
+    context (class `0xc997`, 9 buffers promoted), events on.
+  - `nvidia-smi`, `-L`, `-q` (580.178.04 userspace): RTX 4090, 23028 MiB, ECC enabled, BAR1 32768 MiB.
+  - `cuda_basic.py`: cuInit .. cuCtxDestroy all 0, H2D/D2H round trip matches.
+  - CUDA parity suite: 37/37 checks OK, **25/25 digests identical to stock 615.71.09 on the same card** (including
+    cuBLAS, cuBLASLt, cuFFT 1D/2D, cuRAND, cuSOLVER, cuSPARSE, NVRTC, UVM managed, graphs, IPC). Differences:
+    `driver_version` 13000 vs 13040 (580 vs 615 userspace), `total_mem` 23208001536 vs 23732682752 (-500 MiB),
+    `pageable_memory_access` 0 vs 1.
+  - perf_bench (torch 2.11.0+cu128, medians of 3, nvidia_rs vs stock 615 reference run in the desktop session):
+    D2D 797 vs 689 GB/s, triad 792 vs 703, FP16 GEMM 169.0 vs 170.6 TFLOPS, FP32 GEMM 59.7 vs 55.5, LN+GELU 2.34 vs
+    2.63 ms, transformer 5.99 vs 5.77 ms, eager launch 4.68 vs 4.19 µs, graph 46.6 vs 46.3 µs, **pinned H2D 20.4 vs
+    24.1 GB/s and D2H 15.7 vs 24.5 GB/s (noisy: 15.6/22.8/15.7)**. Not like-for-like: the stock reference ran under
+    X with three monitors and `gpu_unlock` active with targets; a headless stock reference is still needed before
+    reading the memory-bound and FP32 gains as real. The PCIe D2H/H2D and launch-latency gaps are candidates for REA.
+  - Non-zero RM statuses logged by the runtime (all answered, none fatal): `0xde0001`, `0x90e60102`, `0x20810110/0111`,
+    `0x20801357`, alloc class `0x73` → `0x56`; `0x2080014b` → `0x57`; `0x90e70113` → `0x55`; `0x20800146` → `0x63`;
+    UVM `0x4b` rmStatus `0x10006`. nvidia-smi -q reports PCIe Gen 3 max/current while measured H2D (~23 GB/s) is
+    Gen4-class: the PCIe gen report on this path is suspect.
+
+## 0a. Ada (AD102) silicon trial preparation and trial 1 (2026-12-02 UTC)
 
 - **Target:** one RTX 4090 (AD102, `10de:2684`), the only GPU of a desktop that drives all monitors (no iGPU, no second
   screen), Void Linux, kernel 7.3.1_1. Normally runs NVIDIA 615.71.09 (ECC enabled). First run of the GA10x/Ada path
@@ -42,7 +66,7 @@ file is the current entry point; go to the history file for detail on any item.
   (without its `targets` parameter; it logged nothing else). Trial 2 blacklists it and the script now refuses to run
   while it is loaded.
 
-## 0a. Previous status (2026-12-01 19:46 UTC)
+## 0b. Previous status (2026-12-01 19:46 UTC)
 
 - **PROACTIVE ROUND 2 100% PARITY PORT COMPLETE (`Wave 6 -> Wave 7 -> Wave 8 -> Wave 9`), GROUNDED STRICTLY IN REA (`nv-kernel.o_binary` 580.178.04 + `captures/golden/stock-620.73.04.json`) & VERIFIED WITH FULL VALIDATION GATES (`1,075` `nv-rs-core` tests + `2` `nv-rs-abi` + `1/1` `stock_capture_controls` with **0 open gaps**, `clippy -D warnings`, `IBT=0` & `IBT=1` `make modules` + `check_kernel_module.py` `largest_stack: 1016` / `0` GOT / `0` `memcpy` / `0` SIMD / `0` naked-ret / `0` bare-indirect, `18/18` `test_gate_cases.py`, and QEMU EDU non-IOMMU + `--iommu`):**
   - **Wave 6 (`e83dd0e`):** Live hardware channel teardown (`detach_full`/`gpu_release_full` with `&mut LIVE_ENGINES` on `/dev/nvidiaN` close & PCI remove); 3 kernel hot-unplug/unregister UAF fixes (`rmapi_node.c` `runtime_start_users` drain + `nv_rs_rmapi_mmap` IO lease pin, `hwmon_adapter.c` unregister-before-slot-release); Issue `#18` single-SXM2 GV100 PCE2LCE topology wiring (`nvlink_is_fused_off` + `select_gv100_pce2lce_topology`, reprogrammed after peer discovery); `0x2080_3801` GRMGR hijack fix & `video_memory` reply staging; live BAR0 GV100 FBPA ECC polling (`0x900000 + i*0x4000 + {0x478, 0x480, 0x488}`) feeding `0x2080b400`/`0x2080b402`/`0xc3e10101` (`_nv029277rm` exact 1552 B layout) + `signal_hbm_instability()`, `HbmSession` + `HbmAutoBackoff` integration, truthful telemetry (no fabricated power/InfoROM/non-GV100 short-name), and clean `/proc/driver/nvidia` co-load handling.
