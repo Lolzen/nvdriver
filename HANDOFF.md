@@ -19,6 +19,11 @@ file is the current entry point; go to the history file for detail on any item.
   12 it lists missing: stock's open-flavor kernel RM builds it itself); GPU id info flags 0 (stock IN_USE|BOOT_MASTER
   = 9, sliStatus 0x41); a few controls answered differently by the kernel side (0x208001a3, 0x20801322, 0x20808546,
   0x90e70113). Fixed after the trial (offline): see the next item.
+- **580 regression check on nv615 (2026-12-03 00:03 local, `run-20261203-000341`, git `a8a97dc`, run without
+  `GSP_RM=615`, i.e. 580 mode): all steps ran** (nvidia-smi, cuda_basic round trip, parity suite, 3 perf runs), machine
+  healthy. Parity: every digest equal to the stock reference; the differences are the known ones of trial 2
+  (`pageable_memory_access`, `total_mem`, CUDA driver version). Perf as in trial 2. The 615 changes leave the 580
+  path intact. The 615 CUDA run with the GR_GET_INFO fix is still to do.
 - **Trial 615-5 (2026-12-02 23:50 local, `run-20261202-235025`, git `c9b297e`, replacement-driver hardware
   execution, installed 615.71.09 userspace): nvidia-smi steps OK again; CUDA `cuInit` = 100 (NO_DEVICE).** Machine
   healthy (taint 12288, no stuck task, clean sysrq restart). The CUDA capture follows stock 615 ioctl for ioctl up to
