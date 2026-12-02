@@ -34,6 +34,13 @@ file is the current entry point; go to the history file for detail on any item.
   returns EINVAL for `n_pd0 == 0`. Stock 615.71.09 runs with the same 256 MiB BAR1, so this is an nvidia_rs limitation
   of the GA10x path, not a hardware one (open question for REA: how stock RM sizes its BAR1 window when BAR1 < FB).
   The trial script now refuses BAR1 < 512 MiB up front. Next: trial 2 with Resizable BAR enabled in the BIOS.
+  Further details from the run's tarball: the ioctl capture shows the 580.178.04 version handshake (`0xd2`) and the
+  card list (`0xc8`, `10de:2684` at `0d:00.0`) succeeding, then RM controls on the root client; GSP-RM was booted twice
+  (nvidia-smi's GPU attach, then UVM `0x4b` with `rmStatus=0x10006`), both stopping at the same point. fbcon was
+  unbound before insmod as intended. **Caveat:** the out-of-tree `gpu_unlock` module (a pre-driver register
+  unlocker the host normally runs with `gpu_unlock.targets=0000:0d:00.0`) was loaded from the initramfs in this boot
+  (without its `targets` parameter; it logged nothing else). Trial 2 blacklists it and the script now refuses to run
+  while it is loaded.
 
 ## 0a. Previous status (2026-12-01 19:46 UTC)
 
