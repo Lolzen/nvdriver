@@ -403,3 +403,16 @@ fn static_info_clear_is_zero() {
     s.clear();
     assert_eq!(s, StaticInfo::ZERO);
 }
+
+#[test]
+fn ucodes_615_fit_one_radix3_table() {
+    // ucodes_ga10x.bin of 615.71.09 (58,215,936 bytes, from an installed driver): 14,213 pages, 28 level-2 pages,
+    // 28 runs of 2 MiB in the kernel (MAX_UCODE_RUNS = 48); the GSP image (27,043,992 bytes) needs 13
+    let r = crate::gpu::ga10x_gsp::Radix3::new(58_215_936).unwrap();
+    assert_eq!(
+        (r.image_pages, r.l2_pages, r.table_bytes()),
+        (14_213, 28, 30 * 4096)
+    );
+    assert_eq!(58_215_936u64.div_ceil(2 << 20), 28);
+    assert_eq!(27_043_992u64.div_ceil(2 << 20), 13);
+}

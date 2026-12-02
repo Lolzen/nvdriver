@@ -105,8 +105,8 @@ const INIT_DONE_TIMEOUT_MS: u64 = 15_000;
 const GSP_RM_VERSION_615: &str = "615.71.09";
 const GSP_FW_615: &str = "nvidia/615.71.09/gsp_ga10x.bin";
 const UCODES_FW_615: &str = "nvidia/615.71.09/ucodes_ga10x.bin";
-/// 2 MiB runs of `ucodes_ga10x.bin` (up to 32 MiB).
-const MAX_UCODE_RUNS: usize = 16;
+/// 2 MiB runs of `ucodes_ga10x.bin` (up to 96 MiB; the 615.71.09 file is 58,215,936 bytes = 28 runs).
+const MAX_UCODE_RUNS: usize = 48;
 /// `GspStatusQueueInit`: `msgqRxLink` is retried for 4 s.
 const STATUS_LINK_TIMEOUT_US: u64 = 4_000_000;
 /// `GPU_TIMEOUT_DEFAULT` for the falcon waits.

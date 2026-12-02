@@ -25,7 +25,7 @@ file is the current entry point; go to the history file for detail on any item.
   trial 2 (`prepare` unchanged). Only the first-open step runs; `nvidia-smi` fails by design. Success = kernel log
   `615: GSP_INIT answered ... NV_STATUS 0` and `615: GSP-RM suspended`, then the usual booter-unload line; the
   `finish` reason in `summary.txt` carries the verdict. Risks: first execution of the 615 boot on silicon;
-  `EXEC_HS_BINARY` (falcon reset + DMA from FB + core resume) runs if GSP-RM asks for it; the LibOS log set is the
+  `EXEC_HS_BINARY` (falcon reset + DMA from FB + core resume) runs if GSP-RM asks for it; `ucodes_ga10x.bin` (58 MB, 28 runs of 2 MiB coherent DMA memory) goes to GSP-RM in full; the LibOS log set is the
   580 path's (no MNOC/ROOT/state-monitor buffers); ACPI method data is not sent; `CONSOLE_MEM_SIZE` 0 and the 580
   registry keys (both as on the 580 path, which trial 2 booted with).
 - **Independent review (agent, read-only, before trial 615-1):** no critical finding. Fixed from it: the unload wait
