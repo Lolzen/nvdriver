@@ -4,8 +4,21 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
-## 0-615. Branch `nv615`: GSP-RM 615.71.09 boot-only mode, trial 615-1 prepared (2026-12-02 UTC, not run yet)
+## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (boot-only mode, trial 615-2, 2026-12-02 UTC)
 
+- **Trial 615-2 (2026-12-02 15:13 local, `run-20261202-151339`, git `cce7cb8`, replacement-driver hardware
+  execution, boot-only): GSP-RM 615.71.09 up and answering.** Machine healthy throughout (taint 12288, no stuck task,
+  clean sysrq restart). Booter Load as before; status queue linked 228 ms after Booter Load; `GSP_INIT` sent (568
+  bytes NVKV system info); **GSP-RM asked for `EXEC_HS_BINARY`** (IMEM 0x4100 / DMEM 0x2500 bytes from FB, engine
+  mask 0x400, ucode id 1), which ran and resumed the GSP core; `GSP_INIT` answered **NV_OK** 699 ms after Booter Load
+  with 888 bytes of NVKV static info, decoded: "NVIDIA GeForce RTX 4090", 5 FB regions, `fb_length` 23028 MiB (the
+  value stock `nvidia-smi` reports), BAR1/BAR2 PDE bases, internal client 0xc2000007 / device 0xabcd0080, engine caps
+  0x30083e02 / 0x80044. Unload: `GSP_SUSPEND`, processor suspended (mailbox0 0x80000000), FWSEC-SB 0, Booter Unload
+  0 with WPR2 released. Difference to 615-1: the full LibOS 3 log region set and the RM state monitor buffer (which of
+  the two GSP-RM 615 needs is not isolated). Evidence category: replacement-driver hardware execution, boot path only.
+- **Next:** the kernel-side RM on 615 (`ga10x.rs` `boot_rm`: RM object allocation and controls over 615 RPC/control
+  layouts instead of 580's), then the 615 userspace ABI (escape structs, control sizes) for `nvidia-smi` and CUDA
+  from the installed 615.71.09 userspace.
 - **Trial 615-1 (2026-12-02 14:58 local, `run-20261202-145859`, git `9948e0b`, replacement-driver hardware
   execution, boot-only):** machine healthy throughout (taint 12288 unchanged, no stuck task, clean sysrq restart).
   Everything up to Booter Load as on 580: VBIOS/FWSEC, `gsp_ga10x.bin` 615 (0x19be000 bytes, 13 runs),

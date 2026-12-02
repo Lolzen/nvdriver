@@ -206,4 +206,6 @@ Compared in the open kernel modules at tags 580.178.04 and 615.71.09 (`src/kerne
    `kgspLoadAndExecuteHsBinary_GA102` (`tools/oracle_hs_binary_615.py`).
 4. Firmware set for 615: `gsp_ga10x.bin` and `ucodes_ga10x.bin` 615.71.09 from the installed driver; the AD102 boot
    ucode is identical to 580's. **Done**; `tools/ada_single_gpu_trial.sh` has `GSP_RM=615`.
-5. Trial 615-1 (boot only), then the kernel-side RM objects (RM control/alloc parameters of 615), `nvidia-smi`, CUDA.
+5. Trials 615-1/615-2 (boot only): **615-2 passed on the RTX 4090** (GSP_INIT NV_OK with `EXEC_HS_BINARY` on the
+   way, static info decoded, clean unload; 615-1 failed before the status queue with the 580 path's three LibOS log
+   buffers). Next: the kernel-side RM objects (RM control/alloc parameters of 615), `nvidia-smi`, CUDA.
