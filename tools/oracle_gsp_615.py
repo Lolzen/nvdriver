@@ -137,6 +137,28 @@ FACTS = {
     "static.hInternalClient": "offsetof(GspStaticConfigInfo, hInternalClient)",
     "static.hInternalDevice": "offsetof(GspStaticConfigInfo, hInternalDevice)",
     "static.hInternalSubdevice": "offsetof(GspStaticConfigInfo, hInternalSubdevice)",
+    # GMCAPI over the RM queue (gmcapi_base.h, gmcapi_table.h, nvstatuscodes.h, message_queue_priv.h)
+    "maxRpcSize": "gspMsgQueueGetMaxRpcSize(RM_PAGE_SIZE * 16, GSP_MSG_QUEUE_ELEMENT_SIZE_NO_ENCRYPTION)",
+    "GMCAPI_HEADER_COMMAND_FLAGS_RESPONSE": "GMCAPI_HEADER_COMMAND_FLAGS_RESPONSE",
+    "GMCAPI_FLAGS_FIRE_AND_FORGET": "GMCAPI_FLAGS_FIRE_AND_FORGET",
+    "NV_ERR_GMCAPI_INVALID_COMMAND_ID": "NV_ERR_GMCAPI_INVALID_COMMAND_ID",
+    "NV_ERR_GMCAPI_REQUEST_SIZE_TOO_LARGE": "NV_ERR_GMCAPI_REQUEST_SIZE_TOO_LARGE",
+    "NV_ERR_GMCAPI_REQUEST_SIZE_TOO_SMALL": "NV_ERR_GMCAPI_REQUEST_SIZE_TOO_SMALL",
+    "NV_ERR_GMCAPI_MAX_RESPONSE_SIZE_TOO_SMALL": "NV_ERR_GMCAPI_MAX_RESPONSE_SIZE_TOO_SMALL",
+    "NV_ERR_GMCAPI_INTERNAL_RM_ERROR": "NV_ERR_GMCAPI_INTERNAL_RM_ERROR",
+    # GspLoadExecHsBinaryParams (rmgspseq.h), the request of GMCAPI EXEC_HS_BINARY
+    "hs.sizeof": "sizeof(GspLoadExecHsBinaryParams)",
+    "hs.imemPhysAddr": "offsetof(GspLoadExecHsBinaryParams, imemPhysAddr)",
+    "hs.dmemPhysAddr": "offsetof(GspLoadExecHsBinaryParams, dmemPhysAddr)",
+    "hs.ucodeImemVA": "offsetof(GspLoadExecHsBinaryParams, ucodeImemVA)",
+    "hs.ucodeImemPA": "offsetof(GspLoadExecHsBinaryParams, ucodeImemPA)",
+    "hs.ucodeImemSize": "offsetof(GspLoadExecHsBinaryParams, ucodeImemSize)",
+    "hs.ucodeDmemVA": "offsetof(GspLoadExecHsBinaryParams, ucodeDmemVA)",
+    "hs.ucodeDmemPA": "offsetof(GspLoadExecHsBinaryParams, ucodeDmemPA)",
+    "hs.ucodeDmemSize": "offsetof(GspLoadExecHsBinaryParams, ucodeDmemSize)",
+    "hs.hsSigDmemAddr": "offsetof(GspLoadExecHsBinaryParams, hsSigDmemAddr)",
+    "hs.engineIdMask": "offsetof(GspLoadExecHsBinaryParams, engineIdMask)",
+    "hs.ucodeId": "offsetof(GspLoadExecHsBinaryParams, ucodeId)",
 }
 
 # What nvdriver uses for 615.71.09. Values marked "shared" are the 620 constants in gsp_rpc.rs, which the
@@ -164,13 +186,15 @@ EXPECTED = {
     "ev.RC_TRIGGERED": 0x1004, "ev.MMU_FAULT_QUEUED": 0x1005, "ev.OS_ERROR_LOG": 0x1006,
     "ev.UCODE_LIBOS_PRINT": 0x100C, "ev.PERF_BRIDGELESS_INFO_UPDATE": 0x100F, "ev.GSP_LOCKDOWN_NOTICE": 0x101C,
     "ev.GSP_POST_NOCAT_RECORD": 0x1020,
+    "GMCAPI_HEADER_COMMAND_FLAGS_RESPONSE": 0x1000000,  # shared: gsp_rpc.rs
+    "GMCAPI_FLAGS_FIRE_AND_FORGET": 1,                 # nvgmc_keys.rs gmcapi::FLAGS_FIRE_AND_FORGET
 }
 
 PRELUDE_SOURCE = "src/kernel/gpu/gsp/message_queue_cpu.c"
 EXTRA_HEADERS = (
     "gsp/gsp_fw_wpr_meta.h", "gpu/gsp/gsp_init_args.h", "libos_init_args.h", "msgq/msgq_priv.h",
     "gpu/gsp/gsp_static_config.h", "gmcapi/gmcapi_base.h", "gmcapi/gmcapi_gsp.h", "mctp_format.h",
-    "nvdm_format.h", "vgpu/rpc_global_enums.h", "gpu/mem_mgr/rm_page_size.h",
+    "nvdm_format.h", "vgpu/rpc_global_enums.h", "gpu/mem_mgr/rm_page_size.h", "rmgspseq.h",
 )
 
 # gsp_615.rs constant (module::NAME) -> header fact it must equal
@@ -193,6 +217,18 @@ RUST_FACTS = {
     "rm_args::FLAG_IN_PM_TRANSITION": "GSP_ARGUMENTS_FLAG_IN_PM_TRANSITION",
     "rm_args::FLAG_STACK_IN_DMEM": "GSP_ARGUMENTS_FLAG_STACK_IN_DMEM",
     "rm_args::MQ_FLAG_ENCRYPTION": "MESSAGE_QUEUE_INIT_FLAG_ENCRYPTION",
+    "gmc::MAX_RPC_SIZE": "maxRpcSize",
+    "gmc::ERR_INVALID_COMMAND_ID": "NV_ERR_GMCAPI_INVALID_COMMAND_ID",
+    "gmc::ERR_REQUEST_SIZE_TOO_LARGE": "NV_ERR_GMCAPI_REQUEST_SIZE_TOO_LARGE",
+    "gmc::ERR_REQUEST_SIZE_TOO_SMALL": "NV_ERR_GMCAPI_REQUEST_SIZE_TOO_SMALL",
+    "gmc::ERR_MAX_RESPONSE_SIZE_TOO_SMALL": "NV_ERR_GMCAPI_MAX_RESPONSE_SIZE_TOO_SMALL",
+    "gmc::ERR_INTERNAL_RM_ERROR": "NV_ERR_GMCAPI_INTERNAL_RM_ERROR",
+    "hs_params::BYTES": "hs.sizeof", "hs_params::IMEM_PHYS_ADDR": "hs.imemPhysAddr",
+    "hs_params::DMEM_PHYS_ADDR": "hs.dmemPhysAddr", "hs_params::UCODE_IMEM_VA": "hs.ucodeImemVA",
+    "hs_params::UCODE_IMEM_PA": "hs.ucodeImemPA", "hs_params::UCODE_IMEM_SIZE": "hs.ucodeImemSize",
+    "hs_params::UCODE_DMEM_VA": "hs.ucodeDmemVA", "hs_params::UCODE_DMEM_PA": "hs.ucodeDmemPA",
+    "hs_params::UCODE_DMEM_SIZE": "hs.ucodeDmemSize", "hs_params::HS_SIG_DMEM_ADDR": "hs.hsSigDmemAddr",
+    "hs_params::ENGINE_ID_MASK": "hs.engineIdMask", "hs_params::UCODE_ID": "hs.ucodeId",
 }
 
 # Values that are local to a .c function, checked against the source text:
@@ -201,11 +237,15 @@ RUST_SOURCE_FACTS = {
     "queue::COMMAND_QUEUE_BYTES": (PRELUDE_SOURCE, r"defaultCommandQueueSize\s*=\s*(0x[0-9a-fA-F]+);", 16),
     "queue::STATUS_QUEUE_BYTES": (PRELUDE_SOURCE, r"defaultStatusQueueSize\s*=\s*(0x[0-9a-fA-F]+);", 16),
     "queue::HEADER_ALIGN": (PRELUDE_SOURCE, r"queueHeaderAlign\s*=\s*(\d+);", 10),
+    "hs_params::DMEM_VA_INVALID": ("inc/kernel/gpu/falcon/falcon_common.h",
+                                   r"#define FLCN_DMEM_VA_INVALID\s+(0x[0-9a-fA-F]+)", 16),
 }
 RUST_SOURCE_EXPR = {
     "queue::ELEMENT_SIZE_MIN": (PRELUDE_SOURCE, r"queueElementSizeMin\s*=\s*RM_PAGE_SIZE;", "RM_PAGE_SIZE"),
     "queue::ELEMENT_SIZE_MAX": (PRELUDE_SOURCE, r"queueElementSizeMax\s*=\s*RM_PAGE_SIZE \* 16;", "RM_PAGE_SIZE*16"),
     "queue::ELEMENT_ALIGN": (PRELUDE_SOURCE, r"queueElementAlign\s*=\s*RM_PAGE_SHIFT;", "RM_PAGE_SHIFT"),
+    "gmc::GSP_INIT_MAX_RESPONSE": ("src/kernel/gpu/gsp/kernel_gsp.c",
+                                   r"NvU32 maxStaticInfoDataSize = 48 \* 1024;", "48 * 1024"),
 }
 RUST_FILE = Path(__file__).resolve().parents[1] / "src/nvidia/src/gpu/gsp_615.rs"
 

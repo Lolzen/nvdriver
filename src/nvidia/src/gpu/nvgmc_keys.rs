@@ -366,3 +366,46 @@ pub mod engine {
         (0x130002, 28),
     ];
 }
+
+/// `gmcapi_table.h` as `gmcapiDispatch` sees it.
+#[rustfmt::skip]
+pub mod gmcapi {
+    /// Size marker for `GMCAPI_DYNAMIC` payloads.
+    pub const DYNAMIC: u32 = 0xffff_ffff;
+    /// `GMCAPI_FLAGS_FIRE_AND_FORGET`
+    pub const FLAGS_FIRE_AND_FORGET: u32 = 0x1;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Entry {
+        pub id: u32,
+        /// `GMCAPI_KERNEL`: handled on the CPU; otherwise forwarded to GSP-RM.
+        pub kernel: bool,
+        pub name: &'static str,
+        pub request_size: u32,
+        pub response_size: u32,
+        pub flags: u32,
+    }
+    pub const TABLE: &[Entry] = &[
+        Entry { id: 0x10001, kernel: false, name: "GSP_INIT", request_size: DYNAMIC, response_size: DYNAMIC, flags: 0x0 },
+        Entry { id: 0x10002, kernel: true, name: "EXEC_GENERIC_BOOTLOADER", request_size: 112, response_size: 0, flags: 0x1 },
+        Entry { id: 0x10003, kernel: true, name: "EXEC_HS_BINARY", request_size: 80, response_size: 0, flags: 0x1 },
+        Entry { id: 0x10004, kernel: false, name: "GSP_SUSPEND", request_size: 8, response_size: 0, flags: 0x1 },
+        Entry { id: 0x10005, kernel: true, name: "GSP_RESUME_DONE", request_size: 8, response_size: 0, flags: 0x1 },
+        Entry { id: 0x20001, kernel: false, name: "ADD_VGPU_TYPE", request_size: DYNAMIC, response_size: 0, flags: 0x0 },
+        Entry { id: 0x20002, kernel: false, name: "QUERY_SUPPORTED_VGPU_TYPES", request_size: 0, response_size: DYNAMIC, flags: 0x0 },
+        Entry { id: 0x20003, kernel: false, name: "QUERY_CREATABLE_VGPU_TYPES", request_size: 0, response_size: DYNAMIC, flags: 0x0 },
+        Entry { id: 0x20004, kernel: false, name: "ASSIGN_VGPU_TYPE", request_size: 24, response_size: 0, flags: 0x0 },
+        Entry { id: 0x20005, kernel: false, name: "DEASSIGN_VGPU_TYPE", request_size: 8, response_size: 0, flags: 0x0 },
+        Entry { id: 0x20006, kernel: false, name: "QUERY_VGPU_PROPERTIES", request_size: 4, response_size: DYNAMIC, flags: 0x0 },
+        Entry { id: 0x20007, kernel: false, name: "QUERY_ASSIGNED_VF_VGPU_TYPE", request_size: 8, response_size: 12, flags: 0x0 },
+        Entry { id: 0x20020, kernel: false, name: "BOOTLOAD_GSP_VGPU_PLUGIN_TASK", request_size: DYNAMIC, response_size: 0, flags: 0x0 },
+        Entry { id: 0x20021, kernel: false, name: "SHUTDOWN_GSP_VGPU_PLUGIN_TASK", request_size: 4, response_size: 0, flags: 0x1 },
+        Entry { id: 0x20022, kernel: true, name: "SHUTDOWN_GSP_VGPU_PLUGIN_TASK_COMPLETE", request_size: 4, response_size: 0, flags: 0x1 },
+        Entry { id: 0x20023, kernel: false, name: "CLEANUP_GSP_VGPU_PLUGIN_RESOURCES", request_size: 4, response_size: 0, flags: 0x0 },
+        Entry { id: 0x20024, kernel: true, name: "VGPU_PLUGIN_TRIGGERED_EVENT", request_size: 24, response_size: 0, flags: 0x1 },
+        Entry { id: 0x20025, kernel: false, name: "VGPU_MGR_SCRUB_GUEST_FB", request_size: 24, response_size: 8, flags: 0x0 },
+        Entry { id: 0x20026, kernel: false, name: "VGPU_MGR_ALLOC_GSP_CEUTILS", request_size: 16, response_size: 16, flags: 0x0 },
+        Entry { id: 0x20027, kernel: false, name: "VGPU_MGR_FREE_GSP_CEUTILS", request_size: 4, response_size: 0, flags: 0x0 },
+        Entry { id: 0x30001, kernel: false, name: "SCHED_CONTROL", request_size: DYNAMIC, response_size: DYNAMIC, flags: 0x0 },
+        Entry { id: 0x40001, kernel: true, name: "MMU_FAULT_QUEUED", request_size: 0, response_size: 0, flags: 0x1 },
+    ];
+}

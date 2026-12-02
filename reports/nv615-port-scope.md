@@ -143,6 +143,22 @@ Layout changes 580 -> 615 found so far that the GA10x path must follow:
   reported; the last one only after a two-element stale record was added to the script.
   Not yet used by the kernel path.
 
+- `gsp_615.rs`, GMCAPI layer: `stage_gmc_request` (`gpuSendGmcRpc_KERNEL` up to `kgspSendRpc`: `GMCAPI_HEADER`
+  with the RPC sequence counter, `max_response_size`, request limit `maxRpcSize - 40`), `classify_status_record`
+  (`_kgspRpcDrainOneEvent`: awaited RPC by function + sequence, awaited GMCAPI by command ID + sequence except
+  for `expectedFunc == 0`, RM RPC events, GMCAPI events, other NVDM types dropped), `finish_gmc_response`
+  (oversized answer = `NV_ERR_GMCAPI_INTERNAL_RM_ERROR`, error status = no data) and `check_gmc_event`
+  (`gmcapiDispatch` for an event: command 0, unknown ID, request too small, output that does not fit, kernel-side
+  vs. GSP-side command), plus `HsBinaryParams` (`GspLoadExecHsBinaryParams`). `nvgmc_keys.rs` gains
+  `gmcapi::TABLE`, `gmcapi_table.h` expanded by the compiler (ID, kernel/physical, request/response size, flags).
+  `tools/oracle_gmcapi_615.py` compiles the three reference functions with logging stubs and runs every table
+  entry as an event at five request sizes, unknown IDs, requests at and over the limit, error and oversized
+  answers, and 14 matching cases; the Rust replay produces the same 356-line log. Six mutations (each check and
+  match rule) are reported. `oracle_gsp_615.py` now also checks the `GspLoadExecHsBinaryParams` offsets, the
+  GMCAPI status codes, `maxRpcSize`, `FLCN_DMEM_VA_INVALID` and the 48 KiB `GSP_INIT` answer limit (110 checks;
+  a deliberately wrong offset was reported).
+  Not yet used by the kernel path.
+
 ## 615 boot flow on AD10x (read call by call, 2026-12-02)
 
 `kgspBootstrap_TU102` (shared by TU10x..AD10x) is unchanged up to Booter Load: scrubber, FWSEC-FRTS, reset into

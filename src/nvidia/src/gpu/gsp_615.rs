@@ -1342,3 +1342,211 @@ pub fn decode_static_info(
     }
     r.map_err(StaticInfoError::Nvkv)
 }
+
+// ---- GMCAPI over the RM task queue -------------------------------------------------------------------------
+// `gmcapiDispatch` (src/kernel/core/gmcapi_impl.c), `gpuSendGmcRpc_KERNEL` (src/kernel/gpu/gpu.c),
+// `_kgspRpcDrainOneEvent` and `kgspSendInitRpcs_IMPL` (src/kernel/gpu/gsp/kernel_gsp.c).
+
+pub mod gmc {
+    /// `pRpc->maxRpcSize` = `gspMsgQueueGetMaxRpcSize(queueElementSizeMax, queueElementHdrSize)` (`kernel_gsp.c:3550`).
+    pub const MAX_RPC_SIZE: u32 = 0x10000 - 0x18;
+    /// `maxStaticInfoDataSize` of `kgspSendInitRpcs_IMPL`: the `max_response_size` of `GSP_INIT`.
+    pub const GSP_INIT_MAX_RESPONSE: u32 = 48 * 1024;
+    pub const ERR_INVALID_COMMAND_ID: u32 = 0x92;
+    pub const ERR_REQUEST_SIZE_TOO_LARGE: u32 = 0x93;
+    pub const ERR_REQUEST_SIZE_TOO_SMALL: u32 = 0x94;
+    pub const ERR_MAX_RESPONSE_SIZE_TOO_SMALL: u32 = 0x95;
+    pub const ERR_INTERNAL_RM_ERROR: u32 = 0x9e;
+}
+
+/// `gpuSendGmcRpc_KERNEL` up to `kgspSendRpc`: writes the `GMCAPI_HEADER` (command, request size, `sequence`
+/// from the RPC sequence counter, `max_response_size`, reserved words zero) at the start of `payload` (the queue
+/// element's `noEncryption.payload`). The request data must already be at `payload[GMCAPI_HEADER_BYTES..]`.
+/// Returns the NVDM payload size to send (`size + sizeof(GMCAPI_HEADER)`) or an `NV_STATUS`.
+pub fn stage_gmc_request(
+    payload: &mut [u8],
+    command: u32,
+    sequence: u32,
+    request_size: u32,
+    max_response_size: u32,
+) -> core::result::Result<u32, u32> {
+    use crate::gpu::gsp_rpc::{GmcApiHeader, GMCAPI_HEADER_BYTES};
+    if request_size > gmc::MAX_RPC_SIZE - GMCAPI_HEADER_BYTES as u32 {
+        return Err(gmc::ERR_REQUEST_SIZE_TOO_LARGE);
+    }
+    GmcApiHeader::request(
+        command,
+        request_size,
+        u64::from(sequence),
+        max_response_size,
+    )
+    .encode(payload)
+    .map_err(|_| gmc::ERR_INTERNAL_RM_ERROR)?;
+    Ok(request_size + GMCAPI_HEADER_BYTES as u32)
+}
+
+/// What `_kgspRpcDrainOneEvent` makes of one status record that `receive_status` returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusRecord {
+    /// The awaited answer (RM RPC `function` + `sequence`, or GMCAPI command ID + `sequence`); left in the staging area.
+    Awaited,
+    /// An RM RPC event (`_kgspProcessRpcEvent`).
+    RpcEvent { function: u32, sequence: u32 },
+    /// A GMCAPI request from GSP-RM, dispatched locally (`gmcapiCommand` with no output buffer).
+    GmcEvent { command: u32, size: u32 },
+    /// Any other NVDM type: dropped without a status.
+    Ignored,
+}
+
+/// `_kgspRpcDrainOneEvent` (`kernel_gsp.c:1959`) after a successful `GspMsgQueueReceiveStatus`. `payload` is the
+/// element's payload; `expected_func` is the RPC function or GMCAPI command ID being waited for (0 = none: no
+/// GMCAPI record matches).
+pub fn classify_status_record(
+    nvdm_type: u8,
+    payload: &[u8],
+    expected_func: u32,
+    expected_sequence: u32,
+) -> StatusRecord {
+    use crate::gpu::gsp_rpc::{GmcApiHeader, NVDM_TYPE_GMCAPI, NVDM_TYPE_RM_RPC};
+    let le32 =
+        |o: usize| u32::from_le_bytes([payload[o], payload[o + 1], payload[o + 2], payload[o + 3]]);
+    if nvdm_type == NVDM_TYPE_RM_RPC {
+        // rpc_message_header_v: function at 12, sequence at 24
+        let (function, sequence) = (le32(12), le32(24));
+        if function == expected_func && sequence == expected_sequence {
+            return StatusRecord::Awaited;
+        }
+        return StatusRecord::RpcEvent { function, sequence };
+    }
+    if nvdm_type == NVDM_TYPE_GMCAPI {
+        let Ok(h) = GmcApiHeader::decode(payload) else {
+            return StatusRecord::Ignored;
+        };
+        let cmd = h.command_id();
+        if expected_func != 0 && cmd == expected_func && h.sequence == u64::from(expected_sequence)
+        {
+            return StatusRecord::Awaited;
+        }
+        return StatusRecord::GmcEvent {
+            command: cmd,
+            size: h.size,
+        };
+    }
+    StatusRecord::Ignored
+}
+
+/// The GMCAPI response handling of `gpuSendGmcRpc_KERNEL` and `gmcapiCommand` for the awaited record in `payload`:
+/// a response larger than `max_response_size` is `NV_ERR_GMCAPI_INTERNAL_RM_ERROR`; otherwise the result is
+/// `Ok((status, size))`, where `size` is the response data length at `payload[GMCAPI_HEADER_BYTES..]` when
+/// `status` is `NV_OK` and 0 otherwise.
+pub fn finish_gmc_response(
+    payload: &[u8],
+    max_response_size: u32,
+) -> core::result::Result<(u32, u32), u32> {
+    use crate::gpu::gsp_rpc::GmcApiHeader;
+    let h = GmcApiHeader::decode(payload).map_err(|_| gmc::ERR_INTERNAL_RM_ERROR)?;
+    if h.size > max_response_size {
+        return Err(gmc::ERR_INTERNAL_RM_ERROR);
+    }
+    Ok((h.param, if h.param == 0 { h.size } else { 0 }))
+}
+
+/// `GspLoadExecHsBinaryParams` (`rmgspseq.h`), the request of `GMCAPI_CMD_EXEC_HS_BINARY`.
+pub mod hs_params {
+    pub const BYTES: usize = 80;
+    pub const IMEM_PHYS_ADDR: usize = 0;
+    pub const DMEM_PHYS_ADDR: usize = 8;
+    pub const UCODE_IMEM_VA: usize = 32;
+    pub const UCODE_IMEM_PA: usize = 36;
+    pub const UCODE_IMEM_SIZE: usize = 40;
+    pub const UCODE_DMEM_VA: usize = 44;
+    pub const UCODE_DMEM_PA: usize = 48;
+    pub const UCODE_DMEM_SIZE: usize = 52;
+    pub const HS_SIG_DMEM_ADDR: usize = 56;
+    pub const ENGINE_ID_MASK: usize = 60;
+    pub const UCODE_ID: usize = 64;
+    /// `FLCN_DMEM_VA_INVALID` (`falcon_common.h`): no DMEM tag.
+    pub const DMEM_VA_INVALID: u32 = 0xffff_ffff;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HsBinaryParams {
+    pub imem_phys_addr: u64,
+    pub dmem_phys_addr: u64,
+    pub ucode_imem_va: u32,
+    pub ucode_imem_pa: u32,
+    pub ucode_imem_size: u32,
+    pub ucode_dmem_va: u32,
+    pub ucode_dmem_pa: u32,
+    pub ucode_dmem_size: u32,
+    pub hs_sig_dmem_addr: u32,
+    pub engine_id_mask: u32,
+    pub ucode_id: u32,
+}
+
+impl HsBinaryParams {
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() < hs_params::BYTES {
+            return None;
+        }
+        let r32 = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let r64 = |o: usize| u64::from(r32(o)) | (u64::from(r32(o + 4)) << 32);
+        Some(Self {
+            imem_phys_addr: r64(hs_params::IMEM_PHYS_ADDR),
+            dmem_phys_addr: r64(hs_params::DMEM_PHYS_ADDR),
+            ucode_imem_va: r32(hs_params::UCODE_IMEM_VA),
+            ucode_imem_pa: r32(hs_params::UCODE_IMEM_PA),
+            ucode_imem_size: r32(hs_params::UCODE_IMEM_SIZE),
+            ucode_dmem_va: r32(hs_params::UCODE_DMEM_VA),
+            ucode_dmem_pa: r32(hs_params::UCODE_DMEM_PA),
+            ucode_dmem_size: r32(hs_params::UCODE_DMEM_SIZE),
+            hs_sig_dmem_addr: r32(hs_params::HS_SIG_DMEM_ADDR),
+            engine_id_mask: r32(hs_params::ENGINE_ID_MASK),
+            ucode_id: r32(hs_params::UCODE_ID),
+        })
+    }
+}
+
+/// A GMCAPI event after the checks of `gmcapiDispatch` (called with no output buffer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GmcEvent {
+    /// `gmcapiLoadAndExecHsBinary` -> `kgspLoadAndExecuteHsBinary_GA102`.
+    ExecHsBinary(HsBinaryParams),
+    /// Another `GMCAPI_KERNEL` command (generic bootloader, resume done, vGPU, MMU fault queued).
+    Kernel(&'static crate::gpu::nvgmc_keys::gmcapi::Entry),
+    /// A `GMCAPI_PHYSICAL` command: the reference would forward it to GSP-RM again.
+    Physical(&'static crate::gpu::nvgmc_keys::gmcapi::Entry),
+}
+
+/// `gmcapiDispatch` for an event (`gmcapiCommand(pGpu, cmd, data, size, NULL, NULL)`): unknown ID, request too
+/// small for a fixed-size type and an output type that does not fit the zero-byte output are refused with the
+/// reference's status, in its order.
+pub fn check_gmc_event(command: u32, data: &[u8]) -> core::result::Result<GmcEvent, u32> {
+    use crate::gpu::nvgmc_keys::gmcapi::{DYNAMIC, TABLE};
+    if command == 0 {
+        return Err(gmc::ERR_INTERNAL_RM_ERROR); // NV_ASSERT_OR_RETURN(pCtx->command != 0, ...)
+    }
+    let Some(e) = TABLE.iter().find(|e| e.id == command) else {
+        return Err(gmc::ERR_INVALID_COMMAND_ID);
+    };
+    if e.request_size != DYNAMIC && (data.len() as u64) < u64::from(e.request_size) {
+        return Err(gmc::ERR_REQUEST_SIZE_TOO_SMALL);
+    }
+    if e.response_size != DYNAMIC && e.response_size > 0 {
+        return Err(gmc::ERR_MAX_RESPONSE_SIZE_TOO_SMALL);
+    }
+    if !e.kernel {
+        return Ok(GmcEvent::Physical(e));
+    }
+    if e.id == crate::gpu::gsp_rpc::gmcapi_cmd::EXEC_HS_BINARY {
+        // request_size (80) was checked above
+        return HsBinaryParams::decode(data)
+            .map(GmcEvent::ExecHsBinary)
+            .ok_or(gmc::ERR_REQUEST_SIZE_TOO_SMALL);
+    }
+    Ok(GmcEvent::Kernel(e))
+}
+
+#[cfg(test)]
+#[path = "gsp_615_gmc_tests.rs"]
+mod gmc_tests;
