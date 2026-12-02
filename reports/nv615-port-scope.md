@@ -124,5 +124,28 @@ Layout changes 580 -> 615 found so far that the GA10x path must follow:
   index); the Rust decoder reproduces status and all ~190 fields of every case. A deliberately swapped field is
   reported (negative check).
 
-Next: the GA10x transport switch to MCTP framing and the `GSP_INIT` exchange behind a 615 mode: read the 615 boot
-flow (`kgspBootstrap_*`, `kgspSendInitRpcs`, GMCAPI load/exec events) call by call first.
+## 615 boot flow on AD10x (read call by call, 2026-12-02)
+
+`kgspBootstrap_TU102` (shared by TU10x..AD10x) is unchanged up to Booter Load: scrubber, FWSEC-FRTS, reset into
+RISC-V, LibOS boot args, Booter Load, `FALCON_OS`, RISC-V active check. Then, for a normal boot:
+
+| | 580.178.04 | 615.71.09 |
+|---|---|---|
+| before boot | `GSP_SET_SYSTEM_INFO` (72) and `SET_REGISTRY` (73) queued in the command queue | nothing queued (both RPCs deprecated) |
+| after Booter Load | link the status queue, wait for event `GSP_INIT_DONE` | link the status queue (`GspStatusQueueInit`), then `kgspSendInitRpcs`: GMCAPI `GSP_INIT` (NVDM type `GMCAPI`, `GMCAPI_HEADER` + NVKV system info + registry, `max_response_size` 48 KiB), answer = NVKV static info |
+| static info | RPC `GET_GSP_STATIC_INFO` (65), struct | decoded from the `GSP_INIT` answer (`decode_static_info`) |
+| queue pointers | `writePtr` / `readPtr` in the shared-memory queue headers (`rxHdrOff`) | GSP registers `NV_PGSP_QUEUE_HEAD/TAIL(0)` (0x110c00/0x110c04, command queue) and `NV_PGSP_MSGQ_HEAD/TAIL(0)` (status queue) via `gpuGetGspMsgQueueRegisters_TU102`; `msgqTxHeader` has no `writePtr`/`rxHdrOff`, `entryOff = align(32, 1 << entryAlign)` |
+| element framing | 48-byte header, XOR checksum, `seqNum`, `elemCount` | 24-byte MCTP/NVDM header (shared 620 code, oracle-checked) |
+| GSP -> CPU requests | - | GMCAPI events on the status queue, dispatched locally while waiting: on AD10x `EXEC_HS_BINARY` is live (`kgspLoadAndExecuteHsBinary_GA102`: wait for GSP processor suspend, falcon reset, DMA IMEM/DMEM from the given physical addresses, PKC params, `MAILBOX0 = NOT_STARTED`, `BOOTVEC`, start, wait for halt, `kgspExecuteCoreResume`); `EXEC_GENERIC_BOOTLOADER` is TU102/GA100 only |
+| response matching | RPC function + sequence | GMCAPI: command ID + `GMCAPI_HEADER.sequence` (from the RPC sequence counter), response flag set |
+
+## Integration plan for the GA10x path (behind a 615 mode, 580 stays as it is)
+
+1. Queue transport (`msgq.c` 615: register-based head/tail, new `msgqTxHeader`, `msgqRxLink`): implement in core
+   and verify against NVIDIA's compiled `msgq.c` acting as the GSP side over shared memory and fake registers.
+2. MCTP element send/receive on that transport (core 620 framing, already checked).
+3. Boot: 615 `GSP_ARGUMENTS_CACHED`, no pre-boot RPCs, `GSP_INIT` exchange with event handling (sequencer, LibOS
+   prints, `EXEC_HS_BINARY`), static info into the existing kernel-side `StaticInfo`.
+4. Firmware set for 615: `gsp_ga10x.bin` 615.71.09 and the AD102 boot ucode of 615 (extracted from a 615
+   `kernel-open` RM object), trial script adapted.
+5. Trial 615-1 (boot only), then the kernel-side RM objects (RM control/alloc parameters of 615), `nvidia-smi`, CUDA.
