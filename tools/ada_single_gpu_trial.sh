@@ -79,7 +79,9 @@ GSP_FW_DST=$FW_ROOT/nvidia/$NV_VER/gsp_ga10x.bin
 BOOT_FW_DIR=$FW_ROOT/nvidia/ad102/gsp
 USER_LIBS="libcuda libnvidia-ml libnvidia-ptxjitcompiler libnvidia-nvvm libnvidia-gpucomp"
 BLACKLIST_REQUIRED="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau"
-CONFLICTING_MODULES="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau nvidia_rs"
+# gpu_unlock: out-of-tree pre-driver register unlockers (e.g. the Ada SM speed-select tools) change
+# GPU state before nvidia_rs sees it; blacklist it too if installed.
+CONFLICTING_MODULES="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau nvidia_rs gpu_unlock"
 TAINT_STOP_MASK=$(( 16 | 128 | 16384 ))   # M (machine check), D (oops/die), L (soft lockup)
 INSMOD_ARGS="runtime_engines=1 enable_resizable_bar=0 ga10x_gsp=1 gsp_abi=580 driver_version=$NV_VER"
 # Step budgets in seconds (the watchdog adds 60 s of grace to each).
