@@ -39,15 +39,80 @@ const CAPTURED_615: [(u32, u32); 132] = [
 const OUTSIDE_TABLES: [u32; 3] = [0x0000_0101, 0x2080_0802, 0x2080_1802];
 
 #[test]
-fn captured_615_sizes_match_the_615_table() {
+fn captured_615_commands_are_each_accounted_for() {
+    // every captured command is a GSS-legacy one (forwarded before any table), a deprecated converter, a
+    // BinaryApi pass-through, or in the open-flavor table with exactly the captured size
+    let (mut gss, mut binapi, mut table) = (0, 0, 0);
     for (cmd, size) in CAPTURED_615 {
+        if abi::gss_legacy(Abi::R615, cmd) {
+            assert!(control_info_in(Abi::R615, cmd).is_none(), "{cmd:#010x}");
+            assert_eq!(
+                abi::gss_legacy_check(cmd, size, true, false),
+                Ok(()),
+                "{cmd:#010x}"
+            );
+            gss += 1;
+            continue;
+        }
         if OUTSIDE_TABLES.contains(&cmd) {
+            continue;
+        }
+        if abi::binary_api(Abi::R615, cmd >> 16).is_some() {
+            // BinaryApi forwards whatever it is sent
+            assert!(control_info_in(Abi::R615, cmd).is_none(), "{cmd:#010x}");
+            binapi += 1;
             continue;
         }
         let method =
             control_info_in(Abi::R615, cmd).unwrap_or_else(|| panic!("{cmd:#010x} missing"));
         assert_eq!(method.param_size, size, "{cmd:#010x}");
+        table += 1;
     }
+    assert_eq!((gss, binapi, table), (25, 1, 103));
+}
+
+#[test]
+fn gss_legacy_rules() {
+    // bit 15 only under the 615 interface; 580's proprietary RM has these commands in its tables
+    assert!(abi::gss_legacy(Abi::R615, 0x2080_852b));
+    assert!(!abi::gss_legacy(Abi::R580, 0x2080_852b));
+    assert!(!abi::gss_legacy(Abi::R615, 0x2080_0102));
+    // bits 15 and 14: administrators only
+    assert_eq!(
+        abi::gss_legacy_check(0x2080_c001, 4, true, false),
+        Err(0x1b)
+    );
+    assert_eq!(abi::gss_legacy_check(0x2080_c001, 4, true, true), Ok(()));
+    assert_eq!(abi::gss_legacy_check(0x2080_a001, 4, true, false), Ok(()));
+    // size and pointer must agree; the copy limits
+    assert_eq!(
+        abi::gss_legacy_check(0x2080_a001, 4, false, false),
+        Err(0x1f)
+    );
+    assert_eq!(
+        abi::gss_legacy_check(0x2080_a001, 0, true, false),
+        Err(0x1f)
+    );
+    assert_eq!(abi::gss_legacy_check(0x2080_a001, 0, false, false), Ok(()));
+    assert_eq!(
+        abi::gss_legacy_check(0x2080_a001, 2 << 20, true, false),
+        Ok(())
+    );
+    assert_eq!(
+        abi::gss_legacy_check(0x2080_a001, (2 << 20) + 1, true, false),
+        Err(0x1f)
+    );
+    assert_eq!(
+        abi::gss_legacy_check(0x2080_c001, (2 << 20) + 1, true, true),
+        Ok(())
+    );
+    assert_eq!(
+        abi::gss_legacy_check(0x2080_c001, (32 << 20) + 1, true, true),
+        Err(0x1f)
+    );
+    // never a 580 body, whatever 580's table says (0x2080a0a4 has the same size in both)
+    assert!(!abi::native_body_applies(Abi::R615, 0x2080_a0a4, 67_396));
+    assert!(abi::native_body_applies(Abi::R580, 0x2080_a0a4, 67_396));
 }
 
 #[test]
@@ -59,8 +124,6 @@ fn resized_controls_differ_between_the_tables() {
         (0x2080_0110, 132, 68),
         (0x2080_012f, 1464, 1664),
         (0x2080_121b, 9240, 10_264),
-        (0x2080_a612, 11_680, 54_352),
-        (0x2080_8536, 1812, 24_532),
     ] {
         assert_eq!(
             control_info_in(Abi::R580, cmd).unwrap().param_size,
@@ -170,9 +233,15 @@ fn open_flavor_methods_win_and_ancestor_tables_are_included() {
         16
     );
     assert!(control_info_in(Abi::R615, 0x0041_0118).is_some());
-    // proprietary-only subdevice controls the stock driver answered in the captures
-    assert_eq!(
-        control_info_in(Abi::R615, 0x2080_852b).unwrap().param_size,
-        3324
-    );
+    // GSS-legacy commands are in no 615 table (the proprietary 580 table has them)
+    assert!(control_info_in(Abi::R615, 0x2080_852b).is_none());
+    assert!(control_info_in(Abi::R580, 0x2080_852b).is_some());
+}
+
+#[test]
+fn binary_api_objects_pass_everything_through() {
+    assert_eq!(abi::binary_api(Abi::R615, 0x2081), Some(false));
+    assert_eq!(abi::binary_api(Abi::R615, 0x2082), Some(true));
+    assert_eq!(abi::binary_api(Abi::R615, 0x2080), None);
+    assert_eq!(abi::binary_api(Abi::R580, 0x2081), None);
 }

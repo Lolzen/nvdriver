@@ -19,6 +19,10 @@ file is the current entry point; go to the history file for detail on any item.
   12 it lists missing: stock's open-flavor kernel RM builds it itself); GPU id info flags 0 (stock IN_USE|BOOT_MASTER
   = 9, sliStatus 0x41); a few controls answered differently by the kernel side (0x208001a3, 0x20801322, 0x20808546,
   0x90e70113). Fixed after the trial (offline): see the next item.
+- **GSS-legacy and BinaryApi forwards (offline, after 615-4, prompted by upstream PR #291):** the 615 RM forwards
+  bit-15 commands and every command on BinaryApi objects to GSP-RM before any table lookup; implemented for 615 mode
+  (`rmapi::abi`, `gsp_route::pass_through_615`), `tables_615.rs` now the open flavor alone. Fixes the 615-4 case where
+  0x2080a0a4 (too large for one RPC) fell back to a 580 body. Details: reports/nv615-port-scope.md.
 - **After 615-4: the stock 615 driver is the open-kernel flavor** ("NVIDIA UNIX Open Kernel Module ... 615.71.09
   Release Build"), whose RM object (`kernel-open/nvidia/nv-kernel.o_binary`) the decoder now reads too (it keeps the
   NVOC debug strings: class-def pointers +8, exported methods 40 bytes). `tables_615.rs` = open-flavor methods and

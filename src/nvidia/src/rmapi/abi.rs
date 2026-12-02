@@ -4,8 +4,10 @@
 //! What differs between the two, as far as the RM API escape surface goes:
 //!
 //! * the control tables (`tables_615`: exported methods, NVOC ancestry, resource list), decoded from the
-//!   615.71.09 `nv-kernel.o_binary` by `tools/decode_rmapi_tables.py`, the decoder that reproduces the
-//!   580.178.04 dossier exactly;
+//!   615.71.09 open-kernel flavor's `nv-kernel.o_binary` (the stock driver on the RTX 4090) by
+//!   `tools/decode_rmapi_tables.py`, the decoder that reproduces the 580.178.04 dossier exactly;
+//! * GSS-legacy commands (bit 15), which the 615 RM forwards to GSP-RM before any table lookup
+//!   ([`gss_legacy`]);
 //! * the build identity strings and changelists (`.rodata` of the 615 objects). The stock 615 driver on the
 //!   RTX 4090 is the open-kernel flavor, whose `cliresCtrlCmdSystemGetBuildVersionV2_IMPL` stores
 //!   `changelistNumber` 0 and `officialChangelistNumber` 0x025164fa (one 64-bit store of 0x025164fa00000000;
@@ -126,6 +128,64 @@ pub fn resource_in(abi: Abi, class: u32) -> Option<&'static ResourceDescriptor> 
     tables(abi).resources.iter().find(|r| r.class == class)
 }
 
+/// `RM_GSS_LEGACY_MASK` / `RM_GSS_LEGACY_MASK_PRIVILEGED` (interface/deprecated/rmapi_deprecated.h).
+pub const GSS_LEGACY_MASK: u32 = 0x8000;
+pub const GSS_LEGACY_MASK_PRIVILEGED: u32 = 0xc000;
+/// `RMAPI_PARAM_COPY_MAX_PARAMS_SIZE` and its privileged variant (inc/kernel/rmapi/param_copy.h).
+pub const PARAM_COPY_MAX: u32 = 2 * 1024 * 1024;
+pub const PARAM_COPY_MAX_PRIVILEGED: u32 = 32 * 1024 * 1024;
+
+/// A GSS-legacy command under `abi` (THERMAL/PERF/PMGR/CLK-style commands: bit 15 of the command).
+/// In the 615.71.09 RM (identical in 620) `_nv04ControlWithSecInfo` asks `RmDeprecatedGetControlHandler`
+/// first, which hands every such command to `RmGssLegacyRpcCmd` (rmapi_deprecated_control.c:95-122,
+/// entry_points.c:498-504) before any export table is searched: no table entry, no size rule of its own,
+/// the block goes to GSP-RM as it is. Stock 580's proprietary RM keeps such commands in its tables, so
+/// this rule applies to the 615 interface only.
+pub fn gss_legacy(abi: Abi, cmd: u32) -> bool {
+    abi == Abi::R615 && cmd & GSS_LEGACY_MASK != 0
+}
+
+/// `RmGssLegacyRpcCmd`'s checks before the forward (rmapi_gss_legacy_control.c, 615.71.09), in its order:
+/// a privileged command (bits 15 and 14) needs an administrator (INSUFFICIENT_PERMISSIONS); a size without a
+/// pointer or a pointer without a size is INVALID_ARGUMENT; a block larger than the parameter-copy limit
+/// (2 MiB, 32 MiB privileged) is INVALID_ARGUMENT.
+pub fn gss_legacy_check(
+    cmd: u32,
+    size: u32,
+    pointer_nonnull: bool,
+    admin: bool,
+) -> Result<(), u32> {
+    let privileged = cmd & GSS_LEGACY_MASK_PRIVILEGED == GSS_LEGACY_MASK_PRIVILEGED;
+    if privileged && !admin {
+        return Err(crate::rmapi::status::INSUFFICIENT_PERMISSIONS.0);
+    }
+    if (size != 0) != pointer_nonnull {
+        return Err(crate::rmapi::status::INVALID_ARGUMENT.0);
+    }
+    let max = if privileged {
+        PARAM_COPY_MAX_PRIVILEGED
+    } else {
+        PARAM_COPY_MAX
+    };
+    if pointer_nonnull && size > max {
+        return Err(crate::rmapi::status::INVALID_ARGUMENT.0);
+    }
+    Ok(())
+}
+
+/// `NV20_SUBDEVICE_DIAG`-style pass-through objects: `BinaryApi` (0x2081) and `BinaryApiPrivileged`
+/// (0x2082) override `resControl` in the 615 RM (`binapiControl_IMPL`, `binapiprivControl_IMPL`,
+/// kernel/rmapi/binary_api.c): any command but a NULL one goes to GSP-RM as it is, without a table
+/// lookup; the privileged class needs an administrator first (INSUFFICIENT_PERMISSIONS). `None`: not
+/// such an object under `abi`; `Some(true)`: privileged.
+pub fn binary_api(abi: Abi, class: u32) -> Option<bool> {
+    match (abi, class) {
+        (Abi::R615, 0x2081) => Some(false),
+        (Abi::R615, 0x2082) => Some(true),
+        _ => None,
+    }
+}
+
 /// Whether nvdriver's own control body for `cmd` may run on a `size`-byte block. The bodies are
 /// 580.178.04 implementations: under the 615 interface one runs only when 580 has the command with
 /// exactly this parameter size (a control whose block changed or that 580 lacks is answered
@@ -134,8 +194,12 @@ pub fn resource_in(abi: Abi, class: u32) -> Option<&'static ResourceDescriptor> 
 pub fn native_body_applies(abi: Abi, cmd: u32, size: u32) -> bool {
     match abi {
         Abi::R580 => true,
-        Abi::R615 => crate::rmapi::server::control_info_in(Abi::R580, cmd)
-            .is_some_and(|m| m.param_size == size),
+        // a GSS-legacy command is GSP-RM's alone in the 615 RM; never a 580 body
+        Abi::R615 => {
+            !gss_legacy(abi, cmd)
+                && crate::rmapi::server::control_info_in(Abi::R580, cmd)
+                    .is_some_and(|m| m.param_size == size)
+        }
     }
 }
 

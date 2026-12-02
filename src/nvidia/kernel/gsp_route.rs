@@ -295,6 +295,58 @@ fn ensure_client(g: &mut Ga10xGpu, client: u32, owner: u64) -> bool {
     false
 }
 
+/// The 615 RM's two table-less forwards (`rmapi::abi`): a GSS-legacy command (bit 15; `RmGssLegacyRpcCmd`, ahead of
+/// any table) and any command on a BinaryApi object (`binapiControl_IMPL`). `Some(status)`: the answer, GSP-RM's or a
+/// check's; never nvdriver's own 580 bodies. A block GSP-RM cannot take in one RPC (stock splits it into continuation
+/// records, which the 615 queue here does not send yet) is NOT_SUPPORTED. `None`: neither rule applies.
+#[inline(never)]
+fn pass_through_615(
+    g: &mut Ga10xGpu,
+    class: u32,
+    client: u32,
+    object: u32,
+    cmd: u32,
+    params: &mut [u8],
+) -> Option<u32> {
+    use nv_rs_core::rmapi::abi;
+    let admin = || unsafe { nv_rs_os_capable_admin() };
+    let len = params.len() as u32;
+    let checked = if abi::gss_legacy(abi::Abi::R615, cmd) {
+        abi::gss_legacy_check(cmd, len, len != 0, admin())
+    } else if let Some(privileged) = abi::binary_api(abi::Abi::R615, class) {
+        if cmd & 0x3fff == 0 {
+            return Some(0); // RMCTRL_IS_NULL_CMD: NV_OK before anything else
+        }
+        if privileged && !admin() {
+            Err(ST_INSUFFICIENT_PERMISSIONS)
+        } else {
+            Ok(())
+        }
+    } else {
+        return None;
+    };
+    // the largest block one 615 GSP_RM_CONTROL RPC carries: the element's RPC limit less the RPC and control headers
+    let flat = nv_rs_core::gpu::gsp_615::gmc::MAX_RPC_SIZE as usize
+        - nv_rs_core::gpu::gsp_rpc::RPC_HEADER_BYTES
+        - nv_rs_core::gpu::gsp_rpc::RM_CONTROL_HEADER_BYTES;
+    let st = match checked {
+        Err(st) => st,
+        Ok(()) if params.len() > flat => ST_NOT_SUPPORTED,
+        Ok(()) => match g.rm_control(client, object, cmd, params) {
+            Ok(st) => st,
+            Err(_) => ST_INVALID_STATE,
+        },
+    };
+    trace(
+        b"615 pass-through to GSP-RM (object, command, size, status)\0",
+        object,
+        cmd,
+        len,
+        st,
+    );
+    Some(st)
+}
+
 /// NVIDIA's kernel-side checks for a control before it goes to GSP-RM. `Err(status)` to answer with.
 #[inline(never)]
 fn validate(cmd: u32, params_len: usize) -> Result<(), u32> {
@@ -367,6 +419,12 @@ pub(crate) fn pre(
         return None;
     }
     let g = ga10x::get(m.gpu)?;
+    if g.r615() {
+        if let Some(st) = pass_through_615(g, m.class, client, object, cmd, params) {
+            wr(top, 28, st);
+            return Some(0);
+        }
+    }
     if let Err(st) = validate(cmd, params.len()) {
         if st == ST_NOT_SUPPORTED && nv_rs_core::rmapi::server::control_info(cmd).is_none() {
             trace(

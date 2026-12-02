@@ -314,9 +314,33 @@ Compared in the open kernel modules at tags 580.178.04 and 615.71.09 (`src/kerne
 - **Ancestor-only classes export methods too** (Memory, ProfilerBase): `objGetExportedMethodDef` walks every relative.
   The 580 dossier and `control_table.rs` lack these 63 methods (two of them were added to the 580 file by hand, which
   is why `generate_rmapi_tables.py --check` reports it stale); the 615 tables include them.
-- **Open questions:** the stock open flavor answers 26 subdevice telemetry controls (0x208085xx, 0x208090xx,
+- **Resolved (from upstream PR QuixiAI/nvdriver#291's R620 work, checked against the 615 source and object):**
+  the telemetry controls are GSS-legacy commands (bit 15 of the command). `_nv04ControlWithSecInfo` asks
+  `RmDeprecatedGetControlHandler` first, which hands every such command to `RmGssLegacyRpcCmd`
+  (rmapi_deprecated_control.c:95-122, rmapi_gss_legacy_control.c; identical in 615.71.09 and 620.70.06, called in the
+  open-flavor object) before any export table is searched: administrator check for bits 15+14, size/pointer
+  agreement, 2 MiB (32 MiB privileged) limit, then the block goes to GSP-RM as it is. Likewise `BinaryApi` (0x2081)
+  and `BinaryApiPrivileged` (0x2082) override `resControl` and forward every non-NULL command
+  (binary_api.c). So the proprietary-only merge is dropped: `tables_615.rs` is the open flavor alone (1390 methods,
+  99 classes, 223 resources), and `rmapi::abi::{gss_legacy, gss_legacy_check, binary_api}` +
+  `gsp_route::pass_through_615` implement the two forwards (never a 580 body; a block larger than one 615 RPC is
+  NOT_SUPPORTED until continuation records are sent). Of the 132 captured commands: 25 GSS-legacy, 1 BinaryApi,
+  3 deprecated converters, 103 table methods with exactly the captured size. Trial 615-4 showed why it matters:
+  `0x2080a0a4` (67396 bytes, too large for one RPC) fell back to the 580 body and was answered with V100 data.
+- **Open question (earlier text):** the stock open flavor answers 26 subdevice telemetry controls (0x208085xx, 0x208090xx,
   0x2080a0xx, 0x2080a6xx) that are in none of its tables and whose ids occur nowhere in the object; the forwarding
   path is not identified. nvidia_rs forwards them to GSP-RM, which gives the same observable result (status 0 with
   data). The device class list: stock builds it in the kernel RM; nvidia_rs passes GSP-RM's through.
 - **Gaps for nvidia-smi parity:** display common 0x73, GPU shared data (0xde, RUSD polling), memory accounting
   (0x3d0f), GPU id info flags, the kernel-built class list.
+
+## Upstream PR QuixiAI/nvdriver#291 (R620 Ada runtime): what it offers for 615 (2026-12-02)
+
+Open PR (not merged): CUDA, PyTorch and nvidia-smi on an RTX 4090 with GSP-RM 620.70.06 under 620.73.04 userspace,
+through a separate "R620 Ada runtime" in `kernel/gsp_bringup.rs` (not the GA10x path this branch extends). 615 is the
+same protocol generation, so its findings are directly relevant; its code is not a drop-in. Taken so far: the
+GSS-legacy and BinaryApi rules (above). Candidates for step 2b and the nvidia-smi gaps, each to be checked against
+615 first: RUSD (class 0xde: shared page, `REQUEST_DATA_POLL` answered in CPU-RM when GSP-RM polls, 250 ms interval),
+large control replies (continuation records), CPU-RM answers for BUS_GET_INFO_V2 and fabric probe info, the display
+common 0x730102/0x730107 answers, the CUDA bring-up items (usermode window, GR/SM-order controls), and its R620 UVM
+ioctl and channel allocation layouts.
