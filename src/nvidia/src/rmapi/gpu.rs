@@ -3401,7 +3401,11 @@ pub fn gr_info_for_arch(
 ) -> NvStatus {
     let count = get(params, 0) as usize;
     let list_ptr = u64::from(get(params, 8)) | (u64::from(get(params, 12)) << 32);
-    if list_ptr == 0 || count == 0 || count > 0x3a || nested.len() < 8 * count {
+    if list_ptr == 0
+        || count == 0
+        || count > crate::rmapi::abi::gr_info_max_size()
+        || nested.len() < 8 * count
+    {
         return status::INVALID_ARGUMENT;
     }
     let gpc_count = fs.gpc_mask.count_ones();

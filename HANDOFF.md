@@ -19,6 +19,17 @@ file is the current entry point; go to the history file for detail on any item.
   12 it lists missing: stock's open-flavor kernel RM builds it itself); GPU id info flags 0 (stock IN_USE|BOOT_MASTER
   = 9, sliStatus 0x41); a few controls answered differently by the kernel side (0x208001a3, 0x20801322, 0x20808546,
   0x90e70113). Fixed after the trial (offline): see the next item.
+- **Trial 615-5 (2026-12-02 23:50 local, `run-20261202-235025`, git `c9b297e`, replacement-driver hardware
+  execution, installed 615.71.09 userspace): nvidia-smi steps OK again; CUDA `cuInit` = 100 (NO_DEVICE).** Machine
+  healthy (taint 12288, no stuck task, clean sysrq restart). The CUDA capture follows stock 615 ioctl for ioctl up to
+  record 57, `GR_GET_INFO` (0x20801201) with 63 entries: INVALID_ARGUMENT here, NV_OK on stock; libcuda then gives
+  the device up. Cause: the nested-list plan (`ControlNode::nested_plan`) and the native handler capped the list at
+  0x3a (580's `NV2080_CTRL_GR_INFO_MAX_SIZE`); 615's is 0x3f (stock copies the list without a cap of its own,
+  `embedded_param_copy.c`, the GR handler checks the maximum). Fixed: `rmapi::abi::gr_info_max_size()` (0x3a / 0x3f,
+  the 615 value oracle-checked), test `gr_get_info_takes_63_entries_under_615`. Next run: the same trial.
+- **Upstream master (68 new commits after c2a5dc8) not merged yet on purpose:** it merges cleanly, but adds an
+  unconditional pre-GSP tensor speed-select register probe to the GA10x boot path and changes native answers in
+  `rmapi/gpu.rs`; merged once CUDA runs under 615, so the next trial changes one thing only.
 - **Step 2b (offline, for trial 615-5): CUDA with the installed 615.71.09 libcuda.** From the stock 615 CUDA
   capture: of the classes a CUDA context allocates only the channel (`NV_CHANNEL_ALLOC_PARAMS` 368 -> 376 bytes:
   `hHandleVASpace` inserted at +0x20, so +4 up to `hUserdMemory[]`, +8 from `userdOffset` on) and the channel group

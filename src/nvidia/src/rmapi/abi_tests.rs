@@ -272,3 +272,29 @@ fn allocation_parameter_sizes() {
     assert!(abi::parameter_size_in(Abi::R580, 0xc3c0, true).is_ok());
     assert!(abi::parameter_size_in(Abi::R615, 0xc3c0, true).is_err());
 }
+
+#[test]
+fn gr_get_info_takes_63_entries_under_615() {
+    // trial 615-5: libcuda 615 asks GR_GET_INFO for NV2080_CTRL_GR_INFO_MAX_SIZE = 0x3f entries; the nested list
+    // has to be planned for all of them (580: 0x3a)
+    type Node = crate::rmapi::node::ControlNode<4, 4>;
+    let mut top = [0u8; 0x20];
+    top[8..12].copy_from_slice(&0x2080_1201u32.to_le_bytes());
+    let mut params = [0u8; 32];
+    params[8..16].copy_from_slice(&0x7fff_0000_1000u64.to_le_bytes());
+    for (abi, count, planned) in [
+        (Abi::R580, 0x3a, true),
+        (Abi::R580, 0x3f, false),
+        (Abi::R615, 0x3f, true),
+        (Abi::R615, 0x40, false),
+    ] {
+        params[0..4].copy_from_slice(&(count as u32).to_le_bytes());
+        abi::set_thread_override(Some(abi));
+        let plan = Node::nested_plan(&top, &params);
+        abi::set_thread_override(None);
+        assert_eq!(plan.is_some(), planned, "{abi:?} {count:#x}");
+        if let Some(plan) = plan {
+            assert_eq!(plan.len, 8 * count);
+        }
+    }
+}

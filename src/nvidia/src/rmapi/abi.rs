@@ -147,6 +147,15 @@ pub fn resource_in(abi: Abi, class: u32) -> Option<&'static ResourceDescriptor> 
     tables(abi).resources.iter().find(|r| r.class == class)
 }
 
+/// `NV2080_CTRL_GR_INFO_MAX_SIZE` (= `NV0080_CTRL_GR_INFO_MAX_SIZE`): the longest GR_GET_INFO list,
+/// 0x3a in 580.178.04, 0x3f in 615.71.09 (`gsp_615::rm_layout::GR_INFO_MAX_SIZE`, oracle-checked).
+pub fn gr_info_max_size() -> usize {
+    match current() {
+        Abi::R580 => 0x3a,
+        Abi::R615 => crate::gpu::gsp_615::rm_layout::GR_INFO_MAX_SIZE,
+    }
+}
+
 /// The size of the allocation parameter block `NV_ESC_RM_ALLOC` copies in for `class` under the active
 /// interface (`serverAllocApiCopyIn`: the class's `allocParamSize`; a required block without a pointer is
 /// INVALID_ARGUMENT; an optional one without a pointer is 0 bytes). Under 615 the size comes from the 615
