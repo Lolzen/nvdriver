@@ -111,6 +111,7 @@ pub mod msix;
 pub mod multi_gpu;
 pub mod nvdec_hs_inputs;
 pub mod nvdec_hs_run;
+pub mod nvgmc_keys;
 pub mod nvkv;
 pub mod nvlink;
 pub mod nvlink_c2c;
