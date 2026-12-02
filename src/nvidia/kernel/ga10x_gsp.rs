@@ -109,8 +109,10 @@ const UCODES_FW_615: &str = "nvidia/615.71.09/ucodes_ga10x.bin";
 const MAX_UCODE_RUNS: usize = 16;
 /// `GspStatusQueueInit`: `msgqRxLink` is retried for 4 s.
 const STATUS_LINK_TIMEOUT_US: u64 = 4_000_000;
-/// `GPU_TIMEOUT_DEFAULT` for the falcon and suspend waits.
+/// `GPU_TIMEOUT_DEFAULT` for the falcon waits.
 const GPU_TIMEOUT_US: u64 = 4_000_000;
+/// `kgspRecvPoll` without a slow RPC: 1.5 times the default timeout (`gpuRpcConditionWait` in `GSP_SUSPEND`).
+const RPC_POLL_TIMEOUT_US: u64 = GPU_TIMEOUT_US + GPU_TIMEOUT_US / 2;
 /// `NV_ERR_TIMEOUT`
 const NV_ERR_TIMEOUT: u32 = 0x65;
 /// `OS_HYPERVISOR_UNKNOWN` (`nv-hypervisor.h`): what `hypervisorGetHypervisorType` returns on bare metal.
@@ -2233,7 +2235,10 @@ impl Ga10xGsp {
                 return Err(EIO);
             }
             self.fwr(GSP, 0x080, 0); // the bootloader's appVersion
-            if self.frd(GSP, RV + 0x388) & 0x80 == 0 {
+            // 615 kgspBootstrap_TU102 also accepts a GSP-RM that already suspended to wait for the kernel
+            // (MAILBOX0 & INTERRUPT_PROCESSOR_SUSPENDED_VALUE); the 580 path keeps its own check
+            let suspended = self.r615 && self.frd(GSP, 0x040) & 0x8000_0000 != 0;
+            if self.frd(GSP, RV + 0x388) & 0x80 == 0 && !suspended {
                 self.dump(b"RISC-V not active after booter-load\0");
                 return Err(EIO);
             }
@@ -2606,13 +2611,18 @@ impl Ga10xGsp {
         })
     }
 
-    /// `_kgspRpcDrainEvents` / `_kgspRpcDrainOneEvent`: handles records until the queue is empty (`Ok(false)`) or the
-    /// awaited one is in the element scratch (`Ok(true)`). `expected` is an RM RPC function or a GMCAPI command ID
-    /// (`u32::MAX`: none).
+    /// `_kgspRpcDrainEvents` / `_kgspRpcDrainOneEvent`: handles records until the queue is empty or `end` (ns) has
+    /// passed (`Ok(false)`), or the awaited one is in the element scratch (`Ok(true)`). `expected` is an RM RPC
+    /// function or a GMCAPI command ID (`u32::MAX`: none). With `suspend_cond`, the processor-suspended condition of
+    /// `kgspWaitForProcessorSuspend` is checked after each GMCAPI event, as `_kgspRpcDrainOneEvent` does with its
+    /// condition, and ends the drain with `Ok(true)`.
     #[inline(never)]
-    fn drain_615(&mut self, expected: u32, seq: u32) -> Result<bool, i32> {
+    fn drain_615(&mut self, expected: u32, seq: u32, end: u64, suspend_cond: bool) -> Result<bool, i32> {
         use gsp_615::StatusRecord;
         loop {
+            if now_ns() > end {
+                return Ok(false);
+            }
             let Some(t) = self.recv_615()? else {
                 return Ok(false);
             };
@@ -2620,7 +2630,12 @@ impl Ga10xGsp {
             match gsp_615::classify_status_record(t, &elem[ELEM_PAYLOAD..], expected, seq) {
                 StatusRecord::Awaited => return Ok(true),
                 StatusRecord::RpcEvent { function, .. } => self.rpc_event_615(function)?,
-                StatusRecord::GmcEvent { command, size } => self.gmc_event_615(command, size),
+                StatusRecord::GmcEvent { command, size } => {
+                    self.gmc_event_615(command, size);
+                    if suspend_cond && self.frd(GSP, 0x040) & 0x8000_0000 != 0 {
+                        return Ok(true);
+                    }
+                }
                 StatusRecord::Ignored => self.note(b"615: status record of another NVDM type dropped (type)\0", u64::from(t), 0, 0, 0),
             }
         }
@@ -2753,9 +2768,20 @@ impl Ga10xGsp {
 
     /// After Booter Load on 615 (`kgspBootstrap_TU102`, normal boot): `GspStatusQueueInit`, then
     /// `kgspSendInitRpcs` (GMCAPI `GSP_INIT`: system info in, NVKV static info out), handling GSP-RM's events
-    /// while waiting.
+    /// while waiting. Until `GSP_INIT` is answered, a failure leaves `running` off, so the unload goes straight to
+    /// FWSEC-SB and Booter Unload instead of sending `GSP_SUSPEND` to a GSP-RM that was never initialized.
     #[inline(never)]
     fn init_615(&mut self, t0: u64) -> Result<(), i32> {
+        let mut answered = false;
+        let r = self.init_615_steps(t0, &mut answered);
+        if r.is_err() && !answered {
+            self.running = false;
+        }
+        r
+    }
+
+    #[inline(never)]
+    fn init_615_steps(&mut self, t0: u64, answered: &mut bool) -> Result<(), i32> {
         use gsp_615::queue::{ELEMENT_SIZE_MIN, STATUS_QUEUE_BYTES};
         let (_, stat) = Self::stat_queue_offset_615();
         let end = now_ns() + STATUS_LINK_TIMEOUT_US * 1000;
@@ -2819,7 +2845,7 @@ impl Ga10xGsp {
         self.note(b"615: GSP_INIT sent (system info bytes, sequence)\0", u64::from(size), u64::from(seq), 0, 0);
         let end = now_ns() + INIT_DONE_TIMEOUT_MS * 1_000_000;
         loop {
-            match self.drain_615(nv_rs_core::gpu::gsp_rpc::gmcapi_cmd::GSP_INIT, seq) {
+            match self.drain_615(nv_rs_core::gpu::gsp_rpc::gmcapi_cmd::GSP_INIT, seq, end, false) {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(e) => {
@@ -2836,6 +2862,7 @@ impl Ga10xGsp {
             }
             sleep_us(100);
         }
+        *answered = true;
         let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
         let (status, len) = gsp_615::finish_gmc_response(&elem[ELEM_PAYLOAD..], gsp_615::gmc::GSP_INIT_MAX_RESPONSE)
             .map_err(|s| {
@@ -2904,18 +2931,25 @@ impl Ga10xGsp {
             }
             Err(s) => self.error(b"615: GSP_SUSPEND request (NV_STATUS)\0", u64::from(s), 0, 0, 0),
         }
-        let end = now_ns() + GPU_TIMEOUT_US * 1000;
+        // gpuRpcConditionWait -> kgspRecvPoll: each round drains the status queue first (the condition is also
+        // checked after each GMCAPI event), then checks the condition: GSP-RM that posts EXEC_HS_BINARY and
+        // suspends to wait for it sets the same mailbox bit, and must get its binary run first.
+        let end = now_ns() + RPC_POLL_TIMEOUT_US * 1000;
         loop {
-            if self.frd(GSP, 0x040) & 0x8000_0000 != 0 {
+            let mut met = match self.drain_615(u32::MAX, 0, end, true) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.error(b"615: status queue failed while unloading (error)\0", e as u64, 0, 0, 0);
+                    break;
+                }
+            };
+            met = met || self.frd(GSP, 0x040) & 0x8000_0000 != 0;
+            if met {
                 self.note(b"615: GSP-RM suspended (mailbox0)\0", u64::from(self.frd(GSP, 0x040)), 0, 0, 0);
                 break;
             }
-            if let Err(e) = self.drain_615(u32::MAX, 0) {
-                self.error(b"615: status queue failed while unloading (error)\0", e as u64, 0, 0, 0);
-                break;
-            }
             if now_ns() > end {
-                self.error(b"615: GSP-RM not suspended within 4 s (mailbox0)\0", u64::from(self.frd(GSP, 0x040)), 0, 0, 0);
+                self.error(b"615: GSP-RM not suspended within 6 s (mailbox0)\0", u64::from(self.frd(GSP, 0x040)), 0, 0, 0);
                 break;
             }
             sleep_us(100);

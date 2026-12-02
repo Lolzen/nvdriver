@@ -231,21 +231,25 @@ check_fw615() {
 
 # One line on how far the 615 boot-only trial got, from the kernel log.
 r615_verdict() { # r615_verdict KERNEL_LOG
-    local k=$1 l s u
+    local k=$1 l s u d=""
+    grep -q 'ga10x: 615: static info decode' "$k" && d="; static info decode FAILED"
+    grep -q 'ga10x: 615: EXEC_HS_BINARY failed' "$k" && d="$d; EXEC_HS_BINARY FAILED"
     l=$(grep 'ga10x: 615: GSP_INIT answered' "$k" | tail -n 1)
     if [ -n "$l" ]; then
         s=$(printf '%s\n' "$l" | sed 's/.*bytes) //' | cut -d' ' -f2)
         u="unload not confirmed"
         grep -q 'ga10x: 615: GSP-RM suspended' "$k" && u="GSP-RM suspended on unload"
-        echo "GSP_INIT answered, NV_STATUS 0x$s; $u"
+        echo "GSP_INIT answered, NV_STATUS 0x$s$d; $u"
     elif grep -q 'ga10x: 615: GSP_INIT sent' "$k"; then
-        echo "GSP_INIT sent, no answer"
+        echo "GSP_INIT sent, no answer$d"
     elif grep -q 'ga10x: 615: status queue linked' "$k"; then
-        echo "status queue linked, GSP_INIT not sent"
-    elif grep -q 'booter-load' "$k"; then
-        echo "booter-load ran, status queue not linked"
+        echo "status queue linked, GSP_INIT not sent$d"
+    elif grep -qE 'ga10x: (booter-load: mailbox|booter-load failed|RISC-V not active after booter-load)' "$k"; then
+        echo "booter-load FAILED$d"
+    elif grep -q 'ga10x: booter-load (halted' "$k"; then
+        echo "booter-load ran, status queue not linked$d"
     else
-        echo "GSP-RM 615 not started (see the kernel log)"
+        echo "GSP-RM 615 not started (see the kernel log)$d"
     fi
 }
 

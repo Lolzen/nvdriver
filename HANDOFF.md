@@ -26,7 +26,15 @@ file is the current entry point; go to the history file for detail on any item.
   `615: GSP_INIT answered ... NV_STATUS 0` and `615: GSP-RM suspended`, then the usual booter-unload line; the
   `finish` reason in `summary.txt` carries the verdict. Risks: first execution of the 615 boot on silicon;
   `EXEC_HS_BINARY` (falcon reset + DMA from FB + core resume) runs if GSP-RM asks for it; the LibOS log set is the
-  580 path's (no MNOC/ROOT/state-monitor buffers); ACPI method data is not sent.
+  580 path's (no MNOC/ROOT/state-monitor buffers); ACPI method data is not sent; `CONSOLE_MEM_SIZE` 0 and the 580
+  registry keys (both as on the 580 path, which trial 2 booted with).
+- **Independent review (agent, read-only, before trial 615-1):** no critical finding. Fixed from it: the unload wait
+  drains the status queue before testing `MAILBOX0` bit 31 and also after each GMCAPI event (`gpuRpcConditionWait`
+  order; a GSP-RM suspended for `EXEC_HS_BINARY` sets the same bit), timeout 6 s (1.5 x default); after Booter Load a
+  615 GSP-RM that already suspended is accepted (615 `kgspBootstrap_TU102`); the event drain is bounded by the
+  caller's deadline; before `GSP_INIT` is answered a failure skips `GSP_SUSPEND`; `msgq615` uses C's wrapping
+  arithmetic on the peer header and guards `msgCount == 0` (no kernel oops on a garbage header); the trial verdict
+  reports a failed static-info decode, `EXEC_HS_BINARY` or Booter Load.
 
 ## 0. Latest status (2026-12-02 UTC): Ada (AD102, RTX 4090) runs CUDA on nvidia_rs, first silicon trial
 

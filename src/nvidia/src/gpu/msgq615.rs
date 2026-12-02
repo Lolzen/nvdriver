@@ -227,7 +227,8 @@ impl Msgq {
         if self.rx.version_major != VERSION_MAJOR {
             return -9;
         }
-        if self.rx.msg_count != (size - self.rx.entry_off) / msg_size {
+        // C computes this in unsigned 32-bit arithmetic: a garbage header must not panic here
+        if self.rx.msg_count != size.wrapping_sub(self.rx.entry_off) / msg_size {
             return -10;
         }
         self.rx_linked = true;
@@ -277,8 +278,15 @@ impl Msgq {
         if n >= self.tx_free && n >= self.tx_free_space(regs) {
             return None;
         }
+        if self.tx.msg_count == 0 {
+            return None; // not reachable after a successful msgqTxCreate; no division by zero in the kernel
+        }
         let wp = self.tx_write_ptr.wrapping_add(n) % self.tx.msg_count;
-        Some(self.tx.entry_off + wp * self.tx.msg_size)
+        Some(
+            self.tx
+                .entry_off
+                .wrapping_add(wp.wrapping_mul(self.tx.msg_size)),
+        )
     }
 
     /// `msgqTxSubmitBuffers`
@@ -331,8 +339,15 @@ impl Msgq {
         if n >= self.rx_avail && n >= self.rx_available(regs) {
             return None;
         }
+        if self.rx.msg_count == 0 {
+            return None; // only a peer header that is garbage gets here (C would divide by zero)
+        }
         let rp = self.rx_read_ptr.wrapping_add(n) % self.rx.msg_count;
-        Some(self.rx.entry_off + rp * self.rx.msg_size)
+        Some(
+            self.rx
+                .entry_off
+                .wrapping_add(rp.wrapping_mul(self.rx.msg_size)),
+        )
     }
 
     /// `msgqRxMarkConsumed`
