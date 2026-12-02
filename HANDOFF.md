@@ -4,7 +4,7 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
-## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (nvidia-smi and CUDA 615 run on nvidia_rs, trials 615-4 and 615-7, 2026-12-03 UTC)
+## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (nvidia-smi, CUDA, parity suite and benchmark run on 615, trial 615-8, 2026-12-03 UTC)
 
 - **Trial 615-4 (2026-12-02 19:45 local, `run-20261202-194545`, git `e8fdffe`, replacement-driver hardware execution
   with the INSTALLED 615.71.09 userspace): nvidia-smi 615 works against nvidia_rs on GSP-RM 615.** Machine healthy
@@ -19,6 +19,19 @@ file is the current entry point; go to the history file for detail on any item.
   12 it lists missing: stock's open-flavor kernel RM builds it itself); GPU id info flags 0 (stock IN_USE|BOOT_MASTER
   = 9, sliStatus 0x41); a few controls answered differently by the kernel side (0x208001a3, 0x20801322, 0x20808546,
   0x90e70113). Fixed after the trial (offline): see the next item.
+- **Trial 615-8 (2026-12-03 00:30 local, `run-20261203-003051`, git `5e577fe`, replacement-driver hardware
+  execution, installed 615.71.09 userspace, ECC off on both sides): parity suite and benchmark under GSP-RM 615.**
+  Every step rc 0, machine healthy (taint 12288, no stuck task, clean sysrq restart). Parity suite against the stock
+  615 reference recorded by `prepare` (same card, ECC off): passed, every digest equal (cuBLAS/cuBLASLt, cuFFT,
+  cuRAND, cuSPARSE, cuSOLVER, NVRTC, graphs, VMM, IPC, multi-context, managed memory, textures/surfaces, kernels);
+  differences only `pageable_memory_access` (0 here, 1 stock) and `total_mem` (24899616768 vs 25333661696 bytes,
+  414 MiB less for CUDA). Benchmark, median of 3 (stock 615 -> nvidia_rs): HBM D2D 812.8 -> 918.2 GB/s, triad 842 ->
+  925 GB/s, fp16 GEMM 172.7 -> 171.1 TFLOPS, fp32 GEMM 55.7 -> 60.1, CUDA graph 45.3 -> 45.6 us, eager launch 4.09 ->
+  4.61 us, transformer fwd+bwd 5.46 -> 5.76 ms, PCIe H2D 23.9 -> 20.3 GB/s, D2H 24.6 -> 15.6 GB/s (bimodal: one run
+  reached 23.4 / 22.9, the other two ~20 / ~15.5). Caveat: the stock reference runs in the normal boot (desktop
+  possibly on the GPU), this one in the text-only test boot, so bandwidth/clock-bound numbers are not like for like.
+  Open: PCIe D2H variance, eager launch +0.5 us, pageable memory access, the CUDA heap 414 MiB smaller, and the
+  nvidia-smi/RM gaps listed under 615-4 and 615-7.
 - **Trial 615-7 (2026-12-03 00:11 local, `run-20261203-001115`, git `a8a97dc`, replacement-driver hardware
   execution, installed 615.71.09 userspace): CUDA works on GSP-RM 615 with the 615 libcuda.** Machine healthy
   (taint 12288, no stuck task, clean sysrq restart). nvidia-smi, -L, -q rc 0; `cuda_basic.py`: cuInit, context,
