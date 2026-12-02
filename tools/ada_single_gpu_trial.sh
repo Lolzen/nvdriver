@@ -436,12 +436,14 @@ starts with 'linux':
 
   module_blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm,nouveau panic=30 sysrq_always_enabled=1
 
-boot with Ctrl-X, do not start X, log in on a text console and run:
+boot with Ctrl-X, do not start X, log in on a text console and run ONE of:
 
-  sudo bash $SELF run
+  sudo GSP_RM=615 bash $SELF run     (GSP-RM 615.71.09 with the installed 615 userspace)
+  sudo bash $SELF run                (GSP-RM 580.178.04 with the 580 userspace prepared here)
 
 The screen stops updating when the trial starts; the machine restarts by itself within about
-$(worst_case_minutes) minutes. After that (normal boot): bash $SELF report
+$(GSP_RM=615 worst_case_minutes) (615) or $(GSP_RM=580 worst_case_minutes) (580) minutes. After that (normal boot):
+bash $SELF report
 EOF
 }
 
