@@ -4,7 +4,9 @@
 Reads `src/nvidia/interface/gmcapi/gmcapi_system_info{,_unstable}.h` (NVGMC_SI_*, the system info and registry
 keys the kernel side sends with GMCAPI GSP_INIT) and `gmcapi_gsp_config{,_unstable}.h` (NVGMC_SC_*, the static
 config keys GSP-RM answers with) of NVIDIA's open kernel modules at tag 615.71.09. Plain values become `u64`
-constants; `hi:lo` bit ranges become `Field`s.
+constants; `hi:lo` bit ranges become `Field`s. `engine::GMC_TO_RM` is `_NV_ENGINE_MAPPINGS` of
+`src/kernel/gpu/gpu_engine_type.c` evaluated by the compiler: (NVGMC engine ID, RM_ENGINE_TYPE) for every
+1:1 mapping, which is what `gpuGetRmEngineTypeFromGMCEngineId` switches over.
 
     OPEN_GPU_ROOT_615=/path/to/open-gpu-kernel-modules@615.71.09 python3 tools/generate_nvgmc_615.py [--check]
 """
@@ -12,10 +14,12 @@ import argparse
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from oracle_gsp_615 import EXPECTED_SOURCE_VERSION, tree_version  # noqa: E402
+from oracle_gsp_615 import DEFINES, EXPECTED_SOURCE_VERSION, makefile_flags, tree_version  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "src/nvidia/src/gpu/nvgmc_keys.rs"
 HEADERS = {
@@ -42,6 +46,28 @@ def collect(root: Path, group: str):
             else:
                 raise SystemExit(f"{name}: unhandled value for NVGMC_{group.upper()}_{key}: {value}")
     return out
+
+
+def engine_map(root: Path):
+    rm = root / "src/nvidia"
+    text = (rm / "src/kernel/gpu/gpu_engine_type.c").read_text()
+    m = re.search(r"^#define _NV_ENGINE_MAPPINGS[\s\S]*?(?=^/\*!)", text, re.MULTILINE)
+    probe = "\n".join([
+        "#include <stdatomic.h>", "#include <stdio.h>", '#include "nvtypes.h"', '#include "nvport/nvport.h"',
+        '#include "ctrl/ctrl2080/ctrl2080gpu.h"', '#include "kernel/gpu/gpu_engine_type.h"',
+        '#include "gmcapi/gmcapi_engine_types.h"', m.group(0),
+        '#define PRINT(_nv2080, _rm, _gmc) printf("%u %u\\n", (unsigned)(_gmc), (unsigned)(_rm));',
+        "int main(void) { _NV_ENGINE_MAPPINGS(PRINT, PRINT) return 0; }", ""])
+    with tempfile.TemporaryDirectory() as tmp:
+        src, exe = Path(tmp) / "eng.c", Path(tmp) / "eng"
+        src.write_text(probe)
+        r = subprocess.run(["gcc", "-std=gnu11", "-w", *DEFINES, *makefile_flags(rm), str(src), "-o", str(exe)],
+                           cwd=rm, capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.stderr.write(r.stderr[-4000:])
+            raise SystemExit("engine map probe failed")
+        out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout
+    return [tuple(int(x) for x in line.split()) for line in out.splitlines()]
 
 
 def render(root: Path) -> str:
@@ -93,6 +119,12 @@ def render(root: Path) -> str:
             else:
                 lines.append(f"    pub const {key}: u64 = {a:#x};")
         lines.append("}")
+    pairs = engine_map(root)
+    lines += ["", "/// `_NV_ENGINE_MAPPINGS` (`gpu_engine_type.c`): (NVGMC engine ID, RM_ENGINE_TYPE).",
+              "#[rustfmt::skip]", "pub mod engine {",
+              "    pub const GMC_TO_RM: &[(u32, u32)] = &["]
+    lines += [f"        ({g:#x}, {r}),"  for g, r in pairs]
+    lines += ["    ];", "}"]
     return "\n".join(lines) + "\n"
 
 

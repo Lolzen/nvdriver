@@ -361,6 +361,136 @@ mod tests {
             Err(SystemInfoError::BufferTooSmall { needed_words: base })
         );
     }
+
+    mod static_vectors {
+        include!("gsp_615_static_vectors.rs");
+    }
+
+    /// The value the reference harness printed for `name`, from the Rust decoder's result.
+    fn field(o: &StaticInfo, name: &str) -> std::string::String {
+        use std::format;
+        let hex = |b: &[u8]| {
+            b.iter()
+                .map(|x| format!("{x:02x}"))
+                .collect::<std::string::String>()
+        };
+        if let Some(rest) = name.strip_prefix("fbRegionInfoParams.fbRegion[") {
+            let (idx, f) = rest.split_once("].").unwrap();
+            let r = &o.fb_regions[idx.parse::<usize>().unwrap()];
+            let v: u64 = match f {
+                "base" => r.base,
+                "limit" => r.limit,
+                "reserved" => r.reserved,
+                "performance" => u64::from(r.performance),
+                "regionTag" => u64::from(r.tag),
+                "supportCompressed" => u64::from(r.support_compressed),
+                "supportISO" => u64::from(r.support_iso),
+                "bProtected" => u64::from(r.protected),
+                _ => panic!("{name}"),
+            };
+            return format!("{v}");
+        }
+        let branding = [
+            "bIsQuadroGeneric",
+            "bIsQuadroAd",
+            "bIsNvidiaNvs",
+            "bIsVgx",
+            "bIsTesla",
+            "bIsTitan",
+            "bIsMobile",
+            "bGeforceSmb",
+            "bIsCmpSku",
+        ];
+        let power = [
+            "bIsGc6Rtd3Allowed",
+            "bIsGc8Rtd3Allowed",
+            "bIsGcOffRtd3Allowed",
+            "bIsGcoffLegacyAllowed",
+        ];
+        let misc = [
+            "bIsMigSupported",
+            "bSelfHostedMode",
+            "bAtsSupported",
+            "bIsGpuUefi",
+            "bIsEfiInit",
+            "bBusResetRequired",
+            "bPageRetirementSupported",
+            "bSplitVasBetweenServerClientRm",
+            "bClRootportNeedsNosnoopWAR",
+            "poisonFuseEnabled",
+            "bSysL2CacheCoherentMode",
+        ];
+        if let Some(i) = branding.iter().position(|&n| n == name) {
+            return format!("{}", u8::from(o.branding[i]));
+        }
+        if let Some(i) = power.iter().position(|&n| n == name) {
+            return format!("{}", u8::from(o.power[i]));
+        }
+        if let Some(i) = misc.iter().position(|&n| n == name) {
+            return format!("{}", u8::from(o.misc[i]));
+        }
+        let v: u64 = match name {
+            "gpuNameString" => return hex(&o.gpu_name),
+            "gpuShortNameString" => return hex(&o.gpu_short_name),
+            "gidInfo.data" => return hex(&o.gid),
+            "SKUInfo.chipSKU" => return hex(&o.chip_sku),
+            "SKUInfo.chipSKUMod" => return hex(&o.chip_sku_mod),
+            "SKUInfo.project" => return hex(&o.project),
+            "SKUInfo.projectSKU" => return hex(&o.project_sku),
+            "SKUInfo.projectSKUMod" => return hex(&o.project_sku_mod),
+            "SKUInfo.CDP" => return hex(&o.cdp),
+            "vmmuSegmentSize" => o.vmmu_segment_size,
+            "ipVersion" => u64::from(o.vgx_version.unwrap_or(u32::MAX)),
+            "SKUInfo.BoardID" => u64::from(o.sku_board_id),
+            "SKUInfo.skuConfigVersion" => u64::from(o.sku_config_version),
+            "SKUInfo.businessCycle" => u64::from(o.sku_business_cycle),
+            "chipSubRev" => u64::from(o.chip_sub_rev),
+            "emulationRev1" => u64::from(o.emulation_rev1),
+            "hInternalClient" => u64::from(o.internal_client),
+            "hInternalDevice" => u64::from(o.internal_device),
+            "hInternalSubdevice" => u64::from(o.internal_subdevice),
+            "fbRegionInfoParams.numFBRegions" => u64::from(o.num_fb_regions),
+            "RTD3GC6TotalBoardPower" => u64::from(o.rtd3_gc6_total_board_power),
+            "RTD3GC6PerstDelay" => u64::from(o.rtd3_gc6_perst_delay),
+            "fb_length" => o.fb_length,
+            "sriovMaxGfid" => u64::from(o.sriov_max_gfid),
+            "sriovCaps.bar0Size" => o.sriov_bar_size[0],
+            "sriovCaps.bar1Size" => o.sriov_bar_size[1],
+            "sriovCaps.bar2Size" => o.sriov_bar_size[2],
+            "bar1PdeBase" => o.bar1_pde_base,
+            "bar2PdeBase" => o.bar2_pde_base,
+            "ecidInfo.info[0]" => o.ecid[0],
+            "ecidInfo.info[1]" => o.ecid[1],
+            "pdi" => o.pdi,
+            "bPdiValid" => u64::from(o.pdi_valid),
+            "vbiosSubVendor" => u64::from(o.vbios_sub_vendor),
+            "vbiosSubDevice" => u64::from(o.vbios_sub_device),
+            "vbiosRevision" => u64::from(o.vbios_revision),
+            "vbiosOemRevision" => u64::from(o.vbios_oem_revision),
+            "bVbiosValid" => u64::from(o.vbios_valid),
+            "fwWprLayoutOffset.nonWprHeapOffset" => o.non_wpr_heap_offset,
+            "fwWprLayoutOffset.frtsOffset" => o.frts_offset,
+            "engineCaps[0]" => u64::from(o.engine_caps[0]),
+            "engineCaps[1]" => u64::from(o.engine_caps[1]),
+            "engineCaps[2]" => u64::from(o.engine_caps[2]),
+            _ => panic!("unmapped reference field {name}"),
+        };
+        format!("{v}")
+    }
+
+    #[test]
+    fn static_info_matches_reference_key_handler() {
+        let mut o = std::boxed::Box::new(StaticInfo::ZERO);
+        for &(case, words, status, fields) in static_vectors::CASES {
+            let kv: std::vec::Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let r = decode_static_info(&kv, words.len() as u64, &mut o);
+            let got_status = r.err().map_or(0, |e| e.nv_status());
+            assert_eq!(got_status, status, "{case}: status");
+            for &(name, value) in fields {
+                assert_eq!(field(&o, name), value, "{case}: {name}");
+            }
+        }
+    }
 }
 
 /// `BUSINFO` of the first host bridge / the chipset (`clSyncWithGsp`).
@@ -769,4 +899,446 @@ pub fn encode_system_info(
         });
     }
     Ok(e.index())
+}
+
+/// `NV2080_CTRL_CMD_FB_GET_FB_REGION_INFO_MAX_ENTRIES`
+pub const FB_REGION_MAX: usize = 16;
+
+/// One `NV2080_CTRL_CMD_FB_GET_FB_REGION_FB_REGION_INFO` as the static info decoder fills it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FbRegion {
+    pub base: u64,
+    pub limit: u64,
+    pub reserved: u64,
+    pub performance: u32,
+    pub tag: u32,
+    pub support_compressed: bool,
+    pub support_iso: bool,
+    pub protected: bool,
+}
+
+/// The `GspStaticConfigInfo` fields `_kgspStaticInfoKeyHandler` (`kernel_gsp.c:7730`) sets from the NVKV answer to
+/// `GMCAPI_CMD_GSP_INIT`, at the widths of the reference fields (narrower ones truncate as the C assignments do),
+/// plus `OBJGPU::vmmuSegmentSize` and the `VGX_VERSION` handed to `rpcSetIpVersion`.
+///
+/// About 1.3 KiB: callers keep it in heap memory (the kernel build allows no stack frame over 1 KiB).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaticInfo {
+    pub gpu_name: [u8; 64],
+    pub gpu_short_name: [u8; 64],
+    /// `gidInfo.data` (the 16-byte SHA-1 GID lands in its first bytes)
+    pub gid: [u8; 256],
+    pub sku_board_id: u32,
+    pub sku_config_version: u32,
+    pub sku_business_cycle: u32,
+    pub chip_sku: [u8; 9],
+    pub chip_sku_mod: [u8; 5],
+    pub project: [u8; 5],
+    pub project_sku: [u8; 5],
+    pub project_sku_mod: [u8; 2],
+    pub cdp: [u8; 6],
+    pub chip_sub_rev: u8,
+    pub emulation_rev1: u32,
+    pub internal_client: u32,
+    pub internal_device: u32,
+    pub internal_subdevice: u32,
+    pub num_fb_regions: u32,
+    pub fb_regions: [FbRegion; FB_REGION_MAX],
+    pub rtd3_gc6_total_board_power: u16,
+    pub rtd3_gc6_perst_delay: u16,
+    pub fb_length: u64,
+    pub sriov_max_gfid: u32,
+    pub sriov_bar_size: [u64; 3],
+    pub bar1_pde_base: u64,
+    pub bar2_pde_base: u64,
+    pub ecid: [u64; 2],
+    pub vmmu_segment_size: u64,
+    pub pdi: u64,
+    pub pdi_valid: bool,
+    pub vbios_sub_vendor: u32,
+    pub vbios_sub_device: u32,
+    pub vbios_revision: u32,
+    pub vbios_oem_revision: u32,
+    pub vbios_valid: bool,
+    pub non_wpr_heap_offset: u64,
+    pub frts_offset: u64,
+    /// `BRANDING` bits 0..8 in `NVGMC_SC_BRANDING_*` order (quadro generic, quadro AD, NVS, VGX, Tesla, Titan,
+    /// mobile, GeForce SMB, CMP SKU).
+    pub branding: [bool; 9],
+    /// `POWER_FEATURES` bits 0..3 (GC6 RTD3, GC8 RTD3, GCOFF RTD3, GCOFF legacy).
+    pub power: [bool; 4],
+    /// `MISC_FEATURES` bits 0..10 (MIG, self-hosted, ATS, GPU UEFI, EFI init, bus reset required, page
+    /// retirement, split VAS, CL root port no-snoop WAR, poison fuse, sys L2 coherent).
+    pub misc: [bool; 11],
+    /// `engineCaps[NVGPU_ENGINE_CAPS_MASK_ARRAY_MAX]`, bit = RM_ENGINE_TYPE (same numbering as 580.178.04).
+    pub engine_caps: [u32; 3],
+    pub vgx_version: Option<u32>,
+}
+
+impl StaticInfo {
+    pub const ZERO: Self = Self {
+        gpu_name: [0; 64],
+        gpu_short_name: [0; 64],
+        gid: [0; 256],
+        sku_board_id: 0,
+        sku_config_version: 0,
+        sku_business_cycle: 0,
+        chip_sku: [0; 9],
+        chip_sku_mod: [0; 5],
+        project: [0; 5],
+        project_sku: [0; 5],
+        project_sku_mod: [0; 2],
+        cdp: [0; 6],
+        chip_sub_rev: 0,
+        emulation_rev1: 0,
+        internal_client: 0,
+        internal_device: 0,
+        internal_subdevice: 0,
+        num_fb_regions: 0,
+        fb_regions: [FbRegion {
+            base: 0,
+            limit: 0,
+            reserved: 0,
+            performance: 0,
+            tag: 0,
+            support_compressed: false,
+            support_iso: false,
+            protected: false,
+        }; FB_REGION_MAX],
+        rtd3_gc6_total_board_power: 0,
+        rtd3_gc6_perst_delay: 0,
+        fb_length: 0,
+        sriov_max_gfid: 0,
+        sriov_bar_size: [0; 3],
+        bar1_pde_base: 0,
+        bar2_pde_base: 0,
+        ecid: [0; 2],
+        vmmu_segment_size: 0,
+        pdi: 0,
+        pdi_valid: false,
+        vbios_sub_vendor: 0,
+        vbios_sub_device: 0,
+        vbios_revision: 0,
+        vbios_oem_revision: 0,
+        vbios_valid: false,
+        non_wpr_heap_offset: 0,
+        frts_offset: 0,
+        branding: [false; 9],
+        power: [false; 4],
+        misc: [false; 11],
+        engine_caps: [0; 3],
+        vgx_version: None,
+    };
+}
+
+/// Why `_kgspDecodeGspStaticInfo` failed, as its NV_STATUS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaticInfoError {
+    /// `NV_ERR_INVALID_ARGUMENT` from the key handler: a known key with the wrong type, count or index (decoding
+    /// stops there; fields set before it stay).
+    BadKey { key: u64, index: u64 },
+    /// `nvkvDecode` itself failed.
+    Nvkv(crate::gpu::nvkv::DecodeError),
+}
+
+impl StaticInfoError {
+    pub const fn nv_status(&self) -> u32 {
+        match self {
+            Self::BadKey { .. } => 0x1f,
+            Self::Nvkv(crate::gpu::nvkv::DecodeError::OutOfRange { .. }) => 0x5b,
+            Self::Nvkv(crate::gpu::nvkv::DecodeError::InvalidCommand { .. }) => 0x24,
+        }
+    }
+}
+
+/// `portStringCopy(dest, sizeof(dest), src, count)` into a zeroed destination.
+fn string_copy(dest: &mut [u8], src: &[u8]) {
+    let mut len = src.iter().position(|&b| b == 0).unwrap_or(src.len());
+    if len == src.len() {
+        len -= 1;
+    }
+    let n = dest.len().min(len + 1);
+    dest[..n - 1].copy_from_slice(&src[..n - 1]);
+    dest[n - 1] = 0;
+}
+
+/// `gpuGetRmEngineTypeCapsFromGMCEngineIdMasks_IMPL`: mask `i` covers NVGMC engine type `start + i`, bit `j` its
+/// instance `j`; mapped RM engine types other than NULL set their caps bit.
+fn engine_caps_from_gmc_masks(caps: &mut [u32; 3], masks: &[u8], start: u64) {
+    use crate::gpu::nvgmc_keys::engine::GMC_TO_RM;
+    for (i, chunk) in masks.as_chunks::<8>().0.iter().enumerate() {
+        let mask = u64::from_le_bytes(*chunk);
+        let engine_type = (start + i as u64) as u32;
+        for j in 0..64u32 {
+            if mask & (1u64 << j) == 0 {
+                continue;
+            }
+            let id = (engine_type & 0xffff) | ((j & 0xffff) << 16);
+            if let Some(&(_, rm)) = GMC_TO_RM.iter().find(|&&(gmc, _)| gmc == id) {
+                if rm != 0 {
+                    caps[(rm / 32) as usize] |= 1 << (rm % 32);
+                }
+            }
+        }
+    }
+}
+
+/// `_kgspDecodeGspStaticInfo` (`kernel_gsp.c:7864`): `out` is reset to zero first (`portMemSet`), then every key
+/// is applied as `_kgspStaticInfoKeyHandler` does; unknown keys are ignored.
+pub fn decode_static_info(
+    kv: &[u8],
+    words: u64,
+    out: &mut StaticInfo,
+) -> core::result::Result<(), StaticInfoError> {
+    use crate::gpu::nvgmc_keys::sc;
+    use crate::gpu::nvkv::{decode, Item, Value};
+    *out = StaticInfo::ZERO;
+    let mut failure = None;
+    // one scalar of `ty` (2 = u32, 3 = u64) at index 0, or at an index below `max_index`
+    let single = |it: &Item<'_>, want_u64: bool, max_index: u64| -> Option<u64> {
+        match (it.value, want_u64) {
+            (Value::U32(v), false) if it.index < max_index => Some(u64::from(v)),
+            (Value::U64(v), true) if it.index < max_index => Some(v),
+            (Value::Array32(b), false) if b.len() == 4 && it.index < max_index => {
+                Some(u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+            }
+            (Value::Array64(b), true) if b.len() == 8 && it.index < max_index => {
+                let mut w = [0u8; 8];
+                w.copy_from_slice(b);
+                Some(u64::from_le_bytes(w))
+            }
+            _ => None,
+        }
+    };
+    fn array8<'a>(it: &Item<'a>, cap: usize) -> Option<&'a [u8]> {
+        match it.value {
+            Value::Array8(b) if it.index == 0 && b.len() <= cap => Some(b),
+            _ => None,
+        }
+    }
+    let r = decode(kv, words, |it| {
+        let o = &mut *out;
+        let ok = match it.key {
+            k if k == sc::GPU_NAME_STRING || k == sc::GPU_SHORT_NAME_STRING => match it.value {
+                Value::Array8(b) if it.index == 0 && !b.is_empty() => {
+                    let dest = if k == sc::GPU_NAME_STRING {
+                        &mut o.gpu_name
+                    } else {
+                        &mut o.gpu_short_name
+                    };
+                    string_copy(dest, b);
+                    true
+                }
+                _ => false,
+            },
+            k if k == sc::GPU_GID_SHA1 => array8(&it, 256)
+                .map(|b| o.gid[..b.len()].copy_from_slice(b))
+                .is_some(),
+            k if k == sc::CHIP_SKU => array8(&it, 9)
+                .map(|b| o.chip_sku[..b.len()].copy_from_slice(b))
+                .is_some(),
+            k if k == sc::CHIP_SKU_MODIFIER => array8(&it, 5)
+                .map(|b| o.chip_sku_mod[..b.len()].copy_from_slice(b))
+                .is_some(),
+            k if k == sc::PROJECT => array8(&it, 5)
+                .map(|b| o.project[..b.len()].copy_from_slice(b))
+                .is_some(),
+            k if k == sc::PROJECT_SKU => array8(&it, 5)
+                .map(|b| o.project_sku[..b.len()].copy_from_slice(b))
+                .is_some(),
+            k if k == sc::PROJECT_SKU_MODIFIER => array8(&it, 2)
+                .map(|b| o.project_sku_mod[..b.len()].copy_from_slice(b))
+                .is_some(),
+            k if k == sc::CDP => array8(&it, 6)
+                .map(|b| o.cdp[..b.len()].copy_from_slice(b))
+                .is_some(),
+            k if k == sc::ECID_INFO => match it.value {
+                Value::Array64(b) if it.index == 0 && b.len() <= 16 => {
+                    for (i, c) in b.as_chunks::<8>().0.iter().enumerate() {
+                        o.ecid[i] = u64::from_le_bytes(*c);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            k if k == sc::FB_REGION_COUNT => match single(&it, false, 1) {
+                Some(v) if v <= FB_REGION_MAX as u64 => {
+                    o.num_fb_regions = v as u32;
+                    true
+                }
+                _ => false,
+            },
+            k if (sc::FB_REGION_BASE..=sc::FB_REGION_RESERVED).contains(&k) => {
+                match single(&it, true, u64::from(o.num_fb_regions)) {
+                    Some(v) => {
+                        let r = &mut o.fb_regions[it.index as usize];
+                        match k - sc::FB_REGION_BASE {
+                            0 => r.base = v,
+                            1 => r.limit = v,
+                            _ => r.reserved = v,
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            }
+            k if k == sc::FB_REGION_PERFORMANCE
+                || k == sc::FB_REGION_TAG
+                || k == sc::FB_REGION_FLAGS =>
+            {
+                match single(&it, false, u64::from(o.num_fb_regions)) {
+                    Some(v) => {
+                        let r = &mut o.fb_regions[it.index as usize];
+                        if k == sc::FB_REGION_PERFORMANCE {
+                            r.performance = v as u32;
+                        } else if k == sc::FB_REGION_TAG {
+                            r.tag = v as u32;
+                        } else {
+                            r.support_compressed =
+                                sc::FB_REGION_FLAGS_IS_COMPRESSION_SUPPORTED.val64(v) != 0;
+                            r.support_iso = sc::FB_REGION_FLAGS_IS_ISO_SUPPORTED.val64(v) != 0;
+                            r.protected = sc::FB_REGION_FLAGS_IS_PROTECTED.val64(v) != 0;
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            }
+            k if k == sc::ENGINE_MASK => match it.value {
+                Value::U64(v) => {
+                    engine_caps_from_gmc_masks(&mut o.engine_caps, &v.to_le_bytes(), it.index);
+                    true
+                }
+                Value::Array64(b) => {
+                    engine_caps_from_gmc_masks(&mut o.engine_caps, b, it.index);
+                    true
+                }
+                _ => false,
+            },
+            k => {
+                // the single-value keys: u32 ones, then u64 ones; anything else is ignored
+                let u32_keys = [
+                    sc::SKU_BOARD_ID,
+                    sc::SKU_CONFIG_VERSION,
+                    sc::SKU_BUSINESS_CYCLE,
+                    sc::CHIP_SUB_REV,
+                    sc::EMULATION_REV1,
+                    sc::INTERNAL_CLIENT_HANDLE,
+                    sc::INTERNAL_DEVICE_HANDLE,
+                    sc::INTERNAL_SUBDEVICE_HANDLE,
+                    sc::GC6_RTD3_TOTAL_BOARD_POWER,
+                    sc::GC6_RTD3_PERST_DELAY,
+                    sc::SRIOV_MAX_GFID,
+                    sc::VBIOS_SUB_VENDOR,
+                    sc::VBIOS_SUB_DEVICE,
+                    sc::VBIOS_REVISION,
+                    sc::VBIOS_OEM_REVISION,
+                    sc::VGX_VERSION,
+                ];
+                let u64_keys = [
+                    sc::FB_LENGTH,
+                    sc::SRIOV_BAR0_SIZE,
+                    sc::SRIOV_BAR1_SIZE,
+                    sc::SRIOV_BAR2_SIZE,
+                    sc::BAR1_PDE_BASE,
+                    sc::BAR2_PDE_BASE,
+                    sc::VMMU_SEGMENT_SIZE,
+                    sc::PDI,
+                    sc::WPR_LAYOUT_NON_WPR_HEAP_OFFSET,
+                    sc::WPR_LAYOUT_FRTS_OFFSET,
+                    sc::BRANDING,
+                    sc::POWER_FEATURES,
+                    sc::MISC_FEATURES,
+                ];
+                if u32_keys.contains(&k) {
+                    match single(&it, false, 1) {
+                        Some(v) => {
+                            let v32 = v as u32;
+                            match k {
+                                _ if k == sc::SKU_BOARD_ID => o.sku_board_id = v32,
+                                _ if k == sc::SKU_CONFIG_VERSION => o.sku_config_version = v32,
+                                _ if k == sc::SKU_BUSINESS_CYCLE => o.sku_business_cycle = v32,
+                                _ if k == sc::CHIP_SUB_REV => o.chip_sub_rev = v as u8,
+                                _ if k == sc::EMULATION_REV1 => o.emulation_rev1 = v32,
+                                _ if k == sc::INTERNAL_CLIENT_HANDLE => o.internal_client = v32,
+                                _ if k == sc::INTERNAL_DEVICE_HANDLE => o.internal_device = v32,
+                                _ if k == sc::INTERNAL_SUBDEVICE_HANDLE => {
+                                    o.internal_subdevice = v32
+                                }
+                                _ if k == sc::GC6_RTD3_TOTAL_BOARD_POWER => {
+                                    o.rtd3_gc6_total_board_power = v as u16
+                                }
+                                _ if k == sc::GC6_RTD3_PERST_DELAY => {
+                                    o.rtd3_gc6_perst_delay = v as u16
+                                }
+                                _ if k == sc::SRIOV_MAX_GFID => o.sriov_max_gfid = v32,
+                                _ if k == sc::VBIOS_SUB_VENDOR => o.vbios_sub_vendor = v32,
+                                _ if k == sc::VBIOS_SUB_DEVICE => o.vbios_sub_device = v32,
+                                _ if k == sc::VBIOS_REVISION => o.vbios_revision = v32,
+                                _ if k == sc::VBIOS_OEM_REVISION => o.vbios_oem_revision = v32,
+                                _ => o.vgx_version = Some(v32),
+                            }
+                            if (sc::VBIOS_SUB_VENDOR..=sc::VBIOS_OEM_REVISION).contains(&k) {
+                                o.vbios_valid = true;
+                            }
+                            true
+                        }
+                        None => false,
+                    }
+                } else if u64_keys.contains(&k) {
+                    match single(&it, true, 1) {
+                        Some(v) => {
+                            match k {
+                                _ if k == sc::FB_LENGTH => o.fb_length = v,
+                                _ if k == sc::SRIOV_BAR0_SIZE => o.sriov_bar_size[0] = v,
+                                _ if k == sc::SRIOV_BAR1_SIZE => o.sriov_bar_size[1] = v,
+                                _ if k == sc::SRIOV_BAR2_SIZE => o.sriov_bar_size[2] = v,
+                                _ if k == sc::BAR1_PDE_BASE => o.bar1_pde_base = v,
+                                _ if k == sc::BAR2_PDE_BASE => o.bar2_pde_base = v,
+                                _ if k == sc::VMMU_SEGMENT_SIZE => o.vmmu_segment_size = v,
+                                _ if k == sc::PDI => {
+                                    o.pdi = v;
+                                    o.pdi_valid = true;
+                                }
+                                _ if k == sc::WPR_LAYOUT_NON_WPR_HEAP_OFFSET => {
+                                    o.non_wpr_heap_offset = v
+                                }
+                                _ if k == sc::WPR_LAYOUT_FRTS_OFFSET => o.frts_offset = v,
+                                _ if k == sc::BRANDING => {
+                                    for (i, b) in o.branding.iter_mut().enumerate() {
+                                        *b = (v >> i) & 1 != 0;
+                                    }
+                                }
+                                _ if k == sc::POWER_FEATURES => {
+                                    for (i, b) in o.power.iter_mut().enumerate() {
+                                        *b = (v >> i) & 1 != 0;
+                                    }
+                                }
+                                _ => {
+                                    for (i, b) in o.misc.iter_mut().enumerate() {
+                                        *b = (v >> i) & 1 != 0;
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        None => false,
+                    }
+                } else {
+                    true // `default:` ignored key
+                }
+            }
+        };
+        if !ok {
+            failure = Some(StaticInfoError::BadKey {
+                key: it.key,
+                index: it.index,
+            });
+        }
+        ok
+    });
+    if let Some(f) = failure {
+        return Err(f);
+    }
+    r.map_err(StaticInfoError::Nvkv)
 }

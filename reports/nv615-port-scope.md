@@ -113,5 +113,16 @@ Layout changes 580 -> 615 found so far that the GA10x path must follow:
   key and count sequence. Registry rules (skip zero-length and >4096-byte binary values, name limit 256) and the
   buffer-too-small result are tested.
 
-Next: the static info decoder (`_kgspDecodeGspStaticInfo`, keys `gmcapi_gsp_config.h`), then the GA10x transport switch
-to MCTP framing and the `GSP_INIT` exchange behind a 615 mode.
+- `gsp_615.rs` `decode_static_info`: `_kgspDecodeGspStaticInfo` / `_kgspStaticInfoKeyHandler` (the NVKV answer
+  to `GSP_INIT` into the `GspStaticConfigInfo` fields, at the reference field widths) with the engine-type
+  translation `gpuGetRmEngineTypeCapsFromGMCEngineIdMasks`; `nvgmc_keys.rs` `engine::GMC_TO_RM` is
+  `_NV_ENGINE_MAPPINGS` evaluated by the compiler. RM_ENGINE_TYPE numbering is identical in 580.178.04 and
+  615.71.09 (all 84 values compared), so existing `engineCaps` consumers stay valid.
+  `tools/oracle_static_info_615.py` compiles NVIDIA's handler, the engine translation, `nvkvDecode` and
+  `portStringCopy` from the 615 source text (only the RM context is stubbed) and runs 7 cases (typical answer,
+  too many regions, region index out of range, wrong value type, long strings, field truncation, scalar with an
+  index); the Rust decoder reproduces status and all ~190 fields of every case. A deliberately swapped field is
+  reported (negative check).
+
+Next: the GA10x transport switch to MCTP framing and the `GSP_INIT` exchange behind a 615 mode: read the 615 boot
+flow (`kgspBootstrap_*`, `kgspSendInitRpcs`, GMCAPI load/exec events) call by call first.
