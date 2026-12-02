@@ -1,6 +1,7 @@
 # nv615: scope of moving the GA10x/Ada path from GSP-RM 580.178.04 to 615.71.09
 
-Status 2026-12-02: analysis only, nothing implemented. Branch `nv615`, based on the AD102 trial work
+Status 2026-12-02: analysis done; step 6 (oracle) and the first layouts of steps 3-4 implemented (see
+"Progress" at the end). Branch `nv615`, based on the AD102 trial work
 (`HANDOFF.md` section 0: RTX 4090 runs CUDA on nvidia_rs with GSP-RM 580.178.04, parity digests equal to stock).
 
 ## Sources
@@ -70,3 +71,28 @@ UVM for `nvidia-smi`, then CUDA.
 
 Display output (the later goal) is a separate project on either release: nvidia_rs has no live display path on
 Ada yet (`docs/PARITY_AND_UNLOCKS.md`: display-attached silicon unvalidated).
+
+## Progress
+
+- `tools/oracle_gsp_615.py`: compiles a probe against the 615.71.09 tree with the flags of its own
+  `src/nvidia/Makefile` and the include prelude of `message_queue_cpu.c`; 101 checks, all passing:
+  - the 620 constants in `gsp_rpc.rs` (MCTP magic, transport/NVDM headers, element header sizes, GMCAPI header and
+    command IDs) equal the 615 headers, so the 620 framing code is the base for the GA10x transport;
+  - the RPC function and event numbers the GA10x path uses are unchanged in 615;
+  - every constant of `src/nvidia/src/gpu/gsp_615.rs` equals its header fact (`offsetof`/`sizeof`/`#define`) or,
+    for values local to `_getMsgQueueParams`, the source text.
+  A deliberately wrong `FB_LENGTH` and queue size were both reported (negative check).
+- `src/nvidia/src/gpu/gsp_615.rs`: 615 `GSP_ARGUMENTS_CACHED` writer (`kgspPopulateGspRmInitArgs_IMPL`, normal
+  boot, no CC), RM queue parameters and page-table sizing (`_getMsgQueueParams`), `GspStaticConfigInfo` scalar
+  offsets and parser; 3 unit tests. Not yet used by the kernel path.
+
+Layout changes 580 -> 615 found so far that the GA10x path must follow:
+
+| | 580.178.04 (current `ga10x_gsp.rs`) | 615.71.09 |
+|---|---|---|
+| queue element header | 48 bytes, XOR checksum | 24 bytes MCTP/NVDM (40 with CC) |
+| `GSP_ARGUMENTS_CACHED` | queue arguments at offset 0 | `magic` "GSP ", `size`, `flags` first; queue arguments at 16 with element size/alignment fields |
+| `GspStaticConfigInfo` | 0x700 bytes, `fb_length` 0x548, `bar1PdeBase` 0x680, `hInternalClient` 0x6c0 | 0x648 bytes, 0x540, 0x5e0, 0x608 |
+
+Next: the NVKV encoder (system info, registry) and the GMCAPI `GSP_INIT` exchange from `kernel_gsp.c`, then the
+GA10x transport switch to MCTP framing behind a 615 mode.
