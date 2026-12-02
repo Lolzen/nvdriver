@@ -713,7 +713,7 @@ pub fn build_version_v2(params: &mut [u8]) -> NvStatus {
     put_string(params, 512, id.branch);
     put_string(params, 768, id.title);
     put(params, 1024, id.changelist);
-    put(params, 1028, id.changelist);
+    put(params, 1028, id.official_changelist);
     status::OK
 }
 
@@ -765,7 +765,7 @@ pub fn build_version(params: &mut [u8], writes: &mut UserWrites) -> NvStatus {
     }
     writes.count = 3;
     put(params, 32, id.changelist);
-    put(params, 36, id.changelist);
+    put(params, 36, id.official_changelist);
     status::OK
 }
 

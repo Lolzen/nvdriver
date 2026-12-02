@@ -1,6 +1,7 @@
 {
 "object": "/tmp/claude-0/-home-user-nvdriver/01692d52-65c4-5057-976c-eb9e32f2d677/scratchpad/nv615/pkg/kernel/nvidia/nv-kernel.o_binary",
 "sha256": "56a870c6e91ebc787eaeb8dbe074d9e9a51001126273b700e34ab2c5dba919bc",
+"class_def_name_field": false,
 "resource_list": {
 "section": ".data",
 "offset": 46816,
@@ -24925,6 +24926,404 @@
 "class": 16345201,
 "classdef": "_nv003033rm",
 "handler": "_nv043874rm"
+}
+],
+"ancestor_methods": [
+{
+"id": 4260099,
+"flags": 4,
+"access": 0,
+"size": 48,
+"class": 4688370,
+"classdef": "_nv003028rm",
+"handler": "_nv043410rm"
+},
+{
+"id": 4260112,
+"flags": 8,
+"access": 0,
+"size": 16,
+"class": 4688370,
+"classdef": "_nv003028rm",
+"handler": "_nv043409rm"
+},
+{
+"id": 4260114,
+"flags": 66056,
+"access": 0,
+"size": 16,
+"class": 4688370,
+"classdef": "_nv003028rm",
+"handler": "_nv043408rm"
+},
+{
+"id": 4260116,
+"flags": 8,
+"access": 0,
+"size": 16,
+"class": 4688370,
+"classdef": "_nv003028rm",
+"handler": "_nv043406rm"
+},
+{
+"id": 4260118,
+"flags": 8,
+"access": 0,
+"size": 4,
+"class": 4688370,
+"classdef": "_nv003028rm",
+"handler": "_nv043414rm"
+},
+{
+"id": 4260120,
+"flags": 8,
+"access": 0,
+"size": 8,
+"class": 4688370,
+"classdef": "_nv003028rm",
+"handler": "_nv043407rm"
+},
+{
+"id": 4260128,
+"flags": 8,
+"access": 0,
+"size": 4,
+"class": 4688370,
+"classdef": "_nv003028rm",
+"handler": "_nv043413rm"
+},
+{
+"id": 4260129,
+"flags": 8,
+"access": 0,
+"size": 4,
+"class": 4688370,
+"classdef": "_nv003028rm",
+"handler": "_nv043411rm"
+},
+{
+"id": 4260130,
+"flags": 0,
+"access": 0,
+"size": 16,
+"class": 4688370,
+"classdef": "_nv003028rm",
+"handler": "_nv043412rm"
+},
+{
+"id": 4260179,
+"flags": 0,
+"access": 0,
+"size": 4,
+"class": 4688370,
+"classdef": "_nv003028rm",
+"handler": "_nv043415rm"
+},
+{
+"id": 2966159617,
+"flags": 66328,
+"access": 0,
+"size": 1,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052980rm"
+},
+{
+"id": 2966159618,
+"flags": 72,
+"access": 0,
+"size": 0,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052971rm"
+},
+{
+"id": 2966159619,
+"flags": 66120,
+"access": 0,
+"size": 1,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052982rm"
+},
+{
+"id": 2966159620,
+"flags": 72,
+"access": 0,
+"size": 0,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052973rm"
+},
+{
+"id": 2966159621,
+"flags": 65544,
+"access": 0,
+"size": 56,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052932rm"
+},
+{
+"id": 2966159622,
+"flags": 65544,
+"access": 0,
+"size": 4,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052936rm"
+},
+{
+"id": 2966159623,
+"flags": 65544,
+"access": 0,
+"size": 0,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052933rm"
+},
+{
+"id": 2966159624,
+"flags": 8,
+"access": 0,
+"size": 0,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052985rm"
+},
+{
+"id": 2966159625,
+"flags": 327752,
+"access": 0,
+"size": 48,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052961rm"
+},
+{
+"id": 2966159626,
+"flags": 66120,
+"access": 0,
+"size": 3980,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052935rm"
+},
+{
+"id": 2966159627,
+"flags": 66120,
+"access": 0,
+"size": 0,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052981rm"
+},
+{
+"id": 2966159628,
+"flags": 66120,
+"access": 0,
+"size": 0,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052972rm"
+},
+{
+"id": 2966159629,
+"flags": 66120,
+"access": 0,
+"size": 4,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052941rm"
+},
+{
+"id": 2966159630,
+"flags": 66120,
+"access": 0,
+"size": 256,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052983rm"
+},
+{
+"id": 2966159631,
+"flags": 66120,
+"access": 0,
+"size": 256,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052940rm"
+},
+{
+"id": 2966159635,
+"flags": 66120,
+"access": 0,
+"size": 8,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052979rm"
+},
+{
+"id": 2966159636,
+"flags": 66120,
+"access": 0,
+"size": 4,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052970rm"
+},
+{
+"id": 2966159637,
+"flags": 66120,
+"access": 0,
+"size": 124,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052937rm"
+},
+{
+"id": 2966159638,
+"flags": 66120,
+"access": 0,
+"size": 194,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052939rm"
+},
+{
+"id": 2966159639,
+"flags": 72,
+"access": 0,
+"size": 1,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052934rm"
+},
+{
+"id": 2966159640,
+"flags": 72,
+"access": 0,
+"size": 1,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052938rm"
+},
+{
+"id": 2966159641,
+"flags": 66120,
+"access": 0,
+"size": 1,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052978rm"
+},
+{
+"id": 2966159642,
+"flags": 66120,
+"access": 0,
+"size": 0,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052965rm"
+},
+{
+"id": 2966159873,
+"flags": 65608,
+"access": 0,
+"size": 8,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052954rm"
+},
+{
+"id": 2966159874,
+"flags": 327688,
+"access": 0,
+"size": 48,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052957rm"
+},
+{
+"id": 2966159875,
+"flags": 72,
+"access": 0,
+"size": 6,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052953rm"
+},
+{
+"id": 2966159876,
+"flags": 327880,
+"access": 0,
+"size": 64,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052942rm"
+},
+{
+"id": 2966159878,
+"flags": 327880,
+"access": 0,
+"size": 4,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052948rm"
+},
+{
+"id": 2966159879,
+"flags": 327880,
+"access": 0,
+"size": 4,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052952rm"
+},
+{
+"id": 2966159880,
+"flags": 65736,
+"access": 0,
+"size": 0,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052947rm"
+},
+{
+"id": 2966159881,
+"flags": 200,
+"access": 0,
+"size": 0,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052960rm"
+},
+{
+"id": 2966159882,
+"flags": 65736,
+"access": 0,
+"size": 1,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052955rm"
+},
+{
+"id": 2966160129,
+"flags": 262216,
+"access": 0,
+"size": 12,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052975rm"
+},
+{
+"id": 2966160130,
+"flags": 262216,
+"access": 0,
+"size": 4,
+"class": 4814588,
+"classdef": "_nv003217rm",
+"handler": "_nv052967rm"
 }
 ]
 }

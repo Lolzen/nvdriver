@@ -4,8 +4,29 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
-## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (kernel-side RM up in trial 615-3; 615 RM API for nvidia-smi offline, 2026-12-02 UTC)
+## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (nvidia-smi 615 runs on nvidia_rs, trial 615-4, 2026-12-02 UTC)
 
+- **Trial 615-4 (2026-12-02 19:45 local, `run-20261202-194545`, git `e8fdffe`, replacement-driver hardware execution
+  with the INSTALLED 615.71.09 userspace): nvidia-smi 615 works against nvidia_rs on GSP-RM 615.** Machine healthy
+  throughout (taint 12288, no stuck task, clean sysrq restart). `nvidia-smi`: "KMD Version: 615.71.09", RTX 4090,
+  47 C, P0, 0 / 23028 MiB, cap 500 W, power usage N/A; `-L` with the UUID; `-q` 277 lines, all steps rc 0. Ioctl
+  comparison with the stock 615 captures (same commands): 15/7, 45/15 and 95/43 controls with identical/different
+  output (`-L`, plain, `-q`); differences, most of them environment (timestamps, heap use, processes):
+  display class 0x73 refused (NOT_SUPPORTED; stock allocates it, so NVML falls back to BINAPI 0x2081 calls);
+  0xde0001 (GPU shared data, RUSD) NOT_SUPPORTED where stock answers, so NVML issues the telemetry controls directly
+  (probably the source of "power usage N/A"); 0x3d0f MEMACCT_GET_IMPL NOT_SUPPORTED (stock: impl 1, FALLBACK; a whole
+  cgroup accounting feature, left as a gap); the device class list is GSP-RM's (16 classes stock does not list,
+  12 it lists missing: stock's open-flavor kernel RM builds it itself); GPU id info flags 0 (stock IN_USE|BOOT_MASTER
+  = 9, sliStatus 0x41); a few controls answered differently by the kernel side (0x208001a3, 0x20801322, 0x20808546,
+  0x90e70113). Fixed after the trial (offline): see the next item.
+- **After 615-4: the stock 615 driver is the open-kernel flavor** ("NVIDIA UNIX Open Kernel Module ... 615.71.09
+  Release Build"), whose RM object (`kernel-open/nvidia/nv-kernel.o_binary`) the decoder now reads too (it keeps the
+  NVOC debug strings: class-def pointers +8, exported methods 40 bytes). `tables_615.rs` = open-flavor methods and
+  resource list (223), including the exported methods of ancestor-only classes (Memory 0x41xxxx, ProfilerBase; the
+  580 dossier and table lack those too, which is why 0x410110/0x410118 were added to the 580 table by hand), plus 795
+  ids only the proprietary flavor has (the subdevice telemetry controls stock answered in the captures; how the open
+  flavor forwards them, absent from its tables, is not identified). Build identity: changelistNumber 0, official
+  0x025164fa (the open flavor's V2 handler; matches the captured 0x101 reply).
 - **Step 2a (offline, for trial 615-4): the 615.71.09 RM API for nvidia-smi.** Control tables, class definitions and
   resource list decoded from the closed 615 `nv-kernel.o_binary` with `tools/decode_rmapi_tables.py` (the same decoder
   reproduces the 580 dossier exactly), generated into `rmapi/tables_615.rs`; all 129 table controls in the stock 615

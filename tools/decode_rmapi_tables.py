@@ -11,6 +11,8 @@ Layouts (analysis/closed-driver-580/rmapi-userspace.md 2.3 and the dossier's `cl
                   pParentList +0x18 (u32 internal ids, 0-terminated), freePriority u32 +0x20, flags u32 +0x24
   NVOC_CLASS_DEF  size u32 +0, classId u32 +4, pExportInfo +0x20 -> {numEntries u32 +0, pExportEntries +8}
   exported method 32 bytes: pFunc +0, flags u32 +8, accessRight u32 +0xc, methodId u32 +0x10, paramSize u32 +0x14
+  (open-kernel builds keep the debug strings: NVOC_CLASS_INFO.name moves the class-def pointers by 8, and each
+  exported method carries a `func` string pointer, 40 bytes)
 
 Pointers in a relocatable object are zero in the section bytes and live in `.rela.*`; they are resolved here to
 (section, offset). The resource list is found as the longest run of records whose pClassInfo points at a class def
@@ -119,9 +121,15 @@ def decode(path):
                         "multi_instance": multi, "any_parent": anyp, "flags": flags, "free_priority": freep,
                         "parents": parents, "rights_count": rights, "classdef": o.at.get((csec, coff), f"{csec}+{coff:#x}")})
         class_defs[(csec, coff)] = internal
+    # NVOC_CLASS_DEF: classInfo {size, classId, providerId[, name]} then objCreatefn, pCastInfo, pExportInfo. The
+    # proprietary build has no `name` (objCreatefn +0x10, a .text pointer); the open-kernel build keeps it (a string
+    # pointer at +0x10), which moves the three pointers by 8.
+    first = next(iter(class_defs))
+    p10 = o.ptr(first[0], first[1] + 0x10)
+    shift = 0 if p10 and p10[0] and p10[0].startswith(".text") else 8
     methods = []
     for (csec, coff), cid in sorted(class_defs.items(), key=lambda kv: kv[1]):
-        ex = o.ptr(csec, coff + 0x20)
+        ex = o.ptr(csec, coff + 0x20 + shift)
         if not ex or ex[0] is None:
             continue
         num = o.u32(ex[0], ex[1])
@@ -129,7 +137,9 @@ def decode(path):
         if num == 0 or not arr:
             continue
         for k in range(num):
-            rsec, roff = arr[0], arr[1] + 32 * k
+            # NVOC_EXPORTED_METHOD_DEF: 32 bytes; 40 with the debug `func` string (NV_PRINTF_STRINGS_ALLOWED,
+            # the same builds that keep NVOC_CLASS_INFO.name)
+            rsec, roff = arr[0], arr[1] + (32 + shift) * k
             flags, access, mid, size = struct.unpack_from("<IIII", o.bytes(rsec), roff + 8)
             fn = o.ptr(rsec, roff)
             handler = None
@@ -137,12 +147,39 @@ def decode(path):
                 handler = fn[2] or o.at.get((fn[0], fn[1]))
             methods.append({"id": mid, "flags": flags, "access": access, "size": size, "class": cid,
                             "classdef": o.at.get((csec, coff), ""), "handler": handler})
+    # Classes that are only ancestors (in no resource record) can export methods too (e.g. Memory 0x41xxxx,
+    # ProfilerBase 0xb0ccxxxx); objGetExportedMethodDef walks every relative of the object's class. They are kept
+    # apart from `methods` (the dossier's set).
+    ancestor_defs = {}
+    for (csec, coff) in class_defs:
+        ci = o.ptr(csec, coff + 0x18 + shift)
+        if not ci or not ci[0]:
+            continue
+        for j in range(o.u32(ci[0], ci[1])):
+            rt = o.ptr(ci[0], ci[1] + 8 + 8 * j)
+            cd = o.ptr(rt[0], rt[1])
+            if (cd[0], cd[1]) not in class_defs:
+                ancestor_defs[(cd[0], cd[1])] = o.u32(cd[0], cd[1] + 4)
+    ancestor_methods = []
+    for (csec, coff), cid in sorted(ancestor_defs.items(), key=lambda kv: kv[1]):
+        ex = o.ptr(csec, coff + 0x20 + shift)
+        if not ex or ex[0] is None:
+            continue
+        num = o.u32(ex[0], ex[1])
+        arr = o.ptr(ex[0], ex[1] + 8)
+        for k in range(num if arr else 0):
+            rsec, roff = arr[0], arr[1] + (32 + shift) * k
+            flags, access, mid, size = struct.unpack_from("<IIII", o.bytes(rsec), roff + 8)
+            fn = o.ptr(rsec, roff)
+            ancestor_methods.append({"id": mid, "flags": flags, "access": access, "size": size, "class": cid,
+                                     "classdef": o.at.get((csec, coff), ""),
+                                     "handler": (fn[2] or o.at.get((fn[0], fn[1]))) if fn else None})
     defs = []
     for (csec, coff), cid in class_defs.items():
         # NVOC_CASTINFO at +0x18: {numRelatives u32 +0; const NVOC_RTTI *relatives[] +8}; NVOC_RTTI: {pClassDef +0,
         # dtor +8, offset u32 +0x10}. The class itself is one of its relatives; the rest are its ancestors.
         ancestors, dtor = [], None
-        ci = o.ptr(csec, coff + 0x18)
+        ci = o.ptr(csec, coff + 0x18 + shift)
         if ci and ci[0]:
             for j in range(o.u32(ci[0], ci[1])):
                 rt = o.ptr(ci[0], ci[1] + 8 + 8 * j)
@@ -153,13 +190,14 @@ def decode(path):
                     dtor = (d[2] or o.at.get((d[0], d[1]))) if d else None
                 else:
                     ancestors.append(rid)
-        cr = o.ptr(csec, coff + 0x10)
+        cr = o.ptr(csec, coff + 0x10 + shift)
         defs.append({"sym": o.at.get((csec, coff), ""), "classId": cid, "object_size": o.u32(csec, coff),
                      "create": (cr[2] or o.at.get((cr[0], cr[1]))) if cr else None, "dtor": dtor,
                      "ancestors": ancestors, "num_methods": sum(1 for m in methods if m["class"] == cid)})
     sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    return {"object": str(path), "sha256": sha, "resource_list": {"section": sec, "offset": base, "count": count},
-            "classes": classes, "class_defs": defs, "methods": methods}
+    return {"object": str(path), "sha256": sha, "class_def_name_field": bool(shift),
+            "resource_list": {"section": sec, "offset": base, "count": count},
+            "classes": classes, "class_defs": defs, "methods": methods, "ancestor_methods": ancestor_methods}
 
 
 def main() -> int:
@@ -181,7 +219,8 @@ def main() -> int:
             c["internal_name"] = ids.get(c["internal"])
     rl = t["resource_list"]
     print(f"{t['sha256']}: resource list {rl['section']}+{rl['offset']:#x}, {rl['count']} records, "
-          f"{len(t['methods'])} methods")
+          f"{len(t['methods'])} methods, {len(t['ancestor_methods'])} more in ancestor-only classes, "
+          f"{'open-kernel' if t['class_def_name_field'] else 'proprietary'} class-def layout")
     if args.out:
         Path(args.out).write_text(json.dumps(t, indent=0))
     if not args.check_dossier:

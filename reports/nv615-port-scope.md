@@ -299,3 +299,24 @@ Compared in the open kernel modules at tags 580.178.04 and 615.71.09 (`src/kerne
   changed (step 2b).
 - **Not done yet (step 2b, CUDA):** 615 allocation sizes and layouts for channels / channel groups (and whatever the
   kernel side parses in them), the two UVM layouts, then the rest of the CUDA capture.
+
+## Trial 615-4 and the open-kernel flavor (2026-12-02)
+
+- **Result** (replacement-driver hardware execution, installed 615.71.09 userspace): `nvidia-smi`, `-L`, `-q` all
+  rc 0 on GSP-RM 615 with the 615 RM API; see HANDOFF.md for the output and the ioctl comparison with stock.
+- **Which RM the stock driver is:** the "Open Kernel Module" flavor. Its RM (`kernel-open/nvidia/nv-kernel.o_binary`,
+  sha256 `cf9b2198...86a21`) is built with NVOC debug strings (`NVOC_CLASS_INFO.name`, `NVOC_EXPORTED_METHOD_DEF.func`),
+  which `tools/decode_rmapi_tables.py` detects (open-kernel class-def layout). 1347 methods + 43 in ancestor-only
+  classes, 223 resource records. Against the proprietary 615 flavor: 1334 common ids, all equal except `0x2080270d`
+  (12 vs 20 bytes) and a flag variant of `0x906f0102`; 794 ids proprietary-only; 17 resource classes proprietary-only
+  (0x72, 0x83df, 0x85b6, 0x90cf, 0x90e8, 0x91, 0x93, 0x95a1, 0xa082, 0xb297, 0xb6b9, 0xc1, 0xc310, 0xc572, 0xc58b,
+  0xcbcb, 0xcbcc), 7 open-only (0xc87x).
+- **Ancestor-only classes export methods too** (Memory, ProfilerBase): `objGetExportedMethodDef` walks every relative.
+  The 580 dossier and `control_table.rs` lack these 63 methods (two of them were added to the 580 file by hand, which
+  is why `generate_rmapi_tables.py --check` reports it stale); the 615 tables include them.
+- **Open questions:** the stock open flavor answers 26 subdevice telemetry controls (0x208085xx, 0x208090xx,
+  0x2080a0xx, 0x2080a6xx) that are in none of its tables and whose ids occur nowhere in the object; the forwarding
+  path is not identified. nvidia_rs forwards them to GSP-RM, which gives the same observable result (status 0 with
+  data). The device class list: stock builds it in the kernel RM; nvidia_rs passes GSP-RM's through.
+- **Gaps for nvidia-smi parity:** display common 0x73, GPU shared data (0xde, RUSD polling), memory accounting
+  (0x3d0f), GPU id info flags, the kernel-built class list.

@@ -110,7 +110,8 @@ fn resource_lists() {
         abi::resource_in(Abi::R615, 0xa06c).unwrap().parameter_size,
         28
     );
-    assert_eq!(abi::tables(Abi::R615).resources.len(), 233);
+    // the open-kernel flavor's resource list
+    assert_eq!(abi::tables(Abi::R615).resources.len(), 223);
 }
 
 #[test]
@@ -125,7 +126,8 @@ fn identity_615() {
         assert_eq!(&z[..z.len() - 1], text);
         assert_eq!(z[z.len() - 1], 0);
     }
-    assert_eq!(id.changelist, 0x0251_64fa);
+    // the open-kernel flavor (the stock driver of the captures): changelistNumber 0, official 0x025164fa
+    assert_eq!((id.changelist, id.official_changelist), (0, 0x0251_64fa));
     // the 580 identity is the one the 580 oracles check
     assert_eq!(
         abi::identity(Abi::R580).changelist,
@@ -153,4 +155,24 @@ fn native_bodies_only_on_unchanged_blocks() {
     assert!(!abi::native_body_applies(Abi::R615, 0x2080_183c, 28));
     // the 580 interface is not affected
     assert!(abi::native_body_applies(Abi::R580, 0x2080_0110, 132));
+}
+
+#[test]
+fn open_flavor_methods_win_and_ancestor_tables_are_included() {
+    // 0x2080270d: 12 bytes in the open-kernel flavor (the stock driver), 20 in the proprietary one
+    assert_eq!(
+        control_info_in(Abi::R615, 0x2080_270d).unwrap().param_size,
+        12
+    );
+    // Memory's own exported methods (an ancestor-only class): NV0041 controls on memory objects
+    assert_eq!(
+        control_info_in(Abi::R615, 0x0041_0110).unwrap().param_size,
+        16
+    );
+    assert!(control_info_in(Abi::R615, 0x0041_0118).is_some());
+    // proprietary-only subdevice controls the stock driver answered in the captures
+    assert_eq!(
+        control_info_in(Abi::R615, 0x2080_852b).unwrap().param_size,
+        3324
+    );
 }

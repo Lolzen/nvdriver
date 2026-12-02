@@ -6,8 +6,12 @@
 //! * the control tables (`tables_615`: exported methods, NVOC ancestry, resource list), decoded from the
 //!   615.71.09 `nv-kernel.o_binary` by `tools/decode_rmapi_tables.py`, the decoder that reproduces the
 //!   580.178.04 dossier exactly;
-//! * the build identity strings and changelist (`.rodata` of the 615 object; the `0x13e` handler
-//!   `_nv020310rm` stores `0x025164fa` in both changelist fields, as `_nv019691rm` does `0x024ae753` in 580).
+//! * the build identity strings and changelists (`.rodata` of the 615 objects). The stock 615 driver on the
+//!   RTX 4090 is the open-kernel flavor, whose `cliresCtrlCmdSystemGetBuildVersionV2_IMPL` stores
+//!   `changelistNumber` 0 and `officialChangelistNumber` 0x025164fa (one 64-bit store of 0x025164fa00000000;
+//!   a non-buildmeister build, `NV_BUILD_CHANGELIST_NUM` = `NV_BUILD_CL` = 0), and the captured `0x101` reply
+//!   carries exactly that [O]; the proprietary flavor (`_nv020310rm`) stores 0x025164fa in both, as 580's
+//!   `_nv019691rm` does 0x024ae753.
 //!
 //! The escape parameter blocks (`NVOS*`, `nv_ioctl_*`) are identical in both trees
 //! (`tools/diff_rm_layouts_615.py --set userspace`).
@@ -55,7 +59,9 @@ pub struct Identity {
     pub branch: &'static [u8],
     pub title: &'static [u8],
     pub title_z: &'static [u8],
+    /// `changelistNumber` and `officialChangelistNumber`.
     pub changelist: u32,
+    pub official_changelist: u32,
 }
 
 pub const IDENTITY_615: Identity = Identity {
@@ -66,7 +72,8 @@ pub const IDENTITY_615: Identity = Identity {
     branch: b"r616_69",
     title: b"Private r616_69 rel/gpu_drv/r615/r616_69-202 unknown",
     title_z: b"Private r616_69 rel/gpu_drv/r615/r616_69-202 unknown\0",
-    changelist: 0x0251_64fa,
+    changelist: 0,
+    official_changelist: 0x0251_64fa,
 };
 
 pub const IDENTITY_580: Identity = Identity {
@@ -78,6 +85,7 @@ pub const IDENTITY_580: Identity = Identity {
     title: crate::rmapi::client::TITLE,
     title_z: crate::rmapi::client::TITLE_Z,
     changelist: crate::rmapi::client::CHANGELIST,
+    official_changelist: crate::rmapi::client::CHANGELIST,
 };
 
 pub fn identity(abi: Abi) -> &'static Identity {
