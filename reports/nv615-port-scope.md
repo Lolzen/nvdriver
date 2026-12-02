@@ -230,3 +230,22 @@ Compared in the open kernel modules at tags 580.178.04 and 615.71.09 (`src/kerne
 5. Trials 615-1/615-2 (boot only): **615-2 passed on the RTX 4090** (GSP_INIT NV_OK with `EXEC_HS_BINARY` on the
    way, static info decoded, clean unload; 615-1 failed before the status queue with the 580 path's three LibOS log
    buffers). Next: the kernel-side RM objects (RM control/alloc parameters of 615), `nvidia-smi`, CUDA.
+
+## Userspace interface (step 2): what changed 580 -> 615 (2026-12-02)
+
+- **Escape ioctls:** all `NVOS*` RM API blocks and `nv_ioctl_*` structs (30 types) and the `NV_ESC_*` numbers are
+  identical (`tools/diff_rm_layouts_615.py --set userspace`); only a VMware-only escape was added.
+- **Control methods:** `tools/extract_nvoc_methods.py` compiles every `g_*_nvoc.c` of a tree and prints its
+  `NVOC_EXPORTED_METHOD_DEF` arrays (methodId, paramSize, flags, accessRight). Validation on 580: of the 1283 controls
+  that are both in the open source and in the closed `nv-kernel.o_binary` table the driver uses
+  (`analysis/closed-driver-580/rmapi-userspace.json`), 1281 match in size, flags and access right; the closed build has
+  ~810 more (internal, unnamed) and two config-dependent variants (0x2080270d GC6 entry, a 0x906f0102 flag variant).
+- **580 -> 615 (open trees):** 1349 -> 1381 control ids; **92 added, 60 removed, 70 changed size, 10 changed only flags
+  or access right**. Size changes include frequently used ones (`0x20800102` GPU_GET_INFO_V2 564 -> 580, `0x20801228`
+  GR_GET_INFO_V2 488 -> 528, `0x20801112` device info 3212 -> 3340, `0x00801110` 488 -> 528, `0x104` 152 -> 156,
+  `0x2080012f`, `0x2080019f`, `0x2080110e`, `0x2080121b`, `0x20803002`, ...). 615 is not 620: e.g. 0x20800102 is 588
+  bytes on 620.73.04 (the driver's existing 620 exception list) and 580 on 615.71.09.
+- **Plan:** a 615 control table = the closed 580 table with the open-source 580 -> 615 delta applied (closed-only
+  controls keep their 580 values: no source for them); every control the kernel side interprets itself (not a plain
+  pass-through to GSP-RM) checked against the changed list; class allocation parameters (channel, channel group
+  changed); UVM ioctls for CUDA; `driver_version=615.71.09`; then the 615 mode keeps the GPU published.
