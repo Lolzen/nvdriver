@@ -468,7 +468,20 @@ impl Ga10xGpu {
         self.sys.open(self.pci)?;
         self.gr_buffer_info()?;
         self.device_info()?;
-        self.init_telemetry();
+        if self.r615() {
+            // the PMGR/CLK/PERF telemetry controls are not in the open 615 headers: their 615 layouts are not
+            // verified, so they are not sent to GSP-RM 615
+            ga10x_gsp::note(
+                self.pci,
+                b"615: telemetry (PMGR/CLK/PERF/thermal controls) off: 615 layouts not verified\0",
+                0,
+                0,
+                0,
+                0,
+            );
+        } else {
+            self.init_telemetry();
+        }
         // events are an optimization (libcuda falls back to its own timeouts): a failure only turns them off
         if let Err(e) = crate::ga10x_events::setup(self) {
             ga10x_gsp::error(self.pci, b"events off (error)\0", e as u64, 0, 0, 0);
@@ -540,6 +553,9 @@ impl Ga10xGpu {
     /// Caller must hold the RM API node's lock.
     #[inline(never)]
     fn poll_telemetry_locked(&mut self, include_thermal_limits: bool) {
+        if self.r615() {
+            return; // see boot_rm: no unverified 615 layouts
+        }
         use nv_rs_core::rmapi::nvml_ctrl;
         let Ok(mut p) = crate::ga10x_mem::params(16916) else {
             return;
