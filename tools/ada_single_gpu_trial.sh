@@ -61,8 +61,9 @@
 # the 615 nv-kernel.o_binary, driver version 615.71.09). The steps are nvidia-smi (first open, recorded),
 # nvidia-smi -L and nvidia-smi -q of the INSTALLED 615.71.09 userspace (/usr/bin/nvidia-smi and the
 # system's libnvidia-ml, nothing from the 580 package), then tools/ioctl_capture/cuda_basic.py under the
-# recorder with the installed libcuda.so.1 (615 channel/TSG layouts and UVM ioctls; no parity suite or
-# benchmark yet). nvidia_rs boots GSP-RM at most once per module load in this mode. `prepare` is the
+# recorder with the installed libcuda.so.1, and when its round trip matched, the parity suite and the
+# benchmark as in 580 mode (the CUDA 12 libraries of the suite on LD_LIBRARY_PATH, libcuda/NVML from the
+# system). nvidia_rs boots GSP-RM at most once per module load in this mode. `prepare` is the
 # same as for 580 (it provides the boot ucode files).
 set -u
 export PATH="$PATH:/usr/sbin:/sbin"
@@ -289,7 +290,10 @@ check_userspace615() {
 
 worst_case_minutes() {
     if [ "$GSP_RM" = 615 ]; then
-        echo $(( (300 + B_INSMOD + B_NODES + B_FIRST_OPEN + 2 * B_SMI + B_CUDA_BASIC + 5 * 70 + 240 + 59) / 60 ))
+        local perf615=0
+        [ "${SKIP_PERF:-0}" = 1 ] || perf615=$(( PERF_RUNS * (B_PERF + 70) ))
+        echo $(( (300 + B_INSMOD + B_NODES + B_FIRST_OPEN + 2 * B_SMI + B_CUDA_BASIC + B_PARITY + 6 * 70 \
+                  + perf615 + 240 + 59) / 60 ))
         return
     fi
     local perf=0
@@ -587,7 +591,8 @@ ns_child() { # ns_child RUNDIR BDF CMD...
     done
     # 615: the installed userspace and its own libraries; 580: the extracted package's
     if [ "${GSP_RM:-580}" = 615 ]; then
-        unset LD_LIBRARY_PATH
+        # the installed 615 libcuda/NVML from the system paths; only the CUDA 12 libraries of the parity suite
+        if [ -n "${NS_EXTRA_LD:-}" ]; then export LD_LIBRARY_PATH="$NS_EXTRA_LD"; else unset LD_LIBRARY_PATH; fi
     else
         export LD_LIBRARY_PATH="$PREP/lib${NS_EXTRA_LD:+:$NS_EXTRA_LD}"
     fi
@@ -787,8 +792,21 @@ EOF
             "LD_PRELOAD=$PREP/nv_ioctl_capture.so" python3 "$REPO/tools/ioctl_capture/cuda_basic.py"
         gate "cuda_basic.py (615)"
         local cuda_verdict="cuda_basic rc $STEP_RC"
-        if grep -q '^roundtrip_match True' "$RUN/capture_cuda_basic.out"; then
+        if [ "$STEP_RC" -eq 0 ] && grep -q '^roundtrip_match True' "$RUN/capture_cuda_basic.out"; then
             cuda_verdict="$cuda_verdict, host-device round trip OK"
+            # as in 580 mode: the parity suite, then the benchmark (compared with the stock 615 reference)
+            local cu12 i
+            cu12=$(ls -d "$PREP"/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
+            NS_EXTRA_LD=$cu12 step parity "$B_PARITY" "${NS[@]}" "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$BDF"
+            gate "the parity suite (615)"
+            cuda_verdict="$cuda_verdict; parity rc $STEP_RC"
+            if [ "${SKIP_PERF:-0}" != 1 ] && [ -f "$PREP/venv-cu128/.ok" ]; then
+                for i in $(seq "$PERF_RUNS"); do
+                    step "perf$i" "$B_PERF" "${NS[@]}" "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)"
+                    gate "perf run $i (615)"
+                done
+                cuda_verdict="$cuda_verdict; perf ran"
+            fi
         else
             cuda_verdict="$cuda_verdict, round trip NOT confirmed"
         fi

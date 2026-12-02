@@ -4,7 +4,7 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
-## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (nvidia-smi 615 runs on nvidia_rs, trial 615-4; CUDA 615 ready offline, 2026-12-02 UTC)
+## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (nvidia-smi and CUDA 615 run on nvidia_rs, trials 615-4 and 615-7, 2026-12-03 UTC)
 
 - **Trial 615-4 (2026-12-02 19:45 local, `run-20261202-194545`, git `e8fdffe`, replacement-driver hardware execution
   with the INSTALLED 615.71.09 userspace): nvidia-smi 615 works against nvidia_rs on GSP-RM 615.** Machine healthy
@@ -19,6 +19,20 @@ file is the current entry point; go to the history file for detail on any item.
   12 it lists missing: stock's open-flavor kernel RM builds it itself); GPU id info flags 0 (stock IN_USE|BOOT_MASTER
   = 9, sliStatus 0x41); a few controls answered differently by the kernel side (0x208001a3, 0x20801322, 0x20808546,
   0x90e70113). Fixed after the trial (offline): see the next item.
+- **Trial 615-7 (2026-12-03 00:11 local, `run-20261203-001115`, git `a8a97dc`, replacement-driver hardware
+  execution, installed 615.71.09 userspace): CUDA works on GSP-RM 615 with the 615 libcuda.** Machine healthy
+  (taint 12288, no stuck task, clean sysrq restart). nvidia-smi, -L, -q rc 0; `cuda_basic.py`: cuInit, context,
+  alloc, H2D/D2H, synchronize, free, destroy all 0, round trip matched. Ioctl comparison with the stock 615 CUDA
+  capture: 582 of 583 records in the same order with the same commands; differences: 0x90e60102 NOT_SUPPORTED (stock
+  0); UVM 0x46 (PAGEABLE_MEM_ACCESS_ON_GPU) not issued (libcuda skips it: pageable memory access 0 here, as on 580);
+  output fields of 0x1f0 (system features 1 vs 8), 0x13a (one P2P matrix field), 0x20800102 (one entry 0 vs 1),
+  0x20801823 (one index 0 vs 5), 0x20802a0a (CE caps), 0x202/0x205 (GPU id flags 0 vs IN_USE|BOOT_MASTER), the device
+  class list (GSP-RM's), BAR1 (32 GiB window here, 256 MiB on stock). None blocks CUDA; to be worked off.
+- **Merged master (78 upstream commits) after 615-7**, no conflicts; all offline gates green (1156 core tests,
+  clippy, fmt, 580 RM API oracle, 615 oracle 136 checks, UVM routes, kernel build + object gate).
+- **Next (trial 615-8):** `GSP_RM=615` now also runs the parity suite and the 3 perf runs after a matching CUDA
+  round trip (CUDA 12 libraries of the suite on LD_LIBRARY_PATH, libcuda/NVML from the system), compared with the
+  stock 615 reference `prepare` records. ECC should be off for both before comparing numbers.
 - **580 regression check on nv615 (2026-12-03 00:03 local, `run-20261203-000341`, git `a8a97dc`, run without
   `GSP_RM=615`, i.e. 580 mode): all steps ran** (nvidia-smi, cuda_basic round trip, parity suite, 3 perf runs), machine
   healthy. Parity: every digest equal to the stock reference; the differences are the known ones of trial 2
