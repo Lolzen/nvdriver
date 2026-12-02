@@ -190,3 +190,216 @@ fn hs_binary_params_decode() {
     assert_eq!(p.ucode_id, 0x4342_4140);
     assert_eq!(HsBinaryParams::decode(&b[..79]), None);
 }
+
+mod hs_vectors {
+    include!("gsp_615_hs_vectors.rs");
+}
+
+/// The reference harness's register file, DMA queue pattern and composite steps.
+struct HsLog {
+    regs: Vec<u32>,
+    mode: &'static str,
+    dma_reads: u32,
+    fail: &'static str,
+    log: Vec<String>,
+}
+
+impl HsLog {
+    fn op(&mut self, name: &str) -> core::result::Result<(), u32> {
+        self.log.push(String::from(name));
+        if self.fail == name {
+            Err(0x65) // NV_ERR_TIMEOUT
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl HsFalconIo for HsLog {
+    fn rd(&mut self, a: u32) -> u32 {
+        let mut v = self.regs[((a - 0x110000) / 4) as usize];
+        if a == hs_regs::DMATRFCMD {
+            self.dma_reads += 1;
+            v = match self.mode {
+                "idle" => 2,
+                "busy2" if self.dma_reads.is_multiple_of(3) => 2,
+                "busy2" => 1,
+                _ => 1,
+            };
+        }
+        self.log.push(format!("R {a} {v}"));
+        v
+    }
+    fn wr(&mut self, a: u32, v: u32) {
+        self.log.push(format!("W {a} {v}"));
+        self.regs[((a - 0x110000) / 4) as usize] = v;
+    }
+    fn poll(&mut self, addr: u32, mask: u32, value: u32) -> core::result::Result<(), u32> {
+        for _ in 0..3 {
+            if self.rd(addr) & mask == value {
+                return Ok(());
+            }
+        }
+        Err(0x65)
+    }
+    fn wait_processor_suspend(&mut self) -> core::result::Result<(), u32> {
+        self.op("SUSPEND")
+    }
+    fn falcon_reset(&mut self) -> core::result::Result<(), u32> {
+        self.op("RESET")
+    }
+    fn start_cpu(&mut self) {
+        let _ = self.op("START");
+    }
+    fn wait_for_halt(&mut self) -> core::result::Result<(), u32> {
+        self.op("HALT")
+    }
+    fn core_resume(&mut self) -> core::result::Result<(), u32> {
+        self.op("RESUME")
+    }
+}
+
+#[test]
+fn exec_hs_binary_matches_reference_trace() {
+    let mut io = HsLog {
+        regs: std::vec![0; 0x4000],
+        mode: "idle",
+        dma_reads: 0,
+        fail: "",
+        log: Vec::new(),
+    };
+    for &(name, p, fail, mode) in hs_vectors::CASES {
+        io.regs.fill(0);
+        io.regs[0x600 / 4] = 0xffff_ffff;
+        io.regs[0x624 / 4] = 0x5a5a_5a5a;
+        io.mode = mode;
+        io.dma_reads = 0;
+        io.fail = fail;
+        io.log.push(format!("case {name}"));
+        let params = HsBinaryParams {
+            imem_phys_addr: p[0],
+            dmem_phys_addr: p[1],
+            ucode_imem_va: p[2] as u32,
+            ucode_imem_pa: p[3] as u32,
+            ucode_imem_size: p[4] as u32,
+            ucode_dmem_va: p[5] as u32,
+            ucode_dmem_pa: p[6] as u32,
+            ucode_dmem_size: p[7] as u32,
+            hs_sig_dmem_addr: p[8] as u32,
+            engine_id_mask: p[9] as u32,
+            ucode_id: p[10] as u32,
+        };
+        let r = exec_hs_binary(&mut io, &params);
+        io.log.push(format!("-> {}", r.err().unwrap_or(0)));
+    }
+    assert_eq!(io.log.len(), hs_vectors::TRACE.len(), "trace length");
+    for (i, (got, want)) in io.log.iter().zip(hs_vectors::TRACE.iter()).enumerate() {
+        assert_eq!(got, want, "trace line {i}");
+    }
+}
+
+#[test]
+fn static_info_clear_is_zero() {
+    // every field set to a non-zero value, then cleared: must equal the all-zero value field for field
+    let mut s = StaticInfo::ZERO;
+    s.gpu_name.fill(1);
+    s.gpu_short_name.fill(1);
+    s.gid.fill(1);
+    s.sku_board_id = 1;
+    s.sku_config_version = 1;
+    s.sku_business_cycle = 1;
+    s.chip_sku.fill(1);
+    s.chip_sku_mod.fill(1);
+    s.project.fill(1);
+    s.project_sku.fill(1);
+    s.project_sku_mod.fill(1);
+    s.cdp.fill(1);
+    s.chip_sub_rev = 1;
+    s.emulation_rev1 = 1;
+    s.internal_client = 1;
+    s.internal_device = 1;
+    s.internal_subdevice = 1;
+    s.num_fb_regions = 1;
+    for r in s.fb_regions.iter_mut() {
+        *r = FbRegion {
+            base: 1,
+            limit: 1,
+            reserved: 1,
+            performance: 1,
+            tag: 1,
+            support_compressed: true,
+            support_iso: true,
+            protected: true,
+        };
+    }
+    s.rtd3_gc6_total_board_power = 1;
+    s.rtd3_gc6_perst_delay = 1;
+    s.fb_length = 1;
+    s.sriov_max_gfid = 1;
+    s.sriov_bar_size = [1; 3];
+    s.bar1_pde_base = 1;
+    s.bar2_pde_base = 1;
+    s.ecid = [1; 2];
+    s.vmmu_segment_size = 1;
+    s.pdi = 1;
+    s.pdi_valid = true;
+    s.vbios_sub_vendor = 1;
+    s.vbios_sub_device = 1;
+    s.vbios_revision = 1;
+    s.vbios_oem_revision = 1;
+    s.vbios_valid = true;
+    s.non_wpr_heap_offset = 1;
+    s.frts_offset = 1;
+    s.branding = [true; 9];
+    s.power = [true; 4];
+    s.misc = [true; 11];
+    s.engine_caps = [1; 3];
+    s.vgx_version = Some(1);
+    // a struct literal without `..`: adding a field to StaticInfo breaks this test until it is listed above
+    let StaticInfo {
+        gpu_name: _,
+        gpu_short_name: _,
+        gid: _,
+        sku_board_id: _,
+        sku_config_version: _,
+        sku_business_cycle: _,
+        chip_sku: _,
+        chip_sku_mod: _,
+        project: _,
+        project_sku: _,
+        project_sku_mod: _,
+        cdp: _,
+        chip_sub_rev: _,
+        emulation_rev1: _,
+        internal_client: _,
+        internal_device: _,
+        internal_subdevice: _,
+        num_fb_regions: _,
+        fb_regions: _,
+        rtd3_gc6_total_board_power: _,
+        rtd3_gc6_perst_delay: _,
+        fb_length: _,
+        sriov_max_gfid: _,
+        sriov_bar_size: _,
+        bar1_pde_base: _,
+        bar2_pde_base: _,
+        ecid: _,
+        vmmu_segment_size: _,
+        pdi: _,
+        pdi_valid: _,
+        vbios_sub_vendor: _,
+        vbios_sub_device: _,
+        vbios_revision: _,
+        vbios_oem_revision: _,
+        vbios_valid: _,
+        non_wpr_heap_offset: _,
+        frts_offset: _,
+        branding: _,
+        power: _,
+        misc: _,
+        engine_caps: _,
+        vgx_version: _,
+    } = &s;
+    s.clear();
+    assert_eq!(s, StaticInfo::ZERO);
+}

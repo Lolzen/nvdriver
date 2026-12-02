@@ -33,10 +33,21 @@ static bool gsp_route_trace;
 module_param(gsp_route_trace, bool, 0644);
 MODULE_PARM_DESC(gsp_route_trace, "Log GA10x GSP-RM routing: controls, mirrored allocs and frees (default: 0)");
 
+static unsigned int ga10x_gsp_rm = 580;
+module_param(ga10x_gsp_rm, uint, 0444);
+MODULE_PARM_DESC(ga10x_gsp_rm, "GA10x path: GSP-RM release to boot, 580 (580.178.04, default) or 615 (615.71.09 on AD10x: "
+                 "boot and unload only, nvidia/615.71.09/{gsp,ucodes}_ga10x.bin)");
+
 bool nv_rs_ga10x_gsp_enabled(void);
 bool nv_rs_ga10x_gsp_enabled(void)
 {
     return ga10x_gsp;
+}
+
+u32 nv_rs_ga10x_gsp_rm(void);
+u32 nv_rs_ga10x_gsp_rm(void)
+{
+    return ga10x_gsp_rm;
 }
 
 bool nv_rs_ga10x_events_enabled(void);

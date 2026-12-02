@@ -1029,6 +1029,75 @@ impl StaticInfo {
         engine_caps: [0; 3],
         vgx_version: None,
     };
+
+    /// `portMemSet(pSCI, 0, sizeof(*pSCI))`, field by field: in the kernel object a whole-struct store would become
+    /// a `memset` call. `black_box` keeps the stores from being merged back into one.
+    pub fn clear(&mut self) {
+        use crate::gpu::ga10x_gsp::zero;
+        use core::hint::black_box as z;
+        zero(&mut self.gpu_name);
+        zero(&mut self.gpu_short_name);
+        zero(&mut self.gid);
+        self.sku_board_id = z(0);
+        self.sku_config_version = z(0);
+        self.sku_business_cycle = z(0);
+        zero(&mut self.chip_sku);
+        zero(&mut self.chip_sku_mod);
+        zero(&mut self.project);
+        zero(&mut self.project_sku);
+        zero(&mut self.project_sku_mod);
+        zero(&mut self.cdp);
+        self.chip_sub_rev = z(0);
+        self.emulation_rev1 = z(0);
+        self.internal_client = z(0);
+        self.internal_device = z(0);
+        self.internal_subdevice = z(0);
+        self.num_fb_regions = z(0);
+        for r in self.fb_regions.iter_mut() {
+            r.base = z(0);
+            r.limit = z(0);
+            r.reserved = z(0);
+            r.performance = z(0);
+            r.tag = z(0);
+            r.support_compressed = z(false);
+            r.support_iso = z(false);
+            r.protected = z(false);
+        }
+        self.rtd3_gc6_total_board_power = z(0);
+        self.rtd3_gc6_perst_delay = z(0);
+        self.fb_length = z(0);
+        self.sriov_max_gfid = z(0);
+        for v in self.sriov_bar_size.iter_mut() {
+            *v = z(0);
+        }
+        self.bar1_pde_base = z(0);
+        self.bar2_pde_base = z(0);
+        for v in self.ecid.iter_mut() {
+            *v = z(0);
+        }
+        self.vmmu_segment_size = z(0);
+        self.pdi = z(0);
+        self.pdi_valid = z(false);
+        self.vbios_sub_vendor = z(0);
+        self.vbios_sub_device = z(0);
+        self.vbios_revision = z(0);
+        self.vbios_oem_revision = z(0);
+        self.vbios_valid = z(false);
+        self.non_wpr_heap_offset = z(0);
+        self.frts_offset = z(0);
+        for v in self
+            .branding
+            .iter_mut()
+            .chain(self.power.iter_mut())
+            .chain(self.misc.iter_mut())
+        {
+            *v = z(false);
+        }
+        for v in self.engine_caps.iter_mut() {
+            *v = z(0);
+        }
+        self.vgx_version = z(None);
+    }
 }
 
 /// Why `_kgspDecodeGspStaticInfo` failed, as its NV_STATUS.
@@ -1058,7 +1127,7 @@ fn string_copy(dest: &mut [u8], src: &[u8]) {
         len -= 1;
     }
     let n = dest.len().min(len + 1);
-    dest[..n - 1].copy_from_slice(&src[..n - 1]);
+    crate::gpu::ga10x_gsp::copy(&mut dest[..n - 1], &src[..n - 1]);
     dest[n - 1] = 0;
 }
 
@@ -1092,7 +1161,7 @@ pub fn decode_static_info(
 ) -> core::result::Result<(), StaticInfoError> {
     use crate::gpu::nvgmc_keys::sc;
     use crate::gpu::nvkv::{decode, Item, Value};
-    *out = StaticInfo::ZERO;
+    out.clear();
     let mut failure = None;
     // one scalar of `ty` (2 = u32, 3 = u64) at index 0, or at an index below `max_index`
     let single = |it: &Item<'_>, want_u64: bool, max_index: u64| -> Option<u64> {
@@ -1104,7 +1173,7 @@ pub fn decode_static_info(
             }
             (Value::Array64(b), true) if b.len() == 8 && it.index < max_index => {
                 let mut w = [0u8; 8];
-                w.copy_from_slice(b);
+                crate::gpu::ga10x_gsp::copy(&mut w, b);
                 Some(u64::from_le_bytes(w))
             }
             _ => None,
@@ -1132,25 +1201,25 @@ pub fn decode_static_info(
                 _ => false,
             },
             k if k == sc::GPU_GID_SHA1 => array8(&it, 256)
-                .map(|b| o.gid[..b.len()].copy_from_slice(b))
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.gid[..b.len()], b))
                 .is_some(),
             k if k == sc::CHIP_SKU => array8(&it, 9)
-                .map(|b| o.chip_sku[..b.len()].copy_from_slice(b))
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.chip_sku[..b.len()], b))
                 .is_some(),
             k if k == sc::CHIP_SKU_MODIFIER => array8(&it, 5)
-                .map(|b| o.chip_sku_mod[..b.len()].copy_from_slice(b))
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.chip_sku_mod[..b.len()], b))
                 .is_some(),
             k if k == sc::PROJECT => array8(&it, 5)
-                .map(|b| o.project[..b.len()].copy_from_slice(b))
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.project[..b.len()], b))
                 .is_some(),
             k if k == sc::PROJECT_SKU => array8(&it, 5)
-                .map(|b| o.project_sku[..b.len()].copy_from_slice(b))
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.project_sku[..b.len()], b))
                 .is_some(),
             k if k == sc::PROJECT_SKU_MODIFIER => array8(&it, 2)
-                .map(|b| o.project_sku_mod[..b.len()].copy_from_slice(b))
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.project_sku_mod[..b.len()], b))
                 .is_some(),
             k if k == sc::CDP => array8(&it, 6)
-                .map(|b| o.cdp[..b.len()].copy_from_slice(b))
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.cdp[..b.len()], b))
                 .is_some(),
             k if k == sc::ECID_INFO => match it.value {
                 Value::Array64(b) if it.index == 0 && b.len() <= 16 => {
@@ -1505,6 +1574,142 @@ impl HsBinaryParams {
             ucode_id: r32(hs_params::UCODE_ID),
         })
     }
+}
+
+/// GSP falcon registers the `EXEC_HS_BINARY` handler touches (`kgspConfigureFalcon_GA102`: `registerBase`
+/// `NV_PGSP`, `riscvRegisterBase` `NV_FALCON2_GSP_BASE`, `fbifBase` `NV_PGSP_FBIF_BASE`; `dev_falcon_v4.h`,
+/// `dev_falcon_second_pri.h`, `dev_fbif_v4.h` of GA102).
+pub mod hs_regs {
+    pub const FALCON: u32 = 0x0011_0000;
+    pub const RISCV: u32 = 0x0011_1000;
+    pub const FBIF: u32 = 0x0011_0600;
+    pub const MAILBOX0: u32 = FALCON + 0x040;
+    pub const DMACTL: u32 = FALCON + 0x10c;
+    pub const DMATRFBASE: u32 = FALCON + 0x110;
+    pub const DMATRFMOFFS: u32 = FALCON + 0x114;
+    pub const DMATRFCMD: u32 = FALCON + 0x118;
+    pub const DMATRFFBOFFS: u32 = FALCON + 0x11c;
+    pub const DMATRFBASE1: u32 = FALCON + 0x128;
+    pub const BOOTVEC: u32 = FALCON + 0x104;
+    pub const FBIF_TRANSCFG0: u32 = FBIF;
+    pub const FBIF_CTL: u32 = FBIF + 0x24;
+    pub const BROM_PARAADDR0: u32 = RISCV + 0x210;
+    pub const BROM_ENGIDMASK: u32 = RISCV + 0x19c;
+    pub const BROM_CURR_UCODE_ID: u32 = RISCV + 0x198;
+    pub const MOD_SEL: u32 = RISCV + 0x180;
+    /// `NV_PFALCON_FALCON_DMATRFCMD_FULL` / `_IDLE`
+    pub const DMATRFCMD_FULL: u32 = 1 << 0;
+    pub const DMATRFCMD_IDLE: u32 = 1 << 1;
+    /// `FLCN_ERR_BINARY_NOT_STARTED`
+    pub const ERR_BINARY_NOT_STARTED: u32 = 0xfe;
+    /// `FLCN_BLK_ALIGNMENT`
+    pub const BLK: u32 = 256;
+}
+
+/// The operations of `kgspLoadAndExecuteHsBinary_GA102` that are whole HAL calls of their own, plus register access.
+/// `poll` is `gpuTimeoutCondWait` on `(rd(addr) & mask) == value` and returns the timeout status.
+pub trait HsFalconIo {
+    fn rd(&mut self, addr: u32) -> u32;
+    fn wr(&mut self, addr: u32, value: u32);
+    fn poll(&mut self, addr: u32, mask: u32, value: u32) -> core::result::Result<(), u32>;
+    /// `kgspWaitForProcessorSuspend_HAL(..., NV_FALSE)`: `MAILBOX0 & 0x80000000` without processing RPCs.
+    fn wait_processor_suspend(&mut self) -> core::result::Result<(), u32>;
+    /// `kflcnReset_HAL`
+    fn falcon_reset(&mut self) -> core::result::Result<(), u32>;
+    /// `kflcnStartCpu_HAL`
+    fn start_cpu(&mut self);
+    /// `kflcnWaitForHalt_HAL(GPU_TIMEOUT_DEFAULT, 0)`
+    fn wait_for_halt(&mut self) -> core::result::Result<(), u32>;
+    /// `kgspExecuteCoreResume_HAL` (`kgspExecuteCoreResume_TU102`)
+    fn core_resume(&mut self) -> core::result::Result<(), u32>;
+}
+
+/// `s_dmaTransfer_GA102`. A transfer larger than 16 MiB is refused (`NV_ERR_INVALID_ARGUMENT`) instead of being
+/// looped over: falcon memories are far smaller, and the request comes from GSP-RM.
+fn hs_dma_transfer(
+    io: &mut impl HsFalconIo,
+    mut dest: u32,
+    mut mem_off: u32,
+    src: u64,
+    size: u32,
+    cmd: u32,
+) -> core::result::Result<(), u32> {
+    use hs_regs::*;
+    if size > 16 << 20 {
+        return Err(0x1f);
+    }
+    io.poll(DMATRFCMD, DMATRFCMD_FULL, 0)?;
+    io.wr(DMATRFBASE, (src >> 8) as u32);
+    io.wr(DMATRFBASE1, ((src >> 8) >> 32) as u32 & 0x1ff);
+    let mut done = 0u32;
+    while done < size {
+        io.poll(DMATRFCMD, DMATRFCMD_FULL, 0)?;
+        io.wr(DMATRFMOFFS, dest & 0x00ff_ffff);
+        io.wr(DMATRFFBOFFS, mem_off);
+        io.wr(DMATRFCMD, cmd);
+        done += BLK;
+        dest = dest.wrapping_add(BLK);
+        mem_off = mem_off.wrapping_add(BLK);
+    }
+    io.poll(DMATRFCMD, DMATRFCMD_IDLE, DMATRFCMD_IDLE)
+}
+
+/// `kgspLoadAndExecuteHsBinary_GA102` (`kernel_gsp_falcon_ga102.c`), the CPU side of GMCAPI `EXEC_HS_BINARY`:
+/// wait for the GSP core to suspend, reset the falcon, DMA IMEM and DMEM from the given FB addresses, program
+/// the PKC boot ROM registers, `MAILBOX0 = FLCN_ERR_BINARY_NOT_STARTED`, `BOOTVEC`, start, wait for halt, then
+/// resume the GSP core. Returns the reference's `NV_STATUS` on failure.
+pub fn exec_hs_binary(
+    io: &mut impl HsFalconIo,
+    p: &HsBinaryParams,
+) -> core::result::Result<(), u32> {
+    use hs_regs::*;
+    if let Err(s) = io.wait_processor_suspend() {
+        let _ = io.rd(MAILBOX0); // printed by the reference
+        return Err(s);
+    }
+    io.falcon_reset()?;
+    // kflcnDisableCtxReq_TU102
+    let ctl = io.rd(FBIF_CTL);
+    io.wr(FBIF_CTL, ctl | (1 << 7)); // ALLOW_PHYS_NO_CTX
+    io.wr(DMACTL, 0);
+    // TRANSCFG(0): TARGET LOCAL_FB, MEM_TYPE PHYSICAL, ENGINE_ID_FLAG BAR2_FN0
+    let cfg = io.rd(FBIF_TRANSCFG0);
+    io.wr(FBIF_TRANSCFG0, (cfg & !0x0001_0007) | (1 << 2));
+    // DMATRFCMD: WRITE false, SIZE 256B, CTXDMA 0; IMEM true, SEC 1
+    let imem_cmd = (6 << 8) | (1 << 4) | (1 << 2);
+    hs_dma_transfer(
+        io,
+        p.ucode_imem_pa,
+        p.ucode_imem_va,
+        p.imem_phys_addr,
+        p.ucode_imem_size,
+        imem_cmd,
+    )?;
+    // IMEM false, SEC 0; SET_DMTAG with a DMEM VA
+    let mut dmem_cmd = imem_cmd & !((1 << 4) | (3 << 2));
+    let mut mem_off = 0;
+    if p.ucode_dmem_va != hs_params::DMEM_VA_INVALID {
+        dmem_cmd |= 1 << 16;
+        mem_off = p.ucode_dmem_va;
+    }
+    hs_dma_transfer(
+        io,
+        p.ucode_dmem_pa,
+        mem_off,
+        p.dmem_phys_addr,
+        p.ucode_dmem_size,
+        dmem_cmd,
+    )?;
+    // _kgspSetupPkcParams
+    io.wr(BROM_PARAADDR0, p.hs_sig_dmem_addr);
+    io.wr(BROM_ENGIDMASK, p.engine_id_mask);
+    io.wr(BROM_CURR_UCODE_ID, p.ucode_id & 0xff);
+    io.wr(MOD_SEL, 1); // ALGO RSA3K
+    io.wr(MAILBOX0, ERR_BINARY_NOT_STARTED);
+    io.wr(BOOTVEC, p.ucode_imem_va);
+    io.start_cpu();
+    io.wait_for_halt()?;
+    io.core_resume()
 }
 
 /// A GMCAPI event after the checks of `gmcapiDispatch` (called with no output buffer).

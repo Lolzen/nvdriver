@@ -174,6 +174,26 @@ RISC-V, LibOS boot args, Booter Load, `FALCON_OS`, RISC-V active check. Then, fo
 | GSP -> CPU requests | - | GMCAPI events on the status queue, dispatched locally while waiting: on AD10x `EXEC_HS_BINARY` is live (`kgspLoadAndExecuteHsBinary_GA102`: wait for GSP processor suspend, falcon reset, DMA IMEM/DMEM from the given physical addresses, PKC params, `MAILBOX0 = NOT_STARTED`, `BOOTVEC`, start, wait for halt, `kgspExecuteCoreResume`); `EXEC_GENERIC_BOOTLOADER` is TU102/GA100 only |
 | response matching | RPC function + sequence | GMCAPI: command ID + `GMCAPI_HEADER.sequence` (from the RPC sequence counter), response flag set |
 
+## 580 -> 615 boot path, function by function (AD10x, normal boot, 2026-12-02)
+
+Compared in the open kernel modules at tags 580.178.04 and 615.71.09 (`src/kernel/gpu/gsp/`, `message_queue_cpu.c`,
+`gsp_fw_wpr_meta.h`, `gsp_fw_heap.h`, `gsp_init_args.h`, `osinit.c`):
+
+| item | result |
+|---|---|
+| AD102 boot ucode (bootloader, Booter Load/Unload, scrubber) | **byte-identical**: `tools/extract_gsp_boot_ucode.py` on the compiled 615 `g_bindata.c` gives the same four files as the pinned 580 set (the extractor now strips the NvU64 alignment padding of 615 bindata items) |
+| `kgspExecuteBooterLoad_TU102`, `kgspExecuteBooterUnloadIfNeeded_TU102`, `kgspExecuteScrubberIfNeeded_AD102`, `kgspGetFrtsSize_TU102`, `kgspGetPrescrubbedTopFbSize_TU102`, `kgspGetFwHeapSize_IMPL` | identical |
+| `_kgspCalculateFwHeapSize` | same result on Ada (only Hopper+/vGPU constants changed) |
+| `kgspGetWprEndMargin` | 0 on a first boot in both (no override, `bootAttempts == 0`) |
+| `kgspPopulateWprMeta_TU102` | same values; the former `padding[2]` is `pagingConfig` (default registry value 0) |
+| `kgspExecuteHsFalcon_GA102` | PKC register writes moved into `_kgspSetupPkcParams`, same writes |
+| CPU sequencer (`GSP_RUN_CPU_SEQUENCER`, `kgspExecuteSequencerBuffer`) | **removed**; GSP-RM asks for HS binaries through GMCAPI `EXEC_HS_BINARY` instead |
+| GSP-RM firmware | **two files**: `gsp_ga10x.bin` and `ucodes_ga10x.bin` (`RmFetchGspRmImages`: both required on AD10x); the second goes to GSP-RM as a radix3 table in `GSP_ARGUMENTS_CACHED.bindataArgs` (`radix3`, `size`) and is freed after `GSP_INIT` |
+| queues | one shared block: page table (129 entries, one page), command queue 256 KiB, status queue 256 KiB; `msgqTxCreate` on the command queue with `NV_PGSP_QUEUE_HEAD/TAIL(0)`; after Booter Load `GspStatusQueueInit` retries `msgqRxLink` on the status queue (`NV_PGSP_MSGQ_HEAD/TAIL(0)`) for up to 4 s |
+| init | `kgspSendInitRpcs`: GMCAPI `GSP_INIT` replaces waiting for `GSP_INIT_DONE` |
+| unload | `kgspUnloadRm_IMPL`: GMCAPI `GSP_SUSPEND` (`flags` 0 for a normal unload, fire-and-forget), wait for `MAILBOX0 & 0x80000000` while handling events, then `kgspTeardown_TU102` (GSP reset, FWSEC-SB, Booter Unload) as before |
+| LibOS logs | 615 adds `MNOC`, `ROOT` and `RM_STATE_MONITOR` buffers to the init/intr/RM logs; the GA10x path keeps the three logs it gives 580 (as nouveau does) - a risk to watch in trial 615-1 |
+
 ## Integration plan for the GA10x path (behind a 615 mode, 580 stays as it is)
 
 1. Queue transport (`msgq.c` 615: register-based head/tail, new `msgqTxHeader`, `msgqRxLink`). **Done** (core,

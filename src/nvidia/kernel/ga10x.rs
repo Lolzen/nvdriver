@@ -538,6 +538,20 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
         g.gsp = ga10x_gsp::boot(pci)
             .inspect_err(|_| ga10x_gsp::free(g.scratch))?
             .into_raw();
+        if unsafe { (*g.gsp).r615 } {
+            // ga10x_gsp_rm=615 boots GSP-RM and answers GSP_INIT; the kernel-side RM (boot_rm: RM objects over 580
+            // RPC layouts) is not ported yet, so GSP-RM is unloaded again here
+            ga10x_gsp::note(
+                pci,
+                b"615: GSP-RM booted and GSP_INIT answered; boot-only mode: unloading\0",
+                0,
+                0,
+                0,
+                0,
+            );
+            g.teardown();
+            return Err(ga10x_gsp::EOPNOTSUPP);
+        }
         if let Err(e) = g.boot_rm() {
             ga10x_gsp::error(
                 pci,
