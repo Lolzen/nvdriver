@@ -16,6 +16,14 @@ file is the current entry point; go to the history file for detail on any item.
   0x30083e02 / 0x80044. Unload: `GSP_SUSPEND`, processor suspended (mailbox0 0x80000000), FWSEC-SB 0, Booter Unload
   0 with WPR2 released. Difference to 615-1: the full LibOS 3 log region set and the RM state monitor buffer (which of
   the two GSP-RM 615 needs is not isolated). Evidence category: replacement-driver hardware execution, boot path only.
+- **Trial 615-3 (2026-12-02 18:55 local, `run-20261202-185517`, git `2c384c1`, replacement-driver hardware
+  execution): kernel-side RM up on GSP-RM 615.** Machine healthy (taint 12288, no stuck task, clean sysrq restart).
+  Boot as in 615-2 (status queue 228 ms, `EXEC_HS_BINARY`, `GSP_INIT` NV_OK 701 ms). Then over 615 RM RPCs: static
+  info (heap 0x5be0000..0x59242ffff, BAR1 root 0x59376d000, internal client/device/subdevice 0xc2000007 / 0xabcd0080
+  / 0xabcd2080), heap split (client VRAM up to 0x5723fffff), BAR1 identity window (check passed), GR0 context buffers
+  0x237000 / 0x18700 / 0x6000 / 0x10000, runlists GR0 0 / CE2 1 / CE3 2, events (vectors 0 / 7 / 8) - all equal to
+  trial 2 on 580 except the larger client heap (615 reserves about 84 MiB less). Unload clean (events stopped,
+  `GSP_SUSPEND`, FWSEC-SB 0, Booter Unload 0, WPR2 released).
 - **Step 1 of the RM port (offline, for trial 615-3):** RM RPCs (GSP_RM_ALLOC/CONTROL/FREE, unchanged payloads)
   over the 615 queues; static info from `GSP_INIT`; `boot_rm` with the two changed control layouts (KGR info 4032 bytes,
   device info entries 104 bytes); in 615 mode `boot_rm` (heap split, BAR1 identity window, GR buffers, device info,
