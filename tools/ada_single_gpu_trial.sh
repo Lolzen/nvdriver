@@ -79,9 +79,7 @@ GSP_FW_DST=$FW_ROOT/nvidia/$NV_VER/gsp_ga10x.bin
 BOOT_FW_DIR=$FW_ROOT/nvidia/ad102/gsp
 USER_LIBS="libcuda libnvidia-ml libnvidia-ptxjitcompiler libnvidia-nvvm libnvidia-gpucomp"
 BLACKLIST_REQUIRED="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau"
-# gpu_unlock: out-of-tree pre-driver register unlockers (e.g. the Ada SM speed-select tools) change
-# GPU state before nvidia_rs sees it; blacklist it too if installed.
-CONFLICTING_MODULES="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau nvidia_rs gpu_unlock"
+CONFLICTING_MODULES="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau nvidia_rs"
 TAINT_STOP_MASK=$(( 16 | 128 | 16384 ))   # M (machine check), D (oops/die), L (soft lockup)
 INSMOD_ARGS="runtime_engines=1 enable_resizable_bar=0 ga10x_gsp=1 gsp_abi=580 driver_version=$NV_VER"
 # Step budgets in seconds (the watchdog adds 60 s of grace to each).
@@ -565,6 +563,17 @@ run() {
     for m in $CONFLICTING_MODULES; do
         [ ! -e "/sys/module/$m" ] || die "module $m is loaded; this must be a fresh test boot"
     done
+    # gpu_unlock (out-of-tree pre-driver register unlocker) acts only on its `targets`: refuse when it has any.
+    local unlock_note=""
+    if [ -e /sys/module/gpu_unlock ]; then
+        case " $(cat /proc/cmdline) " in
+            *" gpu_unlock.targets="*) die "gpu_unlock.targets= is on the kernel command line; drop it (or blacklist gpu_unlock) for the test boot" ;;
+        esac
+        m=$(cat /sys/module/gpu_unlock/parameters/targets 2>/dev/null)
+        case "$m" in ''|'(null)') ;; *) die "gpu_unlock is loaded with targets=$m" ;; esac
+        unlock_note="gpu_unlock loaded without targets"
+        log "note: $unlock_note"
+    fi
     [ -e "/sys/bus/pci/devices/$BDF" ] || die "GPU $BDF not present"
     [ "$(cat "/sys/bus/pci/devices/$BDF/device")" = "$(cfg DEVID)" ] || die "device at $BDF is not the prepared GPU"
     check_bar1 "$BDF"
@@ -610,6 +619,7 @@ EOF
         echo "git: $(cfg GIT_REV)"; echo "kernel: $(uname -a)"; echo "cmdline: $(cat /proc/cmdline)"
         echo "tainted before: $TAINT0"; echo "device: $BDF $(cfg DEVID)"
         echo "ko sha256: $ko_sha"; echo "insmod: pci_target=$BDF $INSMOD_ARGS"
+        [ -z "$unlock_note" ] || echo "note: $unlock_note"
     } > "$RUN/info.txt"
     command -v lspci > /dev/null && timeout 30 lspci -vv -s "$BDF" > "$RUN/lspci-before.txt" 2>&1
     dmesg > "$RUN/dmesg-before.txt" 2>&1
