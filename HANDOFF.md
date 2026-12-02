@@ -4,7 +4,7 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
-## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (nvidia-smi 615 runs on nvidia_rs, trial 615-4, 2026-12-02 UTC)
+## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (nvidia-smi 615 runs on nvidia_rs, trial 615-4; CUDA 615 ready offline, 2026-12-02 UTC)
 
 - **Trial 615-4 (2026-12-02 19:45 local, `run-20261202-194545`, git `e8fdffe`, replacement-driver hardware execution
   with the INSTALLED 615.71.09 userspace): nvidia-smi 615 works against nvidia_rs on GSP-RM 615.** Machine healthy
@@ -19,6 +19,21 @@ file is the current entry point; go to the history file for detail on any item.
   12 it lists missing: stock's open-flavor kernel RM builds it itself); GPU id info flags 0 (stock IN_USE|BOOT_MASTER
   = 9, sliStatus 0x41); a few controls answered differently by the kernel side (0x208001a3, 0x20801322, 0x20808546,
   0x90e70113). Fixed after the trial (offline): see the next item.
+- **Step 2b (offline, for trial 615-5): CUDA with the installed 615.71.09 libcuda.** From the stock 615 CUDA
+  capture: of the classes a CUDA context allocates only the channel (`NV_CHANNEL_ALLOC_PARAMS` 368 -> 376 bytes:
+  `hHandleVASpace` inserted at +0x20, so +4 up to `hUserdMemory[]`, +8 from `userdOffset` on) and the channel group
+  (20 -> 28: `reserved`, `internalFlags` appended) changed (`tools/diff_rm_layouts_615.py --set kernel`, every CUDA
+  class compared). Copy-in sizes now come from the 615 resource list (`rmapi::abi::parameter_size`); the kernel side
+  fills and reads channels through `gsp_615::rm_layout::{CHANNEL_ALLOC_580, CHANNEL_ALLOC_615}` (offsets oracle-checked
+  against the 615 headers, 136 checks) in the user channel, the golden-context channel and the ChID write-back; 615's
+  new `subDeviceId` one-hot check is applied. UVM (`tools/diff_uvm_ioctls_615.py --check-rust`, 61 routes):
+  `ROUTES_615` (UVM_FREE 16 bytes, base only, the whole range goes as in 615's `uvm_free`; UVM_UNREGISTER_CHANNEL
+  12 bytes, handles at +0/+4), the 12 commands 615 dropped unknown, the session/counter/event-queue commands and the
+  new residency/dma-buf ones routed at 615 sizes and answered NOT_SUPPORTED (not ported). Every control the kernel
+  side itself sends to GSP-RM compared 580 vs 615: only those already ported and the GSS-legacy telemetry (off in 615
+  mode) differ. Trial script: `GSP_RM=615` adds `cuda_basic.py` (installed libcuda.so.1, checked to be 615.71.09)
+  after the nvidia-smi steps. Evidence: [A]/[S] layouts and handlers from the 615 headers/source, [O] stock captures;
+  no hardware run of this code yet.
 - **GSS-legacy and BinaryApi forwards (offline, after 615-4, prompted by upstream PR #291):** the 615 RM forwards
   bit-15 commands and every command on BinaryApi objects to GSP-RM before any table lookup; implemented for 615 mode
   (`rmapi::abi`, `gsp_route::pass_through_615`), `tables_615.rs` now the open flavor alone. Fixes the 615-4 case where

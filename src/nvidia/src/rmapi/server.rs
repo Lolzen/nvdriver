@@ -688,7 +688,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
 
     /// `NV_ESC_RM_ALLOC` after the dispatcher. `pointer_nonnull` says whether the caller
     /// passed a parameter pointer; `params` is the copied-in block, whose length is
-    /// `resources::parameter_size(class, pointer_nonnull)` (empty when that fails: the
+    /// `abi::parameter_size(class, pointer_nonnull)` (empty when that fails: the
     /// failure is reported from here). The size field of NVOS64 is not consulted, as in the
     /// original.
     pub fn alloc<O: Objects>(
@@ -700,7 +700,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         objects: &mut O,
     ) -> NvStatus {
         // serverAllocApiCopyIn (_nv056291rm): class and parameter rules come first.
-        let expected = match resources::parameter_size(request.class, pointer_nonnull) {
+        let expected = match abi::parameter_size(request.class, pointer_nonnull) {
             Ok(size) => size as usize,
             Err(status) => return status,
         };

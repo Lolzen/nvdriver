@@ -346,6 +346,62 @@ pub fn route_of(command: u32) -> Option<&'static Route> {
         .find(|route| route.command == command)
 }
 
+/// nvidia-uvm 615.71.09 (`ga10x_gsp_rm=615`): the commands whose parameter block changed and the new ones,
+/// sizes and `rmStatus` offsets from the 615 `uvm_ioctl.h` (`tools/diff_uvm_ioctls_615.py --check-rust`).
+/// The session/counter/event-queue commands lost `sessionIndex`, `UVM_FREE` its `length`,
+/// `UVM_UNREGISTER_CHANNEL` its `gpuUuid`; 0x51..0x55 (residency query, dma-buf import) are new
+/// (`UVM_ROUTE_CMD_STACK_INIT_CHECK` in 615's `uvm.c`).
+pub const ROUTES_615: [Route; 14] = [
+    route(0x0a, "UVM_ADD_SESSION", 0x08, 0x04, true, false),
+    route(0x0c, "UVM_ENABLE_COUNTERS", 0x388, 0x384, true, false),
+    route(0x0d, "UVM_MAP_COUNTER", 0x28, 0x20, true, false),
+    route(0x0e, "UVM_CREATE_EVENT_QUEUE", 0x28, 0x24, true, false),
+    route(0x0f, "UVM_REMOVE_EVENT_QUEUE", 0x08, 0x04, true, false),
+    route(0x10, "UVM_MAP_EVENT_QUEUE", 0x38, 0x30, true, false),
+    route(0x11, "UVM_EVENT_CTRL", 0x10, 0x0c, true, false),
+    route(0x1c, "UVM_UNREGISTER_CHANNEL", 0x0c, 0x08, true, false),
+    route(0x22, "UVM_FREE", 0x10, 0x08, true, false),
+    route(0x51, "UVM_QUERY_RESIDENCY", 0x50, 0x4c, true, false),
+    route(
+        0x52,
+        "UVM_IS_DMA_BUF_IMPORT_SUPPORTED",
+        0x08,
+        0x04,
+        true,
+        false,
+    ),
+    route(0x53, "UVM_IMPORT_DMA_BUF", 0x18, 0x14, true, false),
+    route(0x54, "UVM_MAP_DMA_BUF", 0x28, 0x20, true, false),
+    route(0x55, "UVM_UNMAP_DMA_BUF", 0x28, 0x20, true, false),
+];
+
+/// Commands 615's `uvm_ioctl.h` no longer has (range groups, MPS registration, system-wide atomics,
+/// RUN_TEST, REMOVE_SESSION): an unknown command there.
+pub const REMOVED_615: [u32; 12] = [
+    0x09, 0x0b, 0x12, 0x13, 0x17, 0x18, 0x1f, 0x28, 0x29, 0x35, 0x36, 0x37,
+];
+
+/// The route of `command` under the active RM API (see `rmapi::abi`).
+pub fn route_in(abi: crate::rmapi::abi::Abi, command: u32) -> Option<&'static Route> {
+    match abi {
+        crate::rmapi::abi::Abi::R580 => route_of(command),
+        crate::rmapi::abi::Abi::R615 => {
+            if REMOVED_615.contains(&command) {
+                return None;
+            }
+            ROUTES_615
+                .iter()
+                .find(|route| route.command == command)
+                .or_else(|| route_of(command))
+        }
+    }
+}
+
+/// [`route_in`] for the interface the driver presents.
+pub fn route_active(command: u32) -> Option<&'static Route> {
+    route_in(crate::rmapi::abi::current(), command)
+}
+
 /// Linux error numbers the module returns from the system call itself.
 pub mod errno {
     pub const ENOSYS: i32 = 38;

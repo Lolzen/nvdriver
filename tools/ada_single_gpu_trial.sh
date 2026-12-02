@@ -60,8 +60,9 @@
 # device info, events) and keeps the GPU up, presenting the 615.71.09 RM API (control tables decoded from
 # the 615 nv-kernel.o_binary, driver version 615.71.09). The steps are nvidia-smi (first open, recorded),
 # nvidia-smi -L and nvidia-smi -q of the INSTALLED 615.71.09 userspace (/usr/bin/nvidia-smi and the
-# system's libnvidia-ml, nothing from the 580 package); CUDA is not run yet (615 UVM and channel layouts
-# are the next step). nvidia_rs boots GSP-RM at most once per module load in this mode. `prepare` is the
+# system's libnvidia-ml, nothing from the 580 package), then tools/ioctl_capture/cuda_basic.py under the
+# recorder with the installed libcuda.so.1 (615 channel/TSG layouts and UVM ioctls; no parity suite or
+# benchmark yet). nvidia_rs boots GSP-RM at most once per module load in this mode. `prepare` is the
 # same as for 580 (it provides the boot ucode files).
 set -u
 export PATH="$PATH:/usr/sbin:/sbin"
@@ -270,7 +271,7 @@ r615_verdict() { # r615_verdict KERNEL_LOG
 # The installed 615.71.09 nvidia-smi and NVML (the 615 trial runs these, not the 580 package's).
 SMI615=/usr/bin/nvidia-smi
 check_userspace615() {
-    local nvml
+    local nvml cuda
     [ -x "$SMI615" ] || die "$SMI615 missing (it comes with the installed 615.71.09 driver)"
     nvml=$(ldconfig -p 2>/dev/null | sed -n 's/.*libnvidia-ml\.so\.1 (libc6,x86-64) => //p' | head -n 1)
     [ -n "$nvml" ] || die "libnvidia-ml.so.1 not found by ldconfig"
@@ -278,11 +279,17 @@ check_userspace615() {
         *615.71.09*) ;;
         *) die "libnvidia-ml.so.1 is $(readlink -f "$nvml"), not 615.71.09" ;;
     esac
+    cuda=$(ldconfig -p 2>/dev/null | sed -n 's/.*libcuda\.so\.1 (libc6,x86-64) => //p' | head -n 1)
+    [ -n "$cuda" ] || die "libcuda.so.1 not found by ldconfig"
+    case "$(readlink -f "$cuda")" in
+        *615.71.09*) ;;
+        *) die "libcuda.so.1 is $(readlink -f "$cuda"), not 615.71.09" ;;
+    esac
 }
 
 worst_case_minutes() {
     if [ "$GSP_RM" = 615 ]; then
-        echo $(( (300 + B_INSMOD + B_NODES + B_FIRST_OPEN + 2 * B_SMI + 4 * 70 + 240 + 59) / 60 ))
+        echo $(( (300 + B_INSMOD + B_NODES + B_FIRST_OPEN + 2 * B_SMI + B_CUDA_BASIC + 5 * 70 + 240 + 59) / 60 ))
         return
     fi
     local perf=0
@@ -775,9 +782,19 @@ EOF
         step smi_q "$B_SMI" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-615-smi-q.jsonl" \
             "LD_PRELOAD=$PREP/nv_ioctl_capture.so" "$SMI615" -q
         gate "nvidia-smi -q (615)"
+        # CUDA with the installed 615 libcuda (LD_LIBRARY_PATH is unset in the namespace in 615 mode)
+        step capture_cuda_basic "$B_CUDA_BASIC" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-cuda-basic.jsonl" \
+            "LD_PRELOAD=$PREP/nv_ioctl_capture.so" python3 "$REPO/tools/ioctl_capture/cuda_basic.py"
+        gate "cuda_basic.py (615)"
+        local cuda_verdict="cuda_basic rc $STEP_RC"
+        if grep -q '^roundtrip_match True' "$RUN/capture_cuda_basic.out"; then
+            cuda_verdict="$cuda_verdict, host-device round trip OK"
+        else
+            cuda_verdict="$cuda_verdict, round trip NOT confirmed"
+        fi
         dmesg > "$RUN/dmesg-615.txt" 2>&1
         grep -E 'ga10x: |nvidia_rs' "$RUN/dmesg-615.txt" > "$RUN/r615.txt"
-        finish "615: nvidia-smi steps ran; $v615"
+        finish "615: nvidia-smi steps ran; $cuda_verdict; $v615"
     fi
     # First open of the GPU node boots GSP-RM; record it, and stop if it fails (a failed boot is
     # retried in full by every later open, on a GPU in an unknown state).

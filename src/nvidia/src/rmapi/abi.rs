@@ -43,7 +43,26 @@ pub fn set(abi: Abi) {
     );
 }
 
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+std::thread_local! {
+    static THREAD_ABI: core::cell::Cell<Option<Abi>> = const { core::cell::Cell::new(None) };
+}
+
+/// Tests only: the interface the calling thread sees (`None`: the global one), so a test can exercise
+/// the 615 paths without touching the global the other tests run under.
+#[cfg(test)]
+pub fn set_thread_override(abi: Option<Abi>) {
+    THREAD_ABI.with(|c| c.set(abi));
+}
+
 pub fn current() -> Abi {
+    #[cfg(test)]
+    if let Some(abi) = THREAD_ABI.with(|c| c.get()) {
+        return abi;
+    }
     if ACTIVE.load(Ordering::Acquire) == 615 {
         Abi::R615
     } else {
@@ -126,6 +145,36 @@ pub fn resource(class: u32) -> Option<&'static ResourceDescriptor> {
 
 pub fn resource_in(abi: Abi, class: u32) -> Option<&'static ResourceDescriptor> {
     tables(abi).resources.iter().find(|r| r.class == class)
+}
+
+/// The size of the allocation parameter block `NV_ESC_RM_ALLOC` copies in for `class` under the active
+/// interface (`serverAllocApiCopyIn`: the class's `allocParamSize`; a required block without a pointer is
+/// INVALID_ARGUMENT; an optional one without a pointer is 0 bytes). Under 615 the size comes from the 615
+/// resource list (channels 376 bytes, channel groups 28 instead of 368 and 20) and a class 615 does not
+/// list is INVALID_CLASS; the rest of the allocation keeps nvdriver's descriptors.
+pub fn parameter_size(class: u32, pointer_nonnull: bool) -> Result<u32, nv_rs_abi::NvStatus> {
+    parameter_size_in(current(), class, pointer_nonnull)
+}
+
+pub fn parameter_size_in(
+    abi: Abi,
+    class: u32,
+    pointer_nonnull: bool,
+) -> Result<u32, nv_rs_abi::NvStatus> {
+    match abi {
+        Abi::R580 => resources::parameter_size(class, pointer_nonnull),
+        Abi::R615 => {
+            let desc = resource_in(abi, class).ok_or(nv_rs_abi::NvStatus::INVALID_CLASS)?;
+            if desc.required && !pointer_nonnull {
+                return Err(nv_rs_abi::NvStatus::INVALID_ARGUMENT);
+            }
+            Ok(if desc.required || pointer_nonnull {
+                desc.parameter_size
+            } else {
+                0
+            })
+        }
+    }
 }
 
 /// `RM_GSS_LEGACY_MASK` / `RM_GSS_LEGACY_MASK_PRIVILEGED` (interface/deprecated/rmapi_deprecated.h).

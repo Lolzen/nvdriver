@@ -1317,7 +1317,10 @@ fn post_alloc(
             // back to the caller: the context share's subcontext id, a channel's ChID only (the kernel-side fields
             // of NV_CHANNEL_ALLOC_PARAMS stay ours, as with NVIDIA's kernel side)
             if is_gsp_channel_class(class) {
-                wr(params, 0x84, rd(p, 0x84));
+                let cid = objs::channel_layout(g).cid;
+                if params.len() >= cid + 4 {
+                    wr(params, cid, rd(p, cid));
+                }
             } else if class == 0x9067 {
                 wr(params, 8, rd(p, 8));
             }
@@ -1412,8 +1415,10 @@ fn free_memory_users(client: u32, owner: u64, object: u32) -> Option<u32> {
     None
 }
 
-/// `AMPERE_CHANNEL_GPFIFO_A`: USERD = hUserdMemory[0] (+0x20) + userdOffset[0] (+0x40), which must be video memory
-/// with the 512-byte USERD inside it; the error notifier = hObjectError (+0), its first system-memory page.
+/// `AMPERE_CHANNEL_GPFIFO_A`: USERD = hUserdMemory[0] + userdOffset[0] (+0x20 / +0x40 on 580, +0x24 / +0x48 on 615:
+/// [`objs::channel_layout`]), which must be video memory with the 512-byte USERD inside it; the error notifier =
+/// hObjectError (+0), its first system-memory page. 615's `kchannelConstruct_IMPL` first refuses a nonzero
+/// `subDeviceId` that is not one-hot within `NVA06F_DMA_SUBDEVICE_MASK` (INVALID_ARGUMENT).
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn channel(
@@ -1425,11 +1430,20 @@ fn channel(
     class: u32,
     p: &mut [u8],
 ) -> Result<u32, i32> {
-    let userd_off = u64::from(rd(p, 0x40)) | u64::from(rd(p, 0x44)) << 32;
+    let l = objs::channel_layout(g);
+    if p.len() < l.user_end {
+        return Ok(ST_INVALID_ARGUMENT);
+    }
+    if g.r615()
+        && !nv_rs_core::gpu::gsp_615::rm_layout::sub_device_id_valid(rd(p, l.sub_device_id))
+    {
+        return Ok(ST_INVALID_ARGUMENT);
+    }
+    let userd_off = rd64(p, l.userd_offset);
     let userd = node
         .classes
         .memory
-        .find(client, rd(p, 0x20))
+        .find(client, rd(p, l.h_userd_memory))
         .map(|m| m.backing);
     let userd_pa = match userd {
         Some(nv_rs_core::rmapi::memory::Backing::Video {

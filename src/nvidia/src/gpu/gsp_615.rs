@@ -1778,6 +1778,78 @@ pub mod rm_layout {
     pub const GR_GET_INFO_V2_BYTES: usize = 528;
     pub const GR_GET_INFO_V2_ROUTE: usize = 512;
     pub const GR_INFO_MAX_SIZE: usize = 63;
+
+    /// `NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS` (580: 20): `reserved` and `internalFlags` appended.
+    pub const CHANNEL_GROUP_ALLOC_BYTES: usize = 28;
+
+    /// The fields of `NV_CHANNEL_ALLOC_PARAMS` the kernel side reads or fills, by offset. 615 inserts
+    /// `hHandleVASpace` (+0x20) after `hVASpace`, which moves everything from `hUserdMemory` on by 4 and, from the
+    /// 8-aligned `userdOffset` on, by 8 (376 bytes instead of 368). `hObjectError` (+0), `hObjectBuffer` (+4),
+    /// `gpFifoOffset` (+8), `gpFifoEntries` (+0x10), `flags` (+0x14), `hContextShare` (+0x18) and `hVASpace`
+    /// (+0x1c) are where they were.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ChannelAlloc {
+        pub bytes: usize,
+        /// The end of the part a client fills (`hObjectEccError` included).
+        pub user_end: usize,
+        pub h_userd_memory: usize,
+        pub userd_offset: usize,
+        pub engine_type: usize,
+        pub cid: usize,
+        pub sub_device_id: usize,
+        pub instance_mem: usize,
+        pub userd_mem: usize,
+        pub ramfc_mem: usize,
+        pub mthdbuf_mem: usize,
+        pub h_phys_channel_group: usize,
+        pub internal_flags: usize,
+        pub error_notifier_mem: usize,
+        pub process_id: usize,
+    }
+
+    /// 580.178.04 (the offsets the GA10x path has used since trial 2).
+    pub const CHANNEL_ALLOC_580: ChannelAlloc = ChannelAlloc {
+        bytes: 0x170,
+        user_end: 0x90,
+        h_userd_memory: 0x20,
+        userd_offset: 0x40,
+        engine_type: 0x80,
+        cid: 0x84,
+        sub_device_id: 0x88,
+        instance_mem: 0x90,
+        userd_mem: 0xa8,
+        ramfc_mem: 0xc0,
+        mthdbuf_mem: 0xd8,
+        h_phys_channel_group: 0xf0,
+        internal_flags: 0xf4,
+        error_notifier_mem: 0xf8,
+        process_id: 0x128,
+    };
+
+    /// 615.71.09 (`alloc/alloc_channel.h`; checked by tools/oracle_gsp_615.py).
+    pub const CHANNEL_ALLOC_615: ChannelAlloc = ChannelAlloc {
+        bytes: 0x178,
+        user_end: 0x98,
+        h_userd_memory: 0x24,
+        userd_offset: 0x48,
+        engine_type: 0x88,
+        cid: 0x8c,
+        sub_device_id: 0x90,
+        instance_mem: 0x98,
+        userd_mem: 0xb0,
+        ramfc_mem: 0xc8,
+        mthdbuf_mem: 0xe0,
+        h_phys_channel_group: 0xf8,
+        internal_flags: 0xfc,
+        error_notifier_mem: 0x100,
+        process_id: 0x130,
+    };
+
+    /// `kchannelConstruct_IMPL` of 615 (new there): a nonzero `subDeviceId` must be one-hot within
+    /// `NVA06F_DMA_SUBDEVICE_MASK` (15:4), else INVALID_ARGUMENT.
+    pub const fn sub_device_id_valid(id: u32) -> bool {
+        id == 0 || (id & !0xfff0 == 0 && id.count_ones() == 1)
+    }
 }
 
 /// What the GA10x kernel side takes from the static info (`parse_static_info` of the 580 path), from the 615

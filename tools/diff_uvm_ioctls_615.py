@@ -4,6 +4,12 @@
 from each tree's own headers.
 
     OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_uvm_ioctls_615.py [--show NAME ...]
+    OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_uvm_ioctls_615.py --check-rust
+
+`--check-rust` checks the routes nvdriver uses under the 615 interface (`src/nvidia/src/uvm/ioctl.rs`:
+`ROUTES_615` first, then the 580 `ROUTES`/`EXT_ROUTES`, minus `REMOVED_615`) against the 615 headers: every
+615 ioctl nvdriver routes has the 615 size and `rmStatus` offset, `REMOVED_615` is exactly the set 615 dropped,
+and no route survives for a command 615 does not have.
 
 Output: one line per ioctl (`same`, `DIFF`, `only580`, `only615`) with its number and 615 size, and a unified diff
 of each changed layout.
@@ -61,6 +67,58 @@ def collect(root: Path, tmp: Path, tag: str):
     return numbers, layouts
 
 
+ROUTE = re.compile(r'route\(\s*(0x[0-9a-fA-F]+),\s*"(\w+)",\s*(0x[0-9a-fA-F]+|\d+),\s*(0x[0-9a-fA-F]+|\d+),', re.S)
+
+
+def table(text, name):
+    start = text.index(f"pub const {name}:")
+    return text[start:text.index("];", start)]
+
+
+def check_rust(n5, n6, l6) -> int:
+    rs = (Path(__file__).resolve().parents[1] / "src/nvidia/src/uvm/ioctl.rs").read_text()
+    r615 = {int(c, 16): (nm, int(a, 0), int(b, 0)) for c, nm, a, b in ROUTE.findall(table(rs, "ROUTES_615"))}
+    r580 = {}
+    for t in ("ROUTES", "EXT_ROUTES"):
+        for c, nm, a, b in ROUTE.findall(table(rs, t)):
+            r580[int(c, 16)] = (nm, int(a, 0), int(b, 0))
+    removed = {int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", table(rs, "REMOVED_615").split("=", 1)[1])}
+    want_removed = {int(n5[k]) for k in set(n5) - set(n6)}
+    errors = []
+    if removed != want_removed:
+        errors.append(f"REMOVED_615 {sorted(map(hex, removed))} != 615 drops {sorted(map(hex, want_removed))}")
+    by_number = {int(v): k for k, v in n6.items()}
+    active = dict(r580)
+    active.update(r615)
+    checked = 0
+    for cmd, (nm, size, st) in sorted(active.items()):
+        if cmd in removed:
+            continue
+        name = by_number.get(cmd)
+        if name is None:
+            if cmd in r580 and cmd not in r615:
+                continue  # an nvdriver extension route (not a 615 command): left as it is under 580
+            errors.append(f"{nm} {cmd:#x}: not a 615 command")
+            continue
+        body = l6.get(params_of(name), "")
+        size6 = re.search(r"total size \(bytes\):\s*(\d+)", body)
+        st6 = re.search(r"/\* *(\d+) *\| *4 \*/ NV_STATUS rmStatus", body)
+        if not size6 or not st6:
+            continue  # no params struct (INITIALIZE-style)
+        checked += 1
+        if (size, st) != (int(size6.group(1)), int(st6.group(1))):
+            errors.append(f"{nm} {cmd:#x}: route ({size:#x}, {st:#x}) != 615 ({int(size6.group(1)):#x}, "
+                          f"{int(st6.group(1)):#x})")
+    for cmd in sorted(set(int(v) for v in n6.values()) - set(active)):
+        name = by_number[cmd]
+        if params_of(name) in l6:
+            errors.append(f"{name} {cmd:#x}: a 615 command without a route")
+    for e in errors:
+        print("FAIL", e)
+    print(f"{checked} routes checked against 615, {len(removed)} removed; {'OK' if not errors else 'FAILED'}")
+    return 1 if errors else 0
+
+
 def params_of(name):
     return f"{name}_PARAMS"
 
@@ -70,6 +128,7 @@ def main() -> int:
     ap.add_argument("--root580", default=os.environ.get("OPEN_GPU_ROOT_580", ""))
     ap.add_argument("--root615", default=os.environ.get("OPEN_GPU_ROOT_615", ""))
     ap.add_argument("--show", nargs="*", default=[], help="print these ioctls' 615 layouts")
+    ap.add_argument("--check-rust", action="store_true")
     args = ap.parse_args()
     if not args.root580 or not args.root615:
         print("need OPEN_GPU_ROOT_580 and OPEN_GPU_ROOT_615")
@@ -77,6 +136,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as d:
         n5, l5 = collect(Path(args.root580), Path(d), "580")
         n6, l6 = collect(Path(args.root615), Path(d), "615")
+    if args.check_rust:
+        return check_rust(n5, n6, l6)
     diffs = 0
     names = sorted(set(n5) | set(n6), key=lambda n: int(n6.get(n, n5.get(n))))
     for name in names:

@@ -344,3 +344,22 @@ GSS-legacy and BinaryApi rules (above). Candidates for step 2b and the nvidia-sm
 large control replies (continuation records), CPU-RM answers for BUS_GET_INFO_V2 and fabric probe info, the display
 common 0x730102/0x730107 answers, the CUDA bring-up items (usermode window, GR/SM-order controls), and its R620 UVM
 ioctl and channel allocation layouts.
+
+## Step 2b: CUDA on the 615 interface (2026-12-02, offline)
+
+- **Allocations** (stock 615 CUDA capture: 0x41, 0xcb33, 0x80, 0x2080, 0x2081, 0xc461, 0x90e6, 0xde, 0x90f1,
+  0x50a0, 0x40, 0xa06c, 0x9067, 0x3e, 0xc56f, 0xc9c0, 0xc7b5, 0x79, 0x83de): parameter blocks compared with
+  `tools/diff_rm_layouts_615.py --set kernel` (gdb `ptype /o` of both trees). Changed: `NV_CHANNEL_ALLOC_PARAMS`
+  (376 bytes, `hHandleVASpace` at +0x20, unused anywhere in the 615 source: passed through) and
+  `NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS` (28 bytes). 615's `kchannelConstruct_IMPL` adds a `subDeviceId` one-hot
+  check; the rest of the CPU-side construction is unchanged for this path.
+- **Implementation:** `rmapi::abi::parameter_size` (615 resource list in 615 mode), `gsp_615::rm_layout::ChannelAlloc`
+  (580/615 offsets; 615 oracle-checked), used by `ga10x_objects::channel_alloc`, the golden channel and
+  `gsp_route::channel`; TSG blocks are forwarded at their full 615 size.
+- **UVM:** `uvm::ioctl::{ROUTES_615, REMOVED_615, route_in}` (checked against the 615 headers by
+  `tools/diff_uvm_ioctls_615.py --check-rust`); `free_615` (615 `uvm_free(va_space, base)`), the 615
+  `UVM_UNREGISTER_CHANNEL` layout; session/counter/event-queue and residency/dma-buf commands NOT_SUPPORTED (gap).
+- **Controls the kernel side sends itself:** all compared 580 vs the 615 open-flavor table; differing ones are either
+  ported (KGR info, device info, GR info V2) or GSS-legacy telemetry, which is off in 615 mode.
+- **Not covered yet:** the device class list as stock builds it (GSP-RM's is passed through), RUSD (0xde polling),
+  memory accounting (0x3d0f), the parity suite and benchmarks under 615.

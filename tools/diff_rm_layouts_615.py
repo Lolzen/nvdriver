@@ -24,7 +24,8 @@ from oracle_gsp_615 import DEFINES, PRELUDE_SOURCE, makefile_flags  # noqa: E402
 HEADERS = [
     "ctrl/ctrl2080.h", "ctrl/ctrl0080.h", "ctrl/ctrl90f1.h", "ctrl/ctrla06c.h", "ctrl/ctrla06f.h",
     "nvos.h", "class/cl0000.h", "class/cl0080.h", "class/cl2080.h", "class/cla06c.h", "class/cl9067.h",
-    "class/cl90f1.h", "alloc/alloc_channel.h",
+    "class/cl90f1.h", "alloc/alloc_channel.h", "class/cl0070.h", "class/clb0b5sw.h", "class/cl0005.h",
+    "class/cl83de.h", "class/clcb33.h", "class/clc640.h", "class/cl00de.h",
 ]
 
 # (what uses it, type): the kernel side's RPCs, controls and allocs
@@ -55,6 +56,15 @@ KERNEL_TYPES = [
     ("alloc channel", "NV_CHANNEL_ALLOC_PARAMS"),
     ("alloc vaspace 0x90f1", "NV_VASPACE_ALLOCATION_PARAMETERS"),
     ("alloc memory", "NV_MEMORY_ALLOCATION_PARAMS"),
+    # the remaining classes a CUDA context allocates (stock 615 capture, cuda_basic.py)
+    ("alloc virtual memory 0x50a0", "NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS"),
+    ("alloc compute 0xc9c0", "NV_GR_ALLOCATION_PARAMETERS"),
+    ("alloc copy 0xc7b5", "NVB0B5_ALLOCATION_PARAMETERS"),
+    ("alloc event 0x79", "NV0005_ALLOC_PARAMETERS"),
+    ("alloc debugger 0x83de", "NV83DE_ALLOC_PARAMETERS"),
+    ("alloc RUSD 0xde", "NV00DE_ALLOC_PARAMETERS"),
+    ("alloc CC 0xcb33", "NV_CONFIDENTIAL_COMPUTE_ALLOC_PARAMS"),
+    ("alloc MIG monitor 0xc640", "NVC640_ALLOCATION_PARAMETERS"),
 ]
 
 # the RM API escape parameter blocks userspace (libcuda, NVML) passes through /dev/nvidia*

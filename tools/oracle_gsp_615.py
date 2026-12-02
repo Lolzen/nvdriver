@@ -171,6 +171,26 @@ FACTS = {
     "gr_info_v2.sizeof": "sizeof(NV2080_CTRL_GR_GET_INFO_V2_PARAMS)",
     "gr_info_v2.grRouteInfo": "offsetof(NV2080_CTRL_GR_GET_INFO_V2_PARAMS, grRouteInfo)",
     "NV2080_CTRL_GR_INFO_MAX_SIZE": "NV2080_CTRL_GR_INFO_MAX_SIZE",
+    # allocation blocks the kernel side fills for GSP-RM (alloc/alloc_channel.h, cla06c.h)
+    "tsg.sizeof": "sizeof(NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS)",
+    "chan.sizeof": "sizeof(NV_CHANNEL_ALLOC_PARAMS)",
+    "chan.hObjectEccError.end": "offsetof(NV_CHANNEL_ALLOC_PARAMS, hObjectEccError) + 4",
+    "chan.hUserdMemory": "offsetof(NV_CHANNEL_ALLOC_PARAMS, hUserdMemory)",
+    "chan.userdOffset": "offsetof(NV_CHANNEL_ALLOC_PARAMS, userdOffset)",
+    "chan.engineType": "offsetof(NV_CHANNEL_ALLOC_PARAMS, engineType)",
+    "chan.cid": "offsetof(NV_CHANNEL_ALLOC_PARAMS, cid)",
+    "chan.subDeviceId": "offsetof(NV_CHANNEL_ALLOC_PARAMS, subDeviceId)",
+    "chan.instanceMem": "offsetof(NV_CHANNEL_ALLOC_PARAMS, instanceMem)",
+    "chan.userdMem": "offsetof(NV_CHANNEL_ALLOC_PARAMS, userdMem)",
+    "chan.ramfcMem": "offsetof(NV_CHANNEL_ALLOC_PARAMS, ramfcMem)",
+    "chan.mthdbufMem": "offsetof(NV_CHANNEL_ALLOC_PARAMS, mthdbufMem)",
+    "chan.hPhysChannelGroup": "offsetof(NV_CHANNEL_ALLOC_PARAMS, hPhysChannelGroup)",
+    "chan.internalFlags": "offsetof(NV_CHANNEL_ALLOC_PARAMS, internalFlags)",
+    "chan.errorNotifierMem": "offsetof(NV_CHANNEL_ALLOC_PARAMS, errorNotifierMem)",
+    "chan.ProcessID": "offsetof(NV_CHANNEL_ALLOC_PARAMS, ProcessID)",
+    "chan.flags": "offsetof(NV_CHANNEL_ALLOC_PARAMS, flags)",
+    "chan.hVASpace": "offsetof(NV_CHANNEL_ALLOC_PARAMS, hVASpace)",
+    "chan.gpFifoEntries": "offsetof(NV_CHANNEL_ALLOC_PARAMS, gpFifoEntries)",
 }
 
 # What nvdriver uses for 615.71.09. Values marked "shared" are the 620 constants in gsp_rpc.rs, which the
@@ -207,7 +227,7 @@ EXTRA_HEADERS = (
     "gsp/gsp_fw_wpr_meta.h", "gpu/gsp/gsp_init_args.h", "libos_init_args.h", "msgq/msgq_priv.h",
     "gpu/gsp/gsp_static_config.h", "gmcapi/gmcapi_base.h", "gmcapi/gmcapi_gsp.h", "mctp_format.h",
     "nvdm_format.h", "vgpu/rpc_global_enums.h", "gpu/mem_mgr/rm_page_size.h", "rmgspseq.h",
-    "ctrl/ctrl2080.h", "ctrl/ctrl0080.h", "gpu/fifo/engine_info.h",
+    "ctrl/ctrl2080.h", "ctrl/ctrl0080.h", "gpu/fifo/engine_info.h", "alloc/alloc_channel.h", "class/cla06c.h",
 )
 
 # gsp_615.rs constant (module::NAME) -> header fact it must equal
@@ -252,6 +272,22 @@ RUST_FACTS = {
     "rm_layout::GR_GET_INFO_V2_BYTES": "gr_info_v2.sizeof",
     "rm_layout::GR_GET_INFO_V2_ROUTE": "gr_info_v2.grRouteInfo",
     "rm_layout::GR_INFO_MAX_SIZE": "NV2080_CTRL_GR_INFO_MAX_SIZE",
+    "rm_layout::CHANNEL_GROUP_ALLOC_BYTES": "tsg.sizeof",
+    "rm_layout::CHANNEL_ALLOC_615.bytes": "chan.sizeof",
+    "rm_layout::CHANNEL_ALLOC_615.user_end": "chan.hObjectEccError.end",
+    "rm_layout::CHANNEL_ALLOC_615.h_userd_memory": "chan.hUserdMemory",
+    "rm_layout::CHANNEL_ALLOC_615.userd_offset": "chan.userdOffset",
+    "rm_layout::CHANNEL_ALLOC_615.engine_type": "chan.engineType",
+    "rm_layout::CHANNEL_ALLOC_615.cid": "chan.cid",
+    "rm_layout::CHANNEL_ALLOC_615.sub_device_id": "chan.subDeviceId",
+    "rm_layout::CHANNEL_ALLOC_615.instance_mem": "chan.instanceMem",
+    "rm_layout::CHANNEL_ALLOC_615.userd_mem": "chan.userdMem",
+    "rm_layout::CHANNEL_ALLOC_615.ramfc_mem": "chan.ramfcMem",
+    "rm_layout::CHANNEL_ALLOC_615.mthdbuf_mem": "chan.mthdbufMem",
+    "rm_layout::CHANNEL_ALLOC_615.h_phys_channel_group": "chan.hPhysChannelGroup",
+    "rm_layout::CHANNEL_ALLOC_615.internal_flags": "chan.internalFlags",
+    "rm_layout::CHANNEL_ALLOC_615.error_notifier_mem": "chan.errorNotifierMem",
+    "rm_layout::CHANNEL_ALLOC_615.process_id": "chan.ProcessID",
 }
 
 # Values that are local to a .c function, checked against the source text:
@@ -275,8 +311,21 @@ RUST_FILE = Path(__file__).resolve().parents[1] / "src/nvidia/src/gpu/gsp_615.rs
 
 def rust_constants(path: Path) -> dict:
     """`pub const NAME: T = <literal or simple expression>;` of gsp_615.rs, keyed `module::NAME` (top level: NAME)."""
-    consts, stack = {}, []
+    consts, stack, record = {}, [], None
     for line in path.read_text().splitlines():
+        # a struct constant `pub const NAME: Type = Type { field: value, ... };` -> `module::NAME.field`
+        if record is not None:
+            if re.match(r"\s*\};", line):
+                record = None
+                continue
+            m = re.match(r"\s*(\w+): (0x[0-9a-fA-F_]+|\d[\d_]*),", line)
+            if m:
+                consts[record + "." + m.group(1)] = int(m.group(2).replace("_", ""), 0)
+            continue
+        m = re.match(r"\s*pub const (\w+): \w+ = \w+ \{$", line)
+        if m:
+            record = ("::".join(stack) + "::" if stack else "") + m.group(1)
+            continue
         m = re.match(r"\s*pub mod (\w+) \{", line)
         if m:
             stack.append(m.group(1))

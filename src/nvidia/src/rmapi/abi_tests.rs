@@ -245,3 +245,30 @@ fn binary_api_objects_pass_everything_through() {
     assert_eq!(abi::binary_api(Abi::R615, 0x2080), None);
     assert_eq!(abi::binary_api(Abi::R580, 0x2081), None);
 }
+
+#[test]
+fn allocation_parameter_sizes() {
+    // the two classes of a CUDA context whose blocks grew in 615
+    assert_eq!(abi::parameter_size_in(Abi::R580, 0xc56f, true), Ok(368));
+    assert_eq!(abi::parameter_size_in(Abi::R615, 0xc56f, true), Ok(376));
+    assert_eq!(abi::parameter_size_in(Abi::R580, 0xa06c, true), Ok(20));
+    assert_eq!(abi::parameter_size_in(Abi::R615, 0xa06c, true), Ok(28));
+    // unchanged ones, and the optional-pointer rule
+    for class in [
+        0x80, 0x2080, 0x90f1, 0x40, 0x3e, 0x9067, 0xc9c0, 0xc7b5, 0x79, 0xde,
+    ] {
+        assert_eq!(
+            abi::parameter_size_in(Abi::R580, class, true),
+            abi::parameter_size_in(Abi::R615, class, true),
+            "{class:#x}"
+        );
+        assert_eq!(
+            abi::parameter_size_in(Abi::R580, class, false),
+            abi::parameter_size_in(Abi::R615, class, false),
+            "{class:#x}"
+        );
+    }
+    // a class 615 dropped
+    assert!(abi::parameter_size_in(Abi::R580, 0xc3c0, true).is_ok());
+    assert!(abi::parameter_size_in(Abi::R615, 0xc3c0, true).is_err());
+}

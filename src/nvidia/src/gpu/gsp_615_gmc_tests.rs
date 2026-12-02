@@ -478,3 +478,38 @@ fn static_info_for_ga10x_matches_the_580_parser() {
     s.num_fb_regions = 0;
     assert!(static_info_for_ga10x(&s).is_none());
 }
+
+#[test]
+fn channel_alloc_layouts() {
+    use crate::gpu::gsp_615::rm_layout::{
+        sub_device_id_valid, CHANNEL_ALLOC_580, CHANNEL_ALLOC_615,
+    };
+    // 615 inserts hHandleVASpace at +0x20: +4 up to hUserdMemory[], +8 from the 8-aligned userdOffset on
+    let (a, b) = (CHANNEL_ALLOC_580, CHANNEL_ALLOC_615);
+    assert_eq!((a.bytes, b.bytes), (368, 376));
+    assert_eq!(b.h_userd_memory, a.h_userd_memory + 4);
+    for (x, y) in [
+        (a.userd_offset, b.userd_offset),
+        (a.engine_type, b.engine_type),
+        (a.cid, b.cid),
+        (a.sub_device_id, b.sub_device_id),
+        (a.instance_mem, b.instance_mem),
+        (a.userd_mem, b.userd_mem),
+        (a.ramfc_mem, b.ramfc_mem),
+        (a.mthdbuf_mem, b.mthdbuf_mem),
+        (a.h_phys_channel_group, b.h_phys_channel_group),
+        (a.internal_flags, b.internal_flags),
+        (a.error_notifier_mem, b.error_notifier_mem),
+        (a.process_id, b.process_id),
+        (a.user_end, b.user_end),
+    ] {
+        assert_eq!(y, x + 8);
+    }
+    // NVA06F_DMA_SUBDEVICE_MASK 15:4, one-hot
+    assert!(sub_device_id_valid(0));
+    assert!(sub_device_id_valid(0x10));
+    assert!(sub_device_id_valid(0x8000));
+    assert!(!sub_device_id_valid(0x1));
+    assert!(!sub_device_id_valid(0x30));
+    assert!(!sub_device_id_valid(0x1_0000));
+}
