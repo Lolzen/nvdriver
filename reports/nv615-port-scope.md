@@ -98,7 +98,13 @@ Layout changes 580 -> 615 found so far that the GA10x path must follow:
 | `GSP_ARGUMENTS_CACHED` | queue arguments at offset 0 | `magic` "GSP ", `size`, `flags` first; queue arguments at 16 with element size/alignment fields |
 | static info | `GET_GSP_STATIC_INFO` RPC, `GspStaticConfigInfo` struct (0x700 bytes) | NVKV response of GMCAPI `GSP_INIT` (the RM-internal struct is 0x648 bytes) |
 
-Next: an NVKV encoder/decoder checked against a compiled `nvkv.h` reference, the system info encoder
+- `src/nvidia/src/gpu/nvkv.rs`: NVKV encoder (all `nvkvSet*` helpers, including the "advance the index even
+  when it does not fit" behaviour) and decoder (`nvkvDecode`, `OutOfRange` / `InvalidCommand`). Checked word for
+  word against NVIDIA's compiled 615.71.09 `nvkv.h`/`nvkv.c` by `tools/oracle_nvkv_615.py`, which records the
+  reference outputs in `nvkv_vectors.rs` (28 encodes, an overflowing encode, 4 decodes); `nvkv_tests.rs` replays
+  the same script.
+
+Next: the system info encoder
 (`_kgspEncodeSystemInfo`, keys `gmcapi_system_info.h`), the registry packing (`_kgspEncodePackedRegistryKeys`),
 the static info decoder (`_kgspDecodeGspStaticInfo`, keys `gmcapi_gsp_config.h`), then the GA10x transport switch
 to MCTP framing and the `GSP_INIT` exchange behind a 615 mode.
