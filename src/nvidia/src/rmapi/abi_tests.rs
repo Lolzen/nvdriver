@@ -1,0 +1,156 @@
+use crate::rmapi::abi::{self, Abi};
+use crate::rmapi::server::control_info_in;
+
+/// Every RM control stock 615.71.09 answered in the captures of 2026-12-02 (RTX 4090, installed 615.71.09
+/// userspace: `nvidia-smi`, `nvidia-smi -L`, `nvidia-smi -q`, a basic CUDA program), with the `paramsSize` its
+/// userspace sent ([O], NVOS54 `cmd` +8 and `paramsSize` +24). The 615 tables must give exactly these sizes.
+#[rustfmt::skip]
+const CAPTURED_615: [(u32, u32); 132] = [
+    (0x0000_0101, 40), (0x0000_0136, 4), (0x0000_013a, 1352), (0x0000_01f0, 4), (0x0000_0201, 128),
+    (0x0000_0202, 40), (0x0000_0205, 32), (0x0000_0214, 384), (0x0000_0215, 132), (0x0000_0216, 128),
+    (0x0000_021b, 12), (0x0000_0279, 12), (0x0000_027b, 4), (0x0000_0288, 3076), (0x0000_0289, 4),
+    (0x0000_0a04, 2244), (0x0000_0b02, 12), (0x0000_0d01, 12), (0x0000_0d04, 12), (0x0000_3d0e, 1032),
+    (0x0000_3d0f, 4), (0x0073_0102, 12), (0x0073_0107, 12), (0x0073_0108, 16), (0x0073_010c, 20),
+    (0x0080_0280, 4), (0x0080_0288, 4), (0x0080_0289, 8), (0x0080_028e, 1), (0x0080_0292, 804),
+    (0x0080_0294, 4), (0x0080_1307, 3), (0x0080_1402, 3), (0x0080_170d, 24), (0x0080_1909, 1),
+    (0x00de_0001, 8), (0x2080_0102, 580), (0x2080_0110, 68), (0x2080_0111, 64), (0x2080_0119, 4),
+    (0x2080_012f, 1664), (0x2080_0131, 4), (0x2080_0133, 8), (0x2080_013f, 136), (0x2080_0145, 0),
+    (0x2080_0146, 0), (0x2080_014a, 268), (0x2080_014b, 5), (0x2080_0156, 16), (0x2080_0157, 0),
+    (0x2080_016d, 12), (0x2080_0170, 340), (0x2080_017b, 12), (0x2080_018d, 3812), (0x2080_018e, 14408),
+    (0x2080_019f, 688), (0x2080_01a3, 320), (0x2080_01a4, 16), (0x2080_01b2, 4), (0x2080_0406, 264),
+    (0x2080_0802, 16), (0x2080_1201, 32), (0x2080_1210, 32), (0x2080_1218, 16), (0x2080_121b, 10264),
+    (0x2080_1227, 48), (0x2080_122a, 24), (0x2080_122b, 24), (0x2080_1303, 1028), (0x2080_1322, 2056),
+    (0x2080_1357, 4), (0x2080_1361, 8208), (0x2080_1701, 16), (0x2080_1801, 16), (0x2080_1802, 16),
+    (0x2080_1803, 200), (0x2080_1813, 76), (0x2080_1819, 32), (0x2080_1823, 420), (0x2080_1829, 12),
+    (0x2080_182a, 112), (0x2080_182b, 28), (0x2080_1830, 4), (0x2080_183c, 28), (0x2080_200a, 8),
+    (0x2080_220c, 0), (0x2080_2210, 0), (0x2080_2a02, 8), (0x2080_2a0a, 136), (0x2080_2a0c, 12),
+    (0x2080_3002, 13864), (0x2080_3083, 39), (0x2080_3404, 2), (0x2080_3406, 1), (0x2080_3601, 72),
+    (0x2080_3801, 1928), (0x2080_8159, 332), (0x2080_8162, 1), (0x2080_852a, 1784), (0x2080_852b, 3324),
+    (0x2080_852c, 1440), (0x2080_852e, 1432), (0x2080_852f, 844), (0x2080_8536, 24532), (0x2080_853a, 15352),
+    (0x2080_8542, 504), (0x2080_8546, 24), (0x2080_9009, 8), (0x2080_9019, 12336), (0x2080_9038, 4),
+    (0x2080_9064, 520), (0x2080_a060, 28), (0x2080_a06e, 12), (0x2080_a080, 52), (0x2080_a0a4, 67396),
+    (0x2080_a0a7, 17676), (0x2080_a0a8, 32908), (0x2080_a0f1, 9216), (0x2080_a612, 54352), (0x2080_a618, 20512),
+    (0x2080_a63c, 28), (0x2081_0108, 992), (0x83de_0309, 4), (0x906f_0101, 16), (0x90e6_0102, 8),
+    (0x90e7_0102, 20), (0x90e7_0113, 16), (0xa06c_0101, 3), (0xa06c_0103, 8), (0xa06c_0105, 8),
+    (0xc36f_0108, 4), (0xcb33_0101, 6),
+];
+
+/// Commands answered outside the export tables (the deprecated-command converters).
+const OUTSIDE_TABLES: [u32; 3] = [0x0000_0101, 0x2080_0802, 0x2080_1802];
+
+#[test]
+fn captured_615_sizes_match_the_615_table() {
+    for (cmd, size) in CAPTURED_615 {
+        if OUTSIDE_TABLES.contains(&cmd) {
+            continue;
+        }
+        let method =
+            control_info_in(Abi::R615, cmd).unwrap_or_else(|| panic!("{cmd:#010x} missing"));
+        assert_eq!(method.param_size, size, "{cmd:#010x}");
+    }
+}
+
+#[test]
+fn resized_controls_differ_between_the_tables() {
+    // (command, 580.178.04 size, 615.71.09 size): from the two closed objects' export tables.
+    for (cmd, s580, s615) in [
+        (0x0073_010c, 16, 20),
+        (0x2080_0102, 564, 580),
+        (0x2080_0110, 132, 68),
+        (0x2080_012f, 1464, 1664),
+        (0x2080_121b, 9240, 10_264),
+        (0x2080_a612, 11_680, 54_352),
+        (0x2080_8536, 1812, 24_532),
+    ] {
+        assert_eq!(
+            control_info_in(Abi::R580, cmd).unwrap().param_size,
+            s580,
+            "{cmd:#010x}"
+        );
+        assert_eq!(
+            control_info_in(Abi::R615, cmd).unwrap().param_size,
+            s615,
+            "{cmd:#010x}"
+        );
+    }
+    // 0x3d0f is a real method in 615 (OS-Unix), synthetic in the 580 interface
+    assert_eq!(
+        control_info_in(Abi::R615, 0x0000_3d0f).unwrap().param_size,
+        4
+    );
+    assert!(control_info_in(Abi::R615, 0x0000_3d0e).is_some());
+}
+
+#[test]
+fn tables_are_sorted_for_the_binary_searches() {
+    for abi in [Abi::R580, Abi::R615] {
+        let t = abi::tables(abi);
+        assert!(t
+            .methods
+            .windows(2)
+            .all(|w| (w[0].class, w[0].id) < (w[1].class, w[1].id)));
+        assert!(t.ancestors.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+}
+
+#[test]
+fn resource_lists() {
+    // 615 dropped the pre-Turing engine classes and grew the channel allocation parameters by hHandleVASpace
+    assert!(abi::resource_in(Abi::R580, 0xc3c0).is_some());
+    assert!(abi::resource_in(Abi::R615, 0xc3c0).is_none());
+    assert_eq!(
+        abi::resource_in(Abi::R580, 0xc56f).unwrap().parameter_size,
+        368
+    );
+    assert_eq!(
+        abi::resource_in(Abi::R615, 0xc56f).unwrap().parameter_size,
+        376
+    );
+    assert_eq!(
+        abi::resource_in(Abi::R615, 0xa06c).unwrap().parameter_size,
+        28
+    );
+    assert_eq!(abi::tables(Abi::R615).resources.len(), 233);
+}
+
+#[test]
+fn identity_615() {
+    let id = abi::identity(Abi::R615);
+    assert_eq!(id.driver_version, b"615.71.09");
+    for (text, z) in [
+        (id.driver_version, id.driver_version_z),
+        (id.version, id.version_z),
+        (id.title, id.title_z),
+    ] {
+        assert_eq!(&z[..z.len() - 1], text);
+        assert_eq!(z[z.len() - 1], 0);
+    }
+    assert_eq!(id.changelist, 0x0251_64fa);
+    // the 580 identity is the one the 580 oracles check
+    assert_eq!(
+        abi::identity(Abi::R580).changelist,
+        crate::rmapi::client::CHANGELIST
+    );
+}
+
+#[test]
+fn default_is_580() {
+    // nothing in the tests switches the interface: the global stays at its default
+    assert_eq!(abi::current(), Abi::R580);
+}
+
+#[test]
+fn native_bodies_only_on_unchanged_blocks() {
+    // unchanged: the 580 body runs
+    assert!(abi::native_body_applies(Abi::R615, 0x0000_0201, 128));
+    assert!(abi::native_body_applies(Abi::R615, 0x2080_1303, 1028));
+    // the deprecated v1 converters keep their 16-byte block
+    assert!(abi::native_body_applies(Abi::R615, 0x2080_1802, 16));
+    // shrunk (132 -> 68) or grown (564 -> 580): never handed to a 580 body
+    assert!(!abi::native_body_applies(Abi::R615, 0x2080_0110, 68));
+    assert!(!abi::native_body_applies(Abi::R615, 0x2080_0102, 580));
+    // new in 615
+    assert!(!abi::native_body_applies(Abi::R615, 0x2080_183c, 28));
+    // the 580 interface is not affected
+    assert!(abi::native_body_applies(Abi::R580, 0x2080_0110, 132));
+}

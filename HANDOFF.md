@@ -4,8 +4,19 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
-## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (boot-only mode, trial 615-2, 2026-12-02 UTC)
+## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (kernel-side RM up in trial 615-3; 615 RM API for nvidia-smi offline, 2026-12-02 UTC)
 
+- **Step 2a (offline, for trial 615-4): the 615.71.09 RM API for nvidia-smi.** Control tables, class definitions and
+  resource list decoded from the closed 615 `nv-kernel.o_binary` with `tools/decode_rmapi_tables.py` (the same decoder
+  reproduces the 580 dossier exactly), generated into `rmapi/tables_615.rs`; all 129 table controls in the stock 615
+  captures have exactly the captured sizes. `rmapi::abi` switches tables and build identity (615.71.09, changelist
+  0x025164fa) when `ga10x_gsp_rm=615`; the GPU now stays published in 615 mode; GR_GET_INFO uses the 615 V2 layout;
+  hwmon mirroring off in 615 mode. Trial script: `GSP_RM=615` runs the INSTALLED 615 `nvidia-smi`, `-L`, `-q` (first
+  open recorded), no CUDA. Not done: CUDA (channel/TSG alloc layouts, `UVM_FREE`, `UVM_UNREGISTER_CHANNEL`: step 2b).
+  Evidence: [A] tables from the closed object, [O] stock 615 captures; no hardware run of this code yet. Details:
+  `reports/nv615-port-scope.md` "Step 2a". Gates: workspace tests, clippy, fmt, generator `--check`s, the 580 RM API
+  oracle (`check_rmapi_binary.py` + `oracle_tests`), `oracle_gsp_615.py` (120 checks), kernel build + object gate
+  (largest stack 1000 B, IBT enforced).
 - **Trial 615-2 (2026-12-02 15:13 local, `run-20261202-151339`, git `cce7cb8`, replacement-driver hardware
   execution, boot-only): GSP-RM 615.71.09 up and answering.** Machine healthy throughout (taint 12288, no stuck task,
   clean sysrq restart). Booter Load as before; status queue linked 228 ms after Booter Load; `GSP_INIT` sent (568
@@ -29,9 +40,7 @@ file is the current entry point; go to the history file for detail on any item.
   device info entries 104 bytes); in 615 mode `boot_rm` (heap split, BAR1 identity window, GR buffers, device info,
   events) runs in full, then everything is unloaded. Layout survey: `tools/diff_rm_layouts_615.py` (channel and
   channel-group alloc and GR info V2 changed too: step 2).
-- **Next:** the kernel-side RM on 615 (`ga10x.rs` `boot_rm`: RM object allocation and controls over 615 RPC/control
-  layouts instead of 580's), then the 615 userspace ABI (escape structs, control sizes) for `nvidia-smi` and CUDA
-  from the installed 615.71.09 userspace.
+- **Next (after 615-3, done offline as step 2a above):** the 615 userspace ABI for `nvidia-smi`, then CUDA (2b).
 - **Trial 615-1 (2026-12-02 14:58 local, `run-20261202-145859`, git `9948e0b`, replacement-driver hardware
   execution, boot-only):** machine healthy throughout (taint 12288 unchanged, no stuck task, clean sysrq restart).
   Everything up to Booter Load as on 580: VBIOS/FWSEC, `gsp_ga10x.bin` 615 (0x19be000 bytes, 13 runs),

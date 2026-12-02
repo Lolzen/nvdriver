@@ -2157,7 +2157,9 @@ pub unsafe extern "C" fn nv_rs_rmapi_execute(
         );
         for (index, write) in pending.writes[..pending.count].iter().enumerate() {
             let (data, length) = if write.text.as_ptr()
-                == nv_rs_core::rmapi::client::DRIVER_VERSION_Z.as_ptr()
+                == nv_rs_core::rmapi::abi::identity(nv_rs_core::rmapi::abi::current())
+                    .driver_version_z
+                    .as_ptr()
                 && DRIVER_VERSION_Z_LEN != 0
             {
                 (
@@ -2360,6 +2362,18 @@ pub unsafe extern "C" fn nv_rs_rmapi_set_force_p2p(node: *mut Node, force_p2p: u
         (&mut *node).gpus.force_p2p = force_p2p;
         0
     }
+}
+
+/// Selects the userspace RM API (`615` = 615.71.09 with `ga10x_gsp_rm=615`, anything else 580.178.04): the control
+/// tables and the build identity. Called once during module init, before the device nodes are registered.
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_rmapi_set_rm_abi(release: u32) {
+    use nv_rs_core::rmapi::abi;
+    abi::set(if release == 615 {
+        abi::Abi::R615
+    } else {
+        abi::Abi::R580
+    });
 }
 
 static mut DRIVER_VERSION_Z_BUF: [u8; 64] = [0; 64];

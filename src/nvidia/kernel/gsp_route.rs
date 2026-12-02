@@ -302,7 +302,7 @@ fn validate(cmd: u32, params_len: usize) -> Result<(), u32> {
         return Err(ST_NOT_SUPPORTED);
     };
     if m.param_size as usize != params_len
-        && nv_rs_core::rmapi::server::r620_resized_control(cmd) != Some(params_len as u32)
+        && nv_rs_core::rmapi::server::extra_control_size(cmd) != Some(params_len as u32)
     {
         return Err(ST_INVALID_ARGUMENT);
     }
@@ -574,19 +574,30 @@ pub(crate) fn pre(
             }
         }
         // NV2080_CTRL_CMD_GR_GET_INFO: its list is behind a user pointer (nested); GSP-RM gets GR_GET_INFO_V2
-        // (0x20801228: count, 58 inline { index, data }, route info at +472; 488 bytes)
+        // (0x20801228: count, inline { index, data }, route info): 580 has 58 entries, route at +472, 488 bytes;
+        // 615 has 63, route at +512, 528 bytes (`gsp_615::rm_layout`)
         0x2080_1201 if params.len() >= 32 => {
+            use nv_rs_core::gpu::gsp_615::rm_layout;
+            let (max, route, bytes) = if g.r615() {
+                (
+                    rm_layout::GR_INFO_MAX_SIZE,
+                    rm_layout::GR_GET_INFO_V2_ROUTE,
+                    rm_layout::GR_GET_INFO_V2_BYTES,
+                )
+            } else {
+                (58, 472, 488)
+            };
             let n = rd(params, 0) as usize;
-            if n > 58 || nested.len() < n * 8 {
+            if n > max || nested.len() < n * 8 {
                 wr(top, 28, ST_INVALID_ARGUMENT);
                 return Some(0);
             }
-            let v2 = scratch(488);
+            let v2 = scratch(bytes);
             wr(v2, 0, n as u32);
             for i in 0..n {
                 wr(v2, 4 + i * 8, rd(nested, i * 8));
             }
-            fw::copy(&mut v2[472..488], &params[16..32]);
+            fw::copy(&mut v2[route..route + 16], &params[16..32]);
             let r = g.rm_control(client, object, 0x2080_1228, v2);
             if r == Ok(0) {
                 for i in 0..n {
@@ -644,10 +655,14 @@ pub(crate) fn pre(
             wr(top, 28, st);
             return Some(0);
         }
-    } else if matches!(
-        cmd,
-        0x2080_0513 | 0x2080_8546 | 0x2080_9004 | 0x2080_a097 | 0x2080_a613 | 0x2080_a61f
-    ) {
+    } else if !g.r615()
+        && matches!(
+            cmd,
+            0x2080_0513 | 0x2080_8546 | 0x2080_9004 | 0x2080_a097 | 0x2080_a613 | 0x2080_a61f
+        )
+    {
+        // the parsers read 580.178.04 layouts (0x2080a613 grew from 16916 to 79936 bytes in 615); in 615 mode the
+        // replies go to the caller untouched and nothing is mirrored into hwmon
         sync_hwmon_from_gsp_reply(node, m.gpu, cmd, params);
     }
     wr(top, 28, 0);

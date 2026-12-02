@@ -167,6 +167,10 @@ FACTS = {
     "devinfo.entry.sizeof": "sizeof(NV2080_CTRL_FIFO_DEVICE_ENTRY)",
     "ENGINE_INFO_TYPE_RM_ENGINE_TYPE": "ENGINE_INFO_TYPE_RM_ENGINE_TYPE",
     "ENGINE_INFO_TYPE_RUNLIST": "ENGINE_INFO_TYPE_RUNLIST",
+    # GR_GET_INFO (v1, list behind a user pointer) answered through GR_GET_INFO_V2 (inline list)
+    "gr_info_v2.sizeof": "sizeof(NV2080_CTRL_GR_GET_INFO_V2_PARAMS)",
+    "gr_info_v2.grRouteInfo": "offsetof(NV2080_CTRL_GR_GET_INFO_V2_PARAMS, grRouteInfo)",
+    "NV2080_CTRL_GR_INFO_MAX_SIZE": "NV2080_CTRL_GR_INFO_MAX_SIZE",
 }
 
 # What nvdriver uses for 615.71.09. Values marked "shared" are the 620 constants in gsp_rpc.rs, which the
@@ -245,6 +249,9 @@ RUST_FACTS = {
     "rm_layout::DEVICE_INFO_ENTRY_BYTES": "devinfo.entry.sizeof",
     "rm_layout::ENGINE_INFO_TYPE_RM_ENGINE_TYPE": "ENGINE_INFO_TYPE_RM_ENGINE_TYPE",
     "rm_layout::ENGINE_INFO_TYPE_RUNLIST": "ENGINE_INFO_TYPE_RUNLIST",
+    "rm_layout::GR_GET_INFO_V2_BYTES": "gr_info_v2.sizeof",
+    "rm_layout::GR_GET_INFO_V2_ROUTE": "gr_info_v2.grRouteInfo",
+    "rm_layout::GR_INFO_MAX_SIZE": "NV2080_CTRL_GR_INFO_MAX_SIZE",
 }
 
 # Values that are local to a .c function, checked against the source text:

@@ -12,8 +12,9 @@
 //! table is full the request fails with INSUFFICIENT_RESOURCES, where the original would
 //! only fail on memory exhaustion.
 use crate::resources::{self, ResourceDescriptor};
+use crate::rmapi::abi;
 use crate::rmapi::client::{self, ShareList, SystemView, UserWrites};
-use crate::rmapi::control_table::{ControlMethod, ANCESTORS, METHODS};
+use crate::rmapi::control_table::ControlMethod;
 use crate::rmapi::slab::{DefaultAlloc, DynVec, RmAlloc, Slab};
 use crate::rmapi::{escape, status};
 use nv_rs_abi::NvStatus;
@@ -245,14 +246,23 @@ pub const fn r620_resized_control(cmd: u32) -> Option<u32> {
     }
 }
 
-/// Returns `true` when `size` matches either the 580.178.04 table size, the 620.73.04
-/// resized control size, or the deprecated `0x101` (40-byte) build-version converter.
+/// The 620.73.04 extra size of `cmd`, accepted next to the 580.178.04 table size. The 615.71.09
+/// interface has its own exact table, so nothing extra is accepted there.
+pub fn extra_control_size(cmd: u32) -> Option<u32> {
+    match abi::current() {
+        abi::Abi::R580 => r620_resized_control(cmd),
+        abi::Abi::R615 => None,
+    }
+}
+
+/// Returns `true` when `size` matches either the active table's size, the 620.73.04
+/// resized control size (580 interface only), or the deprecated `0x101` (40-byte)
+/// build-version converter.
 pub fn control_size_matches(cmd: u32, size: u32) -> bool {
     if cmd == client::CMD_BUILD_VERSION {
         return size == 40;
     }
-    control_info(cmd)
-        .is_some_and(|m| m.param_size == size || r620_resized_control(cmd) == Some(size))
+    control_info(cmd).is_some_and(|m| m.param_size == size || extra_control_size(cmd) == Some(size))
 }
 
 /// Static synthetic descriptors for controls handled outside the 580 class export table
@@ -285,12 +295,20 @@ const SYNTH_CMD_2080_1802: ControlMethod = ControlMethod {
 /// `_nv054283rm` (rmapiutilGetControlInfo): the class is named by the command's upper half
 /// and only that class's own export table is searched.
 pub fn control_info(cmd: u32) -> Option<&'static ControlMethod> {
-    if let Some(desc) = resources::lookup(cmd >> 16) {
-        if let Some(method) = object_method(desc.internal_class, cmd) {
+    control_info_in(abi::current(), cmd)
+}
+
+/// [`control_info`] in the tables of `abi`. The synthetic entries are commands the original
+/// answers outside its export tables (the deprecated-command converters); `0x3d0f` is in
+/// the 615.71.09 table itself.
+pub fn control_info_in(abi: abi::Abi, cmd: u32) -> Option<&'static ControlMethod> {
+    let t = abi::tables(abi);
+    if let Some(desc) = abi::resource_in(abi, cmd >> 16) {
+        if let Some(method) = object_method(&t, desc.internal_class, cmd) {
             return Some(method);
         }
     }
-    if let Some(method) = METHODS.iter().find(|method| method.id == cmd) {
+    if let Some(method) = t.methods.iter().find(|method| method.id == cmd) {
         return Some(method);
     }
     match cmd {
@@ -301,25 +319,27 @@ pub fn control_info(cmd: u32) -> Option<&'static ControlMethod> {
     }
 }
 
-fn find_method(class: u32, cmd: u32) -> Option<&'static ControlMethod> {
-    METHODS
+fn find_method(t: &abi::Tables, class: u32, cmd: u32) -> Option<&'static ControlMethod> {
+    let methods = t.methods;
+    methods
         .binary_search_by(|method| (method.class, method.id).cmp(&(class, cmd)))
         .ok()
-        .map(|index| &METHODS[index])
+        .map(|index| &methods[index])
 }
 
 /// The object's class first, then its ancestors, as `resControlLookup` walks them.
-fn object_method(class: u32, cmd: u32) -> Option<&'static ControlMethod> {
-    if let Some(method) = find_method(class, cmd) {
+fn object_method(t: &abi::Tables, class: u32, cmd: u32) -> Option<&'static ControlMethod> {
+    if let Some(method) = find_method(t, class, cmd) {
         return Some(method);
     }
-    let ancestors = ANCESTORS
+    let ancestors = t.ancestors;
+    let ancestors = ancestors
         .binary_search_by(|entry| entry.0.cmp(&class))
         .ok()
-        .map(|index| ANCESTORS[index].1)?;
+        .map(|index| ancestors[index].1)?;
     ancestors
         .iter()
-        .find_map(|ancestor| find_method(*ancestor, cmd))
+        .find_map(|ancestor| find_method(t, *ancestor, cmd))
 }
 
 impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
@@ -1186,7 +1206,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         }
         if control_info(request.cmd).is_some_and(|method| {
             method.param_size != request.params_size
-                && r620_resized_control(request.cmd) != Some(request.params_size)
+                && extra_control_size(request.cmd) != Some(request.params_size)
         }) || (request.params_size != 0) != request.pointer_nonnull
         {
             return ControlPlan::Done(status::INVALID_ARGUMENT);
@@ -1228,7 +1248,16 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             return status::RESOURCE_LOST;
         }
         let synth;
-        let method = if let Some(method) = object_method(object.internal_class, request.cmd) {
+        // the object's NVOC class in the active interface's tables (named by its external class: a few NVOC ids,
+        // e.g. the event classes', differ between 580 and 615)
+        let active = abi::current();
+        let tables = abi::tables(active);
+        let internal = match active {
+            abi::Abi::R580 => object.internal_class,
+            abi::Abi::R615 => abi::resource_in(active, object.class)
+                .map_or(object.internal_class, |d| d.internal_class),
+        };
+        let method = if let Some(method) = object_method(&tables, internal, request.cmd) {
             method
         } else if ((request.cmd == crate::rmapi::gpu::CMD_BUS_INFO
             || request.cmd == crate::rmapi::gpu::CMD_BIOS_INFO)
@@ -1254,6 +1283,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         };
         if request.flags & CONTROL_FLAG_SERIALIZED != 0 {
             return status::LIB_RM_VERSION_MISMATCH;
+        }
+        if !abi::native_body_applies(active, request.cmd, request.params_size) {
+            return status::NOT_SUPPORTED;
         }
         if object.internal_class != CLIENT_CLASS_ID {
             return objects.control(&object, method, params);

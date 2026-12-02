@@ -82,6 +82,8 @@ pub const IMPLEMENTED: [u32; 20] = [
 
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
+use crate::rmapi::abi;
+
 /// Strings the original returns for 0x13e and 0x101 (read from its replies under emulation).
 /// A driver that presents the 580.178.04 interface has to report this identity: the
 /// userspace libraries compare the driver version string with their own.
@@ -120,13 +122,14 @@ pub fn set_driver_version_override(version: &[u8]) {
 pub fn copy_driver_version(out: &mut [u8; 64]) -> usize {
     let len = DRIVER_VERSION_OVERRIDE_LEN.load(Ordering::Acquire);
     if len == 0 {
+        let version = abi::identity(abi::current()).driver_version;
         let mut i = 0usize;
-        while i < DRIVER_VERSION.len() {
-            out[i] = core::hint::black_box(DRIVER_VERSION[i]);
+        while i < version.len() {
+            out[i] = core::hint::black_box(version[i]);
             i += 1;
         }
-        out[DRIVER_VERSION.len()] = 0;
-        return DRIVER_VERSION.len();
+        out[version.len()] = 0;
+        return version.len();
     }
     let clamped = len.min(MAX_DRIVER_VERSION_LEN);
     let mut i = 0usize;
@@ -704,12 +707,13 @@ pub fn build_version_v2(params: &mut [u8]) -> NvStatus {
     }
     let mut ver = [0u8; 64];
     let ver_len = copy_driver_version(&mut ver);
+    let id = abi::identity(abi::current());
     put_string(params, 0, &ver[..ver_len]);
-    put_string(params, 256, VERSION);
-    put_string(params, 512, DRIVER_BRANCH);
-    put_string(params, 768, TITLE);
-    put(params, 1024, CHANGELIST);
-    put(params, 1028, CHANGELIST);
+    put_string(params, 256, id.version);
+    put_string(params, 512, id.branch);
+    put_string(params, 768, id.title);
+    put(params, 1024, id.changelist);
+    put(params, 1028, id.changelist);
     status::OK
 }
 
@@ -734,11 +738,13 @@ pub struct UserWrites {
 /// three strings are copied and the changelist numbers stored.
 pub fn build_version(params: &mut [u8], writes: &mut UserWrites) -> NvStatus {
     writes.count = 0;
-    let texts = [DRIVER_VERSION_Z, VERSION_Z, TITLE_Z];
-    let required = TITLE_Z
+    let id = abi::identity(abi::current());
+    let texts = [id.driver_version_z, id.version_z, id.title_z];
+    let required = id
+        .title_z
         .len()
-        .max(VERSION_Z.len())
-        .max(DRIVER_VERSION_Z.len());
+        .max(id.version_z.len())
+        .max(id.driver_version_z.len());
     let mut addresses = [0u64; 3];
     for (index, address) in addresses.iter_mut().enumerate() {
         let field = 8 + 8 * index;
@@ -758,8 +764,8 @@ pub fn build_version(params: &mut [u8], writes: &mut UserWrites) -> NvStatus {
         };
     }
     writes.count = 3;
-    put(params, 32, CHANGELIST);
-    put(params, 36, CHANGELIST);
+    put(params, 32, id.changelist);
+    put(params, 36, id.changelist);
     status::OK
 }
 

@@ -1773,6 +1773,11 @@ pub mod rm_layout {
     /// `ENGINE_INFO_TYPE_RM_ENGINE_TYPE` / `ENGINE_INFO_TYPE_RUNLIST` (unchanged indices into `engineData`).
     pub const ENGINE_INFO_TYPE_RM_ENGINE_TYPE: usize = 2;
     pub const ENGINE_INFO_TYPE_RUNLIST: usize = 3;
+    /// `NV2080_CTRL_GR_GET_INFO_V2_PARAMS` (580: 488, route at 472, 58 entries): the inline `grInfoList` has
+    /// `NV2080_CTRL_GR_INFO_MAX_SIZE` (63) entries, `grRouteInfo` follows 8-aligned.
+    pub const GR_GET_INFO_V2_BYTES: usize = 528;
+    pub const GR_GET_INFO_V2_ROUTE: usize = 512;
+    pub const GR_INFO_MAX_SIZE: usize = 63;
 }
 
 /// What the GA10x kernel side takes from the static info (`parse_static_info` of the 580 path), from the 615

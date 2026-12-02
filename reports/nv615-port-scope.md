@@ -249,3 +249,53 @@ Compared in the open kernel modules at tags 580.178.04 and 615.71.09 (`src/kerne
   controls keep their 580 values: no source for them); every control the kernel side interprets itself (not a plain
   pass-through to GSP-RM) checked against the changed list; class allocation parameters (channel, channel group
   changed); UVM ioctls for CUDA; `driver_version=615.71.09`; then the 615 mode keeps the GPU published.
+
+## Step 2a: the 615 RM API for nvidia-smi (2026-12-02)
+
+- **Stock 615 captures** ([O], installed 615.71.09 on the RTX 4090, LD_PRELOAD recorder: `nvidia-smi`, `-L`, `-q`, a
+  basic CUDA program; kept privately, they hold the GPU UUID): 132 distinct RM controls, 21 allocation classes, the
+  escapes `0xd2 0xd6 0xc8 0xc9 0xda 0xd7 0x4e 0x4f 0x5e 0xce 0xcf 0x27 0x29 0x2a 0x2b` and the UVM ioctls listed below.
+  `CHECK_VERSION_STR` carries "615.71.09".
+- **The plan above ("580 closed table + open-source delta") was not good enough.** 14 of the captured controls are
+  closed-only (no source) and changed size in 615, some a lot (`0x20808536` 1812 -> 24532, `0x2080a612` 11680 ->
+  54352, `0x2080a0a8` 19724 -> 32908). So the tables come from the closed 615 object instead:
+  `tools/decode_rmapi_tables.py` decodes the resource list, every NVOC class definition (size, constructor, destructor,
+  ancestry from the cast table) and every exported method array straight from `nv-kernel.o_binary` (ELF section bytes
+  plus `.rela.*`). **Validated on 580.178.04:** it reproduces `analysis/closed-driver-580/rmapi-userspace.json`
+  exactly (2105 methods with handler symbols, 279 resource records, 113 class definitions with ancestry) and the
+  rights counts in `src/nvidia/src/resources.rs` (`--check-dossier`). [A]
+- **615.71.09 object** (`NVIDIA-Linux-x86_64-615.71.09.run`, MD5 in its header checked, extracted without running
+  it; `nv-kernel.o_binary` sha256 `56a870c6...919bc`): 2141 methods, 233 resource records (Maxwell/Pascal/Volta engine
+  classes gone), 115 class definitions -> `analysis/closed-driver-615/rmapi-tables.json` ->
+  `src/nvidia/src/rmapi/tables_615.rs` (`tools/generate_rmapi_tables_615.py`, `--check` in `make check`). Closed
+  580 -> 615: 170 methods added, 133 removed, 197 changed. **Every one of the 129 table controls in the stock 615
+  captures has exactly the captured `paramsSize` in this table** [O] vs [A] (`rmapi::abi` tests); the other 3
+  (`0x101`, `0x20800802`, `0x20801802`) are deprecated-command converters outside the tables in both releases.
+  Allocation parameter sizes changed: channels 368 -> 376, channel group 20 -> 28, `0x503b` 72 -> 88, `0xc572` 376
+  -> 384 (step 2b).
+- **Build identity** (`.rodata` of the 615 object; the `0x13e` handler `_nv020310rm` stores the changelist in both
+  fields like 580's `_nv019691rm`, and the `0x101` converter `_nv013378rm` copies both like 580's `_nv012971rm`):
+  "615.71.09", "rel/gpu_drv/r615/r616_69-202", branch "r616_69", "Private r616_69 rel/gpu_drv/r615/r616_69-202
+  unknown", changelist 0x025164fa. Open point: the captured `0x101` reply has changelist 0 at +32 and 0x025164fa at
+  +36, while the code stores the same value in both; not resolved (no effect on nvidia-smi).
+- **Implementation:** `rmapi::abi` (580 default; 615 set at module load by `nv_rs_rmapi_set_rm_abi` when
+  `ga10x_gsp_rm=615`): `control_info` and the object's method lookup use the 615 tables (the object's NVOC class is
+  re-resolved through the 615 resource list by its external class: the event classes' NVOC ids differ), the 620
+  extra-size list is off in 615 mode, `0x101`/`0x13e` and `CHECK_VERSION_STR` report the 615 identity
+  (`driver_version` defaults to 615.71.09 in that mode; an explicit other value is kept). Allocation semantics stay
+  on the 580 resource list in step 2a (the classes nvidia-smi allocates have identical sizes).
+- **Kernel side:** in 615 mode the GPU stays published after `boot_rm`. Controls the kernel side converts or patches,
+  checked against 615: `GR_GET_INFO` -> `GR_GET_INFO_V2` uses the 615 layout (63 entries, route info at +512, 528
+  bytes; oracle-checked against the compiled 615 headers); FB_GET_INFO_V2 heap indices (0x09/0x12/0x16), engine type
+  numbering (all 86 `NV2080_ENGINE_TYPE_*`), and the sizes of GET_ENGINES_V2, CE_GET_ALL_CAPS, BIOS/BUS info V2,
+  time correlation, GET_PIDS/PID_INFO, ctx buffer size, work submit token and channel list are unchanged; the hwmon
+  mirror of thermal/power/clock replies is off in 615 mode (its parsers read 580 layouts; `0x2080a613` grew 16916 ->
+  79936). `0x0073010c` (DISP GET_ACTIVE, 16 -> 20: `staleSorIndex` appended) is answered natively without reading
+  the layout, as on 580.
+- **UVM** (`tools/diff_uvm_ioctls_615.py`, every ioctl number and `UVM_*_PARAMS` layout of both trees): 59 same, 9
+  changed, 12 removed (sessions, range groups, MPS registration, system-wide atomics, RUN_TEST), 5 added (residency
+  query, dma-buf import/map). nvidia-smi's (`INITIALIZE`, `MM_INITIALIZE`, `PAGEABLE_MEM_ACCESS`, `DEINITIALIZE`) are
+  unchanged; of the basic CUDA program's, `UVM_FREE` (length dropped) and `UVM_UNREGISTER_CHANNEL` (GPU UUID dropped)
+  changed (step 2b).
+- **Not done yet (step 2b, CUDA):** 615 allocation sizes and layouts for channels / channel groups (and whatever the
+  kernel side parses in them), the two UVM layouts, then the rest of the CUDA capture.

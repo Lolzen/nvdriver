@@ -55,13 +55,14 @@
 # GSP_RM=615 (branch nv615 only), e.g. `sudo GSP_RM=615 bash tools/ada_single_gpu_trial.sh run`: boots
 # GSP-RM 615.71.09 instead (insmod ... ga10x_gsp_rm=615) from the files the installed 615.71.09 driver
 # put under /lib/firmware/nvidia/615.71.09/ (gsp_ga10x.bin, ucodes_ga10x.bin; nothing is installed or
-# changed there; the AD102 boot ucode of 615 is byte-identical to the 580 files above). This is a
-# boot-only trial: nvidia_rs boots GSP-RM, sends GMCAPI GSP_INIT, logs the static info it answers
-# with, sets up the kernel-side RM over 615 RPCs (heap, BAR1 window, GR buffers, device info, events),
-# then unloads everything again (GSP_SUSPEND, FWSEC-SB, Booter Unload) and refuses the open, so the
-# first nvidia-smi fails by design (the 615 userspace interface is not ported yet). Only that one step runs; nvidia_rs boots GSP-RM at most once per
-# module load in this mode. `prepare` is the same as for 580 (it provides the boot ucode files and the
-# nvidia-smi that triggers the first open).
+# changed there; the AD102 boot ucode of 615 is byte-identical to the 580 files above). nvidia_rs boots
+# GSP-RM, sends GMCAPI GSP_INIT, sets up the kernel-side RM over 615 RPCs (heap, BAR1 window, GR buffers,
+# device info, events) and keeps the GPU up, presenting the 615.71.09 RM API (control tables decoded from
+# the 615 nv-kernel.o_binary, driver version 615.71.09). The steps are nvidia-smi (first open, recorded),
+# nvidia-smi -L and nvidia-smi -q of the INSTALLED 615.71.09 userspace (/usr/bin/nvidia-smi and the
+# system's libnvidia-ml, nothing from the 580 package); CUDA is not run yet (615 UVM and channel layouts
+# are the next step). nvidia_rs boots GSP-RM at most once per module load in this mode. `prepare` is the
+# same as for 580 (it provides the boot ucode files).
 set -u
 export PATH="$PATH:/usr/sbin:/sbin"
 LC_ALL=C
@@ -96,9 +97,10 @@ INSMOD_ARGS="runtime_engines=1 enable_resizable_bar=0 ga10x_gsp=1 gsp_abi=580 dr
 GSP_RM=${GSP_RM:-580}
 case "$GSP_RM" in
     580) ;;
-    615) INSMOD_ARGS="$INSMOD_ARGS ga10x_gsp_rm=615" ;;
+    615) INSMOD_ARGS="$INSMOD_ARGS ga10x_gsp_rm=615" ;;   # driver_version: the module makes it 615.71.09
     *) echo "ABORT: GSP_RM must be 580 or 615" >&2; exit 1 ;;
 esac
+export GSP_RM   # the namespace child (__ns) picks the userspace by it
 FW615_DIR=$FW_ROOT/nvidia/615.71.09
 FW615_NAMES="gsp_ga10x.bin ucodes_ga10x.bin"
 # Step budgets in seconds (the watchdog adds 60 s of grace to each).
@@ -230,7 +232,7 @@ check_fw615() {
     [ "$v" = 615.71.09 ] || die "$FW615_DIR/gsp_ga10x.bin is version '$v', not 615.71.09"
 }
 
-# One line on how far the 615 boot-only trial got, from the kernel log.
+# One line on how far the 615 trial got, from the kernel log.
 r615_verdict() { # r615_verdict KERNEL_LOG
     local k=$1 l s u d=""
     grep -q 'ga10x: 615: static info decode' "$k" && d="; static info decode FAILED"
@@ -244,8 +246,9 @@ r615_verdict() { # r615_verdict KERNEL_LOG
     l=$(grep 'ga10x: 615: GSP_INIT answered' "$k" | tail -n 1)
     if [ -n "$l" ]; then
         s=$(printf '%s\n' "$l" | sed 's/.*bytes) //' | cut -d' ' -f2)
-        u="unload not confirmed"
-        grep -q 'ga10x: 615: GSP-RM suspended' "$k" && u="GSP-RM suspended on unload"
+        u="GPU not published"
+        grep -q 'ga10x: 615: GSP-RM suspended' "$k" && u="GSP-RM suspended (unloaded)"
+        grep -q 'ga10x: 615: GSP-RM and kernel-side RM up; GPU published' "$k" && u="GPU published (615 RM API)"
         r="kernel-side RM not reached"
         grep -q 'ga10x: 615: GSP-RM and kernel-side RM up' "$k" && r="kernel-side RM UP"
         grep -q 'ga10x: kernel-side RM setup failed' "$k" && r="kernel-side RM FAILED"
@@ -264,9 +267,22 @@ r615_verdict() { # r615_verdict KERNEL_LOG
     fi
 }
 
+# The installed 615.71.09 nvidia-smi and NVML (the 615 trial runs these, not the 580 package's).
+SMI615=/usr/bin/nvidia-smi
+check_userspace615() {
+    local nvml
+    [ -x "$SMI615" ] || die "$SMI615 missing (it comes with the installed 615.71.09 driver)"
+    nvml=$(ldconfig -p 2>/dev/null | sed -n 's/.*libnvidia-ml\.so\.1 (libc6,x86-64) => //p' | head -n 1)
+    [ -n "$nvml" ] || die "libnvidia-ml.so.1 not found by ldconfig"
+    case "$(readlink -f "$nvml")" in
+        *615.71.09*) ;;
+        *) die "libnvidia-ml.so.1 is $(readlink -f "$nvml"), not 615.71.09" ;;
+    esac
+}
+
 worst_case_minutes() {
     if [ "$GSP_RM" = 615 ]; then
-        echo $(( (300 + B_INSMOD + B_NODES + B_FIRST_OPEN + 2 * 70 + 240 + 59) / 60 ))
+        echo $(( (300 + B_INSMOD + B_NODES + B_FIRST_OPEN + 2 * B_SMI + 4 * 70 + 240 + 59) / 60 ))
         return
     fi
     local perf=0
@@ -562,7 +578,12 @@ ns_child() { # ns_child RUNDIR BDF CMD...
     for p in /usr/bin/nvidia-modprobe /bin/nvidia-modprobe /usr/local/bin/nvidia-modprobe; do
         if [ -e "$p" ]; then mount --bind /bin/true "$p" || exit 237; fi
     done
-    export LD_LIBRARY_PATH="$PREP/lib${NS_EXTRA_LD:+:$NS_EXTRA_LD}"
+    # 615: the installed userspace and its own libraries; 580: the extracted package's
+    if [ "${GSP_RM:-580}" = 615 ]; then
+        unset LD_LIBRARY_PATH
+    else
+        export LD_LIBRARY_PATH="$PREP/lib${NS_EXTRA_LD:+:$NS_EXTRA_LD}"
+    fi
     exec "$@"
 }
 
@@ -667,7 +688,7 @@ run() {
     [ ! -e "/sys/bus/pci/devices/$BDF/driver" ] || die "GPU $BDF is bound to $(basename "$(readlink -f "/sys/bus/pci/devices/$BDF/driver")")"
     sha_ok "$GSP_FW_DST" "$GSP_FW_SHA256" || die "$GSP_FW_DST missing or wrong"
     for f in $BOOT_FW_NAMES; do sha_ok "$BOOT_FW_DIR/$f" "$(boot_fw_sha256 "$f")" || die "$BOOT_FW_DIR/$f missing or wrong"; done
-    [ "$GSP_RM" != 615 ] || check_fw615
+    [ "$GSP_RM" != 615 ] || { check_fw615; check_userspace615; }
     for f in lib/libcuda.so.1 bin/nvidia-smi cuda-parity-suite native_hello.ptx nv_ioctl_capture.so; do
         [ -e "$PREP/$f" ] || die "$PREP/$f missing; rerun prepare"
     done
@@ -710,6 +731,7 @@ EOF
         echo "gsp_rm: $GSP_RM"
         if [ "$GSP_RM" = 615 ]; then
             for f in $FW615_NAMES; do echo "fw615 $f sha256: $(sha_of "$FW615_DIR/$f") bytes: $(stat -c %s "$FW615_DIR/$f")"; done
+            echo "userspace615: $SMI615 sha256 $(sha_of "$SMI615"); nvml $(readlink -f "$(ldconfig -p | sed -n 's/.*libnvidia-ml\.so\.1 (libc6,x86-64) => //p' | head -n 1)")"
         fi
         [ -z "$unlock_note" ] || echo "note: $unlock_note"
     } > "$RUN/info.txt"
@@ -737,15 +759,25 @@ EOF
     [ "$STEP_RC" -eq 0 ] || finish "device nodes did not appear"
 
     if [ "$GSP_RM" = 615 ]; then
-        # Boot-only: GSP-RM 615 is booted, answers GSP_INIT, is unloaded again, and the open is
-        # refused, so nvidia-smi fails by design. Nothing else runs.
+        # GSP-RM 615 with the 615 RM API: the installed 615 nvidia-smi, first open recorded. A failed first
+        # open is not retried (nvidia_rs refuses a second 615 boot anyway).
+        local v615
         step first_open "$B_FIRST_OPEN" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-nvidia-smi.jsonl" \
-            "LD_PRELOAD=$PREP/nv_ioctl_capture.so" "$PREP/bin/nvidia-smi"
-        gate "the first open (615 boot-only)"
-        sleep 2
+            "LD_PRELOAD=$PREP/nv_ioctl_capture.so" "$SMI615"
+        gate "the first open (615 nvidia-smi)"
         dmesg > "$RUN/dmesg-615.txt" 2>&1
         grep -E 'ga10x: |nvidia_rs' "$RUN/dmesg-615.txt" > "$RUN/r615.txt"
-        finish "615 boot-only: $(r615_verdict "$RUN/dmesg-615.txt")"
+        v615=$(r615_verdict "$RUN/dmesg-615.txt")
+        [ "$STEP_RC" -eq 0 ] || finish "615: first open failed (nvidia-smi rc $STEP_RC); $v615"
+        step smi_L "$B_SMI" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-615-smi-L.jsonl" \
+            "LD_PRELOAD=$PREP/nv_ioctl_capture.so" "$SMI615" -L
+        gate "nvidia-smi -L (615)"
+        step smi_q "$B_SMI" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-615-smi-q.jsonl" \
+            "LD_PRELOAD=$PREP/nv_ioctl_capture.so" "$SMI615" -q
+        gate "nvidia-smi -q (615)"
+        dmesg > "$RUN/dmesg-615.txt" 2>&1
+        grep -E 'ga10x: |nvidia_rs' "$RUN/dmesg-615.txt" > "$RUN/r615.txt"
+        finish "615: nvidia-smi steps ran; $v615"
     fi
     # First open of the GPU node boots GSP-RM; record it, and stop if it fails (a failed boot is
     # retried in full by every later open, on a GPU in an unknown state).
@@ -796,10 +828,10 @@ report() {
         grep -iE 'nvidia_rs|nv_rs|gsp|xid|bug|oops|panic|call trace|warning|error|fail' "$last" | tail -n 60
     fi
     if [ -f "$run/r615.txt" ]; then
-        echo "--- 615 boot-only ($run/r615.txt)"
+        echo "--- 615 ($run/r615.txt)"
         grep -E 'ga10x: (615|GSP-RM|gsp|ucodes|booter|fwsec|WPR2|boot failed|unload|static info|heap|BAR1|GR0|runlists|events|internal control|kernel-side)' "$run/r615.txt" | tail -n 80
     fi
-    for f in first_open capture_cuda_basic parity perf1; do
+    for f in first_open smi_L capture_cuda_basic parity perf1; do
         [ -f "$run/$f.out" ] && { echo "--- $f"; tail -c 2000 "$run/$f.out"; echo; }
     done
     local tarball

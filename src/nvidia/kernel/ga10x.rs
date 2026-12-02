@@ -51,8 +51,8 @@ const EMPTY: Slot = Slot {
     gpu: AtomicPtr::new(ptr::null_mut()),
 };
 static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
-/// `ga10x_gsp_rm=615` boots GSP-RM once per module load: every open fails in that boot-only mode, and each
-/// later open would otherwise boot and unload GSP-RM again on the same GPU.
+/// `ga10x_gsp_rm=615` boots GSP-RM at most once per module load: after a failed boot (or once the GPU went away)
+/// later opens are refused instead of booting GSP-RM 615 again on the same GPU.
 static R615_TRIED: AtomicBool = AtomicBool::new(false);
 
 /// GR context buffers of a GA102 by `NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID` (GRAPHICS 0,
@@ -161,7 +161,7 @@ impl Ga10xGpu {
     }
 
     /// GSP-RM 615.71.09 (`ga10x_gsp_rm=615`).
-    fn r615(&self) -> bool {
+    pub(crate) fn r615(&self) -> bool {
         !self.gsp.is_null() && unsafe { (*self.gsp).r615 }
     }
 
@@ -748,7 +748,7 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
     if ga10x_gsp::rm615() && R615_TRIED.swap(true, Ordering::AcqRel) {
         ga10x_gsp::note(
             pci,
-            b"615: boot-only mode already ran in this module load: open refused without booting\0",
+            b"615: GSP-RM 615 was already booted once in this module load: open refused without booting again\0",
             0,
             0,
             0,
@@ -803,18 +803,16 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
             return Err(e);
         }
         if g.r615() {
-            // ga10x_gsp_rm=615: GSP-RM and the kernel-side RM are up; the 615 userspace interface (RM API escape
-            // and control layouts for 615 clients) is not ported yet, so everything is taken down again here
+            // ga10x_gsp_rm=615: GSP-RM and the kernel-side RM are up and stay up; the RM API presents the 615.71.09
+            // interface (rmapi::abi, selected at module load)
             ga10x_gsp::note(
                 pci,
-                b"615: GSP-RM and kernel-side RM up; userspace interface not ported: unloading\0",
+                b"615: GSP-RM and kernel-side RM up; GPU published with the 615.71.09 RM API\0",
                 0,
                 0,
                 0,
                 0,
             );
-            g.teardown();
-            return Err(ga10x_gsp::EOPNOTSUPP);
         }
         Ok(h.into_raw())
     })();

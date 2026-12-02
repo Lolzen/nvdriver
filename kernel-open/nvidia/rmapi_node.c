@@ -71,6 +71,8 @@ extern int nv_rs_rmapi_set_host_bridge(void *node, u16 vendor, u16 device);
 extern int nv_rs_rmapi_set_force_p2p(void *node, u32 force_p2p_mask);
 extern bool nv_rs_rmapi_set_gsp_abi(u32 gsp_abi_ver);
 extern void nv_rs_rmapi_set_driver_version(const char *version, size_t len);
+extern void nv_rs_rmapi_set_rm_abi(u32 release);
+extern u32 nv_rs_ga10x_gsp_rm(void);
 extern int nv_rs_rmapi_gpu_release(void *node, u32 minor);
 extern u32 nv_rs_rmapi_register_fd(bool caller_registered, bool target_control,
                                    bool target_registered, bool same_file);
@@ -333,9 +335,19 @@ static int nv_rs_proc_params_show(struct seq_file *m, void *v)
     return 0;
 }
 
-static int nv_rs_proc_version_show(struct seq_file *m, void *v)
+/* The version string reported to userspace. With ga10x_gsp_rm=615 the RM API is the 615.71.09 one, and the
+ * default (unset or the 580 default) becomes 615.71.09; an explicit other value is kept. */
+static const char *nv_rs_effective_driver_version(void)
 {
     const char *ver = (driver_version && *driver_version) ? driver_version : "580.178.04";
+    if (nv_rs_ga10x_gsp_rm() == 615 && strcmp(ver, "580.178.04") == 0)
+        return "615.71.09";
+    return ver;
+}
+
+static int nv_rs_proc_version_show(struct seq_file *m, void *v)
+{
+    const char *ver = nv_rs_effective_driver_version();
     (void)v;
     seq_printf(m, "NVRM version: nvdriver (clean-room Rust) %s (GSP-RM 620.70.06)\n", ver);
     return 0;
@@ -2126,8 +2138,12 @@ int nv_rs_rmapi_node_init(void)
         if (!nv_rs_rmapi_set_gsp_abi(gsp_abi))
             pr_warn("nvidia_rs: gsp_abi=%u is not 580 or 620, keeping the default GSP-RM ABI\n",
                     gsp_abi);
-        if (driver_version && *driver_version)
-            nv_rs_rmapi_set_driver_version(driver_version, strlen(driver_version));
+        if (nv_rs_ga10x_gsp_rm() == 615)
+            nv_rs_rmapi_set_rm_abi(615);
+        {
+            const char *ver = nv_rs_effective_driver_version();
+            nv_rs_rmapi_set_driver_version(ver, strlen(ver));
+        }
     }
     nv_rs_rmapi_state = state;
     result = misc_register(&nv_rs_rmapi_device);
