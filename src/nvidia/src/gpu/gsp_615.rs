@@ -1,11 +1,12 @@
 //! GSP-RM 615.71.09 interface for the GA10x/Ada path (branch `nv615`).
 //!
 //! 615 belongs to the 620 protocol generation (see `reports/nv615-port-scope.md`): queue elements are
-//! MCTP/NVDM framed (the shared constants and encoders are in `gsp_rpc.rs`), the boot handshake is GMCAPI, and
-//! `GSP_ARGUMENTS_CACHED` and `GspStaticConfigInfo` have new layouts. Every layout constant here is checked by
+//! MCTP/NVDM framed (the shared constants and encoders are in `gsp_rpc.rs`), the boot handshake is GMCAPI
+//! `GSP_INIT` with NVKV-encoded system info in and NVKV-encoded static info out (`GspStaticConfigInfo` is no longer
+//! sent as a struct on the native path), and `GSP_ARGUMENTS_CACHED` has a new layout. Every layout constant here is checked by
 //! `tools/oracle_gsp_615.py` against NVIDIA's open kernel modules at tag 615.71.09, compiled with that tree's own
 //! include paths and defines; the procedures cite the reference function they follow.
-use crate::gpu::ga10x_gsp::{rd32, rd64, rd8, span, wr16, wr32, wr64, Result};
+use crate::gpu::ga10x_gsp::{wr16, wr32, wr64, Result};
 
 pub const RELEASE: &str = "615.71.09";
 
@@ -119,60 +120,10 @@ pub fn write_rm_args(out: &mut [u8], a: &RmArgs) -> Result<()> {
     wr32(out, GPU_INSTANCE, a.gpu_instance)
 }
 
-/// `GspStaticConfigInfo` (`gsp_static_config.h`, 615.71.09: 0x648 bytes): the fields the GA10x path reads.
-pub mod static_info {
-    pub const BYTES: usize = 0x648;
-    pub const GID: usize = 0x0;
-    pub const FB_REGION_INFO: usize = 0x140;
-    /// `fbRegionInfoParams.fbRegion[0]`
-    pub const FB_REGION0: usize = 0x148;
-    /// `sizeof(NV2080_CTRL_CMD_FB_GET_FB_REGION_FB_REGION_INFO)`
-    pub const FB_REGION_BYTES: usize = 0x38;
-    pub const ENGINE_CAPS: usize = 0x52c;
-    pub const FB_LENGTH: usize = 0x540;
-    pub const BAR1_PDE: usize = 0x5e0;
-    pub const BAR2_PDE: usize = 0x5e8;
-    pub const SPLIT_VAS: usize = 0x605;
-    pub const INTERNAL_CLIENT: usize = 0x608;
-    pub const INTERNAL_DEVICE: usize = 0x60c;
-    pub const INTERNAL_SUBDEVICE: usize = 0x610;
-}
-
-/// The scalar fields of a 615 `GspStaticConfigInfo` (fb regions and the UUID are parsed by the shared code).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StaticScalars {
-    pub fb_length: u64,
-    pub bar1_pde: u64,
-    pub bar2_pde: u64,
-    pub split_vas: bool,
-    pub client: u32,
-    pub device: u32,
-    pub subdevice: u32,
-    pub engine_caps: [u32; 3],
-}
-
-pub fn parse_static_scalars(b: &[u8]) -> Result<StaticScalars> {
-    use static_info::*;
-    span(b, 0, BYTES)?;
-    Ok(StaticScalars {
-        fb_length: rd64(b, FB_LENGTH)?,
-        bar1_pde: rd64(b, BAR1_PDE)?,
-        bar2_pde: rd64(b, BAR2_PDE)?,
-        split_vas: rd8(b, SPLIT_VAS)? != 0,
-        client: rd32(b, INTERNAL_CLIENT)?,
-        device: rd32(b, INTERNAL_DEVICE)?,
-        subdevice: rd32(b, INTERNAL_SUBDEVICE)?,
-        engine_caps: [
-            rd32(b, ENGINE_CAPS)?,
-            rd32(b, ENGINE_CAPS + 4)?,
-            rd32(b, ENGINE_CAPS + 8)?,
-        ],
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::ga10x_gsp::{rd32, rd64};
 
     #[test]
     fn default_queue_page_table_matches_get_msg_queue_params() {
@@ -228,26 +179,5 @@ mod tests {
             .all(|&b| b == 0));
         assert_eq!(page[rm_args::BYTES], 0xa5);
         assert!(write_rm_args(&mut page[..rm_args::BYTES - 1], &a).is_err());
-    }
-
-    #[test]
-    fn static_scalars_read_615_offsets() {
-        let mut b = [0u8; static_info::BYTES];
-        b[static_info::FB_LENGTH..static_info::FB_LENGTH + 8]
-            .copy_from_slice(&0x5_9f40_0000u64.to_le_bytes());
-        b[static_info::BAR1_PDE..static_info::BAR1_PDE + 8]
-            .copy_from_slice(&0x5_9240_e000u64.to_le_bytes());
-        b[static_info::SPLIT_VAS] = 1;
-        b[static_info::INTERNAL_CLIENT..static_info::INTERNAL_CLIENT + 4]
-            .copy_from_slice(&0xc200_0006u32.to_le_bytes());
-        b[static_info::INTERNAL_SUBDEVICE..static_info::INTERNAL_SUBDEVICE + 4]
-            .copy_from_slice(&0xabcd_2080u32.to_le_bytes());
-        let s = parse_static_scalars(&b).unwrap();
-        assert_eq!(s.fb_length, 0x5_9f40_0000);
-        assert_eq!(s.bar1_pde, 0x5_9240_e000);
-        assert!(s.split_vas);
-        assert_eq!(s.client, 0xc200_0006);
-        assert_eq!(s.subdevice, 0xabcd_2080);
-        assert!(parse_static_scalars(&b[..static_info::BYTES - 1]).is_err());
     }
 }

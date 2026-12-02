@@ -193,13 +193,6 @@ RUST_FACTS = {
     "rm_args::FLAG_IN_PM_TRANSITION": "GSP_ARGUMENTS_FLAG_IN_PM_TRANSITION",
     "rm_args::FLAG_STACK_IN_DMEM": "GSP_ARGUMENTS_FLAG_STACK_IN_DMEM",
     "rm_args::MQ_FLAG_ENCRYPTION": "MESSAGE_QUEUE_INIT_FLAG_ENCRYPTION",
-    "static_info::BYTES": "static.sizeof", "static_info::GID": "static.gidInfo",
-    "static_info::FB_REGION_INFO": "static.fbRegionInfoParams", "static_info::FB_REGION0": "static.fbRegion0",
-    "static_info::FB_REGION_BYTES": "static.fbRegionStride", "static_info::ENGINE_CAPS": "static.engineCaps",
-    "static_info::FB_LENGTH": "static.fb_length", "static_info::BAR1_PDE": "static.bar1PdeBase",
-    "static_info::BAR2_PDE": "static.bar2PdeBase", "static_info::SPLIT_VAS": "static.bSplitVasBetweenServerClientRm",
-    "static_info::INTERNAL_CLIENT": "static.hInternalClient", "static_info::INTERNAL_DEVICE": "static.hInternalDevice",
-    "static_info::INTERNAL_SUBDEVICE": "static.hInternalSubdevice",
 }
 
 # Values that are local to a .c function, checked against the source text:

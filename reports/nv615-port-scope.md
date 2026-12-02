@@ -83,8 +83,12 @@ Ada yet (`docs/PARITY_AND_UNLOCKS.md`: display-attached silicon unvalidated).
     for values local to `_getMsgQueueParams`, the source text.
   A deliberately wrong `FB_LENGTH` and queue size were both reported (negative check).
 - `src/nvidia/src/gpu/gsp_615.rs`: 615 `GSP_ARGUMENTS_CACHED` writer (`kgspPopulateGspRmInitArgs_IMPL`, normal
-  boot, no CC), RM queue parameters and page-table sizing (`_getMsgQueueParams`), `GspStaticConfigInfo` scalar
-  offsets and parser; 3 unit tests. Not yet used by the kernel path.
+  boot, no CC), RM queue parameters and page-table sizing (`_getMsgQueueParams`); unit tests. Not yet used by
+  the kernel path.
+- **Correction:** on the native path 615 no longer sends `GspStaticConfigInfo` as a struct. `kgspSendInitRpcs_IMPL`
+  (`kernel_gsp.c:5318`) sends `GMCAPI_CMD_GSP_INIT` with the NVKV-encoded system info and receives the static info
+  as NVKV (`_kgspDecodeGspStaticInfo`, `kernel_gsp.c:7864`); `rpcGetGspStaticInfo` remains only on the vGPU path.
+  The struct offsets below are RM-internal and were removed from `gsp_615.rs` again.
 
 Layout changes 580 -> 615 found so far that the GA10x path must follow:
 
@@ -92,7 +96,9 @@ Layout changes 580 -> 615 found so far that the GA10x path must follow:
 |---|---|---|
 | queue element header | 48 bytes, XOR checksum | 24 bytes MCTP/NVDM (40 with CC) |
 | `GSP_ARGUMENTS_CACHED` | queue arguments at offset 0 | `magic` "GSP ", `size`, `flags` first; queue arguments at 16 with element size/alignment fields |
-| `GspStaticConfigInfo` | 0x700 bytes, `fb_length` 0x548, `bar1PdeBase` 0x680, `hInternalClient` 0x6c0 | 0x648 bytes, 0x540, 0x5e0, 0x608 |
+| static info | `GET_GSP_STATIC_INFO` RPC, `GspStaticConfigInfo` struct (0x700 bytes) | NVKV response of GMCAPI `GSP_INIT` (the RM-internal struct is 0x648 bytes) |
 
-Next: the NVKV encoder (system info, registry) and the GMCAPI `GSP_INIT` exchange from `kernel_gsp.c`, then the
-GA10x transport switch to MCTP framing behind a 615 mode.
+Next: an NVKV encoder/decoder checked against a compiled `nvkv.h` reference, the system info encoder
+(`_kgspEncodeSystemInfo`, keys `gmcapi_system_info.h`), the registry packing (`_kgspEncodePackedRegistryKeys`),
+the static info decoder (`_kgspDecodeGspStaticInfo`, keys `gmcapi_gsp_config.h`), then the GA10x transport switch
+to MCTP framing and the `GSP_INIT` exchange behind a 615 mode.
