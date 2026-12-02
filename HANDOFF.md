@@ -23,7 +23,17 @@ file is the current entry point; go to the history file for detail on any item.
   run in full (its `live` step needs `insmod`).
 - **Reference measurements on the stock 615.71.09 driver** (same machine, ECC on): parity suite 40/40 with CUDA 12 libs
   (28/29 digests equal to the V100 stock reference; `cufft_digest` differs, expected for 1D FFT on another arch).
-- **Open:** run the trial; evidence category of its results will be replacement-driver hardware execution on Ada.
+- **Trial 1 (2026-12-02 09:14 local, replacement-driver hardware execution on AD102, `run-20261202-091405`):**
+  insmod rc 0, taint 12288 (O+E only), no stuck tasks, clean sysrq restart. First open: FWSEC-FRTS (result 0,
+  WPR2 `59f2e00..59f3c00`), AD10x scrubber, booter-load, **GSP-RM 580.178.04 up 338 ms after booter-load, result 0**,
+  static info received (FB length `0x59f400000` with ECC on, BAR1 root `0x59240e000`). Then
+  `kernel-side RM setup failed ... ffffffffffffffea` (EINVAL) right after the heap-split note; teardown clean twice
+  (fwsec-sb result 0, booter-unload result 0). nvidia-smi: "No devices were found" (rc 6).
+  **Cause:** BAR1 was 256 MiB (BIOS: Above 4G Decoding / Resizable BAR off; card supports 64 MiB..32 GiB) and the
+  trial keeps `enable_resizable_bar=0`; `ga10x_mem.rs` `bar1_identity` maps video memory in 512 MiB PD0 blocks and
+  returns EINVAL for `n_pd0 == 0`. Stock 615.71.09 runs with the same 256 MiB BAR1, so this is an nvidia_rs limitation
+  of the GA10x path, not a hardware one (open question for REA: how stock RM sizes its BAR1 window when BAR1 < FB).
+  The trial script now refuses BAR1 < 512 MiB up front. Next: trial 2 with Resizable BAR enabled in the BIOS.
 
 ## 0a. Previous status (2026-12-01 19:46 UTC)
 

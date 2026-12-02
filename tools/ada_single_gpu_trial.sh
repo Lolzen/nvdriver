@@ -153,6 +153,22 @@ display_holders() {
     done | sort -u
 }
 
+# BAR1 size in bytes from sysfs (resource line 2 = BAR1); 0 when unassigned.
+bar1_bytes() {
+    local start end _flags
+    read -r start end _flags < <(sed -n 2p "/sys/bus/pci/devices/$1/resource")
+    if [ "$((start))" -eq 0 ]; then echo 0; else echo $(( end - start + 1 )); fi
+}
+# The GA10x path maps video memory through BAR1 in 512 MiB blocks and refuses a smaller BAR1 with
+# EINVAL (src/nvidia/kernel/ga10x_mem.rs bar1_identity); `run` keeps enable_resizable_bar=0, so the
+# firmware must already have sized it (Above 4G Decoding + Resizable BAR in the BIOS setup).
+check_bar1() {
+    local b
+    b=$(bar1_bytes "$1")
+    [ "$b" -ge $(( 512 << 20 )) ] || die "BAR1 of $1 is $(( b >> 20 )) MiB; nvidia_rs's Ada path needs at least 512 MiB.
+Enable 'Above 4G Decoding' and 'Resizable BAR' (Re-Size BAR Support) in the BIOS setup, then retry."
+}
+
 find_gpu() {
     local d found=""
     for d in /sys/bus/pci/devices/*; do
@@ -194,7 +210,8 @@ prepare() {
         0x26??|0x27??|0x28??) ;;
         *) die "GPU $bdf has device id $devid, which is not in the Ada (AD10x) range this script is for" ;;
     esac
-    log "GPU: $bdf device $devid, kernel $krel"
+    check_bar1 "$bdf"
+    log "GPU: $bdf device $devid, BAR1 $(( $(bar1_bytes "$bdf") >> 20 )) MiB, kernel $krel"
 
     log "== build nvidia_rs.ko (log: $PREP/build.log)"
     (cd "$REPO" && rustup toolchain install 1.100.0 --profile minimal --target x86_64-unknown-none) \
@@ -550,6 +567,7 @@ run() {
     done
     [ -e "/sys/bus/pci/devices/$BDF" ] || die "GPU $BDF not present"
     [ "$(cat "/sys/bus/pci/devices/$BDF/device")" = "$(cfg DEVID)" ] || die "device at $BDF is not the prepared GPU"
+    check_bar1 "$BDF"
     [ ! -e "/sys/bus/pci/devices/$BDF/driver" ] || die "GPU $BDF is bound to $(basename "$(readlink -f "/sys/bus/pci/devices/$BDF/driver")")"
     sha_ok "$GSP_FW_DST" "$GSP_FW_SHA256" || die "$GSP_FW_DST missing or wrong"
     for f in $BOOT_FW_NAMES; do sha_ok "$BOOT_FW_DIR/$f" "$(boot_fw_sha256 "$f")" || die "$BOOT_FW_DIR/$f missing or wrong"; done
