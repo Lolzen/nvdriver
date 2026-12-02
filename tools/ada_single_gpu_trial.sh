@@ -234,6 +234,12 @@ r615_verdict() { # r615_verdict KERNEL_LOG
     local k=$1 l s u d=""
     grep -q 'ga10x: 615: static info decode' "$k" && d="; static info decode FAILED"
     grep -q 'ga10x: 615: EXEC_HS_BINARY failed' "$k" && d="$d; EXEC_HS_BINARY FAILED"
+    # DEBUGINFO = CrashCat wayfinder level 0: signature 0xdead in bits 15:0 when GSP left a crash report
+    l=$(grep 'ga10x: 615: GSP mailbox0, mailbox1, DEBUGINFO' "$k" | tail -n 1)
+    if [ -n "$l" ]; then
+        s=$(printf '%s\n' "$l" | sed 's/.*RISC-V CPUCTL //' | cut -d' ' -f3)
+        case "$s" in *dead) d="$d; GSP CRASH REPORT (DEBUGINFO 0x$s)" ;; *) d="$d; no GSP crash report (DEBUGINFO 0x$s)" ;; esac
+    fi
     l=$(grep 'ga10x: 615: GSP_INIT answered' "$k" | tail -n 1)
     if [ -n "$l" ]; then
         s=$(printf '%s\n' "$l" | sed 's/.*bytes) //' | cut -d' ' -f2)

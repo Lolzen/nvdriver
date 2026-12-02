@@ -6,6 +6,20 @@ file is the current entry point; go to the history file for detail on any item.
 
 ## 0-615. Branch `nv615`: GSP-RM 615.71.09 boot-only mode, trial 615-1 prepared (2026-12-02 UTC, not run yet)
 
+- **Trial 615-1 (2026-12-02 14:58 local, `run-20261202-145859`, git `9948e0b`, replacement-driver hardware
+  execution, boot-only):** machine healthy throughout (taint 12288 unchanged, no stuck task, clean sysrq restart).
+  Everything up to Booter Load as on 580: VBIOS/FWSEC, `gsp_ga10x.bin` 615 (0x19be000 bytes, 13 runs),
+  `ucodes_ga10x.bin` (0x3784e00 bytes, 28 runs), queues (msgCount 63, entryOff 0x1000), WPR2, FWSEC-FRTS (error 0),
+  scrubber, Booter Load (mbox0 0), RISC-V active. **GSP-RM never created its status queue** within 4 s (peer header
+  all zero, `msgqRxLink` -7); GSP `MAILBOX0` = 0xcb (the LibOS address we wrote was replaced; 0xcb is no LibOS,
+  NV_STATUS or falcon code), SEC2 mailbox0 0, `0x1180f8` = 0x11000000. Unload clean: FWSEC-SB 0, Booter Unload
+  (WPR2 released). The one-boot guard refused the second open as intended. Not captured: CrashCat wayfinder, LibOS
+  logs.
+- **Changes for trial 615-2:** the 615 mode now maps NVIDIA's full LibOS 3 region set for AD10x (`LOGINIT`,
+  `LOGINTR`, `LOGRM`, `LOGMNOC`, `LOGDBG` 64 KiB, `LOGROOT`, `LOGRMON` 4 KiB, `LOGKRNL` 64 KiB; buffer word 1 = its
+  own address as in `_setupLogBufferBaremetal`; `LOGRMON` is new in 615), allocates the 4 KiB RM state monitor buffer
+  (`rmStateMonitorBufferArgs`, new in 615), and on failure dumps the GSP mailboxes, `DEBUGINFO` (CrashCat wayfinder,
+  0xdead signature), the four falcon scratch groups and the start of every LibOS log buffer.
 - **Why:** the user's machine runs NVIDIA 615.71.09; 615 belongs to the 620 protocol generation (MCTP/NVDM queue
   elements, GMCAPI `GSP_INIT` with NVKV system/static info, queue pointers in GSP registers). Scope, the 580 -> 615
   function-by-function comparison and the integration plan: `reports/nv615-port-scope.md`.

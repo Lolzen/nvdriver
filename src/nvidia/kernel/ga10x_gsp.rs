@@ -107,6 +107,19 @@ const GSP_FW_615: &str = "nvidia/615.71.09/gsp_ga10x.bin";
 const UCODES_FW_615: &str = "nvidia/615.71.09/ucodes_ga10x.bin";
 /// 2 MiB runs of `ucodes_ga10x.bin` (up to 96 MiB; the 615.71.09 file is 58,215,936 bytes = 28 runs).
 const MAX_UCODE_RUNS: usize = 48;
+/// 615: the LibOS log regions stock 615.71.09 maps on AD10x (LibOS 3), in its order
+/// (`_kgspInitLibosLoggingStructures`: task logs with the default registry sizes, then `LOGKRNL`;
+/// `nv_firmware_get_task_log_infos`). The 580 path keeps its three.
+const LOGS_615: [(&[u8], u64); 8] = [
+    (b"LOGINIT", 0x1_0000),
+    (b"LOGINTR", 0x1_0000),
+    (b"LOGRM", 0x1_0000),
+    (b"LOGMNOC", 0x1_0000),
+    (b"LOGDBG", 0x1_0000),
+    (b"LOGROOT", 0x1000),
+    (b"LOGRMON", 0x1000),
+    (b"LOGKRNL", 0x1_0000),
+];
 /// `GspStatusQueueInit`: `msgqRxLink` is retried for 4 s.
 const STATUS_LINK_TIMEOUT_US: u64 = 4_000_000;
 /// `GPU_TIMEOUT_DEFAULT` for the falcon waits.
@@ -504,7 +517,9 @@ pub(crate) struct Ga10xGsp {
     image_len: u64,
     wpr_meta: DmaBuf,
     libos: DmaBuf,
-    logs: [DmaBuf; 3],
+    logs: [DmaBuf; 8],
+    /// 615: `kgspAllocRmStateMonitorBuffer` (4 KiB, `GSP_ARGUMENTS_CACHED.rmStateMonitorBufferArgs`).
+    rm_state_monitor: DmaBuf,
     rmargs: DmaBuf,
     shm: DmaBuf,
     /// Persistent 4 KiB coherent DMA page programmed into `NV_PFB_NISO_FLUSH_SYSMEM_ADDR(_HI)`
@@ -1144,7 +1159,27 @@ impl Ga10xGsp {
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
         let args = &mut elem[..GSP_PAGE as usize];
         fw::zero(args);
+        if self.r615 {
+            // _setupLogBufferBaremetal: a zeroed contiguous buffer whose word 1 holds its own address
+            let zero_page = unsafe {
+                core::slice::from_raw_parts_mut(self.elem.add(GSP_PAGE as usize), GSP_PAGE as usize)
+            };
+            for (i, (name, size)) in LOGS_615.iter().enumerate() {
+                self.logs[i].alloc_into(&mut self.dma, *size)?;
+                let log_dma = self.logs[i].addr();
+                fw::write_libos_arg(args, i, fw::libos_id8(name), log_dma, *size).map_err(fw_errno)?;
+                fw::zero(zero_page);
+                for off in (GSP_PAGE..*size).step_by(GSP_PAGE as usize) {
+                    self.logs[i].write(&mut self.dma, off, zero_page)?;
+                }
+                fw::wr64(zero_page, 8, log_dma).map_err(fw_errno)?;
+                self.logs[i].write(&mut self.dma, 0, zero_page)?;
+            }
+        }
         for (i, name) in names.iter().enumerate() {
+            if self.r615 {
+                break;
+            }
             self.logs[i].alloc_into(&mut self.dma, fw::LIBOS_LOG_BYTES)?;
             let log_dma = self.logs[i].addr();
             fw::write_libos_arg(args, i, fw::libos_id8(name), log_dma, fw::LIBOS_LOG_BYTES)
@@ -1173,7 +1208,7 @@ impl Ga10xGsp {
         self.rmargs.alloc_into(&mut self.dma, GSP_PAGE)?;
         fw::write_libos_arg(
             args,
-            3,
+            if self.r615 { LOGS_615.len() } else { 3 },
             fw::libos_id8(b"RMARGS"),
             self.rmargs.addr(),
             GSP_PAGE,
@@ -1258,6 +1293,17 @@ impl Ga10xGsp {
             gpu_instance: 0,
         };
         gsp_615::write_rm_args(rm, &a).map_err(fw_errno)?;
+        // kgspAllocRmStateMonitorBuffer: 4 KiB, zeroed
+        self.rm_state_monitor.alloc_into(&mut self.dma, GSP_PAGE)?;
+        {
+            let zero_page = unsafe {
+                core::slice::from_raw_parts_mut(self.elem.add(GSP_PAGE as usize), GSP_PAGE as usize)
+            };
+            fw::zero(zero_page);
+            self.rm_state_monitor.write(&mut self.dma, 0, zero_page)?;
+        }
+        fw::wr64(rm, gsp_615::rm_args::RM_STATE_MONITOR, self.rm_state_monitor.addr()).map_err(fw_errno)?;
+        fw::wr64(rm, gsp_615::rm_args::RM_STATE_MONITOR + 8, GSP_PAGE).map_err(fw_errno)?;
         fw::wr64(rm, gsp_615::rm_args::BINDATA, self.ucodes_radix3.addr()).map_err(fw_errno)?;
         fw::wr64(rm, gsp_615::rm_args::BINDATA + 8, self.ucodes_len).map_err(fw_errno)?;
         self.rmargs.write(&mut self.dma, 0, rm)?;
@@ -2406,6 +2452,7 @@ impl Ga10xGsp {
             b.free(dma);
         }
         self.ucodes_radix3.free(dma);
+        self.rm_state_monitor.free(dma);
         for b in self.ucodes.iter_mut() {
             b.free(dma);
         }
@@ -2701,6 +2748,64 @@ impl Ga10xGsp {
         }
     }
 
+    /// 615: what GSP-RM left behind when it did not come up: its mailboxes, the CrashCat wayfinder
+    /// (`NV_PFALCON_FALCON_DEBUGINFO`, signature 0xdead in bits 15:0 when a crash report exists) and the four
+    /// falcon scratch groups it points into (`kcrashcatEngineGetScratchOffsets_TU102`), the put pointer and first
+    /// words of every LibOS log buffer, and the first 32 entry words of LOGINIT, LOGROOT and LOGKRNL.
+    #[inline(never)]
+    fn dump_615(&mut self) {
+        self.error(
+            b"615: GSP mailbox0, mailbox1, DEBUGINFO (CrashCat WFL0), RISC-V CPUCTL\0",
+            u64::from(self.frd(GSP, 0x040)),
+            u64::from(self.frd(GSP, 0x044)),
+            u64::from(self.frd(GSP, 0x094)),
+            u64::from(self.frd(GSP, RV + 0x388)),
+        );
+        for g in 0..4u32 {
+            let r = |i: u32| u64::from(self.frd(GSP, 0x300 + g * 0x10 + i * 4));
+            self.error(
+                b"615: falcon scratch group (group, regs 0|1, 2|3)\0",
+                u64::from(g),
+                r(0) << 32 | r(1),
+                r(2) << 32 | r(3),
+                0,
+            );
+        }
+        let mut w = [0u8; 32];
+        let word = |w: &[u8; 32], i: usize| u64::from_le_bytes([w[i * 8], w[i * 8 + 1], w[i * 8 + 2], w[i * 8 + 3], w[i * 8 + 4], w[i * 8 + 5], w[i * 8 + 6], w[i * 8 + 7]]);
+        for i in 0..LOGS_615.len() {
+            if !self.logs[i].live || self.logs[i].read(&mut self.dma, 0, &mut w).is_err() {
+                continue;
+            }
+            self.error(
+                b"615: LibOS log (index, put pointer, word 2, word 3)\0",
+                i as u64,
+                word(&w, 0),
+                word(&w, 2),
+                word(&w, 3),
+            );
+        }
+        for &i in &[0usize, 5, 7] {
+            if !self.logs[i].live {
+                continue;
+            }
+            for chunk in 0..8u64 {
+                // entries start after the put pointer and the self address (words 0 and 1)
+                if self.logs[i].read(&mut self.dma, 16 + chunk * 32, &mut w).is_err() {
+                    break;
+                }
+                self.error(
+                    b"615: LibOS log words (index<<32|first word, then words +0, +1, +2; +3 follows)\0",
+                    (i as u64) << 32 | (2 + chunk * 4),
+                    word(&w, 0),
+                    word(&w, 1),
+                    word(&w, 2),
+                );
+                self.error(b"615: LibOS log word +3 (index<<32|word)\0", (i as u64) << 32 | (5 + chunk * 4), word(&w, 3), 0, 0);
+            }
+        }
+    }
+
     /// `_kgspEncodeSystemInfo` input from this GPU, encoded as NVKV at `ELEM_GMC_DATA`; returns the word count.
     /// ACPI method data is not sent (GSP-RM then treats it as invalid; desktop boards without a mux).
     #[inline(never)]
@@ -2809,6 +2914,7 @@ impl Ga10xGsp {
                     u64::from(their.msg_count),
                 );
                 self.dump(b"615: no status queue\0");
+                self.dump_615();
                 self.running = false;
                 return Err(ETIMEDOUT);
             }
@@ -2851,12 +2957,14 @@ impl Ga10xGsp {
                 Err(e) => {
                     self.running = false;
                     self.dump(b"615: status queue failed during GSP_INIT\0");
+                    self.dump_615();
                     return Err(e);
                 }
             }
             if now_ns() > end {
                 self.error(b"615: no GSP_INIT answer (ms)\0", INIT_DONE_TIMEOUT_MS, 0, 0, 0);
                 self.dump(b"615: GSP_INIT timeout\0");
+                self.dump_615();
                 self.running = false;
                 return Err(ETIMEDOUT);
             }
@@ -2879,6 +2987,7 @@ impl Ga10xGsp {
         if status != 0 {
             self.running = false;
             self.dump(b"615: GSP_INIT reported an error\0");
+            self.dump_615();
             return Err(EIO);
         }
         let mut si = unsafe { Heap::<gsp_615::StaticInfo>::zeroed() }.ok_or(ENOMEM)?;
