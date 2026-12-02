@@ -272,10 +272,15 @@ prepare() {
     rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference parity run failed (rc $rc)"
     if [ "${SKIP_PERF:-0}" != 1 ]; then
         : > "$PREP/reference-perf.jsonl"
+        local t0 took
         for n in $(seq "$PERF_RUNS"); do
+            t0=$(now)
             timeout 900 "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)" >> "$PREP/reference-perf.jsonl" \
                 2>> "$PREP/reference-perf.err"
-            rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference perf run $n failed (rc $rc)"
+            rc=$?; took=$(( $(now) - t0 ))
+            [ "$rc" -eq 0 ] || log "WARN: reference perf run $n failed (rc $rc)"
+            [ "$took" -le $(( B_PERF / 2 )) ] \
+                || log "WARN: reference perf run $n took ${took}s, more than half the trial budget of ${B_PERF}s; consider SKIP_PERF=1"
         done
     fi
 
@@ -569,8 +574,10 @@ EOF
     exec > >(tee -ia "$RUN/console.log") 2>&1
     write_atomic "$RUN/step" setup
     write_atomic "$RUN/deadline" "$(( $(now) + 300 ))"
-    trap 'finish "interrupted"' INT TERM
-    setsid cat /dev/kmsg > "$RUN/kmsg-live.txt" 2>&1 < /dev/null &
+    # Before the console goes dark nothing needs a restart: an interrupt just disarms and stops.
+    trap 'touch "$RUN/disarm"; kill "${KMSG_PID:-0}" 2>/dev/null; echo "interrupted before start" >> "$RUN/summary.txt"; exit 130' INT TERM
+    # dmesg --follow retries after EPIPE (ring-buffer overrun), unlike a plain read of /dev/kmsg.
+    setsid dmesg --follow < /dev/null > "$RUN/kmsg-live.txt" 2>&1 &
     KMSG_PID=$!
     setsid bash "$SELF" __watchdog "$RUN" < /dev/null > /dev/null 2>&1 &
 
@@ -582,6 +589,8 @@ EOF
     command -v lspci > /dev/null && timeout 30 lspci -vv -s "$BDF" > "$RUN/lspci-before.txt" 2>&1
     dmesg > "$RUN/dmesg-before.txt" 2>&1
 
+    # From here on the screen is dark, so any interrupt ends in the restart path.
+    trap 'finish "interrupted"' INT TERM
     # The firmware console draws into BAR1 of this GPU; stop it before the driver owns BAR1.
     for f in /sys/class/vtconsole/vtcon*; do
         grep -qi 'frame buffer' "$f/name" 2>/dev/null || continue
@@ -643,6 +652,7 @@ report() {
     local last
     last=$(ls -t "$run"/dmesg-*.txt 2>/dev/null | head -n 1)
     [ -s "$run/kmsg-live.txt" ] && [ ! -e "$run/finished" ] && last=$run/kmsg-live.txt
+    [ -s "$run/dmesg-emergency.txt" ] && last=$run/dmesg-emergency.txt
     if [ -n "$last" ]; then
         echo "--- kernel messages of interest ($last)"
         grep -iE 'nvidia_rs|nv_rs|gsp|xid|bug|oops|panic|call trace|warning|error|fail' "$last" | tail -n 60

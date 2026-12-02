@@ -4,7 +4,28 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
-## 0. Latest status (2026-12-01 19:46 UTC)
+## 0. Latest status (2026-12-02 UTC): first Ada (AD102) silicon trial prepared, not yet run
+
+- **Target:** one RTX 4090 (AD102, `10de:2684`), the only GPU of a desktop that drives all monitors (no iGPU, no second
+  screen), Void Linux, kernel 7.3.1_1. Normally runs NVIDIA 615.71.09 (ECC enabled). First run of the GA10x/Ada path
+  (`ga10x_gsp=1`, GSP-RM 580.178.04) on physical silicon; `docs/PARITY_AND_UNLOCKS.md` still lists Ada as offline only.
+- **Harness:** `tools/ada_single_gpu_trial.sh` (`prepare` / `run` / `report`), reviewed twice by an independent agent.
+  Blind one-shot: test boot with `module_blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm,nouveau panic=30`,
+  fbcon unbound before insmod, `enable_resizable_bar=0` (the firmware framebuffer lives in BAR1), every step
+  time-boxed, `/dev/kmsg` streamed to disk, uptime-based watchdog, sysrq restart (never rmmod, never `reboot`).
+- **Ada firmware the path requests** (all from the 580.178.04 `.run`, SHA-256 pinned in the script):
+  `nvidia/580.178.04/gsp_ga10x.bin` and `nvidia/ad102/gsp/{bootloader,booter_load,booter_unload,scrubber}-580.bin`; the
+  four ucode files extract (`tools/extract_gsp_boot_ucode.py`) only from `kernel-open/nvidia/nv-kernel.o_binary`; the
+  proprietary `kernel/` object lacks the `kgspBinArchive*` symbols.
+- **Gate status for this revision (offline only, cloud container, no GPU):** `cargo test --workspace` 984 passed /
+  0 failed; `make modules` against vanilla 7.3.1 with Void's `x86_64-dotconfig` builds and
+  `tools/check_kernel_module.py` passes with IBT enforced (`largest_stack: 1000`). `tools/validate_all.sh` was **not**
+  run in full (its `live` step needs `insmod`).
+- **Reference measurements on the stock 615.71.09 driver** (same machine, ECC on): parity suite 40/40 with CUDA 12 libs
+  (28/29 digests equal to the V100 stock reference; `cufft_digest` differs, expected for 1D FFT on another arch).
+- **Open:** run the trial; evidence category of its results will be replacement-driver hardware execution on Ada.
+
+## 0a. Previous status (2026-12-01 19:46 UTC)
 
 - **PROACTIVE ROUND 2 100% PARITY PORT COMPLETE (`Wave 6 -> Wave 7 -> Wave 8 -> Wave 9`), GROUNDED STRICTLY IN REA (`nv-kernel.o_binary` 580.178.04 + `captures/golden/stock-620.73.04.json`) & VERIFIED WITH FULL VALIDATION GATES (`1,075` `nv-rs-core` tests + `2` `nv-rs-abi` + `1/1` `stock_capture_controls` with **0 open gaps**, `clippy -D warnings`, `IBT=0` & `IBT=1` `make modules` + `check_kernel_module.py` `largest_stack: 1016` / `0` GOT / `0` `memcpy` / `0` SIMD / `0` naked-ret / `0` bare-indirect, `18/18` `test_gate_cases.py`, and QEMU EDU non-IOMMU + `--iommu`):**
   - **Wave 6 (`e83dd0e`):** Live hardware channel teardown (`detach_full`/`gpu_release_full` with `&mut LIVE_ENGINES` on `/dev/nvidiaN` close & PCI remove); 3 kernel hot-unplug/unregister UAF fixes (`rmapi_node.c` `runtime_start_users` drain + `nv_rs_rmapi_mmap` IO lease pin, `hwmon_adapter.c` unregister-before-slot-release); Issue `#18` single-SXM2 GV100 PCE2LCE topology wiring (`nvlink_is_fused_off` + `select_gv100_pce2lce_topology`, reprogrammed after peer discovery); `0x2080_3801` GRMGR hijack fix & `video_memory` reply staging; live BAR0 GV100 FBPA ECC polling (`0x900000 + i*0x4000 + {0x478, 0x480, 0x488}`) feeding `0x2080b400`/`0x2080b402`/`0xc3e10101` (`_nv029277rm` exact 1552 B layout) + `signal_hbm_instability()`, `HbmSession` + `HbmAutoBackoff` integration, truthful telemetry (no fabricated power/InfoROM/non-GV100 short-name), and clean `/proc/driver/nvidia` co-load handling.
