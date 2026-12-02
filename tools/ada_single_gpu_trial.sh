@@ -1,8 +1,9 @@
 #!/bin/bash
 # One-shot trial of nvidia_rs on a single, display-attached Ada GPU (AD10x, e.g. RTX 4090) on a
-# machine without a second GPU or a second screen. The GPU's own console disappears once nvidia_rs
-# takes the card, so the trial runs unattended, writes everything to disk as it goes, and restarts
-# the machine through the kernel's sysrq path at the end (or when a step hangs).
+# machine without a second GPU or a second screen. The text console is switched off before the
+# driver loads (the firmware console lives in the GPU's BAR1), so the trial runs unattended, writes
+# everything to disk as it goes, and restarts the machine through the kernel's sysrq path at the end
+# (or when a step hangs).
 #
 #   bash tools/ada_single_gpu_trial.sh prepare      normal boot, as the desktop user (uses sudo for
 #                                                   /lib/firmware only); builds, downloads, checks
@@ -17,22 +18,27 @@
 #
 # so that neither the installed NVIDIA driver nor nouveau touches the GPU before nvidia_rs, a kernel
 # panic restarts the machine after 30 s instead of freezing a screen nobody can see, and the
-# Alt+SysRq keys work. The firmware console (efifb) stays usable until nvidia_rs loads.
+# Alt+SysRq keys work. Do not start X or a display manager in that boot (`run` refuses while any
+# process holds /dev/fb* or /dev/dri/card*).
 #
 # What `run` does, in order, each step under its own time budget:
-#   insmod nvidia_rs (pci_target=<the GPU> runtime_engines=1 enable_resizable_bar=0)
+#   unbind fbcon from the firmware framebuffer, console loglevel 1   (the screen stops updating)
+#   insmod nvidia_rs pci_target=<the GPU> runtime_engines=1 enable_resizable_bar=0
+#          ga10x_gsp=1 gsp_abi=580 driver_version=580.178.04
+#   nvidia-smi under the LD_PRELOAD ioctl recorder     (first open: boots GSP-RM; stop if it fails)
 #   nvidia-smi -L, nvidia-smi -q                       (580.178.04 userspace, extracted, not installed)
-#   tools/ioctl_capture/cuda_basic.py and nvidia-smi   under the LD_PRELOAD ioctl recorder
-#   tools/cuda_parity_suite.c                          only if cuda_basic.py succeeded
-#   tools/perf_bench.py (3 runs, no llama.cpp)         only if the suite ran and SKIP_PERF != 1
-# After every step: kernel log snapshot, taint and stuck-task check; a new oops/soft-lockup taint or
-# a task stuck in uninterruptible sleep stops the remaining steps. A separate watchdog process
-# restarts the machine through sysrq (after saving the kernel log and blocked-task stacks) when a
-# step overruns its budget by 60 s. nvidia_rs is never unloaded and the normal `reboot` path is not
-# used: both would run the driver's shutdown hooks on a GPU in an unknown state.
+#   tools/ioctl_capture/cuda_basic.py under the recorder
+#   tools/cuda_parity_suite.c                          only if cuda_basic.py round-tripped its data
+#   tools/perf_bench.py (3 runs, no llama.cpp)         only if SKIP_PERF != 1
+# The kernel log is streamed to disk the whole time. After every step: taint and stuck-task check; a
+# new oops/soft-lockup/machine-check taint or a task stuck in uninterruptible sleep stops the
+# remaining steps, and so does a timeout. A separate watchdog restarts the machine through sysrq
+# (after saving the kernel log and blocked-task stacks) when a step overruns its budget by 60 s.
+# nvidia_rs is never unloaded and the normal `reboot` path is not used: both would run the driver's
+# shutdown hooks on a GPU in an unknown state.
 #
 # enable_resizable_bar=0: with ReBAR on, nvidia_rs releases and re-assigns BAR1 at probe time while
-# the firmware framebuffer of this display-attached GPU may still live in it.
+# the firmware framebuffer of this display-attached GPU lives in it.
 #
 # The userspace libraries (libcuda, NVML, nvidia-smi) and the GSP firmware come from NVIDIA's
 # 580.178.04 .run package, checked against NVIDIA's published SHA-256. The four Ada boot ucode files
@@ -69,12 +75,16 @@ BOOT_FW_DIR=$FW_ROOT/nvidia/ad102/gsp
 USER_LIBS="libcuda libnvidia-ml libnvidia-ptxjitcompiler libnvidia-nvvm libnvidia-gpucomp"
 BLACKLIST_REQUIRED="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau"
 CONFLICTING_MODULES="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau nvidia_rs"
-TAINT_STOP_MASK=$(( 128 | 16384 ))   # D (oops/die) and L (soft lockup)
+TAINT_STOP_MASK=$(( 16 | 128 | 16384 ))   # M (machine check), D (oops/die), L (soft lockup)
+INSMOD_ARGS="runtime_engines=1 enable_resizable_bar=0 ga10x_gsp=1 gsp_abi=580 driver_version=$NV_VER"
+# Step budgets in seconds (the watchdog adds 60 s of grace to each).
+B_INSMOD=180 B_NODES=60 B_FIRST_OPEN=240 B_SMI=120 B_CUDA_BASIC=180 B_PARITY=900 B_PERF=600 PERF_RUNS=3
 
 OWNER=${SUDO_USER:-$(id -un)}
 OWNER_HOME=$(getent passwd "$OWNER" | cut -d: -f6)
 [ -n "$OWNER_HOME" ] || { echo "ABORT: no home directory for user $OWNER" >&2; exit 1; }
 BASE=${NVRS_BASE:-$OWNER_HOME/nvdriver-baseline}
+export NVRS_BASE=$BASE   # children (__ns, __watchdog) must resolve the same paths
 PREP=$BASE/nvrs-ada
 CONF=$PREP/config
 
@@ -84,25 +94,36 @@ sha_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 sha_ok() { [ -f "$1" ] && [ "$(sha_of "$1")" = "$2" ]; }
 cfg() { sed -n "s/^$1=//p" "$CONF" | tail -n 1; }
 write_atomic() { printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; }
+# Monotonic seconds since boot: wall-clock steps (NTP, RTC in local time) must not move deadlines.
+now() { local up _rest; read -r up _rest < /proc/uptime; echo "${up%.*}"; }
 
 # Tasks in uninterruptible sleep, read from /proc only (ps can block on a stuck task).
 d_state_pids() {
     local s line pid
     for s in /proc/[0-9]*/stat; do
-        read -r line < "$s" 2>/dev/null || continue
+        { read -r line < "$s"; } 2>/dev/null || continue
         case "$line" in
             *") D "*) pid=${s#/proc/}; echo "${pid%/stat}" ;;
         esac
     done
 }
-# PIDs that stay in D across two samples 3 s apart (filters short I/O waits).
+# PIDs that stay in D across three samples over ~10 s, without nvidia_rs's parked runtime thread
+# (kernel-open/nvidia/gpu_owner.c nv_rs_runtime_park: wait_event_timeout, i.e. D, by design).
 stuck_pids() {
-    local first second p
-    first=" $(d_state_pids | tr '\n' ' ') "
-    sleep 3
-    second=$(d_state_pids)
-    for p in $second; do
-        case "$first" in *" $p "*) echo "$p" ;; esac
+    local a b c p stack comm
+    a=" $(d_state_pids | tr '\n' ' ') "
+    sleep 5
+    b=" $(d_state_pids | tr '\n' ' ') "
+    sleep 5
+    c=$(d_state_pids)
+    for p in $c; do
+        case "$a" in *" $p "*) ;; *) continue ;; esac
+        case "$b" in *" $p "*) ;; *) continue ;; esac
+        stack=$(cat "/proc/$p/stack" 2>/dev/null)
+        comm=$(cat "/proc/$p/comm" 2>/dev/null)
+        case "$stack" in *nv_rs_runtime_park*) continue ;; esac
+        case "$comm:$stack" in nvidia_rs_rt*:) continue ;; esac   # stack unreadable: cannot tell
+        echo "$p"
     done
 }
 describe_pids() {
@@ -111,6 +132,18 @@ describe_pids() {
         echo "--- pid $p: $(cut -c1-120 "/proc/$p/stat" 2>/dev/null)"
         cat "/proc/$p/stack" 2>/dev/null
     done
+}
+# Processes holding a framebuffer or DRM card node (X, a compositor, a display manager greeter).
+display_holders() {
+    local fd t pid
+    for fd in /proc/[0-9]*/fd/*; do
+        t=$(readlink "$fd" 2>/dev/null) || continue
+        case "$t" in
+            /dev/fb[0-9]*|/dev/dri/card[0-9]*)
+                pid=${fd#/proc/}; pid=${pid%%/*}
+                echo "$pid $(cat "/proc/$pid/comm" 2>/dev/null) $t" ;;
+        esac
+    done | sort -u
 }
 
 find_gpu() {
@@ -121,9 +154,17 @@ find_gpu() {
             0x0300*|0x0302*) found="$found ${d##*/}" ;;
         esac
     done
+    # shellcheck disable=SC2086
     set -- $found
     [ "$#" -eq 1 ] || die "expected exactly one NVIDIA display/3D controller, found: ${found:- none}"
     echo "$1"
+}
+
+worst_case_minutes() {
+    local perf=0
+    [ "${SKIP_PERF:-0}" = 1 ] || perf=$(( PERF_RUNS * (B_PERF + 70) ))
+    echo $(( (300 + B_INSMOD + B_NODES + B_FIRST_OPEN + 2 * B_SMI + B_CUDA_BASIC + B_PARITY \
+              + 7 * 70 + perf + 240 + 59) / 60 ))
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -167,13 +208,13 @@ prepare() {
     fi
     sha_ok "$run" "$RUN_SHA256" || die "$run does not match NVIDIA's published SHA-256"
     if [ ! -f "$pkg/.extracted" ]; then
-        rm -rf "$pkg"
+        rm -rf "${pkg:?}"
         sh "$run" --extract-only --target "$pkg" > "$PREP/extract.log" 2>&1 || die "extract failed, see $PREP/extract.log"
         touch "$pkg/.extracted"
     fi
 
     log "== firmware"
-    rm -rf "$PREP/fw"
+    rm -rf "${PREP:?}/fw"
     python3 -I "$REPO/tools/extract_gsp_boot_ucode.py" --rm-object "$pkg/kernel-open/nvidia/nv-kernel.o_binary" \
         --chip ad102 --out-dir "$PREP/fw" > "$PREP/fw-extract.log" 2>&1 || die "boot ucode extraction failed, see $PREP/fw-extract.log"
     install_fw "$pkg/firmware/gsp_ga10x.bin" "$GSP_FW_DST" "$GSP_FW_SHA256"
@@ -193,7 +234,7 @@ prepare() {
     for n in libcuda.so.1 libnvidia-ml.so.1 libnvidia-ptxjitcompiler.so.1; do
         [ -e "$lib/$n" ] || die "ldconfig did not create $lib/$n"
     done
-    install -m 0755 "$pkg/nvidia-smi" "$PREP/bin/nvidia-smi"
+    install -m 0755 "$pkg/nvidia-smi" "$PREP/bin/nvidia-smi" || die "could not copy nvidia-smi"
 
     log "== test programs"
     cc -O2 -Wall -Wextra "$REPO/tools/cuda_parity_suite.c" -ldl -o "$PREP/cuda-parity-suite" 2> "$PREP/suite-build.log" \
@@ -202,30 +243,39 @@ prepare() {
         || die "ioctl recorder build failed"
     write_ptx "$PREP/native_hello.ptx"
     local tools_venv="$PREP/venv-tools"
-    if [ ! -d "$PREP/cu12libs/nvidia" ]; then
+    if [ ! -f "$PREP/cu12libs/.ok" ]; then
         [ -x "$tools_venv/bin/pip" ] || python3 -m venv "$tools_venv" || die "python3 -m venv failed"
-        PIP_CONFIG_FILE=/dev/null "$tools_venv/bin/pip" install -q --target "$PREP/cu12libs" \
+        rm -rf "${PREP:?}/cu12libs" "${PREP:?}/cu12libs.tmp"
+        PIP_CONFIG_FILE=/dev/null "$tools_venv/bin/pip" install -q --target "$PREP/cu12libs.tmp" \
             nvidia-cublas-cu12 nvidia-cufft-cu12 nvidia-curand-cu12 nvidia-cusolver-cu12 \
             nvidia-cusparse-cu12 nvidia-nvjitlink-cu12 nvidia-cuda-nvrtc-cu12 || die "pip install of the CUDA 12 libraries failed"
+        mv "$PREP/cu12libs.tmp" "$PREP/cu12libs" && touch "$PREP/cu12libs/.ok"
     fi
-    if [ "${SKIP_PERF:-0}" != 1 ] && [ ! -x "$PREP/venv-cu128/bin/python" ]; then
+    if [ "${SKIP_PERF:-0}" != 1 ] && [ ! -f "$PREP/venv-cu128/.ok" ]; then
         # 580.178.04 supports CUDA <= 13.0, so the benchmark needs a CUDA 12.8 build of PyTorch.
+        # Only the cu128 index (it also hosts torch's dependencies): a second index could win
+        # with a newer non-cu128 build.
+        rm -rf "${PREP:?}/venv-cu128"
         python3 -m venv "$PREP/venv-cu128" || die "python3 -m venv failed"
         PIP_CONFIG_FILE=/dev/null "$PREP/venv-cu128/bin/pip" install -q torch \
-            --index-url https://download.pytorch.org/whl/cu128 --extra-index-url https://pypi.org/simple \
-            || { rm -rf "$PREP/venv-cu128"; die "pip install torch (cu128) failed"; }
+            --index-url https://download.pytorch.org/whl/cu128 || die "pip install torch (cu128) failed"
+        "$PREP/venv-cu128/bin/python" -c 'import sys, torch; sys.exit(0 if (torch.version.cuda or "").startswith("12.8") else 1)' \
+            || die "installed torch is not a CUDA 12.8 build"
+        touch "$PREP/venv-cu128/.ok"
     fi
 
-    log "== reference run on the installed driver ($(cat /proc/driver/nvidia/version 2>/dev/null | head -n 1))"
-    local cu12
+    log "== reference run on the installed driver ($(head -n 1 /proc/driver/nvidia/version 2>/dev/null))"
+    local cu12 rc
     cu12=$(ls -d "$PREP"/cu12libs/nvidia/*/lib | paste -sd: -)
     LD_LIBRARY_PATH=$cu12 timeout 900 "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$bdf" \
-        > "$PREP/reference-parity.json" 2> "$PREP/reference-parity.err" || log "WARN: reference parity run failed (rc $?)"
+        > "$PREP/reference-parity.json" 2> "$PREP/reference-parity.err"
+    rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference parity run failed (rc $rc)"
     if [ "${SKIP_PERF:-0}" != 1 ]; then
         : > "$PREP/reference-perf.jsonl"
-        for n in 1 2 3; do
+        for n in $(seq "$PERF_RUNS"); do
             timeout 900 "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)" >> "$PREP/reference-perf.jsonl" \
-                2>> "$PREP/reference-perf.err" || log "WARN: reference perf run $n failed (rc $?)"
+                2>> "$PREP/reference-perf.err"
+            rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference perf run $n failed (rc $rc)"
         done
     fi
 
@@ -234,7 +284,7 @@ prepare() {
         echo "BDF=$bdf"
         echo "DEVID=$devid"
         echo "KO_SHA256=$(sha_of "$PREP/nvidia_rs.ko")"
-        echo "GIT_REV=$(git -C "$REPO" rev-parse HEAD)"
+        echo "GIT_REV=$(git -C "$REPO" describe --always --dirty --abbrev=12)"
         echo "PREPARED=$(date -Iseconds)"
     } > "$CONF"
     log "prepared. Reference results: $PREP/reference-parity.json, $PREP/reference-perf.jsonl"
@@ -249,7 +299,8 @@ boot with Ctrl-X, do not start X, log in on a text console and run:
 
   sudo bash $SELF run
 
-After the automatic restart (normal boot): bash $SELF report
+The screen stops updating when the trial starts; the machine restarts by itself within about
+$(worst_case_minutes) minutes. After that (normal boot): bash $SELF report
 EOF
 }
 
@@ -339,19 +390,27 @@ emergency() { # emergency RUNDIR MESSAGE
     echo w > /proc/sysrq-trigger 2>/dev/null   # blocked-task stacks into the kernel log
     sleep 2
     dmesg > "$1/dmesg-emergency.txt" 2>&1
+    chown -R "$OWNER": "$1" 2>/dev/null
     sysrq_reboot
 }
 
-watchdog() { # runs detached; RUNDIR
-    local run=$1 hard dl now
-    hard=$(( $(date +%s) + 3 * 3600 ))
+# Runs detached. Disarmed only by RUNDIR/disarm (NO_REBOOT=1 finish, or an interrupt with
+# NO_REBOOT=1); on the reboot path it stays armed so a failed restart still ends in one.
+watchdog() { # watchdog RUNDIR
+    local run=$1 hard dl t sync_pid=""
+    hard=$(( $(now) + 3 * 3600 ))
     while :; do
-        [ -e "$run/finished" ] && exit 0
-        now=$(date +%s)
+        [ -e "$run/disarm" ] && exit 0
+        # Push the streamed kernel log to disk; never wait for it here.
+        if [ -z "$sync_pid" ] || ! kill -0 "$sync_pid" 2>/dev/null; then
+            sync -f "$run/kmsg-live.txt" 2>/dev/null &
+            sync_pid=$!
+        fi
+        t=$(now)
         dl=$(cat "$run/deadline" 2>/dev/null)
         case "$dl" in ''|*[!0-9]*) sleep 5; continue ;; esac
-        if [ "$now" -gt "$dl" ] || [ "$now" -gt "$hard" ]; then
-            [ -e "$run/finished" ] && exit 0
+        if [ "$t" -gt "$dl" ] || [ "$t" -gt "$hard" ]; then
+            [ -e "$run/disarm" ] && exit 0
             emergency "$run" "watchdog: step '$(cat "$run/step" 2>/dev/null)' overran its time budget"
             exit 0
         fi
@@ -361,20 +420,21 @@ watchdog() { # runs detached; RUNDIR
 
 # Runs inside `unshare --mount --propagation private`: presents nvidia_rs's nodes under the names
 # the unmodified libraries open (same layout as tools/vm/run_vfio_guest.py), then execs the command.
+# Setup failures exit with 230..237 (no tested program uses those codes).
 ns_child() { # ns_child RUNDIR BDF CMD...
     local run=$1 bdf=$2 st node idx p
     shift 2
     st=$run/ns-stage
-    touch /dev/nvidiactl /dev/nvidia-uvm || exit 90
-    mount --bind /dev/nvidia-rs-rmapi-ctl /dev/nvidiactl || exit 91
-    if [ -c /dev/nvidia-rs-uvm ]; then mount --bind /dev/nvidia-rs-uvm /dev/nvidia-uvm || exit 92; fi
+    touch /dev/nvidiactl /dev/nvidia-uvm || exit 230
+    mount --bind /dev/nvidia-rs-rmapi-ctl /dev/nvidiactl || exit 231
+    if [ -c /dev/nvidia-rs-uvm ]; then mount --bind /dev/nvidia-rs-uvm /dev/nvidia-uvm || exit 232; fi
     mkdir -p /dev/char
     ln -sfn ../nvidiactl /dev/char/195:255
     for node in /dev/nvidia-rs-rmapi-gpu[0-9]*; do
         [ -c "$node" ] || continue
         idx=${node#/dev/nvidia-rs-rmapi-gpu}
-        touch "/dev/nvidia$idx" || exit 93
-        mount --bind "$node" "/dev/nvidia$idx" || exit 94
+        touch "/dev/nvidia$idx" || exit 233
+        mount --bind "$node" "/dev/nvidia$idx" || exit 234
         ln -sfn "../nvidia$idx" "/dev/char/195:$idx"
     done
     mkdir -p "$st/proc_driver/nvidia/gpus/$bdf" "$st/sys_module/nvidia" "$st/sys_module/nvidia_uvm"
@@ -382,22 +442,22 @@ ns_child() { # ns_child RUNDIR BDF CMD...
         > "$st/proc_driver/nvidia/params"
     echo live > "$st/sys_module/nvidia/initstate"
     echo live > "$st/sys_module/nvidia_uvm/initstate"
-    mount --bind "$st/proc_driver" /proc/driver || exit 95
-    mount --bind "$st/sys_module" /sys/module || exit 96
+    mount --bind "$st/proc_driver" /proc/driver || exit 235
+    mount --bind "$st/sys_module" /sys/module || exit 236
     # libcuda falls back to the setuid nvidia-modprobe to load the original driver; neutralise it.
     for p in /usr/bin/nvidia-modprobe /bin/nvidia-modprobe /usr/local/bin/nvidia-modprobe; do
-        if [ -e "$p" ]; then mount --bind /bin/true "$p" || exit 97; fi
+        if [ -e "$p" ]; then mount --bind /bin/true "$p" || exit 237; fi
     done
     export LD_LIBRARY_PATH="$PREP/lib${NS_EXTRA_LD:+:$NS_EXTRA_LD}"
     exec "$@"
 }
 
 STEP_RC=0
-step() { # step NAME BUDGET_SECONDS CMD...; output in RUNDIR/NAME.out
+step() { # step NAME BUDGET_SECONDS CMD... (CMD must be a program, not a shell function)
     local name=$1 budget=$2
     shift 2
     write_atomic "$RUN/step" "$name"
-    write_atomic "$RUN/deadline" "$(( $(date +%s) + budget + 60 ))"
+    write_atomic "$RUN/deadline" "$(( $(now) + budget + 60 ))"
     log "== $name (budget ${budget}s)"
     timeout -k 10 "$budget" "$@" > "$RUN/$name.out" 2>&1
     STEP_RC=$?
@@ -408,12 +468,6 @@ step() { # step NAME BUDGET_SECONDS CMD...; output in RUNDIR/NAME.out
     sync -f "$RUN/summary.txt" 2>/dev/null
     return "$STEP_RC"
 }
-# After a step: stop on an unhealthy kernel, and treat a timeout as a stop signal.
-gate() { # gate WHAT
-    health || finish "unhealthy after $1"
-    case "$STEP_RC" in 124|137) finish "$1 timed out" ;; esac
-}
-ns() { unshare --mount --propagation private bash "$SELF" __ns "$RUN" "$BDF" "$@"; }
 
 # 0 = healthy; 1 = stop the remaining steps
 health() {
@@ -431,37 +485,50 @@ health() {
     return 0
 }
 
-finish() {
+# After a step: stop on an unhealthy kernel; a timeout or a harness failure is a stop signal too.
+gate() { # gate WHAT
+    health || finish "unhealthy after $1"
+    case "$STEP_RC" in
+        124|137) finish "$1 timed out" ;;
+        125|126|127) finish "$1: command could not be run (rc $STEP_RC)" ;;
+        23[0-7]) finish "$1: namespace setup failed (rc $STEP_RC)" ;;
+    esac
+}
+
+finish() { # finish REASON; never returns
+    trap - INT TERM
     write_atomic "$RUN/step" finish
-    write_atomic "$RUN/deadline" "$(( $(date +%s) + 180 ))"
+    write_atomic "$RUN/deadline" "$(( $(now) + 180 ))"
     dmesg > "$RUN/dmesg-final.txt" 2>&1
     cat /proc/modules > "$RUN/modules-final.txt" 2>&1
     cat /proc/sys/kernel/tainted > "$RUN/tainted-final.txt"
     echo "finished $(date -Iseconds) reason=$1" >> "$RUN/summary.txt"
     chown -R "$OWNER": "$RUN" 2>/dev/null
-    sync
     touch "$RUN/finished"
     if [ "${NO_REBOOT:-0}" = 1 ]; then
-        log "done (NO_REBOOT=1). Do not load the installed NVIDIA driver in this boot; restart with: sudo bash $SELF reboot"
+        touch "$RUN/disarm"
+        [ -n "${KMSG_PID:-}" ] && kill "$KMSG_PID" 2>/dev/null
+        log "done ($1, NO_REBOOT=1). Do not load the installed NVIDIA driver in this boot; restart with: sudo bash $SELF reboot"
         exit 0
     fi
-    log "done ($1). Restarting through sysrq in 15 s."
-    sleep 15
+    # The watchdog stays armed (deadline above) in case anything below blocks.
+    echo "$(date -Iseconds) restarting through sysrq" >> "$RUN/summary.txt"
+    sync
     sysrq_reboot
-    log "sysrq restart did not happen; press the reset button"
+    echo "$(date -Iseconds) sysrq restart did not happen" >> "$RUN/summary.txt"
     exit 1
 }
 
 run() {
     [ "$(id -u)" = 0 ] || die "run needs root: sudo bash $SELF run"
     [ -f "$CONF" ] || die "$CONF missing; run 'bash $SELF prepare' in a normal boot first (or set NVRS_BASE)"
-    local krel ko_sha m tok list b f
+    local krel ko_sha m tok list b f holders
     krel=$(cfg KREL); BDF=$(cfg BDF); ko_sha=$(cfg KO_SHA256)
     [ "$(uname -r)" = "$krel" ] || die "running kernel $(uname -r), prepared for $krel"
     sha_ok "$PREP/nvidia_rs.ko" "$ko_sha" || die "$PREP/nvidia_rs.ko changed since prepare"
-    list=""
+    list=""   # the kernel honours only the last module_blacklist= on the command line
     for tok in $(cat /proc/cmdline); do
-        case "$tok" in module_blacklist=*) list="$list,${tok#module_blacklist=}" ;; esac
+        case "$tok" in module_blacklist=*) list=${tok#module_blacklist=} ;; esac
     done
     for m in $BLACKLIST_REQUIRED; do
         case ",$list," in *",$m,"*) ;; *) die "kernel command line lacks module_blacklist entry '$m' (see the header of this script)" ;; esac
@@ -477,20 +544,20 @@ run() {
     for f in lib/libcuda.so.1 bin/nvidia-smi cuda-parity-suite native_hello.ptx nv_ioctl_capture.so; do
         [ -e "$PREP/$f" ] || die "$PREP/$f missing; rerun prepare"
     done
+    holders=$(display_holders)
+    [ -z "$holders" ] || die "processes hold the display (stop X / the display manager, e.g. sudo sv down <dm>):
+$holders"
     [ -z "$(stuck_pids)" ] || die "tasks are already stuck in uninterruptible sleep; not starting"
     case " $(cat /proc/cmdline) " in *" panic="[1-9]*) ;; *) log "WARN: no panic=<seconds> on the kernel command line: a kernel panic would freeze instead of restarting" ;; esac
-    if [ -n "$(command -v pgrep)" ] && pgrep -x 'Xorg|X|Xwayland' > /dev/null; then
-        log "WARN: an X server is running; switch it off for a cleaner test"
-    fi
     TAINT0=$(cat /proc/sys/kernel/tainted)
 
     cat <<EOF
 
 nvidia_rs trial on $BDF ($(cfg DEVID)), kernel $krel, module $PREP/nvidia_rs.ko (git $(cfg GIT_REV)).
-The screen will probably go black once the driver takes the GPU. All results go to
-$PREP/run-<time>/; at the end, or when a step hangs, the machine restarts by itself
-(sysrq: sync, read-only remount, restart). If nothing has happened after 45 minutes, press the
-reset button. Then boot normally and run: bash $SELF report
+After you type YES the text console is switched off: the screen freezes or goes dark and stays so.
+All results go to $PREP/run-<time>/. At the end, or when a step hangs, the machine restarts by
+itself (sysrq: sync, read-only remount, restart). Worst case about $(worst_case_minutes) minutes; if nothing has
+happened after that, press the reset button. Then boot normally and run: bash $SELF report
 EOF
     printf 'Type YES to start: '
     read -r b
@@ -498,51 +565,65 @@ EOF
 
     RUN=$PREP/run-$(date +%Y%m%d-%H%M%S)
     mkdir -p "$RUN" || die "cannot create $RUN"
-    exec > >(tee -a "$RUN/console.log") 2>&1
+    NS=(unshare --mount --propagation private bash "$SELF" __ns "$RUN" "$BDF")
+    exec > >(tee -ia "$RUN/console.log") 2>&1
     write_atomic "$RUN/step" setup
-    write_atomic "$RUN/deadline" "$(( $(date +%s) + 300 ))"
+    write_atomic "$RUN/deadline" "$(( $(now) + 300 ))"
+    trap 'finish "interrupted"' INT TERM
+    setsid cat /dev/kmsg > "$RUN/kmsg-live.txt" 2>&1 < /dev/null &
+    KMSG_PID=$!
     setsid bash "$SELF" __watchdog "$RUN" < /dev/null > /dev/null 2>&1 &
-    trap 'echo "interrupted" >> "$RUN/summary.txt"; touch "$RUN/finished"; exit 130' INT TERM
 
     {
         echo "git: $(cfg GIT_REV)"; echo "kernel: $(uname -a)"; echo "cmdline: $(cat /proc/cmdline)"
         echo "tainted before: $TAINT0"; echo "device: $BDF $(cfg DEVID)"
-        echo "ko sha256: $ko_sha"
+        echo "ko sha256: $ko_sha"; echo "insmod: pci_target=$BDF $INSMOD_ARGS"
     } > "$RUN/info.txt"
-    command -v lspci > /dev/null && lspci -vvv -s "$BDF" > "$RUN/lspci-before.txt" 2>&1
+    command -v lspci > /dev/null && timeout 30 lspci -vv -s "$BDF" > "$RUN/lspci-before.txt" 2>&1
     dmesg > "$RUN/dmesg-before.txt" 2>&1
+
+    # The firmware console draws into BAR1 of this GPU; stop it before the driver owns BAR1.
+    for f in /sys/class/vtconsole/vtcon*; do
+        grep -qi 'frame buffer' "$f/name" 2>/dev/null || continue
+        echo 0 > "$f/bind" && echo "unbound console: $(cat "$f/name")" >> "$RUN/info.txt"
+    done
+    dmesg -n 1
     sync
 
-    step insmod 180 insmod "$PREP/nvidia_rs.ko" "pci_target=$BDF" runtime_engines=1 enable_resizable_bar=0 \
-        || { health; finish "insmod failed"; }
-    health || finish "unhealthy after insmod"
+    # shellcheck disable=SC2086
+    step insmod "$B_INSMOD" insmod "$PREP/nvidia_rs.ko" "pci_target=$BDF" $INSMOD_ARGS
+    gate "insmod"
+    [ "$STEP_RC" -eq 0 ] || finish "insmod failed (rc $STEP_RC)"
     for f in /sys/module/nvidia_rs/parameters/*; do echo "${f##*/}=$(cat "$f" 2>/dev/null)"; done > "$RUN/params.txt"
-    command -v lspci > /dev/null && lspci -vvv -s "$BDF" > "$RUN/lspci-after-insmod.txt" 2>&1
+    command -v lspci > /dev/null && timeout 30 lspci -vv -s "$BDF" > "$RUN/lspci-after-insmod.txt" 2>&1
 
-    step nodes 60 bash -c 'for i in $(seq 60); do [ -c /dev/nvidia-rs-rmapi-ctl ] && ls /dev/nvidia-rs-rmapi-gpu[0-9]* && exit 0; sleep 1; done; ls -l /dev/nvidia-rs-* 2>&1; exit 1' \
-        || finish "device nodes did not appear"
+    step nodes "$B_NODES" bash -c 'for i in $(seq 60); do [ -c /dev/nvidia-rs-rmapi-ctl ] && ls /dev/nvidia-rs-rmapi-gpu[0-9]* && exit 0; sleep 1; done; ls -l /dev/nvidia-rs-* 2>&1; exit 1'
+    [ "$STEP_RC" -eq 0 ] || finish "device nodes did not appear"
 
-    step smi_L 180 ns "$PREP/bin/nvidia-smi" -L
+    # First open of the GPU node boots GSP-RM; record it, and stop if it fails (a failed boot is
+    # retried in full by every later open, on a GPU in an unknown state).
+    step first_open "$B_FIRST_OPEN" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-nvidia-smi.jsonl" \
+        "LD_PRELOAD=$PREP/nv_ioctl_capture.so" "$PREP/bin/nvidia-smi"
+    gate "the first open (nvidia-smi)"
+    [ "$STEP_RC" -eq 0 ] || finish "first open failed (nvidia-smi rc $STEP_RC)"
+    step smi_L "$B_SMI" "${NS[@]}" "$PREP/bin/nvidia-smi" -L
     gate "nvidia-smi -L"
-    step smi_q 120 ns "$PREP/bin/nvidia-smi" -q
+    step smi_q "$B_SMI" "${NS[@]}" "$PREP/bin/nvidia-smi" -q
     gate "nvidia-smi -q"
-    step capture_smi 120 ns env "NV_CAPTURE_OUT=$RUN/capture-nvidia-smi.jsonl" "LD_PRELOAD=$PREP/nv_ioctl_capture.so" \
-        "$PREP/bin/nvidia-smi"
-    gate "the nvidia-smi capture"
-    step capture_cuda_basic 180 ns env "NV_CAPTURE_OUT=$RUN/capture-cuda-basic.jsonl" "LD_PRELOAD=$PREP/nv_ioctl_capture.so" \
-        python3 "$REPO/tools/ioctl_capture/cuda_basic.py"
-    local cuda_rc=$STEP_RC
+    step capture_cuda_basic "$B_CUDA_BASIC" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-cuda-basic.jsonl" \
+        "LD_PRELOAD=$PREP/nv_ioctl_capture.so" python3 "$REPO/tools/ioctl_capture/cuda_basic.py"
     gate "cuda_basic.py"
-    [ "$cuda_rc" -eq 0 ] || finish "cuda_basic.py failed (rc $cuda_rc); skipping the CUDA suite and benchmark"
+    [ "$STEP_RC" -eq 0 ] || finish "cuda_basic.py failed (rc $STEP_RC); skipping the CUDA suite and benchmark"
+    grep -q '^roundtrip_match True' "$RUN/capture_cuda_basic.out" \
+        || finish "cuda_basic.py: host-device round trip did not match; skipping the CUDA suite and benchmark"
 
-    local cu12
+    local cu12 i
     cu12=$(ls -d "$PREP"/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
-    NS_EXTRA_LD=$cu12 step parity 900 ns "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$BDF"
+    NS_EXTRA_LD=$cu12 step parity "$B_PARITY" "${NS[@]}" "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$BDF"
     gate "the parity suite"
-    if [ "${SKIP_PERF:-0}" != 1 ] && [ -x "$PREP/venv-cu128/bin/python" ]; then
-        local i
-        for i in 1 2 3; do
-            step "perf$i" 900 ns "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)"
+    if [ "${SKIP_PERF:-0}" != 1 ] && [ -f "$PREP/venv-cu128/.ok" ]; then
+        for i in $(seq "$PERF_RUNS"); do
+            step "perf$i" "$B_PERF" "${NS[@]}" "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)"
             gate "perf run $i"
         done
     fi
@@ -551,19 +632,22 @@ EOF
 
 report() {
     local run
-    run=$(ls -d "$PREP"/run-* 2>/dev/null | tail -n 1)
+    run=$(ls -d "$PREP"/run-*/ 2>/dev/null | tail -n 1)
+    run=${run%/}
     [ -n "$run" ] || die "no run directory under $PREP"
     echo "run: $run"
+    [ -r "$run/summary.txt" ] || [ ! -e "$run/summary.txt" ] || die "cannot read $run; run: sudo chown -R $(id -un): $run"
     if [ -f "$run/summary.txt" ]; then cat "$run/summary.txt"; else echo "(no summary: the run stopped before its first step finished)"; fi
     [ -e "$run/finished" ] || echo "NOTE: no 'finished' marker: the machine froze, panicked or was reset during step '$(cat "$run/step" 2>/dev/null)'"
     [ -f "$run/emergency.txt" ] && { echo "--- watchdog fired:"; cat "$run/emergency.txt"; }
     local last
     last=$(ls -t "$run"/dmesg-*.txt 2>/dev/null | head -n 1)
+    [ -s "$run/kmsg-live.txt" ] && [ ! -e "$run/finished" ] && last=$run/kmsg-live.txt
     if [ -n "$last" ]; then
         echo "--- kernel messages of interest ($last)"
         grep -iE 'nvidia_rs|nv_rs|gsp|xid|bug|oops|panic|call trace|warning|error|fail' "$last" | tail -n 60
     fi
-    for f in parity perf1; do
+    for f in first_open capture_cuda_basic parity perf1; do
         [ -f "$run/$f.out" ] && { echo "--- $f"; tail -c 2000 "$run/$f.out"; echo; }
     done
     local tarball
@@ -586,5 +670,5 @@ case "${1:-}" in
         ;;
     __watchdog) watchdog "$2" ;;
     __ns) RUN=$2; BDF=$3; shift 3; ns_child "$RUN" "$BDF" "$@" ;;
-    *) sed -n '2,12p' "$SELF"; exit 2 ;;
+    *) sed -n '2,13p' "$SELF"; exit 2 ;;
 esac
