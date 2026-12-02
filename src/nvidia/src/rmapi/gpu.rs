@@ -2516,6 +2516,9 @@ pub struct GpuFacts {
     pub live_ecc_base_sbe: [u16; 16],
     pub live_ecc_base_dbe: [u16; 16],
     pub props: GpuProps,
+    /// `PDB_PROP_GPU_PRIMARY_DEVICE` (the BOOT_MASTER bit of `NV0000_CTRL_GPU_ID_INFO`): the boot VGA device or
+    /// the GPU of a firmware framebuffer console, as the PCI adapter found it.
+    pub primary_device: bool,
 }
 
 /// What is known of the copy-engine class update of KernelCE StateLoad.
@@ -2703,6 +2706,7 @@ impl GpuFacts {
     pub const fn new(boot0: u32, device_id: u32, subsystem_id: u32, revision: u8) -> Self {
         let (base_gpc_khz, _, default_mclk_khz) = Self::arch_clock_defaults(boot0);
         Self {
+            primary_device: false,
             boot0,
             pci_device_id: device_id,
             pci_subsystem_id: subsystem_id,

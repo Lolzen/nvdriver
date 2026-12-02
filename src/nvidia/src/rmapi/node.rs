@@ -1549,7 +1549,13 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             ) {
                 return self.handle_os_unix_fd_control(os, caller, request, params);
             }
-            // Commands of the client object read the GPU table and no object state.
+            // Commands of the client object read the GPU table and no object state; the id info's IN_USE bit
+            // (`gpuIsInUse`: a user client holds a device of the GPU) comes from the object table.
+            if matches!(request.cmd, client::CMD_ID_INFO | client::CMD_ID_INFO_V2) {
+                let classes = &self.classes;
+                self.gpus
+                    .set_in_use(|gpu_id| classes.device_on(gpu_id).is_some());
+            }
             self.server
                 .control(caller, request, params, &self.gpus, &mut NoObjects, writes)
         } else {

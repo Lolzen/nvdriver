@@ -49,6 +49,7 @@ const ST_INSUFFICIENT_PERMISSIONS: u32 = 0x1b;
 const ST_INVALID_ARGUMENT: u32 = 0x1f;
 const ST_INVALID_STATE: u32 = 0x40;
 const ST_NOT_SUPPORTED: u32 = 0x56;
+const ST_INVALID_PARAM_STRUCT: u32 = 0x3a;
 const ST_NO_MEMORY: u32 = 0x51;
 
 const RMCTRL_PRIVILEGED: u32 = 0x4;
@@ -352,6 +353,45 @@ fn pass_through_615(
     Some(st)
 }
 
+/// `deviceCtrlCmdGpuGetClasslistV2_IMPL` of the 615 CPU-RM on an AD10x: `numClasses` (+0) and `classList[200]` (+4) from
+/// the chip's class database, the engines being those GSP-RM reported (FIFO device info, static-info engine caps).
+/// `None`: not an AD10x (the caller forwards as before).
+#[inline(never)]
+fn class_list_615(g: &Ga10xGpu, params: &mut [u8]) -> Option<u32> {
+    use nv_rs_core::gpu::class_list_615::{ad10x_db, class_list_into, Engines, CLASSLIST_MAX};
+    struct Seen<'a> {
+        fifo: &'a [bool],
+        caps: &'a [u32],
+    }
+    impl Engines for Seen<'_> {
+        fn in_fifo(&self, t: u32) -> bool {
+            self.fifo.get(t as usize).copied().unwrap_or(false)
+        }
+        fn in_caps(&self, t: u32) -> bool {
+            self.caps
+                .get((t / 32) as usize)
+                .is_some_and(|w| w >> (t % 32) & 1 != 0)
+        }
+    }
+    let id = g.boot_id();
+    if id.architecture != 0x190 || params.len() < 4 + 4 * CLASSLIST_MAX {
+        return None;
+    }
+    let db = ad10x_db(id.implementation)?;
+    let seen = Seen {
+        fifo: &g.runlist_valid,
+        caps: &g.mem.info.engine_caps,
+    };
+    let (count, st) = match class_list_into(db, &seen, CLASSLIST_MAX, |i, class| {
+        wr(params, 4 + 4 * i, class)
+    }) {
+        Ok(n) => (n, 0),
+        Err(n) => (n, ST_INVALID_PARAM_STRUCT),
+    };
+    wr(params, 0, count as u32);
+    Some(st)
+}
+
 /// NVIDIA's kernel-side checks for a control before it goes to GSP-RM. `Err(status)` to answer with.
 #[inline(never)]
 fn validate(cmd: u32, params_len: usize) -> Result<(), u32> {
@@ -561,6 +601,21 @@ pub(crate) fn pre(
                     b"kernel-side: context buffer size (channel, bytes)\0",
                     rd(params, 0),
                     total as u32,
+                    0,
+                    0,
+                );
+                return Some(0);
+            }
+        }
+        // NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2 under 615: CPU-RM's own answer from its class database (stock does not
+        // ask GSP-RM, whose list differs: `nv_rs_core::gpu::class_list_615`)
+        0x0080_0292 if g.r615() && m.class == 0x80 => {
+            if let Some(st) = class_list_615(g, params) {
+                wr(top, 28, st);
+                trace(
+                    b"kernel-side: class list 615 (count, status)\0",
+                    rd(params, 0),
+                    st,
                     0,
                     0,
                 );

@@ -23,6 +23,8 @@ pub mod bus_stage;
 pub mod cbc_compbit;
 pub mod chip_arch;
 pub mod cilp_preempt;
+pub mod class_db_615;
+pub mod class_list_615;
 pub mod clock_assemble;
 pub mod clock_cache;
 pub mod clock_factory;

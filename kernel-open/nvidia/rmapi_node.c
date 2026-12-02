@@ -1861,6 +1861,36 @@ static struct miscdevice nv_rs_rmapi_device = {
     .fops = &nv_rs_rmapi_operations, .mode = 0666,
 };
 
+/* Bit 0 of nv_rs_rmapi_gpu.reserved: the GPU is the primary device (PDB_PROP_GPU_PRIMARY_DEVICE, the BOOT_MASTER
+ * bit of NV0000_CTRL_GPU_ID_INFO). Stock sets it from nv->primary_vga (nv-pci.c: the ROM resource carries
+ * IORESOURCE_ROM_SHADOW, i.e. the boot VGA device on x86) or a firmware framebuffer console on the GPU
+ * (rm_get_uefi_console_status -> nv_get_screen_info). Of the latter, the resource-tree path is taken here: a child
+ * resource of the FB BAR (OS BAR 1) starting at the BAR, or of the IMEM BAR (OS BAR 3) at +16 MiB
+ * (NV_IS_CONSOLE_MAPPED), whose name ends in "fb" (efifb, vesafb, BOOTFB). The screen_info path is not taken
+ * (its symbol differs across kernels). */
+static u8 nv_rs_rmapi_primary_device(struct pci_dev *pdev)
+{
+    static const int bars[2] = { 1, 3 };
+    int i;
+    if ((pci_resource_flags(pdev, PCI_ROM_RESOURCE) & IORESOURCE_ROM_SHADOW) == IORESOURCE_ROM_SHADOW)
+        return 1;
+    for (i = 0; i < 2; i++) {
+        struct resource *res;
+        resource_size_t want = pci_resource_start(pdev, bars[i]) + (bars[i] == 3 ? 0x1000000 : 0);
+        if (pci_resource_len(pdev, bars[i]) == 0)
+            continue;
+        for (res = pdev->resource[bars[i]].child; res; res = res->sibling) {
+            size_t len;
+            if (res->start != want || !res->name)
+                continue;
+            len = strlen(res->name);
+            if (len > 2 && !strcasecmp(res->name + len - 2, "fb"))
+                return 1;
+        }
+    }
+    return 0;
+}
+
 /* Lists the GPU on the control node and creates its device node
  * /dev/nvidia-rs-rmapi-gpu<minor>. Returns the minor number or a negative errno. */
 int nv_rs_rmapi_node_gpu_add(struct pci_dev *pdev, u32 boot0)
@@ -1868,6 +1898,7 @@ int nv_rs_rmapi_node_gpu_add(struct pci_dev *pdev, u32 boot0)
     struct nv_rs_rmapi_gpu gpu = {
         .domain = pci_domain_nr(pdev->bus), .bus = pdev->bus->number,
         .slot = PCI_SLOT(pdev->devfn), .function = PCI_FUNC(pdev->devfn),
+        .reserved = nv_rs_rmapi_primary_device(pdev),
         .vendor = pdev->vendor, .device = pdev->device, .irq = pdev->irq,
         .bar0 = pci_resource_start(pdev, 0), .bar0_size = pci_resource_len(pdev, 0),
         .bar1 = pci_resource_start(pdev, 1), .bar1_size = pci_resource_len(pdev, 1),

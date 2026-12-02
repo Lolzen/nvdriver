@@ -1781,6 +1781,7 @@ pub struct RmapiGpu {
     pub bus: u8,
     pub slot: u8,
     pub function: u8,
+    /// Bit 0: the primary device (boot VGA or firmware console on the GPU).
     pub reserved: u8,
     pub vendor: u16,
     pub device: u16,
@@ -1895,6 +1896,8 @@ pub unsafe extern "C" fn nv_rs_rmapi_gpu_add(node: *mut Node, gpu: *const RmapiG
                     u32::from(gpu.subsystem) << 16 | u32::from(gpu.subsystem_vendor),
                     gpu.revision,
                 );
+                // bit 0 of `reserved`: primary device (rmapi_node.c nv_rs_rmapi_primary_device)
+                facts.primary_device = gpu.reserved & 1 != 0;
                 facts.bars = Some(PciBars {
                     bar0: gpu.bar0,
                     bar0_size: gpu.bar0_size,
