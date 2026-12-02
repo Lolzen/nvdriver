@@ -19,7 +19,12 @@
 # so that neither the installed NVIDIA driver nor nouveau touches the GPU before nvidia_rs, a kernel
 # panic restarts the machine after 30 s instead of freezing a screen nobody can see, and the
 # Alt+SysRq keys work. Do not start X or a display manager in that boot (`run` refuses while any
-# process holds /dev/fb* or /dev/dri/card*).
+# process holds /dev/fb* or /dev/dri/card*). On Void (runit), a word on the kernel command line
+# that names a directory under /etc/runit/runsvdir selects that runlevel for this boot only, so a
+# copy of the default runlevel without the display manager keeps it from starting:
+#   sudo cp -a /etc/runit/runsvdir/default /etc/runit/runsvdir/nvtest
+#   sudo rm /etc/runit/runsvdir/nvtest/sddm        # or lightdm, gdm, ...
+# and append `nvtest` to the test boot's command line.
 #
 # What `run` does, in order, each step under its own time budget:
 #   unbind fbcon from the firmware framebuffer, console loglevel 1   (the screen stops updating)
