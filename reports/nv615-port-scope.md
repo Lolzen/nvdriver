@@ -174,6 +174,27 @@ RISC-V, LibOS boot args, Booter Load, `FALCON_OS`, RISC-V active check. Then, fo
 | GSP -> CPU requests | - | GMCAPI events on the status queue, dispatched locally while waiting: on AD10x `EXEC_HS_BINARY` is live (`kgspLoadAndExecuteHsBinary_GA102`: wait for GSP processor suspend, falcon reset, DMA IMEM/DMEM from the given physical addresses, PKC params, `MAILBOX0 = NOT_STARTED`, `BOOTVEC`, start, wait for halt, `kgspExecuteCoreResume`); `EXEC_GENERIC_BOOTLOADER` is TU102/GA100 only |
 | response matching | RPC function + sequence | GMCAPI: command ID + `GMCAPI_HEADER.sequence` (from the RPC sequence counter), response flag set |
 
+## Kernel-side RM on 615 (step 1 of the RM port, 2026-12-02)
+
+`tools/diff_rm_layouts_615.py` compiles both trees with `-g` and compares `ptype /o` of every RM structure the GA10x
+kernel side sends (RPC payloads, control parameters, alloc parameters) plus their command numbers:
+
+| structure | 580 -> 615 | where |
+|---|---|---|
+| RPC header, `rpc_gsp_rm_alloc_v03_00`, `rpc_gsp_rm_control_v03_00`, `rpc_free_v03_00` | same (the RPC transport is MCTP/NVDM `RM_RPC`) | all |
+| `NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS` (0x20800a2a) | 3712 -> 4032 bytes (`infoList` 58 -> 63; index 0x2c unchanged) | `boot_rm` |
+| `NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_PARAMS` (0x20801112) | entry 100 -> 104 bytes (`engineData` 16 -> 17, `IS_PREEMPTABLE` at 15; indices 2/3 unchanged) | `boot_rm` |
+| context buffers info, PDB properties, interrupt table, VA space PDEs, CE fault buffer, promote/evict ctx, stop channel, page directory | same | `boot_rm`, events, objects |
+| `NV2080_CTRL_GR_GET_INFO_V2_PARAMS` (0x20801228) | 488 -> 528 bytes (`grInfoList` 58 -> 63) | route (step 2) |
+| `NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS` | 20 -> 28 bytes (`reserved`, `internalFlags`) | objects/route (step 2) |
+| `NV_CHANNEL_ALLOC_PARAMS` | 368 -> 376 bytes (`hHandleVASpace` inserted at 32, everything after moves) | objects/route (step 2) |
+| root, device, subdevice, context share, VA space, memory alloc parameters | same | |
+
+Implemented for 615: RM RPCs over the 615 queues (`rpc_615`), the static info from the `GSP_INIT` answer mapped to
+the kernel side's form (`static_info_for_ga10x`, equal to the 580 parser on an equivalent struct), and the two
+`boot_rm` layouts (`rm_layout`, checked by `oracle_gsp_615.py`). In 615 mode `boot_rm` runs in full, then everything
+is unloaded again (trial 615-3).
+
 ## 580 -> 615 boot path, function by function (AD10x, normal boot, 2026-12-02)
 
 Compared in the open kernel modules at tags 580.178.04 and 615.71.09 (`src/kernel/gpu/gsp/`, `message_queue_cpu.c`,

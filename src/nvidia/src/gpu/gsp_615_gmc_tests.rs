@@ -416,3 +416,65 @@ fn ucodes_615_fit_one_radix3_table() {
     assert_eq!(58_215_936u64.div_ceil(2 << 20), 28);
     assert_eq!(27_043_992u64.div_ceil(2 << 20), 13);
 }
+
+#[test]
+fn static_info_for_ga10x_matches_the_580_parser() {
+    use crate::gpu::ga10x_gsp::{parse_static_info, static_info::*, wr32, wr64, wr8};
+    // five regions as on the RTX 4090 (one protected, one reserved part, one empty), handles, caps, binary GID
+    let regions: [(u64, u64, u64, bool); 5] = [
+        (0, 0x1_ffff_ffff, 0x1000_0000, false),
+        (0x2_0000_0000, 0x5_93ff_ffff, 0x2000_0000, false),
+        (0x5_9400_0000, 0x5_9f3f_ffff, 0, true),
+        (0x5_9f40_0000, 0x5_9f3f_ffff, 0, false),
+        (0x10, 0x20, 0, false),
+    ];
+    let mut s = StaticInfo::ZERO;
+    let mut b = std::vec![0u8; BYTES];
+    s.num_fb_regions = regions.len() as u32;
+    wr32(&mut b, FB_REGIONS, regions.len() as u32).unwrap();
+    for (i, &(base, limit, reserved, protected)) in regions.iter().enumerate() {
+        s.fb_regions[i] = FbRegion {
+            base,
+            limit,
+            reserved,
+            protected,
+            ..s.fb_regions[i]
+        };
+        let e = FB_REGIONS + 8 + i * FB_REGION_BYTES;
+        wr64(&mut b, e, base).unwrap();
+        wr64(&mut b, e + 8, limit).unwrap();
+        wr64(&mut b, e + 16, reserved).unwrap();
+        wr8(&mut b, e + 0x1e, u8::from(protected)).unwrap();
+    }
+    s.fb_length = 0x5_9f40_0000;
+    s.bar1_pde_base = 0x5_9376_d000;
+    s.bar2_pde_base = 0x5_9549_2000;
+    s.internal_client = 0xc200_0007;
+    s.internal_device = 0xabcd_0080;
+    s.internal_subdevice = 0xabcd_2080;
+    s.engine_caps = [0x3008_3e02, 0x80044, 0];
+    s.misc[7] = true;
+    for (i, v) in s.gid[..16].iter_mut().enumerate() {
+        *v = 0xa0 + i as u8;
+    }
+    wr64(&mut b, FB_LENGTH, s.fb_length).unwrap();
+    wr64(&mut b, BAR1_PDE, s.bar1_pde_base).unwrap();
+    wr64(&mut b, BAR2_PDE, s.bar2_pde_base).unwrap();
+    wr8(&mut b, SPLIT_VAS, 1).unwrap();
+    wr32(&mut b, INTERNAL_CLIENT, s.internal_client).unwrap();
+    wr32(&mut b, INTERNAL_DEVICE, s.internal_device).unwrap();
+    wr32(&mut b, INTERNAL_SUBDEVICE, s.internal_subdevice).unwrap();
+    for (i, c) in s.engine_caps.iter().enumerate() {
+        wr32(&mut b, ENGINE_CAPS + 4 * i, *c).unwrap();
+    }
+    wr32(&mut b, GID + 8, 16).unwrap();
+    b[GID + 12..GID + 28].copy_from_slice(&s.gid[..16]);
+    let want = parse_static_info(&b).unwrap();
+    assert_eq!(static_info_for_ga10x(&s), Some(want));
+    assert_eq!(want.heap_base, 0x2_0000_0000);
+    // all-zero GID: no UUID; no usable region: refused, as the 580 parser does
+    s.gid.fill(0);
+    assert_eq!(static_info_for_ga10x(&s).unwrap().uuid, None);
+    s.num_fb_regions = 0;
+    assert!(static_info_for_ga10x(&s).is_none());
+}

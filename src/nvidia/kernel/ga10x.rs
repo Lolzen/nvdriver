@@ -153,6 +153,11 @@ impl Ga10xGpu {
         }
     }
 
+    /// GSP-RM 615.71.09 (`ga10x_gsp_rm=615`).
+    fn r615(&self) -> bool {
+        !self.gsp.is_null() && unsafe { (*self.gsp).r615 }
+    }
+
     fn scratch(&mut self, len: usize) -> Result<&mut [u8], i32> {
         if len > SCRATCH_BYTES {
             return Err(EINVAL);
@@ -273,6 +278,27 @@ impl Ga10xGpu {
     // ---- facts from GSP-RM at boot ----
     #[inline(never)]
     fn static_info(&mut self) -> Result<fw::StaticInfo, i32> {
+        if self.r615() {
+            // 615: decoded from the GSP_INIT answer at boot (GET_GSP_STATIC_INFO is gone)
+            let s = unsafe { (*self.gsp).static_615 };
+            ga10x_gsp::note(
+                self.pci,
+                b"static info: FB length, heap base, limit, BAR1 root\0",
+                s.fb_length,
+                s.heap_base,
+                s.heap_limit,
+                s.bar1_pde,
+            );
+            ga10x_gsp::note(
+                self.pci,
+                b"static info: internal client, device, subdevice, engineCaps[0]\0",
+                u64::from(s.client),
+                u64::from(s.device),
+                u64::from(s.subdevice),
+                u64::from(s.engine_caps[0]),
+            );
+            return Ok(s);
+        }
         let b = self.scratch(fw::static_info::BYTES)?;
         let _ = b;
         let (res, n) = self.rpc_scratch(function::GET_GSP_STATIC_INFO, fw::static_info::BYTES)?;
@@ -313,7 +339,14 @@ impl Ga10xGpu {
     /// `0x20800a48` (`bPerSubctxHeaderSupported`) as in `kgraphicsLoadStaticInfo_KERNEL`. Then the global buffers.
     #[inline(never)]
     fn gr_buffer_info(&mut self) -> Result<(), i32> {
-        let mut p = crate::ga10x_mem::params(0xe80)?;
+        use nv_rs_core::gpu::gsp_615::rm_layout;
+        // NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS: 0xe80 bytes on 580, 4032 on 615 (infoList 58 -> 63)
+        let info_len = if self.r615() {
+            rm_layout::KGR_GET_INFO_BYTES
+        } else {
+            0xe80
+        };
+        let mut p = crate::ga10x_mem::params(info_len)?;
         self.internal_control(0x2080_0a32, &mut p.get()[..0x680])?;
         {
             let b = p.get();
@@ -323,7 +356,7 @@ impl Ga10xGpu {
             }
         }
         {
-            let b = &mut p.get()[..0xe80];
+            let b = &mut p.get()[..info_len];
             fw::zero(b);
             let (c, s) = (self.mem.info.client, self.mem.info.subdevice);
             if self.rm_control(c, s, 0x2080_0a2a, b)? == 0 {
@@ -369,17 +402,23 @@ impl Ga10xGpu {
     /// { engineData[16] (RM_ENGINE_TYPE 2, RUNLIST 3), pbdmaIds[2], pbdmaFaultIds[2], numPbdmas, engineName[16] }.
     #[inline(never)]
     fn device_info(&mut self) -> Result<(), i32> {
-        const LEN: usize = 0xc + 32 * 100;
-        let mut p = crate::ga10x_mem::params(LEN)?;
+        use nv_rs_core::gpu::gsp_615::rm_layout;
+        // NV2080_CTRL_FIFO_DEVICE_ENTRY: 100 bytes on 580, 104 on 615 (engineData 16 -> 17)
+        let (len, stride) = if self.r615() {
+            (rm_layout::DEVICE_INFO_TABLE_BYTES, rm_layout::DEVICE_INFO_ENTRY_BYTES)
+        } else {
+            (0xc + 32 * 100, 100)
+        };
+        let mut p = crate::ga10x_mem::params(len)?;
         let mut base = 0u32;
         for _ in 0..4 {
             let b = p.get();
             fw::zero(b);
             fw::wr32(b, 0, base).map_err(|_| EINVAL)?;
-            self.internal_control(0x2080_1112, &mut b[..LEN])?;
+            self.internal_control(0x2080_1112, &mut b[..len])?;
             let n = fw::rd32(b, 4).unwrap_or(0).min(32);
             for i in 0..n as usize {
-                let e = 0xc + 100 * i;
+                let e = 0xc + stride * i;
                 let t = fw::rd32(b, e + 8).unwrap_or(u32::MAX) as usize;
                 let rl = fw::rd32(b, e + 12).unwrap_or(0);
                 if t < self.runlist.len() {
@@ -552,20 +591,6 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
         g.gsp = ga10x_gsp::boot(pci)
             .inspect_err(|_| ga10x_gsp::free(g.scratch))?
             .into_raw();
-        if unsafe { (*g.gsp).r615 } {
-            // ga10x_gsp_rm=615 boots GSP-RM and answers GSP_INIT; the kernel-side RM (boot_rm: RM objects over 580
-            // RPC layouts) is not ported yet, so GSP-RM is unloaded again here
-            ga10x_gsp::note(
-                pci,
-                b"615: GSP-RM booted and GSP_INIT answered; boot-only mode: unloading\0",
-                0,
-                0,
-                0,
-                0,
-            );
-            g.teardown();
-            return Err(ga10x_gsp::EOPNOTSUPP);
-        }
         if let Err(e) = g.boot_rm() {
             ga10x_gsp::error(
                 pci,
@@ -577,6 +602,20 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
             );
             g.teardown();
             return Err(e);
+        }
+        if g.r615() {
+            // ga10x_gsp_rm=615: GSP-RM and the kernel-side RM are up; the 615 userspace interface (RM API escape
+            // and control layouts for 615 clients) is not ported yet, so everything is taken down again here
+            ga10x_gsp::note(
+                pci,
+                b"615: GSP-RM and kernel-side RM up; userspace interface not ported: unloading\0",
+                0,
+                0,
+                0,
+                0,
+            );
+            g.teardown();
+            return Err(ga10x_gsp::EOPNOTSUPP);
         }
         Ok(h.into_raw())
     })();

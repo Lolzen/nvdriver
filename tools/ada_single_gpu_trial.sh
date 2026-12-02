@@ -57,8 +57,9 @@
 # put under /lib/firmware/nvidia/615.71.09/ (gsp_ga10x.bin, ucodes_ga10x.bin; nothing is installed or
 # changed there; the AD102 boot ucode of 615 is byte-identical to the 580 files above). This is a
 # boot-only trial: nvidia_rs boots GSP-RM, sends GMCAPI GSP_INIT, logs the static info it answers
-# with, unloads GSP-RM again (GSP_SUSPEND, FWSEC-SB, Booter Unload) and refuses the open, so the
-# first nvidia-smi fails by design. Only that one step runs; nvidia_rs boots GSP-RM at most once per
+# with, sets up the kernel-side RM over 615 RPCs (heap, BAR1 window, GR buffers, device info, events),
+# then unloads everything again (GSP_SUSPEND, FWSEC-SB, Booter Unload) and refuses the open, so the
+# first nvidia-smi fails by design (the 615 userspace interface is not ported yet). Only that one step runs; nvidia_rs boots GSP-RM at most once per
 # module load in this mode. `prepare` is the same as for 580 (it provides the boot ucode files and the
 # nvidia-smi that triggers the first open).
 set -u
@@ -245,7 +246,11 @@ r615_verdict() { # r615_verdict KERNEL_LOG
         s=$(printf '%s\n' "$l" | sed 's/.*bytes) //' | cut -d' ' -f2)
         u="unload not confirmed"
         grep -q 'ga10x: 615: GSP-RM suspended' "$k" && u="GSP-RM suspended on unload"
-        echo "GSP_INIT answered, NV_STATUS 0x$s$d; $u"
+        r="kernel-side RM not reached"
+        grep -q 'ga10x: 615: GSP-RM and kernel-side RM up' "$k" && r="kernel-side RM UP"
+        grep -q 'ga10x: kernel-side RM setup failed' "$k" && r="kernel-side RM FAILED"
+        grep -q 'ga10x: 615: rpc timeout' "$k" && r="$r (rpc timeout)"
+        echo "GSP_INIT answered, NV_STATUS 0x$s$d; $r; $u"
     elif grep -q 'ga10x: 615: GSP_INIT sent' "$k"; then
         echo "GSP_INIT sent, no answer$d"
     elif grep -q 'ga10x: 615: status queue linked' "$k"; then
@@ -792,7 +797,7 @@ report() {
     fi
     if [ -f "$run/r615.txt" ]; then
         echo "--- 615 boot-only ($run/r615.txt)"
-        grep -E 'ga10x: (615|GSP-RM|gsp|ucodes|booter|fwsec|WPR2|boot failed|unload)' "$run/r615.txt" | tail -n 60
+        grep -E 'ga10x: (615|GSP-RM|gsp|ucodes|booter|fwsec|WPR2|boot failed|unload|static info|heap|BAR1|GR0|runlists|events|internal control|kernel-side)' "$run/r615.txt" | tail -n 80
     fi
     for f in first_open capture_cuda_basic parity perf1; do
         [ -f "$run/$f.out" ] && { echo "--- $f"; tail -c 2000 "$run/$f.out"; echo; }

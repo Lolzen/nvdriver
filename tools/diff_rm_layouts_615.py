@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Compare the memory layout of the RM structures the GA10x kernel side uses between 580.178.04 and 615.71.09.
+
+For each type below, a probe is compiled against NVIDIA's open kernel modules at both tags (each with its own
+`src/nvidia/Makefile` include paths and defines, `-g`), and `gdb -batch -ex 'ptype /o TYPE'` prints every field's
+offset and size. The two outputs are compared after normalising whitespace. Command and class numbers are compared
+as well. A difference means the 615 path cannot reuse the 580 encoding of that structure.
+
+    OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_rm_layouts_615.py [--show]
+
+Exit status 0 = every listed layout and number is identical; 1 = differences (listed).
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from oracle_gsp_615 import DEFINES, PRELUDE_SOURCE, makefile_flags  # noqa: E402
+
+HEADERS = [
+    "ctrl/ctrl2080.h", "ctrl/ctrl0080.h", "ctrl/ctrl90f1.h", "ctrl/ctrla06c.h", "ctrl/ctrla06f.h",
+    "nvos.h", "class/cl0000.h", "class/cl0080.h", "class/cl2080.h", "class/cla06c.h", "class/cl9067.h",
+    "class/cl90f1.h", "alloc/alloc_channel.h",
+]
+
+# (what uses it, type)
+TYPES = [
+    ("RPC header", "rpc_message_header_v"),
+    ("GSP_RM_ALLOC", "rpc_gsp_rm_alloc_v03_00"),
+    ("GSP_RM_CONTROL", "rpc_gsp_rm_control_v03_00"),
+    ("FREE", "rpc_free_v03_00"),
+    ("boot_rm 0x20800a32", "NV2080_CTRL_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO_PARAMS"),
+    ("boot_rm 0x20800a2a", "NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS"),
+    ("boot_rm 0x20800a48", "NV2080_CTRL_INTERNAL_STATIC_KGR_GET_PDB_PROPERTIES_PARAMS"),
+    ("boot_rm 0x20801112", "NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_PARAMS"),
+    ("events 0x20800a5c", "NV2080_CTRL_INTERNAL_INTR_GET_KERNEL_TABLE_PARAMS"),
+    ("objects 0x90f10106", "NV90F1_CTRL_VASPACE_COPY_SERVER_RESERVED_PDES_PARAMS"),
+    ("objects 0x20802a08", "NV2080_CTRL_CE_GET_FAULT_METHOD_BUFFER_SIZE_PARAMS"),
+    ("objects 0xa06c010a", "NVA06C_CTRL_INTERNAL_PROMOTE_FAULT_METHOD_BUFFERS_PARAMS"),
+    ("objects 0x2080012b", "NV2080_CTRL_GPU_PROMOTE_CTX_PARAMS"),
+    ("objects 0x2080012c", "NV2080_CTRL_GPU_EVICT_CTX_PARAMS"),
+    ("objects 0xa06f0112", "NVA06F_CTRL_STOP_CHANNEL_PARAMS"),
+    ("objects 0x00801813", "NV0080_CTRL_DMA_SET_PAGE_DIRECTORY_PARAMS"),
+    ("objects 0x00801814", "NV0080_CTRL_DMA_UNSET_PAGE_DIRECTORY_PARAMS"),
+    ("route 0x20801228", "NV2080_CTRL_GR_GET_INFO_V2_PARAMS"),
+    ("alloc root", "NV0000_ALLOC_PARAMETERS"),
+    ("alloc device", "NV0080_ALLOC_PARAMETERS"),
+    ("alloc subdevice", "NV2080_ALLOC_PARAMETERS"),
+    ("alloc channel group 0xa06c", "NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS"),
+    ("alloc context share 0x9067", "NV_CTXSHARE_ALLOCATION_PARAMETERS"),
+    ("alloc channel", "NV_CHANNEL_ALLOC_PARAMS"),
+    ("alloc vaspace 0x90f1", "NV_VASPACE_ALLOCATION_PARAMETERS"),
+    ("alloc memory", "NV_MEMORY_ALLOCATION_PARAMS"),
+]
+
+NUMBERS = [
+    "NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO", "NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_INFO",
+    "NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_PDB_PROPERTIES", "NV2080_CTRL_CMD_FIFO_GET_DEVICE_INFO_TABLE",
+    "NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE", "NV90F1_CTRL_CMD_VASPACE_COPY_SERVER_RESERVED_PDES",
+    "NV2080_CTRL_CMD_CE_GET_FAULT_METHOD_BUFFER_SIZE", "NVA06C_CTRL_CMD_INTERNAL_PROMOTE_FAULT_METHOD_BUFFERS",
+    "NV2080_CTRL_CMD_GPU_PROMOTE_CTX", "NV2080_CTRL_CMD_GPU_EVICT_CTX", "NVA06F_CTRL_CMD_STOP_CHANNEL",
+    "NV0080_CTRL_CMD_DMA_SET_PAGE_DIRECTORY", "NV0080_CTRL_CMD_DMA_UNSET_PAGE_DIRECTORY",
+    "NV2080_CTRL_CMD_GR_GET_INFO_V2", "NV2080_CTRL_INTERNAL_GR_MAX_ENGINES",
+    "NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_COUNT", "NV2080_CTRL_FIFO_GET_DEVICE_INFO_MAX_ENTRIES",
+    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_ENGINE_DATA_TYPES", "NV2080_CTRL_FIFO_GET_DEVICE_INFO_ENGINE_MAX_PBDMA",
+    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_ENGINE_MAX_NAME_LEN",
+    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_ENGINE_INFO_TYPE_RM_ENGINE_TYPE",
+    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_ENGINE_INFO_TYPE_RUNLIST",
+    "NV2080_CTRL_INTERNAL_KGR_MAX_SUBCTX_COUNT",
+    "NV_VGPU_MSG_FUNCTION_GSP_RM_ALLOC", "NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL", "NV_VGPU_MSG_FUNCTION_FREE",
+]
+
+
+def probe(rm: Path) -> str:
+    prelude = [line for line in (rm / PRELUDE_SOURCE).read_text().splitlines()[:150]
+               if re.match(r"#(include|define|undef)\b", line)]
+    lines = ["#include <stdatomic.h>", "#include <stdio.h>", "#include <stddef.h>", *prelude]
+    lines += [f'#include "{h}"' for h in HEADERS]
+    lines += [f"{t} *probe_{i};" for i, (_, t) in enumerate(TYPES)]
+    lines.append("#ifndef NV2080_CTRL_INTERNAL_KGR_MAX_SUBCTX_COUNT")
+    lines.append("#define NV2080_CTRL_INTERNAL_KGR_MAX_SUBCTX_COUNT -1")
+    lines.append("#endif")
+    lines.append("int main(void) {")
+    for n in NUMBERS:
+        lines.append(f'#ifdef {n}\n    printf("{n} %lld\\n", (long long)({n}));\n#else\n    printf("{n} undefined\\n");\n#endif')
+    lines.append("    return 0; }")
+    return "\n".join(lines) + "\n"
+
+
+def collect(root: Path, tmp: Path, tag: str):
+    rm = root / "src/nvidia"
+    src, exe = tmp / f"probe-{tag}.c", tmp / f"probe-{tag}"
+    src.write_text(probe(rm))
+    r = subprocess.run(["gcc", "-std=gnu11", "-w", "-g", "-O0", *DEFINES, *makefile_flags(rm),
+                        "-I", str(rm / "arch/nvalloc/common/inc"), "-include", "stdatomic.h", str(src), "-o", str(exe)],
+                       cwd=rm, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stderr.write(r.stderr[-6000:])
+        raise SystemExit(f"probe build failed for {tag}")
+    numbers = dict(line.split(" ", 1) for line in
+                   subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.splitlines())
+    cmd = ["gdb", "-batch", "-nx"]
+    for _, t in TYPES:
+        cmd += ["-ex", f"echo @@{t}\\n", "-ex", f"ptype /o {t}"]
+    out = subprocess.run(cmd + [str(exe)], capture_output=True, text=True).stdout
+    layouts = {}
+    for chunk in out.split("@@")[1:]:
+        name, _, body = chunk.partition("\n")
+        layouts[name.strip()] = "\n".join(" ".join(line.split()) for line in body.splitlines() if line.strip())
+    return numbers, layouts
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root580", default=os.environ.get("OPEN_GPU_ROOT_580", ""))
+    ap.add_argument("--root615", default=os.environ.get("OPEN_GPU_ROOT_615", ""))
+    ap.add_argument("--show", action="store_true", help="print each 615 layout")
+    args = ap.parse_args()
+    if not args.root580 or not args.root615:
+        print("need OPEN_GPU_ROOT_580 and OPEN_GPU_ROOT_615")
+        return 2
+    with tempfile.TemporaryDirectory() as d:
+        n580, l580 = collect(Path(args.root580), Path(d), "580")
+        n615, l615 = collect(Path(args.root615), Path(d), "615")
+    diffs = 0
+    for n in NUMBERS:
+        same = n580.get(n) == n615.get(n)
+        diffs += not same
+        print(f"{'same' if same else 'DIFF'}  {n}: {n580.get(n)} / {n615.get(n)}")
+    for use, t in TYPES:
+        a, b = l580.get(t, "missing"), l615.get(t, "missing")
+        size = re.search(r"total size \(bytes\):\s*(\d+)", b)
+        same = a == b and "No symbol" not in a
+        diffs += not same
+        print(f"{'same' if same else 'DIFF'}  {use}: {t} ({size.group(1) if size else '?'} bytes)")
+        if not same:
+            import difflib
+            for line in difflib.unified_diff(a.splitlines(), b.splitlines(), "580", "615", lineterm="", n=1):
+                print("      " + line)
+        elif args.show:
+            print("      " + b.replace("\n", "\n      "))
+    print(f"{diffs} difference(s)")
+    return 1 if diffs else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

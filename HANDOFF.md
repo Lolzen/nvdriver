@@ -16,6 +16,11 @@ file is the current entry point; go to the history file for detail on any item.
   0x30083e02 / 0x80044. Unload: `GSP_SUSPEND`, processor suspended (mailbox0 0x80000000), FWSEC-SB 0, Booter Unload
   0 with WPR2 released. Difference to 615-1: the full LibOS 3 log region set and the RM state monitor buffer (which of
   the two GSP-RM 615 needs is not isolated). Evidence category: replacement-driver hardware execution, boot path only.
+- **Step 1 of the RM port (offline, for trial 615-3):** RM RPCs (GSP_RM_ALLOC/CONTROL/FREE, unchanged payloads)
+  over the 615 queues; static info from `GSP_INIT`; `boot_rm` with the two changed control layouts (KGR info 4032 bytes,
+  device info entries 104 bytes); in 615 mode `boot_rm` (heap split, BAR1 identity window, GR buffers, device info,
+  events) runs in full, then everything is unloaded. Layout survey: `tools/diff_rm_layouts_615.py` (channel and
+  channel-group alloc and GR info V2 changed too: step 2).
 - **Next:** the kernel-side RM on 615 (`ga10x.rs` `boot_rm`: RM object allocation and controls over 615 RPC/control
   layouts instead of 580's), then the 615 userspace ABI (escape structs, control sizes) for `nvidia-smi` and CUDA
   from the installed 615.71.09 userspace.

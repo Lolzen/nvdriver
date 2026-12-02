@@ -1755,3 +1755,66 @@ pub fn check_gmc_event(command: u32, data: &[u8]) -> core::result::Result<GmcEve
 #[cfg(test)]
 #[path = "gsp_615_gmc_tests.rs"]
 mod gmc_tests;
+
+// ---- the kernel-side RM on 615: control/alloc layouts that changed since 580.178.04 ----
+
+/// Sizes and offsets of the RM structures the GA10x kernel side uses whose 615.71.09 layout differs from
+/// 580.178.04 (found by `tools/diff_rm_layouts_615.py`; each value checked by `tools/oracle_gsp_615.py`).
+pub mod rm_layout {
+    /// `NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS` (580: 3712): `engineInfo[8]` of `infoList[63]`.
+    pub const KGR_GET_INFO_BYTES: usize = 4032;
+    /// `NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT` (unchanged): its `data` sits at `8 * index + 4`.
+    pub const GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT: usize = 0x2c;
+    /// `NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_PARAMS` (580: 3212) and its `NV2080_CTRL_FIFO_DEVICE_ENTRY` (580: 100;
+    /// `engineData[17]`: `ENGINE_INFO_TYPE_IS_PREEMPTABLE` was added at index 15).
+    pub const DEVICE_INFO_TABLE_BYTES: usize = 3340;
+    pub const DEVICE_INFO_ENTRIES: usize = 12;
+    pub const DEVICE_INFO_ENTRY_BYTES: usize = 104;
+    /// `ENGINE_INFO_TYPE_RM_ENGINE_TYPE` / `ENGINE_INFO_TYPE_RUNLIST` (unchanged indices into `engineData`).
+    pub const ENGINE_INFO_TYPE_RM_ENGINE_TYPE: usize = 2;
+    pub const ENGINE_INFO_TYPE_RUNLIST: usize = 3;
+}
+
+/// What the GA10x kernel side takes from the static info (`parse_static_info` of the 580 path), from the 615
+/// `GSP_INIT` answer: the same fields, the UUID from `gidInfo.data` (16 bytes, `RM_SHA1_GID_SIZE`; all zero = none,
+/// as `gpu_gspclient.c` treats it), split VAS from `MISC_FEATURES` bit 7, and the client heap chosen as the 580 path
+/// chooses it (the largest unprotected region less its reserved part). `None`: no usable region.
+pub fn static_info_for_ga10x(s: &StaticInfo) -> Option<crate::gpu::ga10x_gsp::StaticInfo> {
+    let mut out = crate::gpu::ga10x_gsp::StaticInfo {
+        fb_length: s.fb_length,
+        bar1_pde: s.bar1_pde_base,
+        bar2_pde: s.bar2_pde_base,
+        split_vas: s.misc[7],
+        client: s.internal_client,
+        device: s.internal_device,
+        subdevice: s.internal_subdevice,
+        engine_caps: s.engine_caps,
+        ..crate::gpu::ga10x_gsp::StaticInfo::default()
+    };
+    let gid = &s.gid[..16];
+    if gid.iter().any(|&b| b != 0) {
+        let mut u = [0u8; 16];
+        crate::gpu::ga10x_gsp::copy(&mut u, gid);
+        out.uuid = Some(u);
+    }
+    let mut best = 0u64;
+    for r in s
+        .fb_regions
+        .iter()
+        .take((s.num_fb_regions as usize).min(FB_REGION_MAX))
+    {
+        if r.protected || r.limit <= r.base {
+            continue;
+        }
+        let len = r.limit - r.base + 1;
+        if len > r.reserved && len - r.reserved > best {
+            best = len - r.reserved;
+            out.heap_base = r.base;
+            out.heap_limit = r.limit - r.reserved;
+        }
+    }
+    if best == 0 {
+        return None;
+    }
+    Some(out)
+}

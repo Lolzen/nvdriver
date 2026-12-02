@@ -159,6 +159,14 @@ FACTS = {
     "hs.hsSigDmemAddr": "offsetof(GspLoadExecHsBinaryParams, hsSigDmemAddr)",
     "hs.engineIdMask": "offsetof(GspLoadExecHsBinaryParams, engineIdMask)",
     "hs.ucodeId": "offsetof(GspLoadExecHsBinaryParams, ucodeId)",
+    # kernel-side RM controls whose layout changed since 580.178.04 (tools/diff_rm_layouts_615.py)
+    "kgr_get_info.sizeof": "sizeof(NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS)",
+    "NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT": "NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT",
+    "devinfo.sizeof": "sizeof(NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_PARAMS)",
+    "devinfo.entries": "offsetof(NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_PARAMS, entries)",
+    "devinfo.entry.sizeof": "sizeof(NV2080_CTRL_FIFO_DEVICE_ENTRY)",
+    "ENGINE_INFO_TYPE_RM_ENGINE_TYPE": "ENGINE_INFO_TYPE_RM_ENGINE_TYPE",
+    "ENGINE_INFO_TYPE_RUNLIST": "ENGINE_INFO_TYPE_RUNLIST",
 }
 
 # What nvdriver uses for 615.71.09. Values marked "shared" are the 620 constants in gsp_rpc.rs, which the
@@ -195,6 +203,7 @@ EXTRA_HEADERS = (
     "gsp/gsp_fw_wpr_meta.h", "gpu/gsp/gsp_init_args.h", "libos_init_args.h", "msgq/msgq_priv.h",
     "gpu/gsp/gsp_static_config.h", "gmcapi/gmcapi_base.h", "gmcapi/gmcapi_gsp.h", "mctp_format.h",
     "nvdm_format.h", "vgpu/rpc_global_enums.h", "gpu/mem_mgr/rm_page_size.h", "rmgspseq.h",
+    "ctrl/ctrl2080.h", "ctrl/ctrl0080.h", "gpu/fifo/engine_info.h",
 )
 
 # gsp_615.rs constant (module::NAME) -> header fact it must equal
@@ -229,6 +238,13 @@ RUST_FACTS = {
     "hs_params::UCODE_DMEM_VA": "hs.ucodeDmemVA", "hs_params::UCODE_DMEM_PA": "hs.ucodeDmemPA",
     "hs_params::UCODE_DMEM_SIZE": "hs.ucodeDmemSize", "hs_params::HS_SIG_DMEM_ADDR": "hs.hsSigDmemAddr",
     "hs_params::ENGINE_ID_MASK": "hs.engineIdMask", "hs_params::UCODE_ID": "hs.ucodeId",
+    "rm_layout::KGR_GET_INFO_BYTES": "kgr_get_info.sizeof",
+    "rm_layout::GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT": "NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT",
+    "rm_layout::DEVICE_INFO_TABLE_BYTES": "devinfo.sizeof",
+    "rm_layout::DEVICE_INFO_ENTRIES": "devinfo.entries",
+    "rm_layout::DEVICE_INFO_ENTRY_BYTES": "devinfo.entry.sizeof",
+    "rm_layout::ENGINE_INFO_TYPE_RM_ENGINE_TYPE": "ENGINE_INFO_TYPE_RM_ENGINE_TYPE",
+    "rm_layout::ENGINE_INFO_TYPE_RUNLIST": "ENGINE_INFO_TYPE_RUNLIST",
 }
 
 # Values that are local to a .c function, checked against the source text:

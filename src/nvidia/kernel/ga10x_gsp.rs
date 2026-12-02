@@ -547,6 +547,8 @@ pub(crate) struct Ga10xGsp {
     ucodes_len: u64,
     /// 615: the RM task queue pair (`msgq.c` state; head and tail live in GSP registers).
     mq: msgq615::Msgq,
+    /// 615: the static info from the `GSP_INIT` answer, in the form the kernel side uses.
+    pub static_615: fw::StaticInfo,
 }
 
 impl Ga10xGsp {
@@ -1644,6 +1646,10 @@ impl Ga10xGsp {
         if !self.running {
             return Err(ENODEV);
         }
+        if self.r615 {
+            // the 580 framing only; 615 callers use rpc_inplace
+            return Err(EOPNOTSUPP);
+        }
         let seq = self.rpc_seq;
         self.rpc_seq = self.rpc_seq.wrapping_add(1);
         self.push(function, tx, seq)?;
@@ -1662,10 +1668,55 @@ impl Ga10xGsp {
             return Err(ENODEV);
         }
         let tx_len = tx_len.min(buf.len());
+        if self.r615 {
+            return self.rpc_615(function, buf, tx_len);
+        }
         let seq = self.rpc_seq;
         self.rpc_seq = self.rpc_seq.wrapping_add(1);
         self.push(function, &buf[..tx_len], seq)?;
         self.wait(function, seq, buf, RPC_TIMEOUT_MS)
+    }
+
+    /// 615: one RM RPC over the MCTP/NVDM queues (`_kgspRpcSendMessage` with `NVDM_TYPE_RM_RPC`, then
+    /// `_kgspRpcRecvPoll` for function and sequence; the sequence counter is shared with GMCAPI requests). The
+    /// message buffer is zeroed before the header is written (`rpcWriteCommonHeader`), so the tail of the last queue
+    /// element is zero. The reply payload replaces `buf` (up to its length): `(rpc_result, reply payload bytes)`.
+    #[inline(never)]
+    fn rpc_615(&mut self, function: u32, buf: &mut [u8], tx_len: usize) -> Result<(u32, usize), i32> {
+        use nv_rs_core::gpu::gsp_rpc::{RpcHeader, NVDM_TYPE_RM_RPC, RPC_HEADER_BYTES};
+        let max = gsp_615::gmc::MAX_RPC_SIZE as usize;
+        if tx_len + RPC_HEADER_BYTES > max {
+            return Err(E2BIG);
+        }
+        let seq = self.rpc_seq;
+        self.rpc_seq = self.rpc_seq.wrapping_add(1);
+        let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
+        let msg = &mut elem[ELEM_PAYLOAD..ELEM_PAYLOAD + max];
+        fw::zero(msg);
+        RpcHeader::request(function, tx_len as u32, seq, 0).encode(msg).map_err(|_| EINVAL)?;
+        fw::copy(&mut msg[RPC_HEADER_BYTES..RPC_HEADER_BYTES + tx_len], &buf[..tx_len]);
+        self.send_615(NVDM_TYPE_RM_RPC, (RPC_HEADER_BYTES + tx_len) as u32)?;
+        let end = now_ns() + RPC_TIMEOUT_MS * 1_000_000;
+        loop {
+            match self.drain_615(function, seq, end, false) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(e) => return Err(e),
+            }
+            if now_ns() > end {
+                self.error(b"615: rpc timeout (function, sequence)\0", u64::from(function), u64::from(seq), 0, 0);
+                self.dump_615();
+                return Err(ETIMEDOUT);
+            }
+            sleep_us(20);
+        }
+        let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
+        let m = fw::RpcReply::parse(&elem[ELEM_PAYLOAD..]).map_err(|_| EIO)?;
+        let n = (m.length as usize).saturating_sub(RPC_HEADER_BYTES).min(max - RPC_HEADER_BYTES);
+        let c = n.min(buf.len());
+        let from = ELEM_PAYLOAD + RPC_HEADER_BYTES;
+        fw::copy(&mut buf[..c], &elem[from..from + c]);
+        Ok((m.result, n))
     }
 
     /// Whether the DMA context is closed: GSP-RM and the falcons are stopped and their system memory freed.
@@ -2997,6 +3048,13 @@ impl Ga10xGsp {
             return Err(EIO);
         }
         let s = si.get();
+        match gsp_615::static_info_for_ga10x(s) {
+            Some(v) => self.static_615 = v,
+            None => {
+                self.error(b"615: static info has no usable FB region (regions)\0", u64::from(s.num_fb_regions), 0, 0, 0);
+                return Err(EIO);
+            }
+        }
         let name_len = s.gpu_name.iter().position(|&c| c == 0).unwrap_or(s.gpu_name.len());
         unsafe {
             nv_rs_ga10x_text(
