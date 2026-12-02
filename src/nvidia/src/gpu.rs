@@ -107,6 +107,7 @@ pub mod mc_reset;
 pub mod mem_scrub;
 pub mod memsys_zbc;
 pub mod mig_fabric;
+pub mod msgq615;
 pub mod msix;
 pub mod multi_gpu;
 pub mod nvdec_hs_inputs;

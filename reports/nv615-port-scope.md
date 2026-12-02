@@ -124,6 +124,25 @@ Layout changes 580 -> 615 found so far that the GA10x path must follow:
   index); the Rust decoder reproduces status and all ~190 fields of every case. A deliberately swapped field is
   reported (negative check).
 
+- `src/nvidia/src/gpu/msgq615.rs`, queue layer: the 615 `msgq.c` (`msgqTxCreate`, `msgqRxLink` with all its error
+  codes, free space / pending / available including the register-reset recovery, write/read buffer, submit,
+  consume) with head and tail in the GSP registers (`gsp_queue_head/tail`, `gsp_msgq_head/tail`).
+  `tools/oracle_msgq_615.py` compiles NVIDIA's `msgq.c` against a logging register file and runs a two-ended
+  script (creation, every link error, full ring, wrap-around, register reset); `msgq615_tests.rs` produces the
+  identical 112-line trace of results and register accesses. A changed comparison was reported (negative check).
+- `msgq615.rs`, element layer: `send_command` / `receive_status` = `GspMsgQueueSendCommand` /
+  `GspMsgQueueReceiveStatus` without CC (MCTP/NVDM header, whole-element copies, per-element wait with timeout,
+  `SEEN` marking, up to 16 stale records skipped, 3 retries, the elements of the last attempt consumed at exit).
+  `tools/oracle_msgq_elem_615.py` cuts both functions and the `GSP_MSG_QUEUE_ELEMENT`/`MESSAGE_QUEUE_INFO`
+  definitions out of the 615 source and runs them over the real `msgq.c`: every send size class (1 element,
+  exactly 1, 2, maximum, one byte over), a full command ring with timeout, both rings wrapping, and status records
+  with each header defect (size below/above the limits, MCTP version, vendor, magic), stale records (one and two
+  elements, 17 in a row), and a record whose last element is missing. Results, register accesses, timeout checks,
+  the elements GSP reads and hashes of both stores after every step (346 lines) match. Four mutations (stale-skip
+  retry budget, `nvdmPayloadSize`, the `SEEN` write, the element count of the stale-skip consume) are each
+  reported; the last one only after a two-element stale record was added to the script.
+  Not yet used by the kernel path.
+
 ## 615 boot flow on AD10x (read call by call, 2026-12-02)
 
 `kgspBootstrap_TU102` (shared by TU10x..AD10x) is unchanged up to Booter Load: scrubber, FWSEC-FRTS, reset into
@@ -141,9 +160,9 @@ RISC-V, LibOS boot args, Booter Load, `FALCON_OS`, RISC-V active check. Then, fo
 
 ## Integration plan for the GA10x path (behind a 615 mode, 580 stays as it is)
 
-1. Queue transport (`msgq.c` 615: register-based head/tail, new `msgqTxHeader`, `msgqRxLink`): implement in core
-   and verify against NVIDIA's compiled `msgq.c` acting as the GSP side over shared memory and fake registers.
-2. MCTP element send/receive on that transport (core 620 framing, already checked).
+1. Queue transport (`msgq.c` 615: register-based head/tail, new `msgqTxHeader`, `msgqRxLink`). **Done** (core,
+   oracle-checked, see Progress).
+2. MCTP element send/receive on that transport. **Done** (core, oracle-checked, see Progress).
 3. Boot: 615 `GSP_ARGUMENTS_CACHED`, no pre-boot RPCs, `GSP_INIT` exchange with event handling (sequencer, LibOS
    prints, `EXEC_HS_BINARY`), static info into the existing kernel-side `StaticInfo`.
 4. Firmware set for 615: `gsp_ga10x.bin` 615.71.09 and the AD102 boot ucode of 615 (extracted from a 615
