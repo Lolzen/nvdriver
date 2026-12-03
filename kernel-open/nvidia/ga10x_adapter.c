@@ -292,6 +292,35 @@ int nv_rs_ga10x_cfg_read32(struct nv_rs_pci *pci, u32 offset, u32 *value)
     return pcibios_err_to_errno(pci_read_config_dword(pdev, offset, value));
 }
 
+/* The PCIe Link Capabilities registers the 615.71.09 CPU-RM reads for NV2080_CTRL_CMD_BUS_GET_INFO(_V2)
+ * (kbifControlGetPCIEInfo): the GPU's own (kbifGetGpuLinkCapabilities) and, for ROOT/DOWNSTREAM_LINK_CAPS without
+ * a BR03/BR04, the root port's: objClFindRootPort walks the upstream bridges, skipping those without a PCIe
+ * capability, until a root port. 0 for a register that cannot be read. Read-only config cycles. */
+void nv_rs_ga10x_link_caps(struct nv_rs_pci *pci, u32 *gpu, u32 *root);
+void nv_rs_ga10x_link_caps(struct nv_rs_pci *pci, u32 *gpu, u32 *root)
+{
+    struct pci_dev *pdev = pci ? nv_rs_pci_pdev(pci) : NULL;
+    struct pci_dev *up;
+
+    if (gpu)
+        *gpu = 0;
+    if (root)
+        *root = 0;
+    if (!pdev || nv_rs_pci_is_removed(pci))
+        return;
+    if (gpu && pcie_capability_read_dword(pdev, PCI_EXP_LNKCAP, gpu) != 0)
+        *gpu = 0;
+    if (!root)
+        return;
+    for (up = pci_upstream_bridge(pdev); up; up = pci_upstream_bridge(up)) {
+        if (pci_is_pcie(up) && pci_pcie_type(up) == PCI_EXP_TYPE_ROOT_PORT) {
+            if (pcie_capability_read_dword(up, PCI_EXP_LNKCAP, root) != 0)
+                *root = 0;
+            return;
+        }
+    }
+}
+
 int nv_rs_ga10x_cfg_write32(struct nv_rs_pci *pci, u32 offset, u32 value);
 int nv_rs_ga10x_cfg_write32(struct nv_rs_pci *pci, u32 offset, u32 value)
 {

@@ -14,6 +14,7 @@ use crate::ga10x::{self, Ga10xGpu};
 use crate::ga10x_objects as objs;
 use crate::rmapi_node::Node;
 use nv_rs_core::gpu::ga10x_gsp as fw;
+use nv_rs_core::gpu::cpu_rm_info_615;
 use nv_rs_core::rmapi::pid_info as pi;
 
 unsafe extern "C" {
@@ -716,6 +717,9 @@ pub(crate) fn pre(
                 wr(v2, 4 + i * 8, rd(nested, i * 8));
             }
             let r = g.rm_control(client, object, 0x2080_1823, v2);
+            if r == Ok(0) && g.r615() {
+                cpu_rm_info_615::patch_bus_info_list(v2, 4, n, || g.link_caps());
+            }
             if r == Ok(0) {
                 for i in 0..n {
                     wr(nested, i * 8 + 4, rd(v2, 4 + i * 8 + 4));
@@ -805,6 +809,15 @@ pub(crate) fn pre(
         Ok(st) => {
             wr(top, 28, st);
             return Some(0);
+        }
+    }
+    if g.r615() && (cmd == 0x2080_1823 || cmd == 0x2080_0102) && params.len() >= 4 {
+        // entries the 615 CPU-RM answers itself (`cpu_rm_info_615`): link caps from config space, DMA flags, dma-buf
+        let n = (rd(params, 0) as usize).min((params.len() - 4) / 8);
+        if cmd == 0x2080_1823 {
+            cpu_rm_info_615::patch_bus_info_list(params, 4, n, || g.link_caps());
+        } else {
+            cpu_rm_info_615::patch_gpu_info_list(params, 4, n);
         }
     }
     if cmd == 0x2080_0170 || cmd == 0x2080_2a0a {

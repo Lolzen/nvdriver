@@ -405,6 +405,16 @@ prepare() {
     # the stock CPU-RM's FB split (reserved heap and its owners, region table, heap size), before any CUDA load
     timeout 60 python3 "$REPO/tools/probe_fb_stats.py" > "$PREP/reference-fb-stats.json" 2> "$PREP/reference-fb-stats.err"
     rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference FB stats probe failed (rc $rc)"
+    # the stock driver's ioctls for the same CUDA load and nvidia-smi -q the 615 run records, in the card's
+    # current ECC mode (the run's captures are compared with these)
+    NV_CAPTURE_OUT="$PREP/reference-capture-cuda-basic.jsonl" LD_PRELOAD="$PREP/nv_ioctl_capture.so" \
+        timeout 300 python3 "$REPO/tools/ioctl_capture/cuda_basic.py" > "$PREP/reference-cuda-basic.out" 2>&1
+    rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference cuda_basic.py capture failed (rc $rc)"
+    if command -v nvidia-smi > /dev/null; then
+        NV_CAPTURE_OUT="$PREP/reference-capture-smi-q.jsonl" LD_PRELOAD="$PREP/nv_ioctl_capture.so" \
+            timeout 120 nvidia-smi -q > "$PREP/reference-smi-q.out" 2>&1
+        rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference nvidia-smi -q capture failed (rc $rc)"
+    fi
     cu12=$(ls -d "$PREP"/cu12libs/nvidia/*/lib | paste -sd: -)
     LD_LIBRARY_PATH=$cu12 timeout 900 "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$bdf" \
         > "$PREP/reference-parity.json" 2> "$PREP/reference-parity.err"
@@ -879,7 +889,12 @@ report() {
     done
     local tarball
     tarball="$PREP/$(basename "$run").tar.gz"
-    tar -czf "$tarball" -C "$PREP" "$(basename "$run")" config reference-parity.json reference-perf.jsonl reference-fb-stats.json 2>/dev/null \
+    local refs=() f
+    for f in reference-parity.json reference-perf.jsonl reference-fb-stats.json reference-capture-cuda-basic.jsonl \
+        reference-cuda-basic.out reference-capture-smi-q.jsonl reference-smi-q.out; do
+        [ -f "$PREP/$f" ] && refs+=("$f")
+    done
+    tar -czf "$tarball" -C "$PREP" "$(basename "$run")" config "${refs[@]}" 2>/dev/null \
         || tar -czf "$tarball" -C "$PREP" "$(basename "$run")" config
     echo "--- everything in one file: $tarball"
     echo "(the capture-*.jsonl files and nvidia-smi output contain the GPU's UUID: share privately)"

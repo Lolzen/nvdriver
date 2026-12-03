@@ -6,6 +6,35 @@ file is the current entry point; go to the history file for detail on any item.
 
 ## 0-615. Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (nvidia-smi, CUDA, parity suite and benchmark run on 615, trial 615-8, 2026-12-03 UTC)
 
+- **P1, the remaining 615 field differences against stock (offline, after 615-8, not yet on silicon).** Stock =
+  the installed 615.71.09 open kernel module; each answer derived from its CPU-RM source, all under `ga10x_gsp_rm=615`
+  only (580 mode unchanged):
+  * P1-a (`ab0cd4d`): GPU id info flags IN_USE | BOOT_MASTER and sliStatus 0x41 (0x202/0x205).
+  * P1-b (`ab0cd4d`): the device class list 0x800292 built as the open CPU-RM builds it (class DB generic + no-eng +
+    eng, removal per engine instance, `gpu/class_list_615.rs`, `generate_class_db_615.py --check`).
+  * P1-c (`09963c7`): system features 0x1f0 = 8 (IMEX channels 2048, no SLI bit); HEAP_SIZE / CUDA total memory
+    = PMA total (`gpu/fb_heap_615.rs`: usable FB minus `memmgrCalcReservedFbSpaceHal_GM107`), 0x5f0000 short of
+    stock 0x5e6010000 still unexplained: `tools/probe_fb_stats.py` (run by `prepare` on stock and by the 615 run)
+    reads stock's reservation table to settle it.
+  * P1-d: CE caps 0x20802a0a without nvdriver's SYSMEM_READ/WRITE (stock AD10x sets them only with a KernelNvlink:
+    `kceAssignCeCaps_GP100`; stock e2 on the async CEs); BUS_GET_INFO(_V2) GPU/root/upstream/downstream/board link
+    caps from config space (`kbifControlGetPCIEInfo`: the GPU's and the root port's raw LNKCAP, new C helper
+    `nv_rs_ga10x_link_caps`) and COHERENT/NONCOHERENT_DMA_FLAGS 5; GPU_GET_INFO_V2 DMABUF_CAPABILITY 1
+    (`gpu/cpu_rm_info_615.rs`). PCIE_GEN_INFO (0x2d, 0x313000 vs 0x303000) is GSP-RM's on stock too (runtime state).
+  * Not changed, by design: 0x13a p2pCaps (0x67 for the GPU with itself): the PCIe P2P unlock (`force_p2p`,
+    `docs/PARITY_AND_UNLOCKS.md`; stock gates GeForce through 0x20800ab8). `pageable_memory_access`: stock reports 1
+    through kernel HMM, which nvdriver does not have; faking it breaks malloc-pointer kernels.
+    VIDMEM_ALLOCS_ARE_CLEARED: stock scrubs video memory on free with a CE, nvdriver does not.
+  * Probably ECC artefacts of the old stock capture (`cap615`, taken with ECC on): 0x2080012f, 0x90e60102 and the
+    1536 MiB smaller TOTAL_RAM. `prepare` now records stock captures of `cuda_basic.py` and `nvidia-smi -q` in the
+    card's current mode (`reference-capture-*.jsonl`, in the tarball) to confirm.
+  * Open, next (P1-e): RUSD (0xde). Stock allocates one sysmem buffer per GPU, hands it to GSP-RM
+    (`NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA` 0x20800afe), maps it for every 0xde object and forwards the
+    union of the objects' poll masks (0xde0001) as `INTERNAL_USER_SHARED_DATA_SET_DATA_POLL` (0x20800aff); GSP-RM then
+    writes clocks, perf, memory, power, thermal and PCIe data into it. nvdriver gives each 0xde object its own zeroed
+    16 KiB and answers 0xde0001 NOT_SUPPORTED, so NVML queries the telemetry itself ("power usage N/A"). Needs a boot,
+    unload and mmap change, so its own trial.
+
 - **Trial 615-4 (2026-12-02 19:45 local, `run-20261202-194545`, git `e8fdffe`, replacement-driver hardware execution
   with the INSTALLED 615.71.09 userspace): nvidia-smi 615 works against nvidia_rs on GSP-RM 615.** Machine healthy
   throughout (taint 12288, no stuck task, clean sysrq restart). `nvidia-smi`: "KMD Version: 615.71.09", RTX 4090,

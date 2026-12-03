@@ -41,6 +41,7 @@ pub mod clock_pool;
 pub mod clock_preinit;
 pub mod clock_registry;
 pub mod clock_resources;
+pub mod cpu_rm_info_615;
 pub mod crashcat;
 pub mod ctxsw_dump;
 pub mod display;

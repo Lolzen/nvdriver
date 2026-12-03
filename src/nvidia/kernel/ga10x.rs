@@ -25,6 +25,7 @@ unsafe extern "C" {
     fn nv_rs_ga10x_gsp_enabled() -> bool;
     fn nv_rs_pci_gpu_id(pci: *mut c_void) -> u32;
     fn nv_rs_ga10x_pci_info(pci: *mut c_void, info: *mut PciInfo) -> i32;
+    fn nv_rs_ga10x_link_caps(pci: *mut c_void, gpu: *mut u32, root: *mut u32);
     fn nv_rs_runtime_park(pci: *mut c_void);
     fn nv_rs_rm_api_lock();
     fn nv_rs_rm_api_unlock();
@@ -166,6 +167,13 @@ impl Ga10xGpu {
     /// GSP-RM 615.71.09 (`ga10x_gsp_rm=615`).
     pub(crate) fn r615(&self) -> bool {
         !self.gsp.is_null() && unsafe { (*self.gsp).r615 }
+    }
+
+    /// The GPU's and its root port's PCIe Link Capabilities registers, read now (`cpu_rm_info_615`).
+    pub(crate) fn link_caps(&self) -> nv_rs_core::gpu::cpu_rm_info_615::LinkCaps {
+        let (mut gpu, mut root) = (0u32, 0u32);
+        unsafe { nv_rs_ga10x_link_caps(self.pci, &mut gpu, &mut root) };
+        nv_rs_core::gpu::cpu_rm_info_615::LinkCaps { gpu, root }
     }
 
     fn scratch(&mut self, len: usize) -> Result<&mut [u8], i32> {
