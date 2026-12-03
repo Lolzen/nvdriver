@@ -60,6 +60,7 @@ pub mod falcon_boot;
 pub mod falcon_imem;
 pub mod falcon_ls_start;
 pub mod fan_cooler;
+pub mod fb_heap_615;
 pub mod fecs_mailbox;
 pub mod firmware_pack;
 pub mod firmware_signature;

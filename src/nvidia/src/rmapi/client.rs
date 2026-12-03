@@ -370,14 +370,30 @@ fn get(params: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(params[offset..offset + 4].try_into().unwrap())
 }
 
-/// 0x1f0 `NV0000_CTRL_CMD_SYSTEM_GET_FEATURES` (4 bytes). Bit 0 is always set by the closed
+/// `NVreg_ImexChannelCount`'s default (nv-reg.h, 615.71.09), what `os_imex_channel_count` returns in the
+/// stock 615 open-kernel driver unless the parameter is changed.
+pub const IMEX_CHANNEL_COUNT_615: u32 = 2048;
+
+/// 0x1f0 `NV0000_CTRL_CMD_SYSTEM_GET_FEATURES` (4 bytes). Bit 0 is always set by the closed 580
 /// handler; bit 3 needs IMEX channels; bit 4 the test-only-code property.
+///
+/// Under 615 the open-kernel `cliresCtrlCmdSystemGetFeatures_IMPL` (client_resource.c) starts from 0
+/// (no SLI bit) and sets bit 3 when `osImexChannelIsSupported()` (always true in the open kernel
+/// interface, os-interface.c) and `osImexChannelCount()` (= `NVreg_ImexChannelCount`, default 2048)
+/// is not 0; the stock reply on the RTX 4090 is 8 [O]. nvidia_rs has no `ImexChannelCount` parameter,
+/// so the default applies.
 pub fn features<S: SystemView>(system: &S, params: &mut [u8]) -> NvStatus {
     if params.len() < 4 {
         return status::INVALID_PARAM_STRUCT;
     }
-    let mut mask = 1;
-    if system.imex_channel_count() != 0 {
+    let r615 = crate::rmapi::abi::current() == crate::rmapi::abi::Abi::R615;
+    let imex = if r615 {
+        IMEX_CHANNEL_COUNT_615
+    } else {
+        system.imex_channel_count()
+    };
+    let mut mask = if r615 { 0 } else { 1 };
+    if imex != 0 {
         mask |= 8;
     }
     if system.test_only_code() {
@@ -998,6 +1014,16 @@ pub(crate) mod tests {
         let mut mask = [0u8; 4];
         assert_eq!(features(&ONE, &mut mask), status::OK);
         assert_eq!(mask, [1, 0, 0, 0]);
+    }
+    #[test]
+    fn features_of_the_615_open_kernel_rm() {
+        // stock 615.71.09 on the RTX 4090 answers 8: no SLI bit, IMEX channels at the default count [O]
+        crate::rmapi::abi::set_thread_override(Some(crate::rmapi::abi::Abi::R615));
+        let mut mask = [0xa5u8; 4];
+        let st = features(&ONE, &mut mask);
+        crate::rmapi::abi::set_thread_override(None);
+        assert_eq!(st, status::OK);
+        assert_eq!(mask, [8, 0, 0, 0]);
     }
     #[test]
     fn id_flags_of_the_captured_v100() {

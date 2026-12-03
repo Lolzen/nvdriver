@@ -523,11 +523,11 @@ impl Ga10xGpu {
             == Some(nv_rs_core::gpu::chip_arch::ArchFamily::Turing);
         ga10x_gsp::note(
             self.pci,
-            b"heap split: user video memory to, kernel-side from, to\0",
+            b"heap split: user video memory to, kernel-side from, to, stock CPU-RM heap size (615)\0",
             self.mem.client_last,
             self.mem.int_floor,
             self.mem.int_top,
-            0,
+            self.mem.info.pma_total,
         );
         self.mem.bar1_identity()?;
         self.sys.open(self.pci)?;

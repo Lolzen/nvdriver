@@ -1893,5 +1893,7 @@ pub fn static_info_for_ga10x(s: &StaticInfo) -> Option<crate::gpu::ga10x_gsp::St
     if best == 0 {
         return None;
     }
+    let regions = &s.fb_regions[..(s.num_fb_regions as usize).min(FB_REGION_MAX)];
+    out.pma_total = crate::gpu::fb_heap_615::pma_total(regions).unwrap_or(0);
     Some(out)
 }

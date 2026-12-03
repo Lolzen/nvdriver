@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Read-only FB accounting probe for the stock driver and nvidia_rs: how the CPU-RM splits video memory.
+
+    python3 tools/probe_fb_stats.py [GPU_INDEX] > fb-stats.json
+
+One RM client, a device and a subdevice on GPU `GPU_INDEX` (probe order and device minor, default 0), then three non-privileged
+controls, then the client is freed:
+
+* `NV2080_CTRL_CMD_FB_STATS_GET` (0x2080132f): total, os, GSP carveout, misc reserved, and for CPU-RM and GSP-RM
+  the reserved heap, its free part, the reserved memory and the per-owner reservation table
+  (`rsvdBlockInfo`, filled by `memmgrCalcReservedFbSpaceHal` through `NV_FB_RSVD_BLOCK_LOG_ENTRY_ADD`);
+* `NV2080_CTRL_CMD_FB_GET_FB_REGION_INFO` (0x20801320): the region table;
+* `NV2080_CTRL_CMD_FB_GET_INFO_V2` (0x20801303): TOTAL_RAM_SIZE, HEAP_SIZE, HEAP_FREE, FB_TAX_SIZE_KB, HEAP_START.
+
+The sequence is the one `nvidia-smi -L` issues on the stock 615.71.09 driver (version check, client, probed and
+attached ids, register the device fd, device, subdevice). Layouts are those of the 615.71.09 headers (compiled
+offsets: FB_STATS_GET 9728 bytes, cpuFbInfo +32, gspFbInfo +4880, owner entries 24 bytes from +24 with rsvdSize +16;
+FB region entries 56 bytes from +8, regionTag +52; NVOS64 48 bytes). Nothing is written to the GPU.
+"""
+import ctypes
+import fcntl
+import json
+import os
+import struct
+import sys
+
+NV_IOCTL = lambda nr, size: 0xC0000000 | (size << 16) | (ord("F") << 8) | nr  # noqa: E731
+ESC_CHECK_VERSION = NV_IOCTL(0xD2, 72)
+ESC_REGISTER_FD = NV_IOCTL(0xC9, 4)
+ESC_FREE = NV_IOCTL(0x29, 16)
+ESC_CONTROL = NV_IOCTL(0x2A, 32)
+ESC_ALLOC = NV_IOCTL(0x2B, 48)
+
+
+def buf(data):
+    b = ctypes.create_string_buffer(bytes(data), len(data))
+    return b, ctypes.addressof(b)
+
+
+def ioctl(fd, req, data):
+    b = bytearray(data)
+    fcntl.ioctl(fd, req, b, True)
+    return b
+
+
+def alloc(ctl, root, parent, new, cls):
+    b = ioctl(ctl, ESC_ALLOC, struct.pack("<IIII QQ III I", root, parent, new, cls, 0, 0, 0, 0, 0, 0))
+    return struct.unpack_from("<I", b, 8)[0], struct.unpack_from("<I", b, 40)[0]
+
+
+def control(ctl, client, obj, cmd, size, init=b""):
+    p, addr = buf(init.ljust(size, b"\0"))
+    b = ioctl(ctl, ESC_CONTROL, struct.pack("<IIII QII", client, obj, cmd, 0, addr, size, 0))
+    return struct.unpack_from("<I", b, 28)[0], p.raw
+
+
+def stats_entry(raw, at):
+    reserved_heap, reserved_heap_free, reserved = struct.unpack_from("<QQQ", raw, at)
+    owners = {}
+    for i in range(201):
+        alloc_size, blocks, rsvd = struct.unpack_from("<QI4xQ", raw, at + 24 + 24 * i)
+        if alloc_size or blocks or rsvd:
+            owners[i + 1] = {"alloc": alloc_size, "blocks": blocks, "rsvd": rsvd}
+    return {"reserved_heap": reserved_heap, "reserved_heap_free": reserved_heap_free, "reserved": reserved,
+            "owners_by_tag_minus_min": owners}
+
+
+def main() -> int:
+    index = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    out = {"driver": open("/proc/driver/nvidia/version").readline().strip()}
+    ctl = os.open("/dev/nvidiactl", os.O_RDWR)
+    dev = None
+    client = 0
+    try:
+        # NV_RM_API_VERSION_CMD_QUERY ('2') returns the driver's version string; the strict check then registers it
+        q = ioctl(ctl, ESC_CHECK_VERSION, struct.pack("<II64s", ord("2"), 0, b""))
+        version = bytes(q[8:72]).split(b"\0", 1)[0]
+        out["rm_api_version"] = version.decode(errors="replace")
+        ioctl(ctl, ESC_CHECK_VERSION, struct.pack("<II64s", 0, 0, version))
+        client, st = alloc(ctl, 0, 0, 0, 0)
+        if st:
+            out["error"] = f"client alloc {st:#x}"
+            return 1
+        st, probed = control(ctl, client, client, 0x214, 384)
+        ids = [i for i in struct.unpack_from("<32I", probed) if i != 0xFFFFFFFF]
+        if st or index >= len(ids):
+            out["error"] = f"probed ids {st:#x} {ids}"
+            return 1
+        gpu = ids[index]
+        st, _ = control(ctl, client, client, 0x215, 132, struct.pack("<32I", gpu, *([0xFFFFFFFF] * 31)))
+        out["attach_status"] = st
+        out["gpu_id"] = hex(gpu)
+        dev = os.open(f"/dev/nvidia{index}", os.O_RDWR)
+        ioctl(dev, ESC_REGISTER_FD, struct.pack("<i", ctl))
+        device, st = alloc(ctl, client, client, 0x5AA50020, 0x80)
+        if st:
+            out["error"] = f"device alloc {st:#x}"
+            return 1
+        sub, st = alloc(ctl, client, device, 0x5AA50030, 0x2080)
+        if st:
+            out["error"] = f"subdevice alloc {st:#x}"
+            return 1
+        st, raw = control(ctl, client, sub, 0x2080132F, 9728)
+        out["fb_stats_status"] = st
+        if not st:
+            total, os_size, gsp_carveout, misc = struct.unpack_from("<QQQQ", raw, 0)
+            out["fb_stats"] = {"total": total, "os": os_size, "gsp_carveout": gsp_carveout, "misc_reserved": misc,
+                               "cpu": stats_entry(raw, 32), "gsp": stats_entry(raw, 4880)}
+        st, raw = control(ctl, client, sub, 0x20801320, 904)
+        out["fb_regions_status"] = st
+        if not st:
+            regions = []
+            for i in range(min(struct.unpack_from("<I", raw, 0)[0], 16)):
+                at = 8 + 56 * i
+                base, limit, reserved, perf = struct.unpack_from("<QQQI", raw, at)
+                compressed, iso, protected = raw[at + 28], raw[at + 29], raw[at + 30]
+                regions.append({"base": hex(base), "limit": hex(limit), "reserved": hex(reserved), "performance": perf,
+                                "compressed": compressed, "iso": iso, "protected": protected,
+                                "tag": struct.unpack_from("<I", raw, at + 52)[0]})
+            out["fb_regions"] = regions
+        indices = [8, 9, 0x16, 0x10, 0x0A]
+        st, raw = control(ctl, client, sub, 0x20801303, 4 + 8 * 128,
+                          struct.pack("<I", len(indices)) + b"".join(struct.pack("<II", i, 0) for i in indices))
+        out["fb_info_status"] = st
+        if not st:
+            out["fb_info_kib"] = {hex(i): struct.unpack_from("<I", raw, 8 + 8 * n)[0] for n, i in enumerate(indices)}
+    finally:
+        if client:
+            try:
+                ioctl(ctl, ESC_FREE, struct.pack("<IIII", client, client, client, 0))
+            except OSError:
+                pass
+        if dev is not None:
+            os.close(dev)
+        os.close(ctl)
+        print(json.dumps(out, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

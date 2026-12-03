@@ -1023,7 +1023,15 @@ fn patch_fb_info_v2_heap(
     } else {
         0
     };
-    let total_kib = (total >> 10).min(u64::from(u32::MAX)) as u32;
+    // HEAP_SIZE under 615: the stock CPU-RM's PMA total for GSP-RM's region table (CUDA's total memory). The
+    // kernel-side pool counts as in use, as the stock RM's own PMA allocations do: HEAP_FREE stays what the client
+    // allocator can still hand out.
+    let reported = if g.r615() && g.mem.info.pma_total >= total {
+        g.mem.info.pma_total
+    } else {
+        total
+    };
+    let total_kib = (reported >> 10).min(u64::from(u32::MAX)) as u32;
     let (free_kib, largest_free_kib) = if needs_free || needs_largest_free {
         let (used, largest_free) = node
             .classes

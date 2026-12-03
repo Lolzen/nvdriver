@@ -402,6 +402,9 @@ prepare() {
 
     log "== reference run on the installed driver ($(head -n 1 /proc/driver/nvidia/version 2>/dev/null))"
     local cu12 rc
+    # the stock CPU-RM's FB split (reserved heap and its owners, region table, heap size), before any CUDA load
+    timeout 60 python3 "$REPO/tools/probe_fb_stats.py" > "$PREP/reference-fb-stats.json" 2> "$PREP/reference-fb-stats.err"
+    rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference FB stats probe failed (rc $rc)"
     cu12=$(ls -d "$PREP"/cu12libs/nvidia/*/lib | paste -sd: -)
     LD_LIBRARY_PATH=$cu12 timeout 900 "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$bdf" \
         > "$PREP/reference-parity.json" 2> "$PREP/reference-parity.err"
@@ -789,6 +792,9 @@ EOF
         step smi_q "$B_SMI" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-615-smi-q.jsonl" \
             "LD_PRELOAD=$PREP/nv_ioctl_capture.so" "$SMI615" -q
         gate "nvidia-smi -q (615)"
+        # the FB split as nvidia_rs reports it, before any CUDA load (compared with reference-fb-stats.json)
+        step fb_stats 60 "${NS[@]}" python3 "$REPO/tools/probe_fb_stats.py"
+        gate "the FB accounting probe (615)"
         # CUDA with the installed 615 libcuda (LD_LIBRARY_PATH is unset in the namespace in 615 mode)
         step capture_cuda_basic "$B_CUDA_BASIC" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-cuda-basic.jsonl" \
             "LD_PRELOAD=$PREP/nv_ioctl_capture.so" python3 "$REPO/tools/ioctl_capture/cuda_basic.py"
@@ -873,7 +879,7 @@ report() {
     done
     local tarball
     tarball="$PREP/$(basename "$run").tar.gz"
-    tar -czf "$tarball" -C "$PREP" "$(basename "$run")" config reference-parity.json reference-perf.jsonl 2>/dev/null \
+    tar -czf "$tarball" -C "$PREP" "$(basename "$run")" config reference-parity.json reference-perf.jsonl reference-fb-stats.json 2>/dev/null \
         || tar -czf "$tarball" -C "$PREP" "$(basename "$run")" config
     echo "--- everything in one file: $tarball"
     echo "(the capture-*.jsonl files and nvidia-smi output contain the GPU's UUID: share privately)"
