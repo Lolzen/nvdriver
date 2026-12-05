@@ -68,7 +68,7 @@ static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
 /// A driver profile's GSP-RM boot of a GPU is tried once until it is confirmed over: after a failed boot later opens of
 /// that GPU are refused instead of booting GSP-RM again on it; a GPU whose GSP-RM was stopped cleanly (`end`: falcons
 /// and DMA confirmed stopped, nothing left to restore, e.g. for suspend or RTD3) is re-armed, so the open after resume
-/// boots it again, and so is one whose open failed before GSP-RM's boot started (an allocation in `boot`). Other GPUs keep their own attempt. Each entry is `gpu_id + 1` of a GPU that was tried (0: free).
+/// boots it again, and so is one whose open failed before GSP-RM's boot started (an allocation before `ga10x_gsp::boot`). Other GPUs keep their own attempt. Each entry is `gpu_id + 1` of a GPU that was tried (0: free).
 static GMC_TRIED: [AtomicU32; MAX_GPUS] = [const { AtomicU32::new(0) }; MAX_GPUS];
 
 /// Records the first GMCAPI boot of `gpu_id`; `true` when it was tried already (or no entry is left to record it).
@@ -1675,8 +1675,12 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
         if g.scratch.is_null() {
             return Err((ENOMEM, false, 0));
         }
+        let Some(state) = ga10x_gsp::alloc_state() else {
+            ga10x_gsp::free(g.scratch);
+            return Err((ENOMEM, false, 0));
+        };
         firmware_started = true;
-        g.gsp = ga10x_gsp::boot(pci)
+        g.gsp = ga10x_gsp::boot(state, pci)
             .inspect_err(|_| ga10x_gsp::free(g.scratch))?
             .into_raw();
         if let Err(e) = g.boot_rm() {

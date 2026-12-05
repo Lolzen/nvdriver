@@ -4509,13 +4509,21 @@ pub(crate) fn gmc_active() -> bool {
     nv_rs_core::profile::active().is_some()
 }
 
+/// The zeroed state [`boot`] runs on, or `None` when the allocation fails (nothing touched).
+pub(crate) fn alloc_state() -> Option<Heap<Ga10xGsp>> {
+    // Safety: every field of Ga10xGsp is valid all-zero (integers, bools, raw pointers, `LinuxDma` = no context).
+    unsafe { Heap::<Ga10xGsp>::zeroed() }
+}
+
 /// Boots GSP-RM on the GA10x or Turing GPU at `pci`. On failure everything is undone (as far as the
 /// hardware allows); returns `Err((errno, dma_leaked, pending_hbm_baseline))` so the caller can
 /// quarantine the GPU slot whenever falcons could not be confirmed stopped or a GA100 HBM baseline
-/// remains unrestored.
-pub(crate) fn boot(pci: *mut c_void) -> Result<Heap<Ga10xGsp>, (i32, bool, u32)> {
-    // Safety: every field of Ga10xGsp is valid all-zero (integers, bools, raw pointers, `LinuxDma` = no context).
-    let mut h = unsafe { Heap::<Ga10xGsp>::zeroed() }.ok_or((ENOMEM, false, 0))?;
+/// remains unrestored. `h` is the zeroed state from [`alloc_state`], allocated by the caller before the boot starts,
+/// so a failed allocation is told apart from a boot that touched the GPU.
+pub(crate) fn boot(
+    mut h: Heap<Ga10xGsp>,
+    pci: *mut c_void,
+) -> Result<Heap<Ga10xGsp>, (i32, bool, u32)> {
     let g = h.get();
     Ga10xGsp::new_into(g, pci);
     g.gmc = gmc_active();
