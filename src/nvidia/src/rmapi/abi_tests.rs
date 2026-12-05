@@ -303,6 +303,39 @@ fn gr_get_info_takes_63_entries_under_615() {
     }
 }
 
+/// The GA10x kernel side sizes the inline V2 controls it builds for GSP-RM from the active table
+/// (`gsp_route::gsp_param_size`, `gr_info_v2_layout`): those entries are the booted GSP-RM's layouts.
+#[test]
+fn gsp_side_info_v2_layouts_follow_the_table() {
+    use crate::gpu::gsp_615::rm_layout;
+    let size = |abi, cmd| control_info_in(abi, cmd).map_or(0, |m| m.param_size as usize);
+    // GR_GET_INFO_V2 on Subdevice and Device: (entries, grRouteInfo, bytes) as gr_info_v2_layout derives them
+    for cmd in [0x2080_1228, 0x0080_1110] {
+        let layout = |abi| {
+            let b = size(abi, cmd);
+            ((b - 20) / 8, b - 16, b)
+        };
+        assert_eq!(layout(Abi::R580), (58, 472, 488), "{cmd:#x}");
+        assert_eq!(
+            layout(Abi::R615),
+            (
+                rm_layout::GR_INFO_MAX_SIZE,
+                rm_layout::GR_GET_INFO_V2_ROUTE,
+                rm_layout::GR_GET_INFO_V2_BYTES
+            ),
+            "{cmd:#x}"
+        );
+    }
+    // GPU_GET_INFO_V2: NV2080_CTRL_GPU_INFO_MAX_LIST_SIZE 0x46 (580) and 0x48 (615) entries
+    assert_eq!((size(Abi::R580, 0x2080_0102) - 4) / 8, 0x46);
+    assert_eq!((size(Abi::R615, 0x2080_0102) - 4) / 8, 0x48);
+    // BUS_GET_INFO_V2 and GET_CLASSLIST_V2 kept their layouts
+    for abi in [Abi::R580, Abi::R615] {
+        assert_eq!(size(abi, 0x2080_1823), 420);
+        assert_eq!(size(abi, 0x0080_0292), 804);
+    }
+}
+
 #[test]
 fn gpu_id_info_of_a_lone_gsp_gpu() {
     // stock 615 on the RTX 4090: gpuFlags 9 (IN_USE | BOOT_MASTER) and sliStatus 0x41 once a client holds a device

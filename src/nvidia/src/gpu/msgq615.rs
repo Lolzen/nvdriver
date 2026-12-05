@@ -368,14 +368,12 @@ impl Msgq {
 // ---- GSP_MSG_QUEUE_ELEMENT framing on top of the queue (message_queue_cpu.c, without Confidential Computing) ----
 
 /// `queueElementHdrSize` without CC (`GSP_MSG_QUEUE_ELEMENT_SIZE_NO_ENCRYPTION`).
-pub const ELEMENT_HDR_BYTES: u32 = 0x18;
+pub const ELEMENT_HDR_BYTES: u32 = crate::gpu::gsp_rpc::MSG_ELEM_HDR_620_NO_ENC as u32;
 /// `queueElementSizeMin` (one queue entry) and `queueElementSizeMax` (one record) of the RM task queue.
 pub const ELEMENT_SIZE_MIN: u32 = 0x1000;
 pub const ELEMENT_SIZE_MAX: u32 = 0x10000;
 
-const MCTP_MAGIC: u32 = 0x4d43_5450; // "MCTP"
-const MCTP_MAGIC_SEEN: u32 = 0x5345_454e; // "SEEN"
-const MCTP_MSG_HEADER_VENDOR_ID_NV: u32 = 0x10de;
+use crate::gpu::gsp_rpc::{MCTP_MAGIC, MCTP_MAGIC_SEEN, MCTP_MSG_HEADER_VENDOR_ID_NV};
 
 /// The queue backing stores as the CPU sees them: the command queue (written by us) and the status queue
 /// (written by GSP). Offsets are the ones `Msgq` returns, relative to the start of each store.

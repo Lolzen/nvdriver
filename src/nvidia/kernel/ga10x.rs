@@ -26,6 +26,7 @@ unsafe extern "C" {
     fn nv_rs_pci_gpu_id(pci: *mut c_void) -> u32;
     fn nv_rs_pci_dsn(pci: *mut c_void) -> u64;
     fn nv_rs_ga10x_pci_info(pci: *mut c_void, info: *mut PciInfo) -> i32;
+    fn nv_rs_ga10x_link_caps(pci: *mut c_void, gpu: *mut u32, root: *mut u32);
     fn nv_rs_runtime_park(pci: *mut c_void);
     fn nv_rs_rm_api_lock();
     fn nv_rs_rm_api_unlock();
@@ -64,6 +65,9 @@ const EMPTY: Slot = Slot {
     pending_hbm_baseline: AtomicU32::new(0),
 };
 static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
+/// `ga10x_gsp_rm=615` boots GSP-RM at most once per module load: after a failed boot (or once the GPU went away)
+/// later opens are refused instead of booting GSP-RM 615 again on the same GPU.
+static R615_TRIED: AtomicBool = AtomicBool::new(false);
 
 /// GR context buffers of a GA102 by `NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID` (GRAPHICS 0,
 /// GRAPHICS_PM 9, PATCH 0x10, BUNDLE_CB 0x11, PAGEPOOL_GLOBAL 0x12, ATTRIBUTE_CB 0x13, RTV_CB_GLOBAL 0x14,
@@ -231,6 +235,18 @@ impl Ga10xGpu {
             ArchFamily::Blackwell2 | ArchFamily::Rubin => (0xca6f, 0xce97),
             _ => (0xc56f, 0xc797),
         }
+    }
+
+    /// GSP-RM 615.71.09 (`ga10x_gsp_rm=615`).
+    pub(crate) fn r615(&self) -> bool {
+        !self.gsp.is_null() && unsafe { (*self.gsp).r615 }
+    }
+
+    /// The GPU's and its root port's PCIe Link Capabilities registers, read now (`cpu_rm_info`).
+    pub(crate) fn link_caps(&self) -> nv_rs_core::gpu::cpu_rm_info::LinkCaps {
+        let (mut gpu, mut root) = (0u32, 0u32);
+        unsafe { nv_rs_ga10x_link_caps(self.pci, &mut gpu, &mut root) };
+        nv_rs_core::gpu::cpu_rm_info::LinkCaps { gpu, root }
     }
 
     fn scratch(&mut self, len: usize) -> Result<&mut [u8], i32> {
@@ -891,6 +907,27 @@ impl Ga10xGpu {
     // ---- facts from GSP-RM at boot ----
     #[inline(never)]
     fn static_info(&mut self) -> Result<fw::StaticInfo, i32> {
+        if self.r615() {
+            // 615: decoded from the GSP_INIT answer at boot (GET_GSP_STATIC_INFO is gone)
+            let s = unsafe { (*self.gsp).static_615 };
+            ga10x_gsp::note(
+                self.pci,
+                b"static info: FB length, heap base, limit, BAR1 root\0",
+                s.fb_length,
+                s.heap_base,
+                s.heap_limit,
+                s.bar1_pde,
+            );
+            ga10x_gsp::note(
+                self.pci,
+                b"static info: internal client, device, subdevice, engineCaps[0]\0",
+                u64::from(s.client),
+                u64::from(s.device),
+                u64::from(s.subdevice),
+                u64::from(s.engine_caps[0]),
+            );
+            return Ok(s);
+        }
         let b = self.scratch(fw::static_info::BYTES)?;
         let _ = b;
         let (res, n) = self.rpc_scratch(function::GET_GSP_STATIC_INFO, fw::static_info::BYTES)?;
@@ -931,7 +968,14 @@ impl Ga10xGpu {
     /// `0x20800a48` (`bPerSubctxHeaderSupported`) as in `kgraphicsLoadStaticInfo_KERNEL`. Then the global buffers.
     #[inline(never)]
     fn gr_buffer_info(&mut self) -> Result<(), i32> {
-        let mut p = crate::ga10x_mem::params(0xe80)?;
+        use nv_rs_core::gpu::gsp_615::rm_layout;
+        // NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS: 0xe80 bytes on 580, 4032 on 615 (infoList 58 -> 63)
+        let info_len = if self.r615() {
+            rm_layout::KGR_GET_INFO_BYTES
+        } else {
+            0xe80
+        };
+        let mut p = crate::ga10x_mem::params(info_len)?;
         self.internal_control(0x2080_0a32, &mut p.get()[..0x680])?;
         {
             let b = p.get();
@@ -941,7 +985,7 @@ impl Ga10xGpu {
             }
         }
         {
-            let b = &mut p.get()[..0xe80];
+            let b = &mut p.get()[..info_len];
             fw::zero(b);
             let (c, s) = (self.mem.info.client, self.mem.info.subdevice);
             if self.rm_control(c, s, 0x2080_0a2a, b)? == 0 {
@@ -995,17 +1039,26 @@ impl Ga10xGpu {
     /// { engineData[16] (RM_ENGINE_TYPE 2, RUNLIST 3), pbdmaIds[2], pbdmaFaultIds[2], numPbdmas, engineName[16] }.
     #[inline(never)]
     fn device_info(&mut self) -> Result<(), i32> {
-        const LEN: usize = 0xc + 32 * 100;
-        let mut p = crate::ga10x_mem::params(LEN)?;
+        use nv_rs_core::gpu::gsp_615::rm_layout;
+        // NV2080_CTRL_FIFO_DEVICE_ENTRY: 100 bytes on 580, 104 on 615 (engineData 16 -> 17)
+        let (len, stride) = if self.r615() {
+            (
+                rm_layout::DEVICE_INFO_TABLE_BYTES,
+                rm_layout::DEVICE_INFO_ENTRY_BYTES,
+            )
+        } else {
+            (0xc + 32 * 100, 100)
+        };
+        let mut p = crate::ga10x_mem::params(len)?;
         let mut base = 0u32;
         for _ in 0..4 {
             let b = p.get();
             fw::zero(b);
             fw::wr32(b, 0, base).map_err(|_| EINVAL)?;
-            self.internal_control(0x2080_1112, &mut b[..LEN])?;
+            self.internal_control(0x2080_1112, &mut b[..len])?;
             let n = fw::rd32(b, 4).unwrap_or(0).min(32);
             for i in 0..n as usize {
-                let e = 0xc + 100 * i;
+                let e = 0xc + stride * i;
                 let t = fw::rd32(b, e + 8).unwrap_or(u32::MAX) as usize;
                 let rl = fw::rd32(b, e + 12).unwrap_or(0);
                 if t < self.runlist.len() {
@@ -1076,11 +1129,11 @@ impl Ga10xGpu {
         );
         ga10x_gsp::note(
             self.pci,
-            b"heap split: user video memory to, kernel-side from, to\0",
+            b"heap split: user video memory to, kernel-side from, to, stock CPU-RM heap size (615)\0",
             self.mem.client_last,
             self.mem.int_floor,
             self.mem.int_top,
-            0,
+            self.mem.info.pma_total,
         );
         self.mem.bar1_identity()?;
         self.sys.open(self.pci)?;
@@ -1126,7 +1179,20 @@ impl Ga10xGpu {
                 }
             }
         }
-        self.init_telemetry();
+        if self.r615() {
+            // the PMGR/CLK/PERF telemetry controls are not in the open 615 headers: their 615 layouts are not
+            // verified, so they are not sent to GSP-RM 615
+            ga10x_gsp::note(
+                self.pci,
+                b"615: telemetry (PMGR/CLK/PERF/thermal controls) off: 615 layouts not verified\0",
+                0,
+                0,
+                0,
+                0,
+            );
+        } else {
+            self.init_telemetry();
+        }
         if self.mem.ce_class_db {
             self.ce_class_db();
             let valid = self
@@ -1220,6 +1286,9 @@ impl Ga10xGpu {
     /// Caller must hold the RM API node's lock.
     #[inline(never)]
     fn poll_telemetry_locked(&mut self, include_thermal_limits: bool) {
+        if self.r615() {
+            return; // see boot_rm: no unverified 615 layouts
+        }
         use nv_rs_core::rmapi::nvml_ctrl;
         let Ok(mut p) = crate::ga10x_mem::params(16916) else {
             return;
@@ -1448,6 +1517,17 @@ pub(crate) fn is_ga10x(gpu_id: u32) -> bool {
 }
 #[inline(never)]
 fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
+    if ga10x_gsp::rm615() && R615_TRIED.swap(true, Ordering::AcqRel) {
+        ga10x_gsp::note(
+            pci,
+            b"615: GSP-RM 615 was already booted once in this module load: open refused without booting again\0",
+            0,
+            0,
+            0,
+            0,
+        );
+        return Err(ga10x_gsp::EOPNOTSUPP);
+    }
     let cur_dsn = unsafe { nv_rs_pci_dsn(pci) };
     // Check any quarantined slot for this `gpu_id`:
     // - If DMA/falcons were not confirmed stopped (`dma_leaked`), refuse new boots until hardware reset.
@@ -1560,6 +1640,18 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
             );
             let (dma_leaked, pending_hbm) = g.teardown();
             return Err((e, dma_leaked, pending_hbm));
+        }
+        if g.r615() {
+            // ga10x_gsp_rm=615: GSP-RM and the kernel-side RM are up and stay up; the RM API presents the 615.71.09
+            // interface (rmapi::abi, selected at module load)
+            ga10x_gsp::note(
+                pci,
+                b"615: GSP-RM and kernel-side RM up; GPU published with the 615.71.09 RM API\0",
+                0,
+                0,
+                0,
+                0,
+            );
         }
         Ok(h.into_raw())
     })();

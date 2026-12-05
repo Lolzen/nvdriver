@@ -25,6 +25,15 @@ Comparison of all **43 discrete GPU chip tuples** in NVIDIA **580.178.04** (`src
 | **Rubin** | `0x1c` | GR100 | GSP-RM (`620.70.06` MCTP/NVDM) | V3 | Supported (620.x) | **Arch profile + GSP-RM 620.70.06 wired & verified offline** *(untested on physical silicon)* |
 | **Tegra SoC** | `soc != 0` | T194 / T234 / T264 (Jetson Orin / Thor) | SoC | — | Tegra builds | **Not supported** (x86_64 discrete PCIe driver only) |
 
+**GSP-RM 615.71.09 on Ada (`ga10x_gsp_rm=615`).** Replacement-driver hardware runs on one RTX 4090 (AD102) on the
+`nv615` branch, against the stock 615.71.09 open kernel module and its installed userspace (`HANDOFF.md`, trials
+615-2 to 615-8): GSP-RM 615 boot and unload, `nvidia-smi` / `-L` / `-q`, a CUDA round trip with the 615 `libcuda`, and
+the CUDA parity suite with every digest equal to the stock 615 reference (differences: `pageable_memory_access`,
+`total_mem` 414 MiB smaller). Known gaps: RUSD (`0xde`, so NVML reads telemetry itself: "power usage N/A"), display
+class `0x73`, `MEMACCT_GET_IMPL`, the hwmon mirror (off in 615 mode). The form merged with master (`nv615-renew`:
+one ABI selector, one CPU-RM info rule for both releases, the R620 translations limited to 580 GSP-RM) is checked
+offline only; it has not run on silicon yet.
+
 ---
 
 ## Verified Workloads & Subsystem Parity (GV100 Tesla V100)

@@ -1833,8 +1833,8 @@ pub(crate) unsafe fn activate_runtime(
                 }
                 Some(v)
             };
-            let uuid = nv_rs_core::rmapi::gpu::try_compute_gpu_uuid_from_fuses(try_rd)
-                .unwrap_or(f.uuid);
+            let uuid =
+                nv_rs_core::rmapi::gpu::try_compute_gpu_uuid_from_fuses(try_rd).unwrap_or(f.uuid);
             f.uuid = uuid;
             if let Some((bver, oem)) = nv_rs_core::rmapi::nvml_ctrl::read_prom_bios_version(&rd) {
                 f.bios_version = bver;
@@ -2717,6 +2717,7 @@ pub struct RmapiGpu {
     pub bus: u8,
     pub slot: u8,
     pub function: u8,
+    /// Bit 0: the primary device (boot VGA or firmware console on the GPU; `nv_rs_rmapi_gpu_desc.primary`).
     pub reserved: u8,
     pub vendor: u16,
     pub device: u16,
@@ -2833,6 +2834,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_gpu_add(node: *mut Node, gpu: *const RmapiG
                     u32::from(gpu.subsystem) << 16 | u32::from(gpu.subsystem_vendor),
                     gpu.revision,
                 );
+                facts.primary_device = gpu.reserved & 1 != 0;
                 facts.bars = Some(PciBars {
                     bar0: gpu.bar0,
                     bar0_size: gpu.bar0_size,
@@ -4357,6 +4359,10 @@ pub unsafe extern "C" fn nv_rs_rmapi_set_force_p2p(node: *mut Node, force_p2p: u
 }
 
 fn auto_default_version_for_abi() -> &'static [u8] {
+    // The 615 interface (`ga10x_gsp_rm=615`) is that release's userspace ABI, whatever `gsp_abi` says.
+    if nv_rs_core::rmapi::abi::current() == nv_rs_core::rmapi::abi::Abi::R615 {
+        return nv_rs_core::rmapi::abi::IDENTITY_615.driver_version;
+    }
     #[cfg(not(nv_rs_edu_guest))]
     {
         match crate::gsp_bringup::gsp_abi() {
@@ -4405,8 +4411,22 @@ pub unsafe extern "C" fn nv_rs_rmapi_get_driver_version(out: *mut u8, out_len: u
     }
 }
 
+/// Selects the userspace RM API (`615` = 615.71.09 with `ga10x_gsp_rm=615`, anything else 580.178.04): the control
+/// tables and the build identity. Called once during module init, before `nv_rs_rmapi_set_driver_version` (whose
+/// `auto` default follows it) and before the device nodes are registered.
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_rmapi_set_rm_abi(release: u32) {
+    use nv_rs_core::rmapi::abi;
+    abi::set(if release == 615 {
+        abi::Abi::R615
+    } else {
+        abi::Abi::R580
+    });
+}
+
 /// Sets an optional runtime override for the reported NVIDIA driver version string.
-/// Empty or `"auto"` enables auto-selection from `gsp_abi` (`620.73.04` / `580.178.04`)
+/// Empty or `"auto"` enables auto-selection: 615.71.09 under the 615 interface, else from `gsp_abi`
+/// (`620.73.04` / `580.178.04`)
 /// and adopts valid versions negotiated by userspace clients.
 ///
 /// # Safety
@@ -5069,8 +5089,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_resolve_dmabuf_object(
         use nv_rs_core::rmapi::status;
         const BUFFER_TOO_SMALL: u32 = 0x02;
 
-        if !valid(node) || out.is_null() || pin.is_null() || (ranges.is_null() && max_ranges != 0)
-        {
+        if !valid(node) || out.is_null() || pin.is_null() || (ranges.is_null() && max_ranges != 0) {
             return status::INVALID_ARGUMENT.0;
         }
         if size == 0 || ((offset | size) & 0xfff) != 0 {
@@ -5124,8 +5143,8 @@ pub unsafe extern "C" fn nv_rs_rmapi_resolve_dmabuf_object(
                     }
                 } else {
                     if (count as usize) < max_ranges as usize {
-                        let bar1 = dmabuf_bar1_offset(obj.gpu, phys, len)
-                            .map_err(nv_rs_abi::NvStatus)?;
+                        let bar1 =
+                            dmabuf_bar1_offset(obj.gpu, phys, len).map_err(nv_rs_abi::NvStatus)?;
                         ptr::write(
                             ranges.add(count as usize),
                             DmabufRange {

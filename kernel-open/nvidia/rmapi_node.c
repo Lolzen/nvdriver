@@ -119,6 +119,8 @@ extern bool nv_rs_rmapi_set_gsp_abi(u32 gsp_abi_ver);
 extern void nv_rs_rmapi_set_strict_version_check(bool strict);
 extern size_t nv_rs_rmapi_get_driver_version(char *version, size_t len);
 extern void nv_rs_rmapi_set_driver_version(const char *version, size_t len);
+extern void nv_rs_rmapi_set_rm_abi(u32 release);
+extern u32 nv_rs_ga10x_gsp_rm(void);
 extern int nv_rs_rmapi_gpu_release(void *node, u32 minor);
 extern u32 nv_rs_rmapi_register_fd(bool caller_registered, bool target_control,
                                    bool target_registered, bool same_file);
@@ -961,7 +963,8 @@ static int nv_rs_proc_version_show(struct seq_file *m, void *v)
         mutex_unlock(&nv_rs_rmapi_lock);
     }
     if (len == 0 || ver[0] == '\0')
-        strscpy(ver, (gsp_abi == 580) ? "580.178.04" : "620.73.04", sizeof(ver));
+        strscpy(ver, nv_rs_ga10x_gsp_rm() == 615 ? "615.71.09" : (gsp_abi == 580) ? "580.178.04" : "620.73.04",
+                sizeof(ver));
     seq_printf(m, "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  %s  Release Build  (nvdriver clean-room Rust)\n", ver);
     seq_printf(m, "GCC version:  %s\n", NV_RS_COMPILER_STRING);
     return 0;
@@ -4780,6 +4783,36 @@ static struct miscdevice nv_rs_rmapi_device = {
     .fops = &nv_rs_rmapi_operations, .mode = 0666,
 };
 
+/* Bit 0 of nv_rs_rmapi_gpu.reserved: the GPU is the primary device (PDB_PROP_GPU_PRIMARY_DEVICE, the BOOT_MASTER
+ * bit of NV0000_CTRL_GPU_ID_INFO). Stock sets it from nv->primary_vga (nv-pci.c: the ROM resource carries
+ * IORESOURCE_ROM_SHADOW, i.e. the boot VGA device on x86) or a firmware framebuffer console on the GPU
+ * (rm_get_uefi_console_status -> nv_get_screen_info). Of the latter, the resource-tree path is taken here: a child
+ * resource of the FB BAR (OS BAR 1) starting at the BAR, or of the IMEM BAR (OS BAR 3) at +16 MiB
+ * (NV_IS_CONSOLE_MAPPED), whose name ends in "fb" (efifb, vesafb, BOOTFB). The screen_info path is not taken
+ * (its symbol differs across kernels). */
+static u8 nv_rs_rmapi_primary_device(struct pci_dev *pdev)
+{
+    static const int bars[2] = { 1, 3 };
+    int i;
+    if ((pci_resource_flags(pdev, PCI_ROM_RESOURCE) & IORESOURCE_ROM_SHADOW) == IORESOURCE_ROM_SHADOW)
+        return 1;
+    for (i = 0; i < 2; i++) {
+        struct resource *res;
+        resource_size_t want = pci_resource_start(pdev, bars[i]) + (bars[i] == 3 ? 0x1000000 : 0);
+        if (pci_resource_len(pdev, bars[i]) == 0)
+            continue;
+        for (res = pdev->resource[bars[i]].child; res; res = res->sibling) {
+            size_t len;
+            if (res->start != want || !res->name)
+                continue;
+            len = strlen(res->name);
+            if (len > 2 && !strcasecmp(res->name + len - 2, "fb"))
+                return 1;
+        }
+    }
+    return 0;
+}
+
 /* Lists the GPU on the control node and creates its device node
  * /dev/nvidia-rs-rmapi-gpu<minor>. Returns the minor number or a negative errno. */
 int nv_rs_rmapi_node_gpu_add_desc(const struct nv_rs_rmapi_gpu_desc *desc)
@@ -4794,6 +4827,7 @@ int nv_rs_rmapi_node_gpu_add_desc(const struct nv_rs_rmapi_gpu_desc *desc)
     gpu = (struct nv_rs_rmapi_gpu){
         .domain = desc->domain, .bus = desc->bus,
         .slot = desc->slot, .function = desc->function,
+        .reserved = desc->primary,
         .vendor = desc->vendor, .device = desc->device, .irq = desc->irq,
         .bar0 = desc->bar0, .bar0_size = desc->bar0_size,
         .bar1 = desc->bar1, .bar1_size = desc->bar1_size,
@@ -4987,6 +5021,7 @@ int nv_rs_rmapi_node_gpu_add(struct pci_dev *pdev, u32 boot0)
         .bar2 = pci_resource_start(pdev, 3),
         .bar2_size = pci_resource_len(pdev, 3),
         .boot0 = boot0,
+        .primary = nv_rs_rmapi_primary_device(pdev),
     };
     return nv_rs_rmapi_node_gpu_add_desc(&desc);
 }
@@ -5364,6 +5399,9 @@ int nv_rs_rmapi_node_init(void)
         if (!nv_rs_rmapi_set_gsp_abi(gsp_abi))
             pr_warn("nvidia_rs: gsp_abi=%u is not 580 or 620, keeping the default GSP-RM ABI\n",
                     gsp_abi);
+        /* the interface first: with driver_version=auto the reported version follows it (615.71.09) */
+        if (nv_rs_ga10x_gsp_rm() == 615)
+            nv_rs_rmapi_set_rm_abi(615);
         nv_rs_rmapi_set_strict_version_check(strict_version_check);
         nv_rs_rmapi_set_driver_version(driver_version ? driver_version : "",
                                        driver_version ? strlen(driver_version) : 0);

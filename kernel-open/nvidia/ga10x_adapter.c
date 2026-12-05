@@ -35,10 +35,21 @@ static bool gsp_route_trace;
 module_param(gsp_route_trace, bool, 0644);
 MODULE_PARM_DESC(gsp_route_trace, "Log GA10x GSP-RM routing: controls, mirrored allocs and frees (default: 0)");
 
+static unsigned int ga10x_gsp_rm = 580;
+module_param(ga10x_gsp_rm, uint, 0444);
+MODULE_PARM_DESC(ga10x_gsp_rm, "GA10x path: GSP-RM release to boot, 580 (580.178.04, default) or 615 (615.71.09 on AD10x "
+                 "with nvidia/615.71.09/{gsp,ucodes}_ga10x.bin; also selects the 615.71.09 userspace interface)");
+
 bool nv_rs_ga10x_gsp_enabled(void);
 bool nv_rs_ga10x_gsp_enabled(void)
 {
     return ga10x_gsp;
+}
+
+u32 nv_rs_ga10x_gsp_rm(void);
+u32 nv_rs_ga10x_gsp_rm(void)
+{
+    return ga10x_gsp_rm;
 }
 
 bool nv_rs_ga10x_events_enabled(void);
@@ -297,6 +308,35 @@ int nv_rs_ga10x_cfg_read32(struct nv_rs_pci *pci, u32 offset, u32 *value)
     if (!pdev || !value || nv_rs_pci_is_removed(pci))
         return -ENODEV;
     return pcibios_err_to_errno(pci_read_config_dword(pdev, offset, value));
+}
+
+/* The PCIe Link Capabilities registers NVIDIA's CPU-RM (580.178.04 and 615.71.09) reads for
+ * NV2080_CTRL_CMD_BUS_GET_INFO(_V2) (kbifControlGetPCIEInfo): the GPU's own (kbifGetGpuLinkCapabilities) and, for ROOT/DOWNSTREAM_LINK_CAPS without
+ * a BR03/BR04, the root port's: objClFindRootPort walks the upstream bridges, skipping those without a PCIe
+ * capability, until a root port. 0 for a register that cannot be read. Read-only config cycles. */
+void nv_rs_ga10x_link_caps(struct nv_rs_pci *pci, u32 *gpu, u32 *root);
+void nv_rs_ga10x_link_caps(struct nv_rs_pci *pci, u32 *gpu, u32 *root)
+{
+    struct pci_dev *pdev = pci ? nv_rs_pci_pdev(pci) : NULL;
+    struct pci_dev *up;
+
+    if (gpu)
+        *gpu = 0;
+    if (root)
+        *root = 0;
+    if (!pdev || nv_rs_pci_is_removed(pci))
+        return;
+    if (gpu && pcie_capability_read_dword(pdev, PCI_EXP_LNKCAP, gpu) != 0)
+        *gpu = 0;
+    if (!root)
+        return;
+    for (up = pci_upstream_bridge(pdev); up; up = pci_upstream_bridge(up)) {
+        if (pci_is_pcie(up) && pci_pcie_type(up) == PCI_EXP_TYPE_ROOT_PORT) {
+            if (pcie_capability_read_dword(up, PCI_EXP_LNKCAP, root) != 0)
+                *root = 0;
+            return;
+        }
+    }
 }
 
 int nv_rs_ga10x_cfg_write32(struct nv_rs_pci *pci, u32 offset, u32 value);

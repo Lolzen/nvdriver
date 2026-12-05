@@ -1,5 +1,7 @@
-//! Info-list entries the 615.71.09 CPU-RM answers itself for a GPU run by GSP-RM, where nvdriver otherwise passes
-//! GSP-RM's answer through.
+//! Info-list entries NVIDIA's kernel-side (CPU) RM answers itself for a GPU run by GSP-RM, where nvdriver otherwise
+//! passes GSP-RM's answer through. The rules below are the same in 580.178.04 and 615.71.09 (`kern_bus_ctrl.c`
+//! `getBusInfos` and `subdevice_ctrl_gpu_kernel.c` `getGpuInfos` of both tags), except that 580's DMABUF_CAPABILITY
+//! also requires APM (Ampere Protected Memory) to be off; nvdriver never boots a GPU in that mode.
 //!
 //! `NV2080_CTRL_CMD_BUS_GET_INFO(_V2)` (kern_bus_ctrl.c `getBusInfos`): only the PCIe error counters, ASLM status and
 //! gen info go to GSP-RM (`kbusSendBusInfo`); the link capabilities come from config space through
@@ -135,5 +137,5 @@ pub fn patch_gpu_info_list(list: &mut [u8], at: usize, count: usize) {
 }
 
 #[cfg(test)]
-#[path = "cpu_rm_info_615_tests.rs"]
+#[path = "cpu_rm_info_tests.rs"]
 mod tests;
