@@ -187,6 +187,8 @@ check-maintainer:
 	cd $(ROOT) && $(REA_PYTHON) tools/check_fault_default_size_binary.py --check
 	cd $(ROOT) && $(REA_PYTHON) tools/check_channel_bindings_binary.py
 	cd $(ROOT) && python3 tools/generate_rmapi_tables.py --check
+	cd $(ROOT) && python3 tools/generate_rmapi_tables_615.py --check
+	cd $(ROOT) && python3 tools/generate_class_db_615.py --check
 	cd $(ROOT) && $(REA_PYTHON) tools/check_rmapi_binary.py
 	cd $(ROOT) && python3 tools/generate_rmapi_class_db.py --check
 	cd $(ROOT) && NV_RS_RMAPI_ORACLE=$(ROOT)/target/rmapi/original-rmapi.txt $(CARGO) test -p nv-rs-core --lib rmapi::oracle_tests -- --include-ignored

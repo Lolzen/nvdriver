@@ -666,13 +666,14 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         match escape {
             escape::RM_ALLOC => {
                 let address = quad(top, 16);
-                match resources::parameter_size(class, address != 0) {
+                match crate::rmapi::abi::parameter_size(class, address != 0) {
                     Ok(len) => {
                         // R620 userspace sends a 376-byte `NV_CHANNEL_ALLOC_PARAMS` (it inserted
                         // `hHandleVASpace` at +0x20); on a GSP-RM GPU ask for the whole struct so
                         // `gsp_route` can translate it instead of reading the caller's fields at R580
                         // offsets. A user that negotiated no version, or a GPU whose objects the
-                        // native server builds, keeps the table's R580 size.
+                        // native server builds, keeps the table's R580 size. Under the 615 interface
+                        // the table size is already 376 and nothing is translated.
                         let len = if len as usize == r620_translate::SIZE_580_CHANNEL_ALLOC
                             && r620_translate::is_channel_alloc_class(class)
                             && self.userspace_from_r620_for(file_owner, caller.owner)
@@ -757,7 +758,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         if cmd == crate::rmapi::gpu::CMD_GR_INFO && params.len() == 32 {
             let count = word(params, 0);
             let list_ptr = quad(params, 8);
-            // 580 max is 0x3a (58); R620 620.73.04 raised NV0080_CTRL_GR_INFO_MAX_SIZE to 0x3f (63).
+            // 580 max is 0x3a (58); 615.71.09 and 620.73.04 raised NV0080_CTRL_GR_INFO_MAX_SIZE to 0x3f (63):
+            // the 615 interface takes 63, and under the 580 one `gsp_route` answers R620 lists. The native
+            // handler checks the interface's own maximum (`abi::gr_info_max_size`).
             return (count != 0 && count <= 0x3f && list_ptr != 0).then(|| Nested {
                 input: list_ptr,
                 output: list_ptr,
@@ -2900,7 +2903,13 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             ) {
                 return self.handle_os_unix_fd_control(os, caller, request, params);
             }
-            // Commands of the client object read the GPU table and no object state.
+            // Commands of the client object read the GPU table and no object state; the id info's IN_USE bit
+            // (`gpuIsInUse`: a user client holds a device of the GPU) comes from the object table.
+            if matches!(request.cmd, client::CMD_ID_INFO | client::CMD_ID_INFO_V2) {
+                let classes = &self.classes;
+                self.gpus
+                    .set_in_use(|gpu_id| classes.device_on(gpu_id).is_some());
+            }
             self.server.control_with_version(
                 caller,
                 request,
