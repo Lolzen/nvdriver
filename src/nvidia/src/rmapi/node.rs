@@ -821,20 +821,24 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             });
         }
         if cmd == 0x80_1104 && params.len() == 16 {
-            // NV0080_CTRL_CMD_GR_GET_INFO: { u32 grInfoListSize; u32 pad; NvP64 grInfoList; }
+            // NV0080_CTRL_CMD_GR_GET_INFO: { u32 grInfoListSize; u32 pad; NvP64 grInfoList; }, up to the interface's
+            // NV0080_CTRL_GR_INFO_MAX_SIZE (0x3a in 580, 0x3f in 615)
             let count = word(params, 0);
             let list_ptr = quad(params, 8);
-            return (count != 0 && count <= 0x3a && list_ptr != 0).then(|| Nested {
+            let max = crate::rmapi::abi::gr_info_max_size() as u32;
+            return (count != 0 && count <= max && list_ptr != 0).then(|| Nested {
                 input: list_ptr,
                 output: list_ptr,
                 len: 8 * count as usize,
             });
         }
         if cmd == 0x2080_0101 && params.len() == 16 {
-            // NV2080_CTRL_CMD_GPU_GET_INFO: { u32 gpuInfoListSize; u32 pad; NvP64 gpuInfoList; }
+            // NV2080_CTRL_CMD_GPU_GET_INFO: { u32 gpuInfoListSize; u32 pad; NvP64 gpuInfoList; }, up to the
+            // interface's NV2080_CTRL_GPU_INFO_MAX_LIST_SIZE (0x46 in 580, 0x48 in 615)
             let count = word(params, 0);
             let list_ptr = quad(params, 8);
-            return (count != 0 && count <= 0x46 && list_ptr != 0).then(|| Nested {
+            let max = crate::rmapi::abi::gpu_info_max_list_size() as u32;
+            return (count != 0 && count <= max && list_ptr != 0).then(|| Nested {
                 input: list_ptr,
                 output: list_ptr,
                 len: 8 * count as usize,

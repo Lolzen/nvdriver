@@ -155,6 +155,8 @@ pub struct RmLayout {
     pub gr_get_info_v2_bytes: u32,
     pub gr_get_info_v2_route: u32,
     pub gr_info_max_size: u32,
+    /// `NV2080_CTRL_GPU_INFO_MAX_LIST_SIZE`: the longest GPU_GET_INFO list
+    pub gpu_info_max_list_size: u32,
     /// `sizeof(NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS)`
     pub channel_group_alloc_bytes: u32,
     pub channel_alloc: ChannelAlloc,
