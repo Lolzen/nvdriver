@@ -66,6 +66,9 @@ def collect(root: Path, group: str):
     return out
 
 
+ENGINE_CAPS_WORDS = 3  # [u32; 3] of StaticInfo::engine_caps (src/nvidia/src/gpu/gsp_gmc.rs)
+
+
 def engine_map(root: Path):
     rm = root / "src/nvidia"
     text = (rm / "src/kernel/gpu/gpu_engine_type.c").read_text()
@@ -75,7 +78,8 @@ def engine_map(root: Path):
         '#include "ctrl/ctrl2080/ctrl2080gpu.h"', '#include "kernel/gpu/gpu_engine_type.h"',
         '#include "gmcapi/gmcapi_engine_types.h"', m.group(0),
         '#define PRINT(_nv2080, _rm, _gmc) printf("%u %u\\n", (unsigned)(_gmc), (unsigned)(_rm));',
-        "int main(void) { _NV_ENGINE_MAPPINGS(PRINT, PRINT) return 0; }", ""])
+        'int main(void) { printf("LAST %u\\n", (unsigned)RM_ENGINE_TYPE_LAST); _NV_ENGINE_MAPPINGS(PRINT, PRINT) '
+        "return 0; }", ""])
     with tempfile.TemporaryDirectory() as tmp:
         src, exe = Path(tmp) / "eng.c", Path(tmp) / "eng"
         src.write_text(probe)
@@ -85,7 +89,21 @@ def engine_map(root: Path):
             sys.stderr.write(r.stderr[-4000:])
             raise SystemExit("engine map probe failed")
         out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout
-    return [tuple(int(x) for x in line.split()) for line in out.splitlines()]
+    lines = out.splitlines()
+    if not lines or not lines[0].startswith("LAST "):
+        raise SystemExit("engine map probe printed no RM_ENGINE_TYPE_LAST")
+    last = int(lines[0].split()[1])
+    pairs = [tuple(int(x) for x in line.split()) for line in lines[1:]]
+    # the reference sizes its caps array NVGPU_ENGINE_CAPS_MASK_ARRAY_MAX = (RM_ENGINE_TYPE_LAST - 1) / 32 + 1;
+    # nvdriver's StaticInfo::engine_caps and engine_caps_from_gmc_masks (gsp_gmc.rs) hold ENGINE_CAPS_WORDS
+    words = (last - 1) // 32 + 1
+    if words > ENGINE_CAPS_WORDS:
+        raise SystemExit(f"RM_ENGINE_TYPE_LAST {last:#x} needs {words} caps words; nvdriver holds "
+                         f"{ENGINE_CAPS_WORDS} (StaticInfo::engine_caps): widen it first")
+    bad = [(g, r) for g, r in pairs if r >= last]
+    if bad:
+        raise SystemExit(f"engine map entries past RM_ENGINE_TYPE_LAST {last:#x}: {bad}")
+    return pairs
 
 
 def gmcapi_table(root: Path):

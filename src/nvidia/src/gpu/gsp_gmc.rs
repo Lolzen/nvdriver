@@ -1220,8 +1220,12 @@ fn engine_caps_from_gmc_masks(caps: &mut [u32; 3], masks: &[u8], start: u64) {
             }
             let id = (engine_type & 0xffff) | ((j & 0xffff) << 16);
             if let Some(&(_, rm)) = gmc_to_rm.iter().find(|&&(gmc, _)| gmc == id) {
+                // every mapped type is below RM_ENGINE_TYPE_LAST, which fits the 3 words (tools/gmc_keys.py
+                // refuses a release where it does not); `get_mut` keeps a bad profile from becoming an oops
                 if rm != 0 {
-                    caps[(rm / 32) as usize] |= 1 << (rm % 32);
+                    if let Some(word) = caps.get_mut((rm / 32) as usize) {
+                        *word |= 1 << (rm % 32);
+                    }
                 }
             }
         }
@@ -1573,7 +1577,10 @@ pub fn classify_status_record(
     let le32 =
         |o: usize| u32::from_le_bytes([payload[o], payload[o + 1], payload[o + 2], payload[o + 3]]);
     if nvdm_type == NVDM_TYPE_RM_RPC {
-        // rpc_message_header_v: function at 12, sequence at 24
+        // rpc_message_header_v: function at 12, sequence at 24; a record too short to hold them is no RPC
+        if payload.len() < 28 {
+            return StatusRecord::Ignored;
+        }
         let (function, sequence) = (le32(12), le32(24));
         if function == expected_func && sequence == expected_sequence {
             return StatusRecord::Awaited;

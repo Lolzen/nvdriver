@@ -220,17 +220,20 @@ struct Stores {
 }
 
 impl QueueMem for Stores {
-    fn read_status(&mut self, offset: u32, dst: &mut [u8]) {
+    fn read_status(&mut self, offset: u32, dst: &mut [u8]) -> bool {
         let o = offset as usize;
         dst.copy_from_slice(&self.b[o..o + dst.len()]);
+        true
     }
-    fn write_status_u32(&mut self, offset: u32, value: u32) {
+    fn write_status_u32(&mut self, offset: u32, value: u32) -> bool {
         let o = offset as usize;
         self.b[o..o + 4].copy_from_slice(&value.to_le_bytes());
+        true
     }
-    fn write_command(&mut self, offset: u32, src: &[u8]) {
+    fn write_command(&mut self, offset: u32, src: &[u8]) -> bool {
         let o = offset as usize;
         self.a[o..o + src.len()].copy_from_slice(src);
+        true
     }
 }
 

@@ -110,6 +110,7 @@ impl nv_rs_core::gpu::registers::RegisterIo for PciRegIo {
 
 pub(crate) const EIO: i32 = -5;
 pub(crate) const E2BIG: i32 = -7;
+pub(crate) const EFAULT: i32 = -14;
 pub(crate) const ENOMEM: i32 = -12;
 pub(crate) const EBUSY: i32 = -16;
 pub(crate) const ENODEV: i32 = -19;
@@ -436,42 +437,29 @@ impl msgq_gmc::Regs for BarRegs {
 }
 
 /// 615: the queues' shared memory as `GspMsgQueueSendCommand` / `GspMsgQueueReceiveStatus` see it. A failed copy
-/// is remembered in `failed` (the trait has no error path; the caller checks it).
+/// returns `false`, and the queue stops before it publishes or consumes anything (`QueueError::Memory`).
 struct ShmMem<'a> {
     dma: &'a mut LinuxDma,
     shm: DmaBuf,
     cmd: u64,
     stat: u64,
-    failed: bool,
 }
 
 impl msgq_gmc::QueueMem for ShmMem<'_> {
-    fn read_status(&mut self, offset: u32, dst: &mut [u8]) {
-        if self
-            .shm
+    fn read_status(&mut self, offset: u32, dst: &mut [u8]) -> bool {
+        self.shm
             .read(self.dma, self.stat + u64::from(offset), dst)
-            .is_err()
-        {
-            self.failed = true;
-        }
+            .is_ok()
     }
-    fn write_status_u32(&mut self, offset: u32, value: u32) {
-        if self
-            .shm
+    fn write_status_u32(&mut self, offset: u32, value: u32) -> bool {
+        self.shm
             .wr32(self.dma, self.stat + u64::from(offset), value)
-            .is_err()
-        {
-            self.failed = true;
-        }
+            .is_ok()
     }
-    fn write_command(&mut self, offset: u32, src: &[u8]) {
-        if self
-            .shm
+    fn write_command(&mut self, offset: u32, src: &[u8]) -> bool {
+        self.shm
             .write(self.dma, self.cmd + u64::from(offset), src)
-            .is_err()
-        {
-            self.failed = true;
-        }
+            .is_ok()
     }
 }
 
@@ -2271,7 +2259,7 @@ impl Ga10xGsp {
                 Ok(None) | Err(_) => break,
             };
             let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
-            match gsp_gmc::classify_status_record(t, &elem[ELEM_PAYLOAD..], 0, u32::MAX) {
+            match gsp_gmc::classify_status_record(t, status_payload(elem), 0, u32::MAX) {
                 StatusRecord::RpcEvent { function, .. } => {
                     if self.rpc_event_gmc(function).is_err() {
                         break;
@@ -2376,10 +2364,11 @@ impl Ga10xGsp {
             &mut msg[RPC_HEADER_BYTES..RPC_HEADER_BYTES + tx_len],
             &buf[..tx_len],
         );
-        // the write pointer moves only in msgqTxSubmitBuffers: no room before it (ETIMEDOUT) or a record too long
-        // (E2BIG) published nothing; any other failure is counted as published (ambiguous)
+        // the write pointer moves only in msgqTxSubmitBuffers: no room before it (ETIMEDOUT), a record too long
+        // (E2BIG) or a failed copy into the queue (EFAULT) published nothing; any other failure is counted as
+        // published (ambiguous)
         self.send_gmc(NVDM_TYPE_RM_RPC, (RPC_HEADER_BYTES + tx_len) as u32)
-            .map_err(|e| (e, e != ETIMEDOUT && e != E2BIG))?;
+            .map_err(|e| (e, e != ETIMEDOUT && e != E2BIG && e != EFAULT))?;
         let end = now_ns() + RPC_TIMEOUT_MS * 1_000_000;
         loop {
             match self.drain_gmc(function, seq, end, false) {
@@ -3719,6 +3708,15 @@ const REGISTRY_GMC: [gsp_gmc::RegEntry<'static>; 3] = [
 /// Offsets in the element scratch: the element header, then the NVDM payload (RM RPC header or `GMCAPI_HEADER`),
 /// then the GMCAPI data.
 const ELEM_PAYLOAD: usize = 0x18;
+
+/// The payload of the status record `recv_gmc` left in `elem`: its logical length is the element header's
+/// size (offset 4, checked against `ELEMENT_HDR_BYTES..=ELEMENT_SIZE_MAX` by `receive_status`) less the header,
+/// so classifying it does not read bytes of an earlier, longer record.
+fn status_payload(elem: &[u8]) -> &[u8] {
+    let total = u32::from_le_bytes([elem[4], elem[5], elem[6], elem[7]]) as usize;
+    let end = total.clamp(ELEM_PAYLOAD, elem.len());
+    &elem[ELEM_PAYLOAD..end]
+}
 const ELEM_GMC_DATA: usize = ELEM_PAYLOAD + nv_rs_core::gpu::gsp_rpc::GMCAPI_HEADER_BYTES;
 
 /// `EXEC_HS_BINARY` on the GSP falcon: register access and the HAL steps of `kgspLoadAndExecuteHsBinary_GA102`.
@@ -3795,7 +3793,6 @@ impl Ga10xGsp {
             shm: self.shm,
             cmd,
             stat,
-            failed: false,
         };
         let r = msgq_gmc::send_command(
             &mut self.mq,
@@ -3813,31 +3810,31 @@ impl Ga10xGsp {
                 }
             },
         );
-        let failed = mem.failed;
         if let Err(e) = r {
-            self.error(
-                b"gmc: command queue send (NV_STATUS, nvdm type, bytes)\0",
-                u64::from(e.nv_status()),
-                u64::from(nvdm_type),
-                u64::from(size),
-                0,
-            );
-            // both return before msgqTxSubmitBuffers, so the record was not published
+            if e == msgq_gmc::QueueError::Memory {
+                self.error(
+                    b"gmc: command queue: shared memory write failed (nvdm type, bytes)\0",
+                    u64::from(nvdm_type),
+                    u64::from(size),
+                    0,
+                    0,
+                );
+            } else {
+                self.error(
+                    b"gmc: command queue send (NV_STATUS, nvdm type, bytes)\0",
+                    u64::from(e.nv_status()),
+                    u64::from(nvdm_type),
+                    u64::from(size),
+                    0,
+                );
+            }
+            // the first three return before msgqTxSubmitBuffers, so the record was not published
             return Err(match e {
                 msgq_gmc::QueueError::BusyRetry => ETIMEDOUT,
                 msgq_gmc::QueueError::InvalidParamStruct => E2BIG,
+                msgq_gmc::QueueError::Memory => EFAULT,
                 _ => EIO,
             });
-        }
-        if failed {
-            self.error(
-                b"gmc: command queue: shared memory write failed\0",
-                0,
-                0,
-                0,
-                0,
-            );
-            return Err(EIO);
         }
         Ok(())
     }
@@ -3852,11 +3849,10 @@ impl Ga10xGsp {
             shm: self.shm,
             cmd,
             stat,
-            failed: false,
         };
         let r = msgq_gmc::receive_status(&mut self.mq, &mut BarRegs(self.regs), &mut mem, elem);
-        let failed = mem.failed;
-        if failed {
+        if r == Err(msgq_gmc::QueueError::Memory) {
+            // nothing consumed: the record stays queued
             self.error(
                 b"gmc: status queue: shared memory read failed\0",
                 0,
@@ -3900,7 +3896,7 @@ impl Ga10xGsp {
                 return Ok(false);
             };
             let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
-            match gsp_gmc::classify_status_record(t, &elem[ELEM_PAYLOAD..], expected, seq) {
+            match gsp_gmc::classify_status_record(t, status_payload(elem), expected, seq) {
                 StatusRecord::Awaited => return Ok(true),
                 StatusRecord::RpcEvent { function, .. } => self.rpc_event_gmc(function)?,
                 StatusRecord::GmcEvent { command, size } => {

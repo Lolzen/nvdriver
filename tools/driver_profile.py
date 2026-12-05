@@ -283,11 +283,13 @@ def cmd_add(args) -> int:
         vectors.mkdir(parents=True, exist_ok=True)
         for f in sorted(staged_vectors.iterdir()):
             shutil.copy2(f, vectors / f.name)
-    generate(check=False)
     base = args.base or previous(version)
     if base:
+        # the report first: generate() refuses a release that dropped NVKV keys nvdriver uses, and the report is
+        # what says which ones (write_report runs generate() after writing it)
         write_report(version, base)
     else:
+        generate(check=False)
         print("  first profile: no report")
         for i in open_items(version):
             print(f"  OPEN {i['text']}")

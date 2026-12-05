@@ -383,10 +383,15 @@ use crate::gpu::gsp_rpc::{MCTP_MAGIC, MCTP_MAGIC_SEEN, MCTP_MSG_HEADER_VENDOR_ID
 
 /// The queue backing stores as the CPU sees them: the command queue (written by us) and the status queue
 /// (written by GSP). Offsets are the ones `Msgq` returns, relative to the start of each store.
+/// Each copy returns `false` when it could not be done (the reference's `portMemCopy` cannot fail; nvdriver's
+/// DMA accessors can): the queue then stops before it publishes or consumes anything built on that copy.
 pub trait QueueMem {
-    fn read_status(&mut self, offset: u32, dst: &mut [u8]);
-    fn write_status_u32(&mut self, offset: u32, value: u32);
-    fn write_command(&mut self, offset: u32, src: &[u8]);
+    #[must_use]
+    fn read_status(&mut self, offset: u32, dst: &mut [u8]) -> bool;
+    #[must_use]
+    fn write_status_u32(&mut self, offset: u32, value: u32) -> bool;
+    #[must_use]
+    fn write_command(&mut self, offset: u32, src: &[u8]) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,6 +408,8 @@ pub enum QueueError {
     InvalidData,
     /// `NV_ERR_GENERIC`: `msgqRxMarkConsumed` refused.
     Generic,
+    /// nvdriver only: a copy to or from the queue memory failed (`QueueMem`); nothing was published or consumed.
+    Memory,
 }
 
 impl QueueError {
@@ -413,7 +420,7 @@ impl QueueError {
             QueueError::InvalidState => 0x40,
             QueueError::NotReady => 0x55,
             QueueError::InvalidData => 0x25,
-            QueueError::Generic => 0xffff,
+            QueueError::Generic | QueueError::Memory => 0xffff,
         }
     }
 }
@@ -471,7 +478,10 @@ pub fn send_command(
             return Err(QueueError::BusyRetry);
         };
         let s = (i * ELEMENT_SIZE_MIN) as usize;
-        mem.write_command(off, &staging[s..s + ELEMENT_SIZE_MIN as usize]);
+        if !mem.write_command(off, &staging[s..s + ELEMENT_SIZE_MIN as usize]) {
+            // before msgqTxSubmitBuffers: the write pointer has not moved, GSP sees nothing
+            return Err(QueueError::Memory);
+        }
     }
     if q.tx_submit(regs, n) != 0 {
         return Err(QueueError::InvalidState);
@@ -510,7 +520,10 @@ pub fn receive_status(
                 break;
             };
             let s = (i * ELEMENT_SIZE_MIN) as usize;
-            mem.read_status(off, &mut staging[s..s + ELEMENT_SIZE_MIN as usize]);
+            if !mem.read_status(off, &mut staging[s..s + ELEMENT_SIZE_MIN as usize]) {
+                // nothing parsed from a copy that did not happen, and nothing consumed: the record stays queued
+                return Err(QueueError::Memory);
+            }
             if i == 0 {
                 let payload = le32(staging, 4);
                 if !(ELEMENT_HDR_BYTES..=ELEMENT_SIZE_MAX).contains(&payload) {
@@ -554,7 +567,8 @@ pub fn receive_status(
             retries += 1;
             continue;
         }
-        mem.write_status_u32(first_off, MCTP_MAGIC_SEEN);
+        // the record was read whole; a failed seen-mark only loses the stale-record hint, as the tail moves past it
+        let _ = mem.write_status_u32(first_off, MCTP_MAGIC_SEEN);
         break;
     }
     // exit:
