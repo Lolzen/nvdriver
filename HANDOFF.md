@@ -41,8 +41,17 @@ file is the current entry point; go to the history file for detail on any item.
   enforced (largest stack 1016 B); `oracle_gsp_615.py` no diffs; all 615 oracle vectors and generators up to date;
   `diff_uvm_ioctls_615.py --check-rust` 61 routes OK; `diff_rm_layouts_615.py --set kernel`: the 5 known differences,
   all handled. Evidence category: offline only. **Nothing of this merged form has run on hardware.**
+- **Ported after the first push: `nv615`'s `96f488a` (after trial 615-9, 2026-12-03).** Trial 615-9 put P1-a..d on
+  silicon (`reports/nv615-trial-log.md`): parity digests equal, CUDA capture fields equal except a short list,
+  `total_mem` now exactly 0x5f0000 short of stock (was 414 MiB). The fixes after it, as one rule each:
+  * GPU id info IN_USE also for a GPU attached to a file (`NV_ESC_ATTACH_GPUS_TO_FD` -> `externalKernelClientCount`;
+    `gpuIsInUse` is the same in 580 and 615, so it applies to both); test `id_info_in_use_follows_attached_files`.
+  * `GPU_PHYS_IO_ADDR` / `gpuPhysIoAddr` 0 in the GSP-RM system info: the Linux open RM zeroes `GPUATTACHARG` and
+    never sets `ioPhysAddr` (580 `osinit.c` as 615). `nv615` changed it for 615 only; here **580 mode sends 0 too**
+    (master sent BAR 5): a boot-input change on the 580 path, untested on silicon.
+  * `tools/probe_fb_stats.py` passes NV0080/NV2080 parameters as nvidia-smi does and finds nvidia_rs's version file.
 - **Next (on the 4090 machine, the user's decision):** a 580-mode regression run first (`sudo bash
-  tools/ada_single_gpu_trial.sh run`, no `GSP_RM`), because 580 mode changed (CPU-RM info rule, master's code
+  tools/ada_single_gpu_trial.sh run`, no `GSP_RM`), because 580 mode changed (CPU-RM info rule, GPU_PHYS_IO_ADDR 0, master's code
   paths); then `sudo GSP_RM=615 bash tools/ada_single_gpu_trial.sh run` (nvidia-smi, CUDA, parity suite, as trial 615-8). Still open from `nv615`: P1-e RUSD
   (0xde), display class 0x73, `MEMACCT_GET_IMPL`, the CUDA heap 414 MiB smaller, PCIe D2H variance; master's
   features added since 2026-12-03 (display instmem, GPU nice, memory mapper 0xfe) are untested in

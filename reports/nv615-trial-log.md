@@ -1,12 +1,38 @@
 # GSP-RM 615.71.09 on the RTX 4090: the `nv615` branch's trial log
 
-Copied verbatim from `HANDOFF.md` section 0-615 of branch `nv615` at `2b1bb50e` when its commits were ported onto master
+Copied verbatim from `HANDOFF.md` section 0-615 of branch `nv615` (at `2b1bb50e`, plus the trial 615-9 item of `96f488ac`)
+when its commits were ported onto master
 as `nv615-renew` (2026-12-05). Git hashes below are `nv615`'s; file and symbol names are as they were there (since then:
 `gpu/cpu_rm_info_615.rs` is `gpu/cpu_rm_info.rs`, master's `gpu/gmcapi.rs` is gone in favour of `nvkv`/`gsp_615`). The
 current status is in `HANDOFF.md` section 0-615.
 
 ## Branch `nv615`: GSP-RM 615.71.09 boots on the RTX 4090 (nvidia-smi, CUDA, parity suite and benchmark run on 615, trial 615-8, 2026-12-03 UTC)
 
+- **Trial 615-9 (2026-12-03 07:03 local, `run-20261203-070339`, git `2b1bb50`, replacement-driver hardware
+  execution, installed 615.71.09 userspace, ECC off on both sides; the stock reference was recorded by `prepare` in
+  the same mode): P1-a..d on silicon.** Every step rc 0 except the FB probe, machine healthy (taint 12288, no stuck
+  task, clean sysrq restart). CUDA capture against the new stock capture: 579 vs 580 records, same order (only UVM
+  0x46 not issued: pageable memory access). Now equal: 0x1f0, the device class list, CE caps, bus info, GPU info,
+  0x2080012f and 0x90e60102 (those two were ECC artefacts of the old capture). Parity suite: every digest equal;
+  differences `pageable_memory_access` (0 vs 1) and `total_mem` 25339887616 vs 25333661696, exactly the predicted
+  0x5f0000 (was 414 MiB). Benchmark medians (stock -> nvidia_rs): HBM D2D 857.8 -> 918.6 GB/s, triad 846 -> 925,
+  fp16 GEMM 168.4 -> 170.4 TFLOPS, fp32 54.2 -> 60.1, graph 51.6 -> 46.5 us, eager launch 4.22 -> 4.73 us,
+  transformer 5.54 -> 5.77 ms, PCIe H2D 24.1 -> 20.6 GB/s, D2H 24.5 -> 15.7 GB/s. nvidia-smi -q: power draw N/A
+  (stock 32.9 W average): RUSD, P1-e.
+  Remaining CUDA field differences, worked off after the trial (offline):
+  * GPU id flags 8 vs 9 (IN_USE): stock's `gpuIsInUse` also counts `externalKernelClientCount`, which
+    `NV_ESC_ATTACH_GPUS_TO_FD` raises per attached GPU (`nvidia_dev_get`) until the file is closed; libcuda asks
+    right after attaching. The node now keeps the attached GPU mask per file (`AttachedFd`), test
+    `id_info_in_use_follows_attached_files`.
+  * BUS_GET_PCI_BAR_INFO BAR 3 offset 0xf000 vs 0: the Linux open RM never sets `GPUATTACHARG.ioPhysAddr`, so
+    GSP_INIT's `GPU_PHYS_IO_ADDR` is 0 on stock; the 615 system info now sends 0 too (boot input, 615 only).
+  * The stock FB probe failed (device alloc 0x1f: the probe passed no NV0080 parameters; nvidia-smi passes a
+    pointer with paramsSize 0) and on nvidia_rs (no /proc/driver/nvidia/version): fixed for the next prepare/run.
+  * Left: FB_CAPS VIDMEM_ALLOCS_ARE_CLEARED (scrub on free, a feature), HOST_CAPS byte 2 0x40
+    (EXPLICIT_CACHE_FLUSH_REQD set here, 0 on stock: to look at), 0x20801218 context buffer total 0x260b000 vs
+    0x2a1a000 (stock sums every buffer `kgrctxGetCtxBufferInfo` lists, global ones included, with alignment
+    padding), the first work-submit token 0x10010 vs 0x10006 (channel id allocation), 0x13a (P2P unlock); the rest
+    are pointers and handles.
 - **P1, the remaining 615 field differences against stock (offline, after 615-8, not yet on silicon).** Stock =
   the installed 615.71.09 open kernel module; each answer derived from its CPU-RM source, all under `ga10x_gsp_rm=615`
   only (580 mode unchanged):
