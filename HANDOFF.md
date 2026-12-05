@@ -157,7 +157,10 @@ stock sends 0 to GSP-RM needs a capture.
   found. Fixed in `build_initramfs.sh`: host library-directory links (`lib`, `lib64`, `lib32`, `usr/lib64`,
   `usr/lib32`) are mirrored as relative links in the initramfs (a stale real directory is replaced), and
   `busybox.static` (Void package `busybox-static`) is preferred when installed; `tests/vm/test_initramfs_build.py`
-  covers both (10 tests). Next: rebuild the initramfs and run both guests.
+  covers both (10 tests). With `busybox-static` installed the non-IOMMU guest ran every test: both IRQ modes
+  `NV_RS_VM_PASS` (144 checks), `NV_RS_VM_RMAPI_PASS` (457), clean unloads; it then failed only because Void's
+  busybox has no `poweroff` applet (nor reboot/halt), so `/init` exited and the guest panicked. `/init` now falls
+  back to `echo o > /proc/sysrq-trigger` and waits. Next: rebuild the initramfs and run both guests.
   Still open before merge: QEMU runs, CodeRabbit review (580-mode regression run: passed, see above).
 - *Trial 615-11 (run-20261205-171821, git 239288f6-dirty, `gsp_route_trace=1`): cause of the TSG failure found.*
   Same result as 615-10 (machine healthy, nvidia-smi steps pass, `RM_ALLOC 0xa06c` = 0x1f), but the route trace has

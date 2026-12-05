@@ -134,7 +134,10 @@ for irq_mode in 2 4; do
     fi
 done
 sync
-poweroff -f
+# Some busybox builds (Void Linux's, static and dynamic) have no poweroff applet: power off through the kernel
+# instead, and keep init alive until it happens (an exiting init panics the guest, which fails the run).
+poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger
+while :; do sleep 1; done
 INIT
 chmod +x "$FS/init"
 # Check each writer before publishing the archive. A POSIX pipeline only

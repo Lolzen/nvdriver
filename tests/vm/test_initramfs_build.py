@@ -66,6 +66,10 @@ class ArchiveBuildTests(unittest.TestCase):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(gzip.decompress(self.output.read_bytes()), b"synthetic archive")
+        init = (self.root / "target/vm/root/init").read_text(encoding="utf-8")
+        # a busybox without the poweroff applet (Void Linux) still powers the guest off instead of panicking
+        self.assertIn("poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger", init)
+        self.assertIn("while :; do sleep 1; done", init)
 
     def test_ldd_failure_rejects_build_and_preserves_archive(self):
         self.output.write_bytes(b"previous archive")
