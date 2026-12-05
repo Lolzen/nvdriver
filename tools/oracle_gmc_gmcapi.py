@@ -7,7 +7,11 @@ and the include prelude of `message_queue_cpu.c`:
   * `gmcapiDispatch` (`src/kernel/core/gmcapi_impl.c`) with the real `gmcapi_table.h`; every handler is a stub
     that logs `H <id> <inParamSize>`, and `gpuSendGmcRpc` (the forward to GSP-RM) logs `RPC <id>`;
   * `gpuSendGmcRpc_KERNEL` (`src/kernel/gpu/gpu.c`) over a fake `OBJRPC`; `kgspSendRpc` logs the NVDM type, size
-    and the staged bytes, then (for a synchronous call) puts the scripted answer into the message buffer;
+    and the staged bytes, then (for a synchronous call) puts the scripted answer into the message buffer. Two
+    shapes exist: 615 takes a `GMCAPI_HEADER` and the caller's buffers and leaves the answer's header in it; from 620
+    on it takes the `GMCAPI_CONTEXT`, also refuses a `maxOutParamSize` past the payload, and returns GSP-RM's status
+    (`ctx_shape`). A request step then logs `-> <return> <outParamSize> <status> <size> <sequence>` of the message
+    buffer's header, which is cleared before the step;
   * `_kgspRpcDrainOneEvent` (`src/kernel/gpu/gsp/kernel_gsp.c`); `GspMsgQueueReceiveStatus` hands out scripted
     records, `_kgspProcessRpcEvent` logs `EV <function> <sequence>`, and `gmcapiCommand` is the real inline one
     over the real `gmcapiDispatch` above.
@@ -56,6 +60,18 @@ def table_ids(root: Path):
     return ids
 
 
+def ctx_shape(root: Path) -> bool:
+    """Whether the tree's `gpuSendGmcRpc_KERNEL` takes the `GMCAPI_CONTEXT` (620 and later) instead of a
+    `GMCAPI_HEADER` and the caller's buffers (615)."""
+    send = function((root / "src/nvidia/src/kernel/gpu/gpu.c").read_text(), "gpuSendGmcRpc_KERNEL")
+    head = send[:send.index("{")]
+    if "GMCAPI_CONTEXT" in head:
+        return True
+    if "GMCAPI_HEADER" in head:
+        return False
+    raise SystemExit("gpuSendGmcRpc_KERNEL: neither the GMCAPI_HEADER nor the GMCAPI_CONTEXT signature; port it")
+
+
 def script(root: Path):
     s = []
     # events: every table entry with 0, 79, 80, 200 bytes; unknown IDs
@@ -73,6 +89,9 @@ def script(root: Path):
         ("request", 0x10001, 11, 64, 48 * 1024, 0, 48 * 1024 + 8),  # answer larger than requested
         ("request", 0x10004, 0xFFFFFFFF, 8, 0, 0, 0),
     ]
+    if ctx_shape(root):
+        # 620: a maxOutParamSize past the payload is refused before anything is staged
+        s += [("request", 0x10001, 12, 64, MAX_RPC - 40, 0, 0), ("request", 0x10001, 13, 64, MAX_RPC - 39, 0, 0)]
     # drain: (nvdm type, function/command word, sequence, expected func, expected sequence)
     s += [
         ("drain", NVDM_RPC, 76, 5, 76, 5), ("drain", NVDM_RPC, 76, 5, 76, 6), ("drain", NVDM_RPC, 0x1002, 0, 76, 5),
@@ -96,8 +115,7 @@ HARNESS = r"""
 #include "gmcapi/gmcapi_base.h"
 #include "core/gmcapi_impl.h"
 #include "rmgspseq.h"
-#include "gmcapi/gmcapi_vgpu.h"
-#include "gmcapi/gmcapi_gsp.h"
+@@GMCHEADERS@@
 
 #undef NV_PRINTF
 #define NV_PRINTF(...) do { } while (0)
@@ -112,7 +130,7 @@ HARNESS = r"""
 #undef NV_ASSERT_FAILED
 #define NV_ASSERT_FAILED(m) printf("ASSERT\n")
 
-typedef struct { NvU32 maxRpcSize; NvU32 sequence; NvU8 *message_buffer; void *pMessageQueueInfo; } FakeRpc;
+typedef struct { NvU32 maxRpcSize; NvU32 largeRpcSize; NvU32 sequence; NvU8 *message_buffer; void *pMessageQueueInfo; } FakeRpc;
 static NvU64 buf[0x10000 / 8];
 /* objrpc.h accessors (not in the prelude) and nvport's copy */
 #undef rpcGetGmcMessageHeader
@@ -120,7 +138,9 @@ static NvU64 buf[0x10000 / 8];
 #undef rpcGetVgpuMessageHeader
 #define rpcGetVgpuMessageHeader(pRpc) ((rpc_message_header_v *)((pRpc)->message_buffer))
 void *portMemCopy(void *d, NvLength dl, const void *s, NvLength sl) { (void)dl; return memcpy(d, s, sl); }
-static FakeRpc rpc = { @@MAXRPC@@, 0, (NvU8 *)buf, 0 };
+void *portMemSet(void *d, NvU8 v, NvLength n) { return memset(d, v, n); }
+/* kgspInitRm: largeRpcSize = maxRpcSize (read only by the 620 shape) */
+static FakeRpc rpc = { .maxRpcSize = @@MAXRPC@@, .largeRpcSize = @@MAXRPC@@, .message_buffer = (NvU8 *)buf };
 
 /* answer for the next synchronous kgspSendRpc */
 static NvU32 answerStatus, answerSize;
@@ -139,8 +159,7 @@ static NvU64 fnv(const void *p, NvU32 n)
 #undef GMCAPI
 #undef gpuSendGmcRpc
 #define gpuSendGmcRpc stubSendGmcRpc
-static NV_STATUS stubSendGmcRpc(OBJGPU *g, GMCAPI_HEADER *h, const void *in, void *out, NvBool sync)
-{ (void)g; (void)in; (void)out; printf("RPC %u %u %d\n", h->command, h->size, (int)sync); return NV_OK; }
+@@STUBSEND@@
 @@DISPATCH@@
 
 /* ---- gpuSendGmcRpc_KERNEL over FakeRpc ---- */
@@ -200,12 +219,20 @@ int main(void)
 """
 
 
-def c_step(step):
+def c_step(step, ctx=False):
     op, *a = step
     if op == "event":
         cid, size = a
         return (f'printf("event {cid:#x} {size}\\n"); '
                 f'printf("-> %u\\n", (unsigned)gmcapiCommandImpl(NULL, {cid:#x}u, data, {size}, NULL, NULL));')
+    if op == "request" and ctx:
+        cid, seq, size, maxr, st, asz = a
+        return (f'{{ GMCAPI_CONTEXT c = {{ .command = {cid:#x}u, .inParamSize = {size}u, .pInParams = data, '
+                f'.maxOutParamSize = {maxr}u, .pOutParams = out, .flags = 0 }}; GMCAPI_HEADER *h = (GMCAPI_HEADER *)buf; '
+                f'NV_STATUS s; printf("request {cid:#x} {seq} {size}\\n"); memset(buf, 0, sizeof(GMCAPI_HEADER)); '
+                f"rpc.sequence = {seq}u; answerStatus = {st}; answerSize = {asz}; s = refSendGmcRpc(NULL, &c); "
+                'printf("-> %u %llu %u %u %llu\\n", (unsigned)s, (unsigned long long)c.outParamSize, '
+                "(unsigned)h->response.status, h->size, (unsigned long long)h->sequence); }")
     if op == "request":
         cid, seq, size, maxr, st, asz = a
         return (f'{{ GMCAPI_HEADER h = {{0}}; NV_STATUS s; printf("request {cid:#x} {seq} {size}\\n"); '
@@ -236,9 +263,20 @@ def harness(root: Path) -> str:
     sendgmc = function((rm / "src/kernel/gpu/gpu.c").read_text(), "gpuSendGmcRpc_KERNEL")
     sendgmc = sendgmc.replace("gpuSendGmcRpc_KERNEL", "refSendGmcRpc").replace("NV_STATUS\n", "static NV_STATUS\n", 1)
     drain = function((rm / "src/kernel/gpu/gsp/kernel_gsp.c").read_text(), "_kgspRpcDrainOneEvent")
+    ctx = ctx_shape(root)
+    # every GMCAPI interface header of the release (each declares the parameter types of its commands; 620 adds
+    # gmcapi_gr.h and gmcapi_memory.h), not a fixed list: as tools/gmc_keys.py does
+    headers = "\n".join(f'#include "gmcapi/{h.name}"' for h in sorted((rm / "interface/gmcapi").glob("gmcapi_*.h"))
+                         if h.name != "gmcapi_table.h")
+    stub = ("static NV_STATUS stubSendGmcRpc(OBJGPU *g, GMCAPI_CONTEXT *c)\n"
+            "{ (void)g; printf(\"RPC %u %u %d\\n\", c->command, (unsigned)c->inParamSize, "
+            "(int)!(c->flags & GMCAPI_FLAGS_FIRE_AND_FORGET)); return NV_OK; }" if ctx else
+            "static NV_STATUS stubSendGmcRpc(OBJGPU *g, GMCAPI_HEADER *h, const void *in, void *out, NvBool sync)\n"
+            "{ (void)g; (void)in; (void)out; printf(\"RPC %u %u %d\\n\", h->command, h->size, (int)sync); return NV_OK; }")
     text = HARNESS
-    for k, v in {"PRELUDE": "\n".join(prelude), "DISPATCH": dispatch, "SENDGMC": sendgmc, "DRAIN": drain,
-                 "MAXRPC": str(MAX_RPC), "STEPS": "\n".join("    " + c_step(s) for s in script(root))}.items():
+    for k, v in {"PRELUDE": "\n".join(prelude), "GMCHEADERS": headers, "STUBSEND": stub, "DISPATCH": dispatch, "SENDGMC": sendgmc,
+                 "DRAIN": drain, "MAXRPC": str(MAX_RPC),
+                 "STEPS": "\n".join("    " + c_step(s, ctx) for s in script(root))}.items():
         text = text.replace(f"@@{k}@@", v)
     return text
 
