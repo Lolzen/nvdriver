@@ -330,6 +330,10 @@ prepare() {
         > "$PREP/build.log" 2>&1 || die "rustup toolchain install failed, see $PREP/build.log"
     (cd "$REPO" && rustc --version) 2>&1 | grep -q '^rustc 1\.100\.0 ' \
         || die "rustc in $REPO is not 1.100.0 ($(cd "$REPO" && rustc --version 2>&1)); put ~/.cargo/bin (rustup) before a distribution rustc in PATH"
+    # a build that was cut off (crash, power loss, OOM) leaves half-written objects make takes as up to date:
+    # always start from a clean tree, and never reuse the module copy of an earlier run
+    rm -f "$PREP/nvidia_rs.ko"
+    (cd "$REPO" && make clean) >> "$PREP/build.log" 2>&1 || log "WARN: make clean failed (see $PREP/build.log); building anyway"
     (cd "$REPO" && make modules) >> "$PREP/build.log" 2>&1 || die "build failed, see $PREP/build.log"
     cp -f "$REPO/kernel-open/nvidia_rs.ko" "$PREP/nvidia_rs.ko" || die "copy of nvidia_rs.ko failed"
     [ "$(modinfo -F vermagic "$PREP/nvidia_rs.ko" | cut -d' ' -f1)" = "$krel" ] \
@@ -343,7 +347,9 @@ prepare() {
         mv -f "$run.part" "$run"
     fi
     sha_ok "$run" "$RUN_SHA256" || die "$run does not match NVIDIA's published SHA-256"
-    if [ ! -f "$pkg/.extracted" ]; then
+    # the marker alone is not enough after a crash: files written just before it can come back empty
+    if [ ! -f "$pkg/.extracted" ] || [ ! -s "$pkg/kernel-open/nvidia/nv-kernel.o_binary" ] \
+        || [ ! -s "$pkg/nvidia-smi" ] || [ ! -s "$pkg/firmware/gsp_ga10x.bin" ]; then
         rm -rf "${pkg:?}"
         sh "$run" --extract-only --target "$pkg" > "$PREP/extract.log" 2>&1 || die "extract failed, see $PREP/extract.log"
         touch "$pkg/.extracted"
@@ -441,6 +447,7 @@ prepare() {
         echo "GIT_REV=$(git -C "$REPO" describe --always --dirty --abbrev=12)"
         echo "PREPARED=$(date -Iseconds)"
     } > "$CONF"
+    sync  # the module, the firmware and the references on disk before the test boot
     log "prepared. Reference results: $PREP/reference-parity.json, $PREP/reference-perf.jsonl"
     cat <<EOF
 
