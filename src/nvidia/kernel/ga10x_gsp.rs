@@ -158,6 +158,9 @@ const LOGS_GMC: [(&[u8], u64); 8] = [
 ];
 /// `GspStatusQueueInit`: `msgqRxLink` is retried for 4 s.
 const STATUS_LINK_TIMEOUT_US: u64 = 4_000_000;
+/// 615: deferred event passes (`nv_rs_rmapi_engine_events_later`, about 1 ms apart) that still retry a status record
+/// whose shared-memory read failed; later passes wait for an interrupt or an RPC wait to read the queue again.
+const GMC_RX_MEM_RETRIES: u8 = 8;
 /// `GPU_TIMEOUT_DEFAULT` for the falcon waits.
 const GPU_TIMEOUT_US: u64 = 4_000_000;
 /// `kgspRecvPoll` without a slow RPC: 1.5 times the default timeout (`gpuRpcConditionWait` in `GSP_SUSPEND`).
@@ -633,6 +636,8 @@ pub(crate) struct Ga10xGsp {
     ucodes_len: u64,
     /// 615: the RM task queue pair (`msgq.c` state; head and tail live in GSP registers).
     mq: msgq_gmc::Msgq,
+    /// 615: status-queue reads that failed with `QueueError::Memory` since the last record read (the first is logged).
+    gmc_rx_mem_failures: u8,
     /// 615: the static info from the `GSP_INIT` answer, in the form the kernel side uses.
     pub static_gmc: fw::StaticInfo,
 }
@@ -2275,7 +2280,8 @@ impl Ga10xGsp {
                 StatusRecord::Awaited | StatusRecord::Ignored => {}
             }
         }
-        if self.has_pending_msgq() {
+        // a record that cannot be read is retried by a few deferred passes, not every millisecond for ever
+        if self.has_pending_msgq() && self.gmc_rx_mem_failures < GMC_RX_MEM_RETRIES {
             unsafe { nv_rs_rmapi_engine_events_later() };
         }
         drained
@@ -3852,15 +3858,21 @@ impl Ga10xGsp {
         };
         let r = msgq_gmc::receive_status(&mut self.mq, &mut BarRegs(self.regs), &mut mem, elem);
         if r == Err(msgq_gmc::QueueError::Memory) {
-            // nothing consumed: the record stays queued
-            self.error(
-                b"gmc: status queue: shared memory read failed\0",
-                0,
-                0,
-                0,
-                0,
-            );
+            // nothing consumed: the record stays queued. Logged once until a record is read again.
+            if self.gmc_rx_mem_failures == 0 {
+                self.error(
+                    b"gmc: status queue: shared memory read failed (not logged again until a read succeeds)\0",
+                    0,
+                    0,
+                    0,
+                    0,
+                );
+            }
+            self.gmc_rx_mem_failures = self.gmc_rx_mem_failures.saturating_add(1);
             return Err(EIO);
+        }
+        if let Ok(Some(_)) = r {
+            self.gmc_rx_mem_failures = 0;
         }
         r.map_err(|e| {
             self.error(
