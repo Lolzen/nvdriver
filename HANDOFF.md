@@ -61,33 +61,42 @@ without `NV_BUILDMEISTER_BLD`); both macros are `NV_BUILD_CHANGELIST_NUM` in `ke
 `client_resource.c`. The profile keeps today's values (`driver_changelist` = last official changelist); whether
 stock sends 0 to GSP-RM needs a capture.
 
-**Status (2026-12-05 12:50 UTC, live log; newest first).**
-- *Found at session start:* `553ea670` committed only the file **renames** (0 content changes) plus this plan;
-  every content edit of that session was lost (module names in the code, `Abi::Gmc`, `profile.rs`, generalised
-  tools). The branch head did not compile (`gpu.rs` declared `gsp_615`, `msgq615`, `class_db_615`, `nvgmc_keys`,
-  `rmapi/mod.rs` `tables_615`). The user pasted `tools/driver_profile.py`, `gmc_facts.py`, `gmc_keys.py`,
-  `gmc_class_db.py` (the lost versions); `profile.rs` and `docs/DRIVER_PROFILES.md` are being rewritten.
-- *Done (this commit):* the four tools restored; `driver_profile.py` fixes: UVM `removed` taken against
-  `ROUTES` + `EXT_ROUTES` (now equals the old hand-checked `REMOVED_615`), rustfmt through stdin (it followed
-  `mod x;` out of the staged file). `analysis/driver-profiles/615.71.09/` extracted from the 615.71.09 tree and
-  `analysis/closed-driver-615/rmapi-tables-open.json` (invariants pass, 86 profile values, none missing; identity
-  equals the old `IDENTITY_615`; UVM routes equal `ROUTES_615` minus 0x10, whose 615 block equals 580's
-  `EXT_ROUTES` entry). `src/nvidia/src/profile.rs` (type, registry block, selection `request`/`select`/
-  `active`/`current`/`keys`, test override) + `profile_tests.rs`; `driver_profile.py generate` renders
-  `profile/gmc_keys.rs`, `profile/v615_71_09.rs` + `{keys,tables,class_db}.rs` (tables and class DB data
-  identical to the old generated files). Code: module renames applied (`gsp_gmc`, `msgq_gmc`, `class_list_gmc`,
-  `fb_heap_gmc`, vector includes from `profile/v615_71_09/vectors/`), `Abi::R615` -> `Abi::Gmc` (= a profile is
-  active), `abi` identity/tables/`gr_info_max_size` and `uvm::ioctl::route_in` from the profile,
-  `class_list_gmc::ad10x_db` from the profile's class DB.
-- *Does not compile yet:* `gpu/gsp_gmc.rs` (+ tests) still uses the old `nvgmc_keys` constants (`si::X`,
-  `sc::X`, `engine::GMC_TO_RM`, `gmcapi::TABLE`); next step converts them to `crate::profile::keys()` fields
-  (`si.x`, `sc.x`, `gmc_to_rm`, `gmcapi`), `BusInfo::packed` stops being `const fn`.
-- *Then, in order:* kernel side (`r615` -> `gmc`, `rm_layout` constants -> profile layout, firmware names and
-  system-info identity from the profile, `nv_rs_rmapi_set_rm_abi` -> `ga10x_gsp_rm` string selection
-  `580|<release>|<major>|auto` with a C helper for the firmware check, log prefix `gmc:`); generalise
-  `tools/oracle_gmc_*.py` (`--root/--out`, imports from `gmc_facts`/`oracle_gmc_*`, version from the tree; today
-  they still import the deleted `oracle_gsp_615`); `make check` runs `driver_profile.py generate --check`
-  instead of the old generators; `docs/DRIVER_PROFILES.md`; gates (fmt, clippy, tests, kernel build + gate).
+**Status (2026-12-05, offline only; nothing of this has run on hardware).**
+- *Recovered:* `553ea670` had committed only the file renames (0 content changes); the content work was lost and is
+  redone in `65376c0f`..HEAD from the four tools the user pasted (`driver_profile.py`, `gmc_facts.py`,
+  `gmc_keys.py`, `gmc_class_db.py`); `profile.rs` and `docs/DRIVER_PROFILES.md` were rewritten.
+- *Done and pushed:*
+  * Pipeline: `tools/driver_profile.py add|generate|report`; `add` ran end to end on the 615.71.09 tree
+    (`--rmapi-tables analysis/driver-profiles/615.71.09/rmapi-tables-open.json`). Fixes against the pasted
+    version: UVM `removed` against `ROUTES` + `EXT_ROUTES`; rustfmt through stdin; `NO_KEY`/`NO_FIELD` imported
+    only when used; `profile.rs` formatted with the other outputs; `sources.json` records the tag, not a path.
+  * `tools/oracle_gmc_*.py` release-independent (`--root/--out`, `OPEN_GPU_ROOT`, version from the tree); each
+    reproduces the committed 615.71.09 vectors byte for byte below the header.
+  * `analysis/driver-profiles/615.71.09/`: invariants pass, 86 profile values, identity = the old `IDENTITY_615`,
+    tables and class DB data unchanged, UVM routes/removed = the old hand-checked `ROUTES_615`/`REMOVED_615` (0x10's
+    615 block equals 580's `EXT_ROUTES` entry, so it is not listed).
+  * Core: `profile.rs` (type, generated registry, `request`/`select`/`active`/`current`/`keys`, test override,
+    tests); module renames (`gsp_gmc`, `msgq_gmc`, `class_list_gmc`, `fb_heap_gmc`, vectors from
+    `profile/v615_71_09/vectors/`); `Abi::Gmc` (= a profile is active); identity, tables, GR info maximum, UVM
+    routes, AD10x class DB, NVKV keys / engine map / GMCAPI table, `rm_layout` (KGR info, device info table,
+    `GR_GET_INFO_V2`, channel group and channel alloc blocks) and the IMEX default from the profile.
+  * Kernel/C: `ga10x_gsp_rm` is a string (`580|<release>|<major>|auto`, `auto` checks the firmware with
+    `kern_path`), `nv_rs_profile_select` replaces `nv_rs_rmapi_set_rm_abi`; firmware names, `.fwversion` and
+    `/proc/driver/nvidia/version` from the profile; `r615` -> `gmc`, log prefix `gmc:`. `GSP_RM=615` of the trial
+    script still works (`615` selects the newest 615 profile).
+  * `make check` runs `driver_profile.py generate --check`; `docs/DRIVER_PROFILES.md`.
+  * Gates: `cargo fmt`, `clippy -D warnings`, `cargo test --workspace` (1620 core tests), kernel build with IBT and
+    `check_kernel_module.py` passed (largest stack 1016 B). Two kernel-object traps met on the way:
+    `core::str::from_utf8` is not built with return thunks, and byte-slice `==` / `starts_with` call `memcmp`.
+- *Still constants instead of profile data (next):* the queue sizes and `GSP_ARGUMENTS_CACHED` offsets, GMCAPI
+  limits/errors (`gsp_gmc::gmc::ERR_*`), `GspLoadExecHsBinaryParams` offsets, RUSD sizes/commands/intervals, the
+  kernel's `LOGS_GMC` (615's LibOS log regions). The profile carries all of them; the consumers still read the
+  615 constants (equal values for 615.71.09, so behaviour is unchanged).
+- *For a new release (the user, e.g. 621.73.03):* `python3 tools/driver_profile.py add --ogkm
+  <open-gpu-kernel-modules@621.73.03> --run NVIDIA-Linux-x86_64-621.73.03.run`, then work off
+  `reports/driver-profiles/621.73.03.md` (docs/DRIVER_PROFILES.md).
+- *Open point (unchanged):* the GMCAPI path sends `NVGMC_SI_KERNEL_DRIVER_CHANGELIST` = the last official
+  changelist while the RM API reports `changelistNumber` 0; whether stock sends 0 to GSP-RM needs a capture.
 
 ## 0-615. Branch `nv615-renew`: GSP-RM 615.71.09 on the GA10x path, merged into master's structure (2026-12-05 UTC)
 
