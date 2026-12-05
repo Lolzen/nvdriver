@@ -237,28 +237,28 @@ check_fw615() {
 # One line on how far the 615 trial got, from the kernel log.
 r615_verdict() { # r615_verdict KERNEL_LOG
     local k=$1 l s u d=""
-    grep -q 'ga10x: 615: static info decode' "$k" && d="; static info decode FAILED"
-    grep -q 'ga10x: 615: EXEC_HS_BINARY failed' "$k" && d="$d; EXEC_HS_BINARY FAILED"
+    grep -qE 'ga10x: (615|gmc): static info decode' "$k" && d="; static info decode FAILED"
+    grep -qE 'ga10x: (615|gmc): EXEC_HS_BINARY failed' "$k" && d="$d; EXEC_HS_BINARY FAILED"
     # DEBUGINFO = CrashCat wayfinder level 0: signature 0xdead in bits 15:0 when GSP left a crash report
-    l=$(grep 'ga10x: 615: GSP mailbox0, mailbox1, DEBUGINFO' "$k" | tail -n 1)
+    l=$(grep -E 'ga10x: (615|gmc): GSP mailbox0, mailbox1, DEBUGINFO' "$k" | tail -n 1)
     if [ -n "$l" ]; then
         s=$(printf '%s\n' "$l" | sed 's/.*RISC-V CPUCTL //' | cut -d' ' -f3)
         case "$s" in *dead) d="$d; GSP CRASH REPORT (DEBUGINFO 0x$s)" ;; *) d="$d; no GSP crash report (DEBUGINFO 0x$s)" ;; esac
     fi
-    l=$(grep 'ga10x: 615: GSP_INIT answered' "$k" | tail -n 1)
+    l=$(grep -E 'ga10x: (615|gmc): GSP_INIT answered' "$k" | tail -n 1)
     if [ -n "$l" ]; then
         s=$(printf '%s\n' "$l" | sed 's/.*bytes) //' | cut -d' ' -f2)
         u="GPU not published"
-        grep -q 'ga10x: 615: GSP-RM suspended' "$k" && u="GSP-RM suspended (unloaded)"
-        grep -q 'ga10x: 615: GSP-RM and kernel-side RM up; GPU published' "$k" && u="GPU published (615 RM API)"
+        grep -qE 'ga10x: (615|gmc): GSP-RM suspended' "$k" && u="GSP-RM suspended (unloaded)"
+        grep -qE 'ga10x: (615|gmc): GSP-RM and kernel-side RM up; GPU published' "$k" && u="GPU published (615 RM API)"
         r="kernel-side RM not reached"
-        grep -q 'ga10x: 615: GSP-RM and kernel-side RM up' "$k" && r="kernel-side RM UP"
+        grep -qE 'ga10x: (615|gmc): GSP-RM and kernel-side RM up' "$k" && r="kernel-side RM UP"
         grep -q 'ga10x: kernel-side RM setup failed' "$k" && r="kernel-side RM FAILED"
-        grep -q 'ga10x: 615: rpc timeout' "$k" && r="$r (rpc timeout)"
+        grep -qE 'ga10x: (615|gmc): rpc timeout' "$k" && r="$r (rpc timeout)"
         echo "GSP_INIT answered, NV_STATUS 0x$s$d; $r; $u"
-    elif grep -q 'ga10x: 615: GSP_INIT sent' "$k"; then
+    elif grep -qE 'ga10x: (615|gmc): GSP_INIT sent' "$k"; then
         echo "GSP_INIT sent, no answer$d"
-    elif grep -q 'ga10x: 615: status queue linked' "$k"; then
+    elif grep -qE 'ga10x: (615|gmc): status queue linked' "$k"; then
         echo "status queue linked, GSP_INIT not sent$d"
     elif grep -qE 'ga10x: (booter-load: mailbox|booter-load failed|RISC-V not active after booter-load)' "$k"; then
         echo "booter-load FAILED$d"
@@ -882,7 +882,7 @@ report() {
     fi
     if [ -f "$run/r615.txt" ]; then
         echo "--- 615 ($run/r615.txt)"
-        grep -E 'ga10x: (615|GSP-RM|gsp|ucodes|booter|fwsec|WPR2|boot failed|unload|static info|heap|BAR1|GR0|runlists|events|internal control|kernel-side)' "$run/r615.txt" | tail -n 80
+        grep -E 'ga10x: (615|gmc|GSP-RM|RUSD|gsp|ucodes|booter|fwsec|WPR2|boot failed|unload|static info|heap|BAR1|GR0|runlists|events|internal control|kernel-side)|nvidia_rs: ga10x_gsp_rm' "$run/r615.txt" | tail -n 80
     fi
     for f in first_open smi_L capture_cuda_basic parity perf1; do
         [ -f "$run/$f.out" ] && { echo "--- $f"; tail -c 2000 "$run/$f.out"; echo; }
