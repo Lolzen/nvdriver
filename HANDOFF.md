@@ -119,6 +119,17 @@ stock sends 0 to GSP-RM needs a capture.
   615's struct is 28 bytes with `reserved` (+20) and `internalFlags` (+24: TSG id and GSP_OWNED, set by the
   kernel side before the RPC); 580's is 20 bytes. `EXTRA_INSMOD` (new) appends
   module parameters and is recorded in `info.txt`.
+- *Trial 615-11 (run-20261205-171821, git 239288f6-dirty, `gsp_route_trace=1`): cause of the TSG failure found.*
+  Same result as 615-10 (machine healthy, nvidia-smi steps pass, `RM_ALLOC 0xa06c` = 0x1f), but the route trace has
+  no `alloc (client, object, class, status)` line for the TSG: `gsp_route::post` runs only after the core accepted
+  the alloc, so GSP-RM never saw it. **Cause:** master's lock-free `Node::prepare_alloc_stateless` (#518) sized the
+  parameter copy from the 580 table (`resources::parameter_size`: 0xa06c 20 bytes), while the server checks against
+  the active interface (`abi::parameter_size`, 615: 28) and refuses the mismatch with INVALID_ARGUMENT. Channels
+  escaped only because a 368-byte copy falls back to the locked `prepare`, which already used the active
+  interface. Classes whose 615 size differs from 580: 0xa06c (20/28), 0x503b (72/88), the channel classes
+  (368/376). **Fix:** the fast path uses `abi::parameter_size` (unchanged under 580); test
+  `prepare_alloc_stateless_matches_node_prepare` checks these classes under the 615 interface. Needs a new
+  prepare + run (`EXTRA_INSMOD=gsp_route_trace=1` stays useful: the `tsg:` step traces are in this build).
 - *Master merged (21 commits, 2026-12-05, up to 5e519089):* mostly GV11B/Jetson; for Ada relevant: VBIOS read through
   `fw::pci_rom_offset` (0 for a plain PCI ROM), peer BAR1 PTEs non-coherent, UVM file capacity 16384, rtN kthread in
   TASK_IDLE, dma-buf address bounds. Conflicts resolved: the Makefile `-u` list (union, `profile_select` kept),
