@@ -50,10 +50,27 @@ file is the current entry point; go to the history file for detail on any item.
     never sets `ioPhysAddr` (580 `osinit.c` as 615). `nv615` changed it for 615 only; here **580 mode sends 0 too**
     (master sent BAR 5): a boot-input change on the 580 path, untested on silicon.
   * `tools/probe_fb_stats.py` passes NV0080/NV2080 parameters as nvidia-smi does and finds nvidia_rs's version file.
+- **Continued after the port (2026-12-05, offline only; the user runs tests and hardware trials on their machine):**
+  * `fa8a6f8` HOST_GET_CAPS_V2 (`0x0080_1402`, flags 0x518, not ROUTE_TO_PHYSICAL) answered by the native
+    `kernel_bus::host_caps` in both modes (stock `kbusGetDeviceCaps` on the CPU-RM, same in 580 and 615); trial 615-9
+    had GSP-RM's EXPLICIT_CACHE_FLUSH_REQD. Stock x86 answer: `[0, 0, 0]`.
+  * `f746992` P1-e RUSD (`0xde`) after stock 615 `gpu_user_shared_data.c`, new `rmapi::rusd` (+ tests) and
+    `memory_tests::rusd_objects_share_the_gpus_read_only_buffer`: one zeroed cached page per GPU, made and linked after
+    the GA10x 615 boot (`0x2080_0afe` with its DMA address, then `0x2080_0aff` {0, 500 ms; 100 ms if Tesla-branded}),
+    unlinked in `teardown`, freed on GPU removal (kept if GSP-RM was not confirmed stopped). Every `0xde` object maps it
+    (3184 bytes, read-only); alloc mask, `0xde0001`, `0xde0002` and frees follow `_handlePollMaskHelper`;
+    RUSD_GET_SUPPORTED_FEATURES (`0x2080_01ea`) answers NON_POLLING|POLLING. 615 mode only (580 mode serves 620
+    userspace with another layout). Not modelled: SET_FEATURES permanent mask, registry overrides, the PMA/BAR1
+    fields the CPU-RM writes itself (stay invalid, NVML falls back to controls).
+  * Offline: `cargo test --workspace` green (1618 core tests), kernel object built with IBT and
+    `check_kernel_module.py --object-only` PASS (largest stack 1016 B), `validate_all.sh --offline` 26 PASS; FAIL only
+    for the missing kernel build tree / `modprobe` in this container (`modules`, `guest_build`,
+    `test_symbol_conformance`).
+  * What to look at in the next 615 trial: `nvidia-smi` power usage no longer N/A, `nvidia-smi -q` clocks/utilisation
+    as stock, the route trace lines `RUSD ...` and the GSP note `615: RUSD buffer linked`, a clean unload.
 - **Next (on the 4090 machine, the user's decision):** a 580-mode regression run first (`sudo bash
   tools/ada_single_gpu_trial.sh run`, no `GSP_RM`), because 580 mode changed (CPU-RM info rule, GPU_PHYS_IO_ADDR 0, master's code
-  paths); then `sudo GSP_RM=615 bash tools/ada_single_gpu_trial.sh run` (nvidia-smi, CUDA, parity suite, as trial 615-8). Still open from `nv615`: P1-e RUSD
-  (0xde), display class 0x73, `MEMACCT_GET_IMPL`, the CUDA heap 414 MiB smaller, PCIe D2H variance; master's
+  paths); then `sudo GSP_RM=615 bash tools/ada_single_gpu_trial.sh run` (nvidia-smi, CUDA, parity suite, as trial 615-8). Still open from `nv615`: display class 0x73, `MEMACCT_GET_IMPL`, the CUDA heap 414 MiB smaller, PCIe D2H variance; master's
   features added since 2026-12-03 (display instmem, GPU nice, memory mapper 0xfe) are untested in
   615 mode.
 

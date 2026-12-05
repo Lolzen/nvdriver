@@ -29,8 +29,10 @@ Comparison of all **43 discrete GPU chip tuples** in NVIDIA **580.178.04** (`src
 `nv615` branch, against the stock 615.71.09 open kernel module and its installed userspace (`HANDOFF.md`, trials
 615-2 to 615-8): GSP-RM 615 boot and unload, `nvidia-smi` / `-L` / `-q`, a CUDA round trip with the 615 `libcuda`, and
 the CUDA parity suite with every digest equal to the stock 615 reference (differences: `pageable_memory_access`,
-`total_mem` 414 MiB smaller). Known gaps: RUSD (`0xde`, so NVML reads telemetry itself: "power usage N/A"), display
-class `0x73`, `MEMACCT_GET_IMPL`, the hwmon mirror (off in 615 mode). The form merged with master (`nv615-renew`:
+`total_mem` 414 MiB smaller). Known gaps: display class `0x73`, `MEMACCT_GET_IMPL`, the hwmon mirror (off in 615
+mode). RUSD (`0xde`: one per-GPU buffer GSP-RM writes, poll mask union, `rmapi::rusd`) and HOST_GET_CAPS_V2 from the
+CPU-RM side are implemented after trial 615-9, offline only (in 615 mode; 580 mode keeps the zeroed per-object
+`0xde` buffer). The form merged with master (`nv615-renew`:
 one ABI selector, one CPU-RM info rule for both releases, the R620 translations limited to 580 GSP-RM) is checked
 offline only; it has not run on silicon yet.
 
