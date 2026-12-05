@@ -164,6 +164,19 @@ stock sends 0 to GSP-RM needs a capture.
   `run_guest.py` and `run_guest.py --iommu` `"passed": true`, no validation errors, both IRQ modes 144 checks,
   RM API userspace 457, `iommu_dma_domain` true under `--iommu`. All PR gates are green now; open: CodeRabbit.
   Still open before merge: CodeRabbit review (580-mode regression run and QEMU guests: passed).
+- *PR 619 CodeRabbit round (2026-12-05, pushed together, `11b841b4`..`db8d26d2`):* each finding checked against the
+  code; most were already fixed by the remote review commits, the rest fixed here: EXEC_HS_BINARY refuses
+  IMEM/DMEM over 16 MiB before touching the falcon and a failed one takes the 615 transport out of service; reply,
+  event and GSP_INIT consumers read only their own status record (`status_payload`), GMCAPI response data must fit
+  it; `rx_link` refuses an `entry_off` inside the peer's header (-12); the short RM RPC record is pinned as
+  ignored; the trial passes `ga10x_gsp_rm=615.71.09` and snapshots the reference `.err` logs and the reference
+  driver; tool fixes (decode_rmapi_tables relocation bound, extract_nvoc_methods per-owner dossier check, gmc_facts
+  refuses unexpandable CFLAGS, diff_rm_layouts drops its stand-in value); docs (OFFLINE_TESTING vector coverage,
+  PARITY RUSD/HOST_GET_CAPS_V2 on silicon, probe_fb_stats timeout). Two RUSD tests on the remote branch failed since
+  `0x65` became `rusd::UNCONFIRMED`; they now refuse with `NV_ERR_INVALID_ARGUMENT` (`nv-rs-core` lib: 1661 pass).
+  Skipped with reason: the msgq u32 slot wrap (same as `msgq.c` and the firmware's reader), `Seen::in_caps` RM
+  index (stock tests the NV2080 bit; the stock class list pins it), the trial's sysrq restart (by design; NO_REBOOT=1
+  exists).
 - *Trial 615-11 (run-20261205-171821, git 239288f6-dirty, `gsp_route_trace=1`): cause of the TSG failure found.*
   Same result as 615-10 (machine healthy, nvidia-smi steps pass, `RM_ALLOC 0xa06c` = 0x1f), but the route trace has
   no `alloc (client, object, class, status)` line for the TSG: `gsp_route::post` runs only after the core accepted
