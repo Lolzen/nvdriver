@@ -23,7 +23,9 @@ any source tree (`--check`: fail when a rendered file is stale; `make check` run
 Report items that are not data (invariants, oracle vectors, dropped NVKV keys nvdriver uses, controls nvdriver
 answers itself, UVM changes, changed reference functions) count as the profile's `open_items`; the driver logs them
 when the profile is selected. An item is closed by listing its id in `analysis/driver-profiles/<release>/
-reviewed.json` (`{"<id>": "what was done, commit"}`) once it has been ported or found not to matter.
+reviewed.json` (`{"<id>": {"evidence": "<the item's evidence digest>", "note": "what was done, commit"}}`) once
+it has been ported or found not to matter. The digest covers the data the item was raised on, so a decision stops
+closing the item when that data changes (a re-extraction, a different base): the item is then open again.
 """
 import argparse
 import hashlib
@@ -549,9 +551,24 @@ def open_items(version: str) -> list:
         items = json.loads(path.read_text())["items"]
     else:
         items = invariant_items(load(version, "facts.json"))
+    return [i for i in items if i["blocking"] and not review_closes(version, i)]
+
+
+def review_closes(version: str, it: dict) -> bool:
+    """A review decision closes an item only for the evidence it was made on."""
     reviewed = DATA / version / "reviewed.json"
     done = json.loads(reviewed.read_text()) if reviewed.is_file() else {}
-    return [i for i in items if i["blocking"] and i["id"] not in done]
+    entry = done.get(it["id"])
+    if entry is None:
+        return False
+    if not isinstance(entry, dict) or "evidence" not in entry:
+        die(f"{reviewed}: `{it['id']}` has no evidence digest; record it as "
+            f'{{"evidence": "{it["evidence"]}", "note": "..."}}')
+    if entry["evidence"] != it["evidence"]:
+        print(f"  {version}: review of `{it['id']}` was made on other evidence ({entry['evidence']} != "
+              f"{it['evidence']}); the item is open again", file=sys.stderr)
+        return False
+    return True
 
 
 def render_profile(version: str) -> str:
@@ -697,8 +714,17 @@ def write_report(version: str, base: str) -> None:
     generate(check=False)  # open_items
 
 
-def item(section, ident, text, blocking, detail=None):
-    return {"section": section, "id": ident, "text": text, "blocking": blocking, "detail": detail or ""}
+def evidence_digest(data) -> str:
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def item(section, ident, text, blocking, detail=None, evidence=None):
+    """`evidence`: the data the item was raised on (default: its text and detail); a review decision is bound to
+    its digest."""
+    detail = detail or ""
+    digest = evidence_digest(evidence if evidence is not None else [ident, text, detail])
+    return {"section": section, "id": ident, "text": text, "blocking": blocking, "detail": detail,
+            "evidence": digest}
 
 
 def report_items(version: str, base: str) -> list:
@@ -762,11 +788,6 @@ def report_items(version: str, base: str) -> list:
     nt = {(m["class"], m["id"]): m for m in (lambda t: t["methods"] + t["ancestor_methods"])(load(version, "rmapi-tables-open.json"))}
     ot = {(m["class"], m["id"]): m for m in (lambda t: t["methods"] + t["ancestor_methods"])(load(base, "rmapi-tables-open.json"))}
     referenced = referenced_controls()
-    old_by_id, new_by_id = {}, {}
-    for (c, i), m in ot.items():
-        old_by_id.setdefault(i, []).append(m)
-    for (c, i), m in nt.items():
-        new_by_id.setdefault(i, []).append(m)
     changed_methods = 0
     for key in sorted(set(nt) | set(ot)):
         a, b = ot.get(key), nt.get(key)
@@ -791,7 +812,8 @@ def report_items(version: str, base: str) -> list:
         if a == b and la == lb:
             continue
         what = "new" if a is None else "removed" if b is None else "number or layout changed"
-        items.append(item("uvm", f"uvm:{name}", f"`{name}` {what}", True))
+        items.append(item("uvm", f"uvm:{name}", f"`{name}` {what}", True,
+                          evidence={"base": [a, la], "release": [b, lb]}))
     # 7. reference functions
     nr, orf = load(version, "references.json"), load(base, "references.json")
     cited = cited_functions()
@@ -844,13 +866,13 @@ def render_report(version: str, base: str, items: list) -> str:
              f"{version} --base {base}`.", "",
              f"**{len(blocking)} item(s) need porting** before the profile can be trusted on hardware "
              f"(AGENTS.md section 1: REA the reference, implement, check against the oracles). Close an item by adding "
-             f"its id to `analysis/driver-profiles/{version}/reviewed.json` with what was done.", ""]
+             f"its id and evidence digest to `analysis/driver-profiles/{version}/reviewed.json` with what was done.", ""]
     for key, title, what in SECTIONS:
         sec = [i for i in items if i["section"] == key]
         lines += [f"## {title} ({len(sec)})", "", what, ""]
         for i in sec:
             mark = "- [ ] " if i["blocking"] else "- "
-            lines.append(f"{mark}{i['text']} (`{i['id']}`)")
+            lines.append(f"{mark}{i['text']} (`{i['id']}`, evidence `{i['evidence']}`)")
             if i["detail"]:
                 lines.append(f"  `{i['detail']}`")
         lines.append("")

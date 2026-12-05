@@ -63,10 +63,12 @@ def extract(root: Path, jobs_dir: Path):
     return methods, failed
 
 
-def by_id(methods):
+def by_key(methods):
+    """(exporting class, methodId) -> rows: one control can be exported by several classes with different
+    sizes, flags or access rights, and each export is its own entry point."""
     d = {}
     for m in methods:
-        d.setdefault(m["id"], []).append(m)
+        d.setdefault((m["class"], m["id"]), []).append(m)
     return d
 
 
@@ -108,7 +110,7 @@ def main() -> int:
             if failed2:
                 print(f"FAILED: {len(failed2)} NVOC file(s) of the second tree not extracted; no diff")
                 return 1
-            a, b = by_id(methods), by_id(other)
+            a, b = by_key(methods), by_key(other)
             added = sorted(set(b) - set(a))
             removed = sorted(set(a) - set(b))
             changed = sorted(i for i in set(a) & set(b)
@@ -116,14 +118,14 @@ def main() -> int:
                              != {(m["size"], m["flags"], m["access"]) for m in b[i]})
             print(f"second tree: {len(other)} methods; added {len(added)}, removed {len(removed)}, "
                   f"changed {len(changed)}")
-            for i in changed:
-                sa = sorted({(m["size"], m["flags"], m["access"]) for m in a[i]})
-                sb = sorted({(m["size"], m["flags"], m["access"]) for m in b[i]})
-                print(f"  changed {i:#010x} {a[i][0]['class']}: (size, flags, access) {sa} -> {sb}")
-            for i in added:
-                print(f"  added   {i:#010x} {b[i][0]['class']} size {b[i][0]['size']}")
-            for i in removed:
-                print(f"  removed {i:#010x} {a[i][0]['class']} size {a[i][0]['size']}")
+            for k in changed:
+                sa = sorted({(m["size"], m["flags"], m["access"]) for m in a[k]})
+                sb = sorted({(m["size"], m["flags"], m["access"]) for m in b[k]})
+                print(f"  changed {k[1]:#010x} {k[0]}: (size, flags, access) {sa} -> {sb}")
+            for k in added:
+                print(f"  added   {k[1]:#010x} {k[0]} size {b[k][0]['size']}")
+            for k in removed:
+                print(f"  removed {k[1]:#010x} {k[0]} size {a[k][0]['size']}")
         return rc
 
 

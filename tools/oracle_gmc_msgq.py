@@ -202,7 +202,7 @@ def main() -> int:
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--out", help="vectors file (default: the release\'s profile vectors directory)")
     args = ap.parse_args()
-    root = Path(args.root) if args.root else None
+    root = Path(args.root).resolve() if args.root else None
     if root is None or not (root / "version.mk").is_file():
         print("need --root or OPEN_GPU_ROOT pointing at an open-gpu-kernel-modules checkout")
         return 2

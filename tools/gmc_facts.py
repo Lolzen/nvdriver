@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -430,13 +431,29 @@ def makefile_flags(rm: Path) -> list:
         value = m.group(1).replace("$(SRC_COMMON)", str(common)).replace("$(MBEDTLS_VERSION)", mbed)
         if "$(" in value:
             continue
-        if value.startswith("-I "):
-            path = value[3:].strip()
-            flags.append("-I" + (path if path.startswith("/") else str((rm / path).resolve())))
-        elif value.startswith("-include "):
-            flags += ["-include", value.split(None, 1)[1].strip()]
-        elif value.startswith("-D"):
-            flags.append(value.strip().replace('"', ''))
+        # one line may carry several flags (`CFLAGS += -I a -I b -DX`): walk them token by token
+        tokens = shlex.split(value, comments=True)
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in ("-I", "-include"):
+                if i + 1 >= len(tokens):
+                    raise SystemExit(f"{rm / 'Makefile'}: `{tok}` without an argument in `{line.strip()}`")
+                arg = tokens[i + 1]
+                i += 2
+            elif tok.startswith("-I") or (tok.startswith("-include") and len(tok) > len("-include")):
+                arg = tok[len("-include"):] if tok.startswith("-include") else tok[2:]
+                tok = "-include" if tok.startswith("-include") else "-I"
+                i += 1
+            else:
+                if tok.startswith("-D"):
+                    flags.append(tok.replace('"', ''))
+                i += 1  # code generation and warning flags do not change what the probe sees
+                continue
+            if tok == "-I":
+                flags.append("-I" + (arg if arg.startswith("/") else str((rm / arg).resolve())))
+            else:
+                flags += ["-include", arg]
     return flags
 
 

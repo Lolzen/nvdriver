@@ -71,8 +71,10 @@ The report lists, per section, what changed:
 7. **Reference functions** nvdriver cites (`kgsp*_IMPL`, `_kgsp*`, ...) whose body changed.
 
 Every item of sections 2 to 7 is ported REA-first (AGENTS.md section 1) or found not to matter, then closed by
-adding its id to `analysis/driver-profiles/<release>/reviewed.json` (`{"<id>": "what was done, commit"}`) and
-running `python3 tools/driver_profile.py generate`. Until then the profile's `open_items` is non-zero and the
+adding its id to `analysis/driver-profiles/<release>/reviewed.json`
+(`{"<id>": {"evidence": "<digest from the report>", "note": "what was done, commit"}}`) and running
+`python3 tools/driver_profile.py generate`. The digest covers the data the item was raised on: when a re-extraction
+or another base changes that data, the decision no longer closes the item and it is open again. Until then the profile's `open_items` is non-zero and the
 driver warns when it is selected.
 
 Then: `make check` (runs `driver_profile.py generate --check`), `cargo test --workspace`, `make modules`, and a

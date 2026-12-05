@@ -95,10 +95,12 @@ def check_rust(n5, n6, l6, profile: str) -> int:
         raise SystemExit(f"{prof_path}: no driver profile {profile}")
     prof = prof_path.read_text()
     r615 = {int(c, 16): (nm, int(a, 0), int(b, 0)) for c, nm, a, b in ROUTE.findall(table(prof, "UVM_ROUTES"))}
-    r580 = {}
+    r580, ext = {}, set()
     for t in ("ROUTES", "EXT_ROUTES"):
         for c, nm, a, b in ROUTE.findall(table(rs, t)):
             r580[int(c, 16)] = (nm, int(a, 0), int(b, 0))
+            if t == "EXT_ROUTES":
+                ext.add(int(c, 16))
     m = re.search(r"removed:\s*&\[([^\]]*)\]", prof)
     if not m:
         raise SystemExit(f"{prof_path}: uvm.removed not found")
@@ -116,7 +118,7 @@ def check_rust(n5, n6, l6, profile: str) -> int:
             continue
         name = by_number.get(cmd)
         if name is None:
-            if cmd in r580 and cmd not in r615:
+            if cmd in ext and cmd not in r615:
                 continue  # an nvdriver extension route (not a 615 command): left as it is under 580
             errors.append(f"{nm} {cmd:#x}: not a 615 command")
             continue
