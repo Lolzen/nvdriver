@@ -3,8 +3,8 @@
 `uvm_ioctl.h` / `uvm_linux_ioctl.h` and the exact layout (gdb `ptype /o`) of every `UVM_*_PARAMS` struct, compiled
 from each tree's own headers.
 
-    OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_uvm_ioctls_615.py [--show NAME ...]
-    OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_uvm_ioctls_615.py --check-rust
+    OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_uvm_ioctls.py [--show NAME ...]
+    OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_uvm_ioctls.py --check-rust
 
 `--check-rust` checks the routes nvdriver uses under the 615 interface (`src/nvidia/src/uvm/ioctl.rs`:
 `ROUTES_615` first, then the 580 `ROUTES`/`EXT_ROUTES`, minus `REMOVED_615`) against the 615 headers: every

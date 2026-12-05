@@ -6,7 +6,7 @@ For each type below, a probe is compiled against NVIDIA's open kernel modules at
 offset and size. The two outputs are compared after normalising whitespace. Command and class numbers are compared
 as well. A difference means the 615 path cannot reuse the 580 encoding of that structure.
 
-    OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_rm_layouts_615.py [--show]
+    OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_rm_layouts.py [--show]
 
 Exit status 0 = every listed layout and number is identical; 1 = differences (listed).
 """
@@ -19,7 +19,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from oracle_gsp_615 import DEFINES, PRELUDE_SOURCE, makefile_flags  # noqa: E402
+from gmc_facts import DEFINES, PRELUDE_SOURCE, makefile_flags  # noqa: E402
 
 HEADERS = [
     "ctrl/ctrl2080.h", "ctrl/ctrl0080.h", "ctrl/ctrl90f1.h", "ctrl/ctrla06c.h", "ctrl/ctrla06f.h",

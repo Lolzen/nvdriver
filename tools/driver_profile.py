@@ -210,7 +210,7 @@ def cmd_add(args) -> int:
     print(f"release {version}: {out.relative_to(ROOT)}")
     with tempfile.TemporaryDirectory() as tmpd:
         tmp = Path(tmpd)
-        sources = {"version": version, "ogkm": str(tree)}
+        sources = {"version": version, "ogkm": f"open-gpu-kernel-modules@{version}"}
         firmware_dir = Path(args.firmware_dir) if args.firmware_dir else None
         if args.run:
             unpacked = unpack_run(Path(args.run), tmp)
@@ -635,7 +635,7 @@ def generate(check: bool) -> int:
         outputs[d / "class_db.rs"] = render_class_db(v, load(v, "class-db.json"))
     text = PROFILE_RS.read_text()
     a, b = text.index(BEGIN), text.index(END) + len(END)
-    profile_rs = text[:a] + render_registry(versions) + text[b:]
+    outputs[PROFILE_RS] = text[:a] + render_registry(versions) + text[b:]  # formatted like the rest
     with tempfile.TemporaryDirectory() as tmpd:
         tmp = Path(tmpd)
         staged = {}
@@ -645,7 +645,6 @@ def generate(check: bool) -> int:
             staged[path] = s
         rustfmt(list(staged.values()))
         rendered = {path: s.read_text() for path, s in staged.items()}
-    rendered[PROFILE_RS] = profile_rs
     stale = [p for p, c in rendered.items() if not p.is_file() or p.read_text() != c]
     if check:
         for p in stale:

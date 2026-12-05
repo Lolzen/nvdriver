@@ -160,7 +160,7 @@ FACTS = {
     "hs.hsSigDmemAddr": "offsetof(GspLoadExecHsBinaryParams, hsSigDmemAddr)",
     "hs.engineIdMask": "offsetof(GspLoadExecHsBinaryParams, engineIdMask)",
     "hs.ucodeId": "offsetof(GspLoadExecHsBinaryParams, ucodeId)",
-    # kernel-side RM controls whose layout changed since 580.178.04 (tools/diff_rm_layouts_615.py)
+    # kernel-side RM controls whose layout changed since 580.178.04 (tools/diff_rm_layouts.py)
     "kgr_get_info.sizeof": "sizeof(NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS)",
     "NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT": "NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT",
     "devinfo.sizeof": "sizeof(NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_PARAMS)",

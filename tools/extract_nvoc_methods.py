@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from oracle_gsp_615 import DEFINES, makefile_flags  # noqa: E402
+from gmc_facts import DEFINES, makefile_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DOSSIER = ROOT / "analysis/closed-driver-580/rmapi-userspace.json"
