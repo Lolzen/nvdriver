@@ -563,7 +563,14 @@ impl<A: RmAlloc> Table<A> {
             req.mask |= o.mask;
             req.interval_ms = req.interval_ms.min(o.interval_ms);
         }
-        self.send_rpc(gpu, req, &mut send)
+        let st = self.send_rpc(gpu, req, &mut send);
+        if st == status::OK {
+            // GSP-RM holds the live aggregate: a later failed cleanup starts with a fresh retry budget
+            if let Some(b) = self.buffer_mut(gpu) {
+                b.reconcile_failures = 0;
+            }
+        }
+        st
     }
 
     /// `_gpushareddataSendDataPollRpc`: nothing to send when GSP-RM already polls exactly this; the global state
