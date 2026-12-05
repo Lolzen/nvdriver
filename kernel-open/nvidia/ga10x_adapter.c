@@ -8,6 +8,7 @@
 #include <linux/ktime.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/namei.h>
 #include <linux/pci.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -35,10 +36,12 @@ static bool gsp_route_trace;
 module_param(gsp_route_trace, bool, 0644);
 MODULE_PARM_DESC(gsp_route_trace, "Log GA10x GSP-RM routing: controls, mirrored allocs and frees (default: 0)");
 
-static unsigned int ga10x_gsp_rm = 580;
-module_param(ga10x_gsp_rm, uint, 0444);
-MODULE_PARM_DESC(ga10x_gsp_rm, "GA10x path: GSP-RM release to boot, 580 (580.178.04, default) or 615 (615.71.09 on AD10x "
-                 "with nvidia/615.71.09/{gsp,ucodes}_ga10x.bin; also selects the 615.71.09 userspace interface)");
+static char *ga10x_gsp_rm = "580";
+module_param(ga10x_gsp_rm, charp, 0444);
+MODULE_PARM_DESC(ga10x_gsp_rm, "GA10x path: GSP-RM release to boot. 580 (580.178.04, default); a release with a "
+                 "compiled-in driver profile (e.g. 615.71.09, firmware nvidia/<release>/{gsp,ucodes}_ga10x.bin); "
+                 "its major (615: the newest profile of it); or auto (the newest profile whose firmware is "
+                 "installed). Also selects that release's userspace interface. See docs/DRIVER_PROFILES.md");
 
 bool nv_rs_ga10x_gsp_enabled(void);
 bool nv_rs_ga10x_gsp_enabled(void)
@@ -46,10 +49,38 @@ bool nv_rs_ga10x_gsp_enabled(void)
     return ga10x_gsp;
 }
 
-u32 nv_rs_ga10x_gsp_rm(void);
-u32 nv_rs_ga10x_gsp_rm(void)
+const char *nv_rs_ga10x_gsp_rm(void);
+const char *nv_rs_ga10x_gsp_rm(void)
 {
-    return ga10x_gsp_rm;
+    return ga10x_gsp_rm ? ga10x_gsp_rm : "580";
+}
+
+/* Whether a firmware file (path below the firmware directory, NUL-terminated) is installed, for
+ * ga10x_gsp_rm=auto: looked up in the default firmware search directories without loading it. */
+bool nv_rs_firmware_installed(const u8 *name);
+bool nv_rs_firmware_installed(const u8 *name)
+{
+    static const char *const dirs[] = { "/lib/firmware/updates", "/lib/firmware", "/usr/lib/firmware" };
+    char *full;
+    struct path path;
+    bool found = false;
+    size_t i;
+
+    if (!name || !name[0])
+        return false;
+    full = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!full)
+        return false;
+    for (i = 0; i < ARRAY_SIZE(dirs) && !found; i++) {
+        if (snprintf(full, PATH_MAX, "%s/%s", dirs[i], (const char *)name) >= PATH_MAX)
+            continue;
+        if (kern_path(full, LOOKUP_FOLLOW, &path) == 0) {
+            found = d_is_reg(path.dentry);
+            path_put(&path);
+        }
+    }
+    kfree(full);
+    return found;
 }
 
 bool nv_rs_ga10x_events_enabled(void);

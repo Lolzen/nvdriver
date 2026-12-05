@@ -319,9 +319,9 @@ fn gsp_side_info_v2_layouts_follow_the_table() {
         assert_eq!(
             layout(Abi::Gmc),
             (
-                rm_layout::GR_INFO_MAX_SIZE,
-                rm_layout::GR_GET_INFO_V2_ROUTE,
-                rm_layout::GR_GET_INFO_V2_BYTES
+                rm_layout::gr_info_max_size(),
+                rm_layout::gr_get_info_v2_route(),
+                rm_layout::gr_get_info_v2_bytes()
             ),
             "{cmd:#x}"
         );

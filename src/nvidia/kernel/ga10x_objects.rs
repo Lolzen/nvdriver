@@ -1039,9 +1039,9 @@ pub(crate) fn channel_alloc(
 
 /// The `NV_CHANNEL_ALLOC_PARAMS` layout GSP-RM speaks (and the client sent): 615.71.09's with `ga10x_gsp_rm=615`.
 pub(crate) fn channel_layout(g: &Ga10xGpu) -> nv_rs_core::gpu::gsp_gmc::rm_layout::ChannelAlloc {
-    use nv_rs_core::gpu::gsp_gmc::rm_layout::{CHANNEL_ALLOC_580, CHANNEL_ALLOC_615};
-    if g.r615() {
-        CHANNEL_ALLOC_615
+    use nv_rs_core::gpu::gsp_gmc::rm_layout::{channel_alloc, CHANNEL_ALLOC_580};
+    if g.gmc() {
+        channel_alloc()
     } else {
         CHANNEL_ALLOC_580
     }
@@ -2151,7 +2151,7 @@ pub(crate) fn kernel_view(g: &mut Ga10xGpu, cmd: u32, p: &mut [u8]) {
         }
         // 615: `kceAssignCeCaps_GP100` (AD10x) adds the NVLink caps, SYSMEM_READ/WRITE among them, only with a
         // KernelNvlink, which this board has not; stock answers e2 for the async CEs [O]
-        if !g.r615() {
+        if !g.gmc() {
             if let Some(i) = rd {
                 p[2 * i] |= 0x04; // SYSMEM_READ
             }

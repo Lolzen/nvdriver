@@ -491,11 +491,10 @@ fn static_info_for_ga10x_matches_the_580_parser() {
 
 #[test]
 fn channel_alloc_layouts() {
-    use crate::gpu::gsp_gmc::rm_layout::{
-        sub_device_id_valid, CHANNEL_ALLOC_580, CHANNEL_ALLOC_615,
-    };
-    // 615 inserts hHandleVASpace at +0x20: +4 up to hUserdMemory[], +8 from the 8-aligned userdOffset on
-    let (a, b) = (CHANNEL_ALLOC_580, CHANNEL_ALLOC_615);
+    use crate::gpu::gsp_gmc::rm_layout::{channel_alloc, sub_device_id_valid, CHANNEL_ALLOC_580};
+    // 615 inserts hHandleVASpace at +0x20: +4 up to hUserdMemory[], +8 from the 8-aligned userdOffset on (the
+    // 615.71.09 profile, the oldest one, which `channel_alloc` falls back to without an active profile)
+    let (a, b) = (CHANNEL_ALLOC_580, channel_alloc());
     assert_eq!((a.bytes, b.bytes), (368, 376));
     assert_eq!(b.h_userd_memory, a.h_userd_memory + 4);
     for (x, y) in [

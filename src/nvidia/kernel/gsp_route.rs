@@ -663,7 +663,7 @@ fn ensure_client(g: &mut Ga10xGpu, client: u32, owner: u64) -> bool {
 /// check's; never nvdriver's own 580 bodies. A block GSP-RM cannot take in one RPC (stock splits it into continuation
 /// records, which the 615 queue here does not send yet) is NOT_SUPPORTED. `None`: neither rule applies.
 #[inline(never)]
-fn pass_through_615(
+fn pass_through_gmc(
     g: &mut Ga10xGpu,
     class: u32,
     client: u32,
@@ -701,7 +701,7 @@ fn pass_through_615(
         },
     };
     trace(
-        b"615 pass-through to GSP-RM (object, command, size, status)\0",
+        b"gmc pass-through to GSP-RM (object, command, size, status)\0",
         object,
         cmd,
         len,
@@ -752,7 +752,7 @@ fn class_list_gmc(g: &Ga10xGpu, params: &mut [u8]) -> Option<u32> {
 /// `NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2` (804 B) for every path that builds it (the control itself and its v1 form):
 /// under 615 the CPU-RM's own answer ([`class_list_gmc`]), otherwise GSP-RM's.
 fn class_list_v2(g: &mut Ga10xGpu, client: u32, object: u32, v2: &mut [u8]) -> Result<u32, i32> {
-    if g.r615() {
+    if g.gmc() {
         if let Some(st) = class_list_gmc(g, v2) {
             return Ok(st);
         }
@@ -949,8 +949,8 @@ pub(crate) fn pre(
         return None;
     }
     let g = ga10x::get(m.gpu)?;
-    if g.r615() {
-        if let Some(st) = pass_through_615(g, m.class, client, object, cmd, params) {
+    if g.gmc() {
+        if let Some(st) = pass_through_gmc(g, m.class, client, object, cmd, params) {
             wr(top, 28, st);
             return Some(0);
         }
@@ -1038,7 +1038,7 @@ pub(crate) fn pre(
         // `subdeviceCtrlCmdRusdGetSupportedFeatures_IMPL`, NON_POLLING | POLLING for a bare-metal GSP client. Answered
         // where the GPU has a buffer; GSP-RM's own answer describes GSP-RM, not the client side.
         rusd::CMD_GET_SUPPORTED_FEATURES
-            if g.r615() && m.class == 0x2080 && node.classes.rusd.buffer(m.gpu).is_some() =>
+            if g.gmc() && m.class == 0x2080 && node.classes.rusd.buffer(m.gpu).is_some() =>
         {
             wr(params, 0, rusd::FEATURES_GSP_CLIENT);
             wr(top, 28, 0);
@@ -1046,11 +1046,11 @@ pub(crate) fn pre(
         }
         // NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2 under 615: CPU-RM's own answer from its class database (stock does not
         // ask GSP-RM, whose list differs: `nv_rs_core::gpu::class_list_gmc`)
-        0x0080_0292 if g.r615() && m.class == 0x80 => {
+        0x0080_0292 if g.gmc() && m.class == 0x80 => {
             if let Some(st) = class_list_gmc(g, params) {
                 wr(top, 28, st);
                 trace(
-                    b"kernel-side: class list 615 (count, status)\0",
+                    b"kernel-side: class list of the profile (count, status)\0",
                     rd(params, 0),
                     st,
                     0,
@@ -1445,7 +1445,7 @@ pub(crate) fn pre(
         // NV2080_CTRL_CMD_GR_GET_INFO: its list is behind a user pointer (nested); GSP-RM gets GR_GET_INFO_V2
         // (0x20801228: count, inline { index, data }, route info: [`gr_info_v2_layout`]). Under 615 the caller's list
         // is GSP-RM's (63 entries, indices 0x00..=0x3e): one RPC.
-        0x2080_1201 if params.len() >= 32 && g.r615() => {
+        0x2080_1201 if params.len() >= 32 && g.gmc() => {
             let n = rd(params, 0) as usize;
             let (max, route, bytes) = gr_info_v2_layout();
             if n > max || nested.len() < n * 8 {
@@ -1873,7 +1873,7 @@ pub(crate) fn pre(
         return None; // other controls with user pointers: nvdriver's own
     }
     // the R620 translations target 580 GSP-RM; 615 GSP-RM takes the 615 interface's own sizes
-    if !g.r615() {
+    if !g.gmc() {
         if let Some(target_len) =
             nv_rs_core::rmapi::r620_translate::target_580_size(cmd, params.len())
         {
@@ -1900,7 +1900,7 @@ pub(crate) fn pre(
     };
     // the hwmon parsers read 580.178.04 reply layouts (0x2080a613 grew from 16916 to 79936 bytes in 615): in 615
     // mode the replies go to the caller untouched and nothing is mirrored into hwmon
-    let mirror_hwmon = copied_back && !g.r615();
+    let mirror_hwmon = copied_back && !g.gmc();
     if cmd == 0x2080_0170 || cmd == 0x2080_2a0a {
         // answers NVIDIA's kernel side shapes from GSP-RM's (the engines it exposes, CE roles)
         objs::kernel_view(g, cmd, params);
@@ -4025,7 +4025,7 @@ fn post_alloc(
             // An R620+ userspace sends a 376-byte `NV_CHANNEL_ALLOC_PARAMS` (`hHandleVASpace` at +0x20);
             // toward 580 GSP-RM the kernel-side channel path reads the R580 layout, so translate it first.
             // 615's struct has the same size and is GSP-RM's own (`objs::channel_layout`).
-            let r620_alloc = !g.r615()
+            let r620_alloc = !g.gmc()
                 && is_gsp_channel_class(class)
                 && params.len() == nv_rs_core::rmapi::r620_translate::SIZE_620_CHANNEL_ALLOC;
             if is_gsp_channel_class(class) {
@@ -4369,7 +4369,7 @@ fn channel(
     if p.len() < l.user_end {
         return Ok(ST_INVALID_ARGUMENT);
     }
-    if g.r615() && !nv_rs_core::gpu::gsp_gmc::rm_layout::sub_device_id_valid(rd(p, l.sub_device_id))
+    if g.gmc() && !nv_rs_core::gpu::gsp_gmc::rm_layout::sub_device_id_valid(rd(p, l.sub_device_id))
     {
         return Ok(ST_INVALID_ARGUMENT);
     }
@@ -6598,7 +6598,7 @@ pub(crate) fn rusd_link(
     os: &mut dyn nv_rs_core::rmapi::memory::OsMemory,
     g: &mut Ga10xGpu,
 ) {
-    if !g.r615() || g.rusd_linked {
+    if !g.gmc() || g.rusd_linked {
         return;
     }
     let gpu = g.gpu_id;
@@ -6620,7 +6620,7 @@ pub(crate) fn rusd_link(
     g.rusd_linked = r == Ok(0);
     crate::ga10x_gsp::note(
         g.pci,
-        b"615: RUSD buffer linked (DMA address, status, default poll interval ms)\0",
+        b"gmc: RUSD buffer linked (DMA address, status, default poll interval ms)\0",
         dma,
         u64::from(err(r)),
         u64::from(b.default_interval_ms),

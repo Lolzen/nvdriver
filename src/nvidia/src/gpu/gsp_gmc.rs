@@ -1755,31 +1755,56 @@ mod gmc_tests;
 
 // ---- the kernel-side RM on 615: control/alloc layouts that changed since 580.178.04 ----
 
-/// Sizes and offsets of the RM structures the GA10x kernel side uses whose 615.71.09 layout differs from
-/// 580.178.04 (found by `tools/diff_rm_layouts_615.py`; each value checked by `tools/oracle_gsp_615.py`).
+/// Sizes and offsets of the RM structures the GA10x kernel side uses whose layout differs from 580.178.04 (found
+/// by `tools/diff_rm_layouts.py`), from the active driver profile (`tools/gmc_facts.py` compiles each from the
+/// release's headers).
 pub mod rm_layout {
-    /// `NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS` (580: 3712): `engineInfo[8]` of `infoList[63]`.
-    pub const KGR_GET_INFO_BYTES: usize = 4032;
-    /// `NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT` (unchanged): its `data` sits at `8 * index + 4`.
-    pub const GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT: usize = 0x2c;
-    /// `NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_PARAMS` (580: 3212) and its `NV2080_CTRL_FIFO_DEVICE_ENTRY` (580: 100;
-    /// `engineData[17]`: `ENGINE_INFO_TYPE_IS_PREEMPTABLE` was added at index 15).
-    pub const DEVICE_INFO_TABLE_BYTES: usize = 3340;
-    pub const DEVICE_INFO_ENTRIES: usize = 12;
-    pub const DEVICE_INFO_ENTRY_BYTES: usize = 104;
-    /// `ENGINE_INFO_TYPE_RM_ENGINE_TYPE` / `ENGINE_INFO_TYPE_RUNLIST` (unchanged indices into `engineData`).
-    pub const ENGINE_INFO_TYPE_RM_ENGINE_TYPE: usize = 2;
-    pub const ENGINE_INFO_TYPE_RUNLIST: usize = 3;
-    /// `NV2080_CTRL_GR_GET_INFO_V2_PARAMS` (580: 488, route at 472, 58 entries): the inline `grInfoList` has
-    /// `NV2080_CTRL_GR_INFO_MAX_SIZE` (63) entries, `grRouteInfo` follows 8-aligned.
-    pub const GR_GET_INFO_V2_BYTES: usize = 528;
-    pub const GR_GET_INFO_V2_ROUTE: usize = 512;
-    pub const GR_INFO_MAX_SIZE: usize = 63;
+    fn rm() -> &'static crate::profile::RmLayout {
+        &crate::profile::current().layout.rm
+    }
+    /// `sizeof(NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS)` (580: 3712; 615: 4032, `infoList[63]`).
+    pub fn kgr_get_info_bytes() -> usize {
+        rm().kgr_get_info_bytes as usize
+    }
+    /// `NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT`: its `data` sits at `8 * index + 4`.
+    pub fn gr_info_index_max_subcontext_count() -> usize {
+        rm().gr_info_index_max_subcontext_count as usize
+    }
+    /// `NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_PARAMS` (580: 3212), the offset of its `entries` and the size of one
+    /// `NV2080_CTRL_FIFO_DEVICE_ENTRY` (580: 100; 615: 104, `engineData[17]`).
+    pub fn device_info_table_bytes() -> usize {
+        rm().device_info_table_bytes as usize
+    }
+    pub fn device_info_entries() -> usize {
+        rm().device_info_entries as usize
+    }
+    pub fn device_info_entry_bytes() -> usize {
+        rm().device_info_entry_bytes as usize
+    }
+    /// `ENGINE_INFO_TYPE_RM_ENGINE_TYPE` / `ENGINE_INFO_TYPE_RUNLIST` (indices into `engineData`).
+    pub fn engine_info_type_rm_engine_type() -> usize {
+        rm().engine_info_type_rm_engine_type as usize
+    }
+    pub fn engine_info_type_runlist() -> usize {
+        rm().engine_info_type_runlist as usize
+    }
+    /// `NV2080_CTRL_GR_GET_INFO_V2_PARAMS` (580: 488, route at 472, 58 entries): size, offset of `grRouteInfo`,
+    /// and `NV2080_CTRL_GR_INFO_MAX_SIZE`.
+    pub fn gr_get_info_v2_bytes() -> usize {
+        rm().gr_get_info_v2_bytes as usize
+    }
+    pub fn gr_get_info_v2_route() -> usize {
+        rm().gr_get_info_v2_route as usize
+    }
+    pub fn gr_info_max_size() -> usize {
+        rm().gr_info_max_size as usize
+    }
+    /// `sizeof(NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS)` (580: 20).
+    pub fn channel_group_alloc_bytes() -> usize {
+        rm().channel_group_alloc_bytes as usize
+    }
 
-    /// `NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS` (580: 20): `reserved` and `internalFlags` appended.
-    pub const CHANNEL_GROUP_ALLOC_BYTES: usize = 28;
-
-    /// The fields of `NV_CHANNEL_ALLOC_PARAMS` the kernel side reads or fills, by offset. 615 inserts
+    /// The fields of `NV_CHANNEL_ALLOC_PARAMS` the kernel side reads or fills, by offset. 615.71.09 inserts
     /// `hHandleVASpace` (+0x20) after `hVASpace`, which moves everything from `hUserdMemory` on by 4 and, from the
     /// 8-aligned `userdOffset` on, by 8 (376 bytes instead of 368). `hObjectError` (+0), `hObjectBuffer` (+4),
     /// `gpFifoOffset` (+8), `gpFifoEntries` (+0x10), `flags` (+0x14), `hContextShare` (+0x18) and `hVASpace`
@@ -1823,24 +1848,27 @@ pub mod rm_layout {
         process_id: 0x128,
     };
 
-    /// 615.71.09 (`alloc/alloc_channel.h`; checked by tools/oracle_gsp_615.py).
-    pub const CHANNEL_ALLOC_615: ChannelAlloc = ChannelAlloc {
-        bytes: 0x178,
-        user_end: 0x98,
-        h_userd_memory: 0x24,
-        userd_offset: 0x48,
-        engine_type: 0x88,
-        cid: 0x8c,
-        sub_device_id: 0x90,
-        instance_mem: 0x98,
-        userd_mem: 0xb0,
-        ramfc_mem: 0xc8,
-        mthdbuf_mem: 0xe0,
-        h_phys_channel_group: 0xf8,
-        internal_flags: 0xfc,
-        error_notifier_mem: 0x100,
-        process_id: 0x130,
-    };
+    /// The active profile's (`alloc/alloc_channel.h` of the release).
+    pub fn channel_alloc() -> ChannelAlloc {
+        let c = &rm().channel_alloc;
+        ChannelAlloc {
+            bytes: c.bytes as usize,
+            user_end: c.user_end as usize,
+            h_userd_memory: c.h_userd_memory as usize,
+            userd_offset: c.userd_offset as usize,
+            engine_type: c.engine_type as usize,
+            cid: c.cid as usize,
+            sub_device_id: c.sub_device_id as usize,
+            instance_mem: c.instance_mem as usize,
+            userd_mem: c.userd_mem as usize,
+            ramfc_mem: c.ramfc_mem as usize,
+            mthdbuf_mem: c.mthdbuf_mem as usize,
+            h_phys_channel_group: c.h_phys_channel_group as usize,
+            internal_flags: c.internal_flags as usize,
+            error_notifier_mem: c.error_notifier_mem as usize,
+            process_id: c.process_id as usize,
+        }
+    }
 
     /// `kchannelConstruct_IMPL` of 615 (new there): a nonzero `subDeviceId` must be one-hot within
     /// `NVA06F_DMA_SUBDEVICE_MASK` (15:4), else INVALID_ARGUMENT.

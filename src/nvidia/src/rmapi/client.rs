@@ -824,9 +824,11 @@ fn get(params: &[u8], offset: usize) -> u32 {
     crate::le::u32(params, offset)
 }
 
-/// `NVreg_ImexChannelCount`'s default (nv-reg.h, 615.71.09), what `os_imex_channel_count` returns in the
-/// stock 615 open-kernel driver unless the parameter is changed.
-pub const IMEX_CHANNEL_COUNT_615: u32 = 2048;
+/// `NVreg_ImexChannelCount`'s default of the active GMCAPI release (`nv-reg.h`; 2048 in 615.71.09), what
+/// `os_imex_channel_count` returns in the stock open-kernel driver unless the parameter is changed.
+pub fn imex_channel_count_gmc() -> u32 {
+    crate::profile::current().defaults.imex_channel_count
+}
 
 /// 0x1f0 `NV0000_CTRL_CMD_SYSTEM_GET_FEATURES` (4 bytes). Bit 0 is always set by the closed 580
 /// handler; bit 3 needs IMEX channels; bit 4 the test-only-code property.
@@ -842,7 +844,7 @@ pub fn features<S: SystemView>(system: &S, params: &mut [u8]) -> NvStatus {
     }
     let r615 = crate::rmapi::abi::current() == crate::rmapi::abi::Abi::Gmc;
     let imex = if r615 {
-        IMEX_CHANNEL_COUNT_615
+        imex_channel_count_gmc()
     } else {
         system.imex_channel_count()
     };

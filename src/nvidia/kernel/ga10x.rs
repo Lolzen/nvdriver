@@ -67,7 +67,7 @@ const EMPTY: Slot = Slot {
 static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
 /// `ga10x_gsp_rm=615` boots GSP-RM at most once per module load: after a failed boot (or once the GPU went away)
 /// later opens are refused instead of booting GSP-RM 615 again on the same GPU.
-static R615_TRIED: AtomicBool = AtomicBool::new(false);
+static GMC_TRIED: AtomicBool = AtomicBool::new(false);
 
 /// GR context buffers of a GA102 by `NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID` (GRAPHICS 0,
 /// GRAPHICS_PM 9, PATCH 0x10, BUNDLE_CB 0x11, PAGEPOOL_GLOBAL 0x12, ATTRIBUTE_CB 0x13, RTV_CB_GLOBAL 0x14,
@@ -241,8 +241,8 @@ impl Ga10xGpu {
     }
 
     /// GSP-RM 615.71.09 (`ga10x_gsp_rm=615`).
-    pub(crate) fn r615(&self) -> bool {
-        !self.gsp.is_null() && unsafe { (*self.gsp).r615 }
+    pub(crate) fn gmc(&self) -> bool {
+        !self.gsp.is_null() && unsafe { (*self.gsp).gmc }
     }
 
     /// The GPU's and its root port's PCIe Link Capabilities registers, read now (`cpu_rm_info`).
@@ -910,9 +910,9 @@ impl Ga10xGpu {
     // ---- facts from GSP-RM at boot ----
     #[inline(never)]
     fn static_info(&mut self) -> Result<fw::StaticInfo, i32> {
-        if self.r615() {
+        if self.gmc() {
             // 615: decoded from the GSP_INIT answer at boot (GET_GSP_STATIC_INFO is gone)
-            let s = unsafe { (*self.gsp).static_615 };
+            let s = unsafe { (*self.gsp).static_gmc };
             ga10x_gsp::note(
                 self.pci,
                 b"static info: FB length, heap base, limit, BAR1 root\0",
@@ -973,8 +973,8 @@ impl Ga10xGpu {
     fn gr_buffer_info(&mut self) -> Result<(), i32> {
         use nv_rs_core::gpu::gsp_gmc::rm_layout;
         // NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS: 0xe80 bytes on 580, 4032 on 615 (infoList 58 -> 63)
-        let info_len = if self.r615() {
-            rm_layout::KGR_GET_INFO_BYTES
+        let info_len = if self.gmc() {
+            rm_layout::kgr_get_info_bytes()
         } else {
             0xe80
         };
@@ -1044,10 +1044,10 @@ impl Ga10xGpu {
     fn device_info(&mut self) -> Result<(), i32> {
         use nv_rs_core::gpu::gsp_gmc::rm_layout;
         // NV2080_CTRL_FIFO_DEVICE_ENTRY: 100 bytes on 580, 104 on 615 (engineData 16 -> 17)
-        let (len, stride) = if self.r615() {
+        let (len, stride) = if self.gmc() {
             (
-                rm_layout::DEVICE_INFO_TABLE_BYTES,
-                rm_layout::DEVICE_INFO_ENTRY_BYTES,
+                rm_layout::device_info_table_bytes(),
+                rm_layout::device_info_entry_bytes(),
             )
         } else {
             (0xc + 32 * 100, 100)
@@ -1132,7 +1132,7 @@ impl Ga10xGpu {
         );
         ga10x_gsp::note(
             self.pci,
-            b"heap split: user video memory to, kernel-side from, to, stock CPU-RM heap size (615)\0",
+            b"heap split: user video memory to, kernel-side from, to, stock CPU-RM heap size (GMCAPI release)\0",
             self.mem.client_last,
             self.mem.int_floor,
             self.mem.int_top,
@@ -1182,12 +1182,12 @@ impl Ga10xGpu {
                 }
             }
         }
-        if self.r615() {
+        if self.gmc() {
             // the PMGR/CLK/PERF telemetry controls are not in the open 615 headers: their 615 layouts are not
             // verified, so they are not sent to GSP-RM 615
             ga10x_gsp::note(
                 self.pci,
-                b"615: telemetry (PMGR/CLK/PERF/thermal controls) off: 615 layouts not verified\0",
+                b"gmc: telemetry (PMGR/CLK/PERF/thermal controls) off: their GMCAPI-release layouts are not verified\0",
                 0,
                 0,
                 0,
@@ -1289,7 +1289,7 @@ impl Ga10xGpu {
     /// Caller must hold the RM API node's lock.
     #[inline(never)]
     fn poll_telemetry_locked(&mut self, include_thermal_limits: bool) {
-        if self.r615() {
+        if self.gmc() {
             return; // see boot_rm: no unverified 615 layouts
         }
         use nv_rs_core::rmapi::nvml_ctrl;
@@ -1528,10 +1528,10 @@ pub(crate) fn is_ga10x(gpu_id: u32) -> bool {
 }
 #[inline(never)]
 fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
-    if ga10x_gsp::rm615() && R615_TRIED.swap(true, Ordering::AcqRel) {
+    if ga10x_gsp::gmc_active() && GMC_TRIED.swap(true, Ordering::AcqRel) {
         ga10x_gsp::note(
             pci,
-            b"615: GSP-RM 615 was already booted once in this module load: open refused without booting again\0",
+            b"gmc: GSP-RM was already booted once in this module load: open refused without booting again\0",
             0,
             0,
             0,
@@ -1652,12 +1652,12 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
             let (dma_leaked, pending_hbm) = g.teardown();
             return Err((e, dma_leaked, pending_hbm));
         }
-        if g.r615() {
+        if g.gmc() {
             // ga10x_gsp_rm=615: GSP-RM and the kernel-side RM are up and stay up; the RM API presents the 615.71.09
             // interface (rmapi::abi, selected at module load)
             ga10x_gsp::note(
                 pci,
-                b"615: GSP-RM and kernel-side RM up; GPU published with the 615.71.09 RM API\0",
+                b"gmc: GSP-RM and kernel-side RM up; GPU published with the profile's RM API\0",
                 0,
                 0,
                 0,

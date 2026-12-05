@@ -4385,9 +4385,9 @@ pub unsafe extern "C" fn nv_rs_rmapi_set_force_p2p(node: *mut Node, force_p2p: u
 }
 
 fn auto_default_version_for_abi() -> &'static [u8] {
-    // The 615 interface (`ga10x_gsp_rm=615`) is that release's userspace ABI, whatever `gsp_abi` says.
+    // A driver profile (`ga10x_gsp_rm`) is that release's userspace ABI, whatever `gsp_abi` says.
     if nv_rs_core::rmapi::abi::current() == nv_rs_core::rmapi::abi::Abi::Gmc {
-        return nv_rs_core::rmapi::abi::IDENTITY_615.driver_version;
+        return nv_rs_core::rmapi::abi::identity(nv_rs_core::rmapi::abi::Abi::Gmc).driver_version;
     }
     #[cfg(not(nv_rs_edu_guest))]
     {
@@ -4437,17 +4437,60 @@ pub unsafe extern "C" fn nv_rs_rmapi_get_driver_version(out: *mut u8, out_len: u
     }
 }
 
-/// Selects the userspace RM API (`615` = 615.71.09 with `ga10x_gsp_rm=615`, anything else 580.178.04): the control
-/// tables and the build identity. Called once during module init, before `nv_rs_rmapi_set_driver_version` (whose
-/// `auto` default follows it) and before the device nodes are registered.
+unsafe extern "C" {
+    fn nv_rs_firmware_installed(name: *const u8) -> bool;
+}
+
+/// Selects the driver profile from `ga10x_gsp_rm` (`nv_rs_core::profile::request`): `580` keeps the 580.178.04 path,
+/// `<release>` / `<major>` a compiled-in profile, `auto` the newest profile whose GSP firmware is installed. Writes
+/// the selected release (NUL-terminated) to `version` and its open report items to `open_items`. Returns 1 with a
+/// profile, 0 for the 580 path, -1 for a release no profile covers, -2 for `auto` without installed firmware (both
+/// keep the 580 path). Called once during module init, before `nv_rs_rmapi_set_driver_version` (whose `auto` default
+/// follows the interface) and before the device nodes are registered.
+///
+/// # Safety
+/// `value` is `len` readable bytes (or null with `len` 0); `version` is `version_len` writable bytes or null;
+/// `open_items` is null or writable.
 #[unsafe(no_mangle)]
-pub extern "C" fn nv_rs_rmapi_set_rm_abi(release: u32) {
-    use nv_rs_core::rmapi::abi;
-    abi::set(if release == 615 {
-        abi::Abi::Gmc
+pub unsafe extern "C" fn nv_rs_profile_select(
+    value: *const u8,
+    len: usize,
+    version: *mut u8,
+    version_len: usize,
+    open_items: *mut u32,
+) -> i32 {
+    use nv_rs_core::profile::{self, Request, PROFILES};
+    let value = if value.is_null() || len == 0 {
+        &[][..]
     } else {
-        abi::Abi::R580
-    });
+        unsafe { core::slice::from_raw_parts(value, len) }
+    };
+    let (index, result) = match profile::request(value) {
+        Request::R580 => (None, 0),
+        Request::Unknown => (None, -1),
+        Request::Profile(i) => (Some(i), 1),
+        Request::Auto => match profile::newest_first()
+            .find(|&i| unsafe { nv_rs_firmware_installed(PROFILES[i].firmware.gsp_ga10x.as_ptr()) })
+        {
+            Some(i) => (Some(i), 1),
+            None => (None, -2),
+        },
+    };
+    profile::select(index);
+    if let Some(i) = index {
+        let p = PROFILES[i];
+        if !version.is_null() && version_len > 0 {
+            let n = p.version.len().min(version_len - 1);
+            for (k, &b) in p.version.as_bytes()[..n].iter().enumerate() {
+                unsafe { version.add(k).write_volatile(b) };
+            }
+            unsafe { version.add(n).write_volatile(0) };
+        }
+        if !open_items.is_null() {
+            unsafe { open_items.write(p.open_items) };
+        }
+    }
+    result
 }
 
 /// Sets an optional runtime override for the reported NVIDIA driver version string.

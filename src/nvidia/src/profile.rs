@@ -296,13 +296,16 @@ pub enum Request {
 /// Parses a `ga10x_gsp_rm` value against the compiled-in profiles.
 pub fn request(value: &[u8]) -> Request {
     let value = trim(value);
-    if value.is_empty() || value == b"580" {
+    if value.is_empty() || bytes_eq(value, b"580") {
         return Request::R580;
     }
-    if value == b"auto" {
+    if bytes_eq(value, b"auto") {
         return Request::Auto;
     }
-    if let Some(i) = PROFILES.iter().position(|p| p.version.as_bytes() == value) {
+    if let Some(i) = PROFILES
+        .iter()
+        .position(|p| bytes_eq(p.version.as_bytes(), value))
+    {
         return Request::Profile(i);
     }
     // a major: the newest profile whose version starts with `<major>.`
@@ -310,7 +313,8 @@ pub fn request(value: &[u8]) -> Request {
         let mut newest = None;
         for (i, p) in PROFILES.iter().enumerate() {
             let v = p.version.as_bytes();
-            if v.len() > value.len() && v.starts_with(value) && v[value.len()] == b'.' {
+            if v.len() > value.len() && bytes_eq(&v[..value.len()], value) && v[value.len()] == b'.'
+            {
                 newest = Some(i);
             }
         }
@@ -319,6 +323,21 @@ pub fn request(value: &[u8]) -> Request {
         }
     }
     Request::Unknown
+}
+
+/// Byte-wise equality without `memcmp` (the kernel object may not call it).
+fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 fn trim(mut s: &[u8]) -> &[u8] {
