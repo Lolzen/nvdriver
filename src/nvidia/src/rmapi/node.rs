@@ -178,13 +178,23 @@ struct ExportedObject {
     mem: Option<memory::Object>,
 }
 
-/// A `/dev/nvidiactl` file with GPUs attached (`NV_ESC_ATTACH_GPUS_TO_FD`): `gpus` holds a bit per attached GPU
-/// instance. Each attached GPU counts as held by an external kernel client until the file is closed
-/// (`nvidia_dev_get` -> `rm_set_external_kernel_client_count`), which `gpuIsInUse` reports.
+/// A `/dev/nvidiactl` file with GPUs attached (`NV_ESC_ATTACH_GPUS_TO_FD`): the attached GPUs by GPU ID (not by
+/// instance, which a later GPU can reuse). Each attached GPU counts as held by an external kernel client until the
+/// file is closed (`nvidia_dev_get` -> `rm_set_external_kernel_client_count`), which `gpuIsInUse` reports.
 #[derive(Clone, Copy)]
 struct AttachedFd {
     owner: u64,
-    gpus: u32,
+    gpus: [u32; ATTACHED_GPUS_MAX],
+    count: u8,
+}
+
+/// GPUs one file can attach: one per GPU instance.
+const ATTACHED_GPUS_MAX: usize = 32;
+
+impl AttachedFd {
+    fn has(&self, gpu_id: u32) -> bool {
+        self.gpus[..usize::from(self.count)].contains(&gpu_id)
+    }
 }
 
 struct ExportFdTable<A: RmAlloc = DefaultAlloc> {
@@ -2955,14 +2965,10 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             // (`gpuIsInUse`, the same in 580 and 615) comes from the node: a user client's device
             // (`_gpuGetUserClientCount`) or a file with the GPU attached (`externalKernelClientCount`).
             if matches!(request.cmd, client::CMD_ID_INFO | client::CMD_ID_INFO_V2) {
-                let mut attached = 0u32;
-                for a in self.exports.attached_owners.iter().flatten() {
-                    attached |= a.gpus;
-                }
-                let classes = &self.classes;
-                self.gpus.set_in_use(|gpu_id, instance| {
+                let (classes, attached) = (&self.classes, &self.exports.attached_owners);
+                self.gpus.set_in_use(|gpu_id, _| {
                     classes.device_on(gpu_id).is_some()
-                        || attached & 1u32.checked_shl(instance).unwrap_or(0) != 0
+                        || attached.iter().flatten().any(|a| a.has(gpu_id))
                 });
             }
             self.server.control_with_version(
@@ -3419,22 +3425,30 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         {
             return EINVAL;
         }
-        let mut gpus = 0u32;
+        let mut fd = AttachedFd {
+            owner,
+            gpus: [0; ATTACHED_GPUS_MAX],
+            count: 0,
+        };
         let mut offset = 0;
         while offset < top.len() {
             let gpu_id = word(top, offset);
             if gpu_id != 0 {
-                let Some(instance) = self.gpus.instance_of(gpu_id) else {
+                if self.gpus.instance_of(gpu_id).is_none() {
                     return EINVAL;
-                };
-                gpus |= 1u32.checked_shl(instance).unwrap_or(0);
+                }
+                if !fd.has(gpu_id) {
+                    // every attached GPU has its own instance, so a valid list never holds more
+                    if usize::from(fd.count) == ATTACHED_GPUS_MAX {
+                        return EINVAL;
+                    }
+                    fd.gpus[usize::from(fd.count)] = gpu_id;
+                    fd.count += 1;
+                }
             }
             offset += 4;
         }
-        let _ = self
-            .exports
-            .attached_owners
-            .insert(AttachedFd { owner, gpus });
+        let _ = self.exports.attached_owners.insert(fd);
         0
     }
 
