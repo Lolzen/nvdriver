@@ -4,6 +4,50 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-615. Branch `nv615-renew`: GSP-RM 615.71.09 on the GA10x path, merged into master's structure (2026-12-05 UTC)
+
+- **What this branch is.** `nv615`'s own commits ported onto master (`f3838d6`) as four commits, with one
+  implementation per behaviour instead of `nv615`'s and master's side by side. `nv615` itself merged master only up
+  to 2026-12-03 and conflicts with today's master in 11 files. `nv615`'s full trial log (615-1 to 615-8, P1 list)
+  is preserved verbatim in `reports/nv615-trial-log.md`; the scope analysis is `reports/nv615-port-scope.md`.
+- **Why master's flags do not replace it.** `gsp_abi=580|620` selects the framing of `gsp_bringup` only, and
+  `driver_version=auto` / `r620_translate` translate a 620.x *userspace* onto GSP-RM 580. Neither boots GSP-RM
+  615.71.09 (MCTP/NVDM queues with register-held counters, GMCAPI `GSP_INIT` with NVKV system/static info,
+  `EXEC_HS_BINARY`), and neither gives the 615 userspace its own RM API (615's control sizes differ from 620's, e.g.
+  0x20800102 580 vs 588 bytes, 0x2080012f 1664 vs 1824).
+- **Commits.** `f4e040f` trial harness + scope analysis; `e6e0cc5` 615 protocol core (`msgq615`, `nvkv`,
+  `gsp_615`, `fb_heap_615`; master's offline-only `gmcapi.rs` removed in favour of `nvkv`/`gsp_615`); `d1fefda`
+  the 615 userspace interface (`rmapi::abi` R580/R615 selects tables, identity, parameter sizes, GSS-legacy/BinaryApi
+  forwards, UVM routes; master's R620 resized sizes and `OPEN_RM_DISP_METHODS` are now part of the R580 interface
+  only); `cef195e` kernel/C (`ga10x_gsp_rm=580|615`, routing).
+- **One rule per behaviour (what changed against `nv615` and master):**
+  * GA10x element framing: the 580 header (`frame_element_payload`/`parse_reply`/`element_pages`) or `msgq615`;
+    master's never-used R620 branch of the GA10x framing (its `RPC_ABI` was fixed to R580) is removed.
+  * Kernel-side CPU-RM answers (link caps from config space, COHERENT/NONCOHERENT_DMA_FLAGS 5, DMABUF_CAPABILITY 1):
+    `gpu/cpu_rm_info.rs` for **both** releases (580's `kern_bus_ctrl.c` / `subdevice_ctrl_gpu_kernel.c` answer the
+    same), applied to every BUS/GPU_GET_INFO(_V2) reply on every path (`gsp_route::answer_cpu_rm_entries`); master's
+    `answer_dmabuf_capability` is folded in. **This changes 580 mode too** (link caps / DMA flags were GSP-RM's
+    answers there before): untested on silicon.
+  * Inline V2 controls built from v1 lists are sized from the active table (`gsp_param_size`,
+    `gr_info_v2_layout`; `abi_tests::gsp_side_info_v2_layouts_follow_the_table`): same numbers as before under 580.
+  * `r620_translate` (GR_GET_INFO batching, resized controls, the 376-byte channel struct) only toward GSP-RM 580:
+    615's channel struct is 376 bytes too, and would otherwise have been translated to 580's.
+  * Version string: Rust only (`VersionStore`, auto default follows `abi::current()`); `nv615`'s C override is gone.
+  * `rpc_615` reports whether a failed RPC was published, as master's `rpc_inplace_staged` callers expect (a failed
+    send counts as published, since part of a multi-element record may be in the queue).
+- **Offline checks (2026-12-05, container, no GPU):** `validate_all.sh --offline`: everything PASS except `modules`
+  and `guest_build` (no kernel tree in the container) and `test_symbol_conformance` (no `/sbin/modprobe`);
+  1606 core tests; the kernel staticlib built and linked, `check_kernel_module.py --object-only` PASS with IBT
+  enforced (largest stack 1016 B); `oracle_gsp_615.py` no diffs; all 615 oracle vectors and generators up to date;
+  `diff_uvm_ioctls_615.py --check-rust` 61 routes OK; `diff_rm_layouts_615.py --set kernel`: the 5 known differences,
+  all handled. Evidence category: offline only. **Nothing of this merged form has run on hardware.**
+- **Next (on the 4090 machine, the user's decision):** a 580-mode regression run first (`sudo bash
+  tools/ada_single_gpu_trial.sh run`, no `GSP_RM`), because 580 mode changed (CPU-RM info rule, master's code
+  paths); then `sudo GSP_RM=615 bash tools/ada_single_gpu_trial.sh run` (nvidia-smi, CUDA, parity suite, as trial 615-8). Still open from `nv615`: P1-e RUSD
+  (0xde), display class 0x73, `MEMACCT_GET_IMPL`, the CUDA heap 414 MiB smaller, PCIe D2H variance; master's
+  features added since 2026-12-03 (display instmem, GPU nice, memory mapper 0xfe) are untested in
+  615 mode.
+
 ## 0. Latest status (2026-12-01 19:46 UTC)
 
 - **PROACTIVE ROUND 2 100% PARITY PORT COMPLETE (`Wave 6 -> Wave 7 -> Wave 8 -> Wave 9`), GROUNDED STRICTLY IN REA (`nv-kernel.o_binary` 580.178.04 + `captures/golden/stock-620.73.04.json`) & VERIFIED WITH FULL VALIDATION GATES (`1,075` `nv-rs-core` tests + `2` `nv-rs-abi` + `1/1` `stock_capture_controls` with **0 open gaps**, `clippy -D warnings`, `IBT=0` & `IBT=1` `make modules` + `check_kernel_module.py` `largest_stack: 1016` / `0` GOT / `0` `memcpy` / `0` SIMD / `0` naked-ret / `0` bare-indirect, `18/18` `test_gate_cases.py`, and QEMU EDU non-IOMMU + `--iommu`):**
