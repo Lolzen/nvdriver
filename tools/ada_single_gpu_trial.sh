@@ -8,8 +8,8 @@
 #   bash tools/ada_single_gpu_trial.sh prepare      normal boot, as the desktop user (uses sudo for
 #                                                   /lib/firmware only); offline gate
 #                                                   (tools/validate_all.sh --offline, reused for the
-#                                                   same clean commit; SKIP_OFFLINE_GATE=1 skips it and
-#                                                   the run records that), builds, downloads, checks
+#                                                   same clean commit; `run` refuses without a pass
+#                                                   for the prepared revision), builds, downloads, checks
 #   sudo bash tools/ada_single_gpu_trial.sh run     test boot only (see below); asks for "YES"
 #   bash tools/ada_single_gpu_trial.sh report       normal boot again; summary + tarball to share
 #   sudo bash tools/ada_single_gpu_trial.sh reboot  sysrq restart (for NO_REBOOT=1 runs over SSH)
@@ -308,15 +308,11 @@ check_userspace615() {
 # AGENTS.md section 1.4: tools/validate_all.sh passes on this tree before anything runs on hardware (prepare's
 # reference run included). --offline: its live step would insmod nvidia_rs here, which the trial does itself.
 # A pass is reused for the same clean commit (the gate takes long); a dirty tree is validated every time.
-# SKIP_OFFLINE_GATE=1 skips it, and the config, the run's info.txt and its bundle say so.
+# There is no way to skip it: `run` refuses unless the config records a pass for the prepared revision.
 offline_gate() {
     local rev
     rev=$(git -C "$REPO" describe --always --dirty --abbrev=12)
-    if [ "${SKIP_OFFLINE_GATE:-0}" = 1 ]; then
-        log "WARN: SKIP_OFFLINE_GATE=1: the offline gate is not run; the run records 'skipped'"
-        printf 'skipped (%s)\n' "$rev" > "$PREP/validate.ok"
-        return 0
-    fi
+    [ "${SKIP_OFFLINE_GATE:-0}" = 0 ] || die "SKIP_OFFLINE_GATE is not supported: the offline gate has to pass before any hardware run (AGENTS.md 1.4)"
     if [ "${rev%-dirty}" = "$rev" ] && [ "$(cat "$PREP/validate.ok" 2>/dev/null)" = "passed $rev" ]; then
         log "== offline gate: passed before for $rev ($PREP/validate.txt)"
         return 0
@@ -787,6 +783,11 @@ run() {
     krel=$(cfg KREL); BDF=$(cfg BDF); ko_sha=$(cfg KO_SHA256)
     [ "$(uname -r)" = "$krel" ] || die "running kernel $(uname -r), prepared for $krel"
     sha_ok "$PREP/nvidia_rs.ko" "$ko_sha" || die "$PREP/nvidia_rs.ko changed since prepare"
+    # AGENTS.md 1.4: no hardware work without a passed offline gate for the revision the module was built from
+    case "$(cfg OFFLINE_GATE)" in
+        "passed $(cfg GIT_REV)") ;;
+        *) die "offline gate for this build is '$(cfg OFFLINE_GATE)', not 'passed $(cfg GIT_REV)': rerun prepare (it runs tools/validate_all.sh --offline)" ;;
+    esac
     list=""   # the kernel honours only the last module_blacklist= on the command line
     for tok in $(cat /proc/cmdline); do
         case "$tok" in module_blacklist=*) list=${tok#module_blacklist=} ;; esac
@@ -815,10 +816,6 @@ run() {
     sha_ok "$GSP_FW_DST" "$GSP_FW_SHA256" || die "$GSP_FW_DST missing or wrong"
     for f in $BOOT_FW_NAMES; do sha_ok "$BOOT_FW_DIR/$f" "$(boot_fw_sha256 "$f")" || die "$BOOT_FW_DIR/$f missing or wrong"; done
     [ "$GSP_RM" != 615 ] || { check_fw615; check_userspace615; }
-    case "$(cfg OFFLINE_GATE)" in
-        "passed $(cfg GIT_REV)") ;;
-        *) log "WARN: offline gate for this build: '$(cfg OFFLINE_GATE)' (git $(cfg GIT_REV)); AGENTS.md wants a pass before any hardware run" ;;
-    esac
     case "$GSP_RM:$(cfg REF_DRIVER)" in
         615:615.71.09|580:580.178.04) ;;
         *) log "WARN: the reference results were recorded on driver '$(cfg REF_DRIVER)', not the GSP_RM=$GSP_RM release; the run is not compared with its own release (rerun prepare on that driver)" ;;
