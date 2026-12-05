@@ -2642,11 +2642,16 @@ fn patch_fb_info_v2_heap(
     };
     // HEAP_SIZE: the stock CPU-RM's PMA total for GSP-RM's region table (CUDA's total memory) where the boot decoded
     // one (615: `fb_heap_gmc::pma_total`; 0 otherwise). The kernel-side pool counts as in use, as the stock RM's own
-    // PMA allocations do: HEAP_FREE stays what the client allocator can still hand out.
+    // PMA allocations do: HEAP_FREE stays what the client allocator can still hand out. A VRAM limit (`vram_limit_mb`)
+    // caps it as it caps RAM_SIZE and the client region.
+    let pma_total = match g.mem.vram_limit_bytes {
+        0 => g.mem.info.pma_total,
+        limit => g.mem.info.pma_total.min(limit),
+    };
     nv_rs_core::rmapi::gpu::patch_fb_info_v2_gsp_reply(
         params,
         g.mem.vram_limit_bytes,
-        total.max(g.mem.info.pma_total),
+        total.max(pma_total),
         free,
         largest_free,
     );
@@ -6831,7 +6836,8 @@ pub(crate) fn rusd_link(
         u64::from(b.default_interval_ms),
         0,
     );
-    let _ = node.classes.rusd.link(gpu, rusd_send);
+    // through `g`, which this path already holds: a lookup (`rusd_send`) would make a second `&mut` to it
+    let _ = node.classes.rusd.link(gpu, |_, req| rusd_send_on(g, req));
 }
 
 /// The SET_DATA_POLL RPC of `rmapi::rusd` (`_gpushareddataSendDataPollRpc`) on GSP-RM's internal subdevice.
@@ -6839,6 +6845,11 @@ fn rusd_send(gpu: u32, req: rusd::PollRequest) -> nv_rs_abi::NvStatus {
     let Some(g) = ga10x::get(gpu) else {
         return nv_rs_abi::NvStatus(ST_INVALID_STATE);
     };
+    rusd_send_on(g, req)
+}
+
+/// [`rusd_send`] on a GPU the caller already holds.
+fn rusd_send_on(g: &mut Ga10xGpu, req: rusd::PollRequest) -> nv_rs_abi::NvStatus {
     let mut p = rusd::set_data_poll_params(req);
     let (c, s) = (g.mem.info.client, g.mem.info.subdevice);
     let r = g.rm_control(c, s, rusd::cmd_set_data_poll(), &mut p);
