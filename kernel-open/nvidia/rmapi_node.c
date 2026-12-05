@@ -120,8 +120,10 @@ extern bool nv_rs_rmapi_set_gsp_abi(u32 gsp_abi_ver);
 extern void nv_rs_rmapi_set_strict_version_check(bool strict);
 extern size_t nv_rs_rmapi_get_driver_version(char *version, size_t len);
 extern void nv_rs_rmapi_set_driver_version(const char *version, size_t len);
+#ifndef NV_RS_PCI_TEST_EDU
 extern int nv_rs_profile_select(const u8 *value, size_t len, u8 *version, size_t version_len, u32 *open_items);
 extern const char *nv_rs_ga10x_gsp_rm(void);
+#endif
 /* the release of the selected driver profile (ga10x_gsp_rm), empty on the 580.178.04 path */
 static char nv_rs_profile_version[32];
 extern int nv_rs_rmapi_gpu_release(void *node, u32 minor);
@@ -5628,7 +5630,9 @@ int nv_rs_rmapi_node_init(void)
         if (!nv_rs_rmapi_set_gsp_abi(gsp_abi))
             pr_warn("nvidia_rs: gsp_abi=%u is not 580 or 620, keeping the default GSP-RM ABI\n",
                     gsp_abi);
-        /* the interface first: with driver_version=auto the reported version follows it (the profile's release) */
+        /* the interface first: with driver_version=auto the reported version follows it (the profile's release);
+         * the EDU guest build has no GA10x adapter and keeps the 580 interface */
+#ifndef NV_RS_PCI_TEST_EDU
         {
             const char *want = nv_rs_ga10x_gsp_rm();
             u32 open_items = 0;
@@ -5648,6 +5652,7 @@ int nv_rs_rmapi_node_init(void)
                 pr_warn("nvidia_rs: ga10x_gsp_rm=auto: no compiled-in driver profile has its firmware installed "
                         "(nvidia/<release>/gsp_ga10x.bin); keeping 580.178.04\n");
         }
+#endif
         nv_rs_rmapi_set_strict_version_check(strict_version_check);
         nv_rs_rmapi_set_driver_version(driver_version ? driver_version : "",
                                        driver_version ? strlen(driver_version) : 0);

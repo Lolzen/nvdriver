@@ -4522,6 +4522,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_get_driver_version(out: *mut u8, out_len: u
     }
 }
 
+#[cfg(not(nv_rs_edu_guest))]
 unsafe extern "C" {
     fn nv_rs_firmware_installed(name: *const u8) -> bool;
 }
@@ -4536,6 +4537,8 @@ unsafe extern "C" {
 /// # Safety
 /// `value` is `len` readable bytes (or null with `len` 0); `version` is `version_len` writable bytes or null;
 /// `open_items` is null or writable.
+/// Not in the EDU guest build (no GA10x adapter there; the guest keeps the 580 interface).
+#[cfg(not(nv_rs_edu_guest))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_profile_select(
     value: *const u8,
