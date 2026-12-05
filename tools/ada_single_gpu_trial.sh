@@ -102,6 +102,8 @@ case "$GSP_RM" in
     615) INSMOD_ARGS="$INSMOD_ARGS ga10x_gsp_rm=615 driver_version=615.71.09" ;;
     *) echo "ABORT: GSP_RM must be 580 or 615" >&2; exit 1 ;;
 esac
+# EXTRA_INSMOD: further module parameters for a diagnostic run, e.g. EXTRA_INSMOD="gsp_route_trace=1"
+[ -z "${EXTRA_INSMOD:-}" ] || INSMOD_ARGS="$INSMOD_ARGS $EXTRA_INSMOD"
 export GSP_RM   # the namespace child (__ns) picks the userspace by it
 FW615_DIR=$FW_ROOT/nvidia/615.71.09
 FW615_NAMES="gsp_ga10x.bin ucodes_ga10x.bin"
@@ -761,7 +763,7 @@ EOF
     {
         echo "git: $(cfg GIT_REV)"; echo "kernel: $(uname -a)"; echo "cmdline: $(cat /proc/cmdline)"
         echo "tainted before: $TAINT0"; echo "device: $BDF $(cfg DEVID)"
-        echo "ko sha256: $ko_sha"; echo "insmod: pci_target=$BDF $INSMOD_ARGS"
+        echo "ko sha256: $ko_sha"; echo "insmod: pci_target=$BDF $INSMOD_ARGS"; echo "extra insmod: ${EXTRA_INSMOD:-none}"
         echo "gsp_rm: $GSP_RM"
         if [ "$GSP_RM" = 615 ]; then
             for f in $FW615_NAMES; do echo "fw615 $f sha256: $(sha_of "$FW615_DIR/$f") bytes: $(stat -c %s "$FW615_DIR/$f")"; done
