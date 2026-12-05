@@ -4636,8 +4636,9 @@ unsafe extern "C" {
 /// Selects the driver profile from `ga10x_gsp_rm` (`nv_rs_core::profile::request`): `580` keeps the 580.178.04 path,
 /// `<release>` / `<major>` a compiled-in profile, `auto` the newest profile whose GSP firmware is installed. Writes
 /// the selected release (NUL-terminated) to `version` and its open report items to `open_items`. Returns 1 with a
-/// profile, 0 for the 580 path, -1 for a release no profile covers, -2 for `auto` without installed firmware (both
-/// keep the 580 path). Called once during module init, before `nv_rs_rmapi_set_driver_version` (whose `auto` default
+/// profile, 2 with an explicitly requested profile whose firmware is not installed (selected all the same: the
+/// firmware is loaded at the first open, so the operator may still install it; the caller warns), 0 for the 580 path,
+/// -1 for a release no profile covers, -2 for `auto` without installed firmware (both keep the 580 path). Called once during module init, before `nv_rs_rmapi_set_driver_version` (whose `auto` default
 /// follows the interface) and before the device nodes are registered.
 ///
 /// # Safety
@@ -4659,19 +4660,20 @@ pub unsafe extern "C" fn nv_rs_profile_select(
     } else {
         unsafe { core::slice::from_raw_parts(value, len) }
     };
+    // the whole firmware set the AD10x/GA10x boot loads (GSP-RM image and the boot ucodes): a partial install
+    // would commit the release's userspace interface and then fail at the first open
+    let installed = |i: usize| {
+        let fw = &PROFILES[i].firmware;
+        unsafe {
+            nv_rs_firmware_installed(fw.gsp_ga10x.as_ptr())
+                && nv_rs_firmware_installed(fw.ucodes_ga10x.as_ptr())
+        }
+    };
     let (index, result) = match profile::request(value) {
         Request::R580 => (None, 0),
         Request::Unknown => (None, -1),
-        Request::Profile(i) => (Some(i), 1),
-        // the whole firmware set the AD10x/GA10x boot loads (GSP-RM image and the boot ucodes): a partial
-        // install would commit the release's userspace interface and then fail at the first open
-        Request::Auto => match profile::newest_first().find(|&i| {
-            let fw = &PROFILES[i].firmware;
-            unsafe {
-                nv_rs_firmware_installed(fw.gsp_ga10x.as_ptr())
-                    && nv_rs_firmware_installed(fw.ucodes_ga10x.as_ptr())
-            }
-        }) {
+        Request::Profile(i) => (Some(i), if installed(i) { 1 } else { 2 }),
+        Request::Auto => match profile::newest_first().find(|&i| installed(i)) {
             Some(i) => (Some(i), 1),
             None => (None, -2),
         },

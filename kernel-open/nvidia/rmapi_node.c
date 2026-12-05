@@ -5646,9 +5646,13 @@ int nv_rs_rmapi_node_init(void)
             int sel = nv_rs_profile_select((const u8 *)want, strlen(want), (u8 *)nv_rs_profile_version,
                                            sizeof(nv_rs_profile_version), &open_items);
 
-            if (sel == 1)
+            if (sel == 1 || sel == 2)
                 pr_info("nvidia_rs: ga10x_gsp_rm=%s: driver profile %s\n", want, nv_rs_profile_version);
-            if (sel == 1 && open_items)
+            if (sel == 2)
+                pr_warn("nvidia_rs: driver profile %s: its firmware (nvidia/%s/gsp_ga10x.bin, ucodes_ga10x.bin) is not "
+                        "installed; the first open of an AD10x GPU fails until it is\n",
+                        nv_rs_profile_version, nv_rs_profile_version);
+            if ((sel == 1 || sel == 2) && open_items)
                 pr_warn("nvidia_rs: driver profile %s: %u item(s) of reports/driver-profiles/%s.md not ported yet\n",
                         nv_rs_profile_version, open_items, nv_rs_profile_version);
             else if (sel == -1)
@@ -5657,7 +5661,7 @@ int nv_rs_rmapi_node_init(void)
                         "--run NVIDIA-Linux-x86_64-<release>.run (docs/DRIVER_PROFILES.md)\n", want);
             else if (sel == -2)
                 pr_warn("nvidia_rs: ga10x_gsp_rm=auto: no compiled-in driver profile has its firmware installed "
-                        "(nvidia/<release>/gsp_ga10x.bin); keeping 580.178.04\n");
+                        "(nvidia/<release>/gsp_ga10x.bin and ucodes_ga10x.bin); keeping 580.178.04\n");
         }
 #endif
         nv_rs_rmapi_set_strict_version_check(strict_version_check);

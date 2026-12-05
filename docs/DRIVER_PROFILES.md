@@ -35,11 +35,17 @@ Module parameter `ga10x_gsp_rm` (string):
 - `580` (default): the 580.178.04 path, no profile.
 - `<release>`, e.g. `615.71.09`: that profile.
 - `<major>`, e.g. `615`: the newest compiled-in profile of that major.
-- `auto`: the newest compiled-in profile whose `nvidia/<release>/gsp_ga10x.bin` is installed (looked up in
-  `/lib/firmware/updates`, `/lib/firmware`, `/usr/lib/firmware`; the file is not loaded).
+- `auto`: the newest compiled-in profile whose `nvidia/<release>/gsp_ga10x.bin` and `ucodes_ga10x.bin` are
+  installed (looked up in `/lib/firmware/updates`, `/lib/firmware`, `/usr/lib/firmware`; the files are not loaded).
 
 A release without a profile keeps the 580 path and logs the pipeline command. The selected profile is logged at
-load (`nvidia_rs: ga10x_gsp_rm=...: driver profile <release>`), with a warning when its report still has open items.
+load (`nvidia_rs: ga10x_gsp_rm=...: driver profile <release>`), with a warning when its report still has open items
+and, for an explicit `<release>` / `<major>`, when its firmware is not installed (the profile is selected anyway: the
+firmware is loaded at the first open).
+
+The profile sets the RM API interface of the whole module, as a stock driver serves one release: every GPU it runs
+is then booted with that release's GSP-RM, which nvdriver's GMCAPI path does on AD10x only. A machine with other GPUs
+keeps `ga10x_gsp_rm=580`.
 With a profile, `rmapi::abi::current()` is `Gmc`, and `/proc/driver/nvidia/version`, the `auto` driver version,
 the firmware names and the RM API all follow it.
 
