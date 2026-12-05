@@ -718,6 +718,13 @@ pub(crate) fn tsg_alloc(
     let (ic, is) = (g.mem.info.client, g.mem.info.subdevice);
     let st = g.rm_control(ic, is, 0x2080_2a08, &mut size)?;
     let size = u32::from_le_bytes(size);
+    crate::gsp_route::trace(
+        b"tsg: method buffer size query (object, status, size)\0",
+        object,
+        st,
+        size,
+        0,
+    );
     if st != 0 || size == 0 || size > 0x4_0000 {
         return Ok(if st != 0 { st } else { ST_INVALID_STATE });
     }
@@ -729,6 +736,13 @@ pub(crate) fn tsg_alloc(
         let _ = fw::wr32(params, 4, 0);
     }
     let st = g.rm_alloc(client, parent, object, 0xa06c, params)?;
+    crate::gsp_route::trace(
+        b"tsg: GSP-RM alloc (object, status, params bytes, engineType)\0",
+        object,
+        st,
+        params.len() as u32,
+        fw::rd32(params, 12).unwrap_or(0),
+    );
     if st != 0 {
         return Ok(st);
     }
@@ -779,6 +793,13 @@ pub(crate) fn tsg_alloc(
         fw::wr32(&mut p, 0x50, 2).map_err(e)?;
         r = g.rm_control(client, object, 0xa06c_010a, &mut p);
     }
+    crate::gsp_route::trace(
+        b"tsg: promote method buffers (object, status, errno, size)\0",
+        object,
+        r.unwrap_or(0),
+        r.err().unwrap_or(0) as u32,
+        size,
+    );
     match r {
         Ok(0) => Ok(0),
         other => {

@@ -122,7 +122,7 @@ fn is_gsp_media_class(class: u32) -> bool {
     fw::is_gsp_media_class(class)
 }
 
-fn trace(what: &'static [u8], a: u32, b: u32, c: u32, d: u32) {
+pub(crate) fn trace(what: &'static [u8], a: u32, b: u32, c: u32, d: u32) {
     unsafe {
         if nv_rs_ga10x_route_trace() {
             nv_rs_ga10x_note(

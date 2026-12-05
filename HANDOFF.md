@@ -110,9 +110,14 @@ stock sends 0 to GSP-RM needs a capture.
   `channel::group_alloc` are unchanged from `nv615`, so the suspects are master code running in 615 mode for the
   first time: kernel `ga10x_objects::tsg_alloc` (zeroes hObjectError/hObjectEccError, adds the VAS, admin/privileged,
   interleave and schedule fields before `rm_alloc(.., 0xa06c, ..)`) and `gsp_route`'s TSG post-alloc
-  (`rmapi_node::on_tsg_alloc` / `apply_tsg_policy_ga10x`, GPU nice). *Next run (no new prepare needed for the
-  diagnosis, but the merge below needs one):* `sudo GSP_RM=615 EXTRA_INSMOD=gsp_route_trace=1 bash
-  tools/ada_single_gpu_trial.sh run`, so the route trace shows which step returns 0x1f. `EXTRA_INSMOD` (new) appends
+  (`rmapi_node::on_tsg_alloc` / `apply_tsg_policy_ga10x`, GPU nice). *Next run (prepare first: the merge below and
+  the new traces change the module):* `sudo GSP_RM=615 EXTRA_INSMOD=gsp_route_trace=1 bash
+  tools/ada_single_gpu_trial.sh run`; `tsg_alloc` now traces each step (`tsg: method buffer size query`,
+  `tsg: GSP-RM alloc` with params bytes and engineType, `tsg: promote method buffers`), so dmesg names the step
+  that returns 0x1f. 615's own constructor (`kchangrpapiConstruct`, ogkm 615.71.09) returns INVALID_ARGUMENT for
+  an unknown parent device, an invalid engine type (per-runlist CHRAM: Ada has it) or a GR engine other than GR0;
+  615's struct is 28 bytes with `reserved` (+20) and `internalFlags` (+24: TSG id and GSP_OWNED, set by the
+  kernel side before the RPC); 580's is 20 bytes. `EXTRA_INSMOD` (new) appends
   module parameters and is recorded in `info.txt`.
 - *Master merged (21 commits, 2026-12-05, up to 5e519089):* mostly GV11B/Jetson; for Ada relevant: VBIOS read through
   `fw::pci_rom_offset` (0 for a plain PCI ROM), peer BAR1 PTEs non-coherent, UVM file capacity 16384, rtN kthread in
