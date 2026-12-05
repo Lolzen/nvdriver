@@ -3303,7 +3303,9 @@ impl Ga10xGsp {
             gpu_phys_addr: info.bar[0],
             gpu_phys_fb_addr: info.bar[1],
             gpu_phys_inst_addr: info.bar[3],
-            gpu_phys_io_addr: if info.io_bars & (1 << 5) != 0 { info.bar[5] } else { 0 },
+            // GPU_PHYS_IO_ADDR is `busInfo.gpuPhysIoAddr` = `GPUATTACHARG.ioPhysAddr`, which the Linux open RM never
+            // sets: 0, and GSP-RM reports BAR 3's offset as 0 (NV2080_CTRL_CMD_BUS_GET_PCI_BAR_INFO) as on stock
+            gpu_phys_io_addr: 0,
             nv_domain_bus_device_func: bdf,
             host_arch: if cfg!(target_arch = "aarch64") { 4 } else { 1 },
             host_os_type: 1, // NVGMC_SI_HOST_OS_TYPE_UNIX

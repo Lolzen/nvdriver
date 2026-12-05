@@ -163,8 +163,17 @@ struct ExportedObject {
     mem: Option<memory::Object>,
 }
 
+/// A `/dev/nvidiactl` file with GPUs attached (`NV_ESC_ATTACH_GPUS_TO_FD`): `gpus` holds a bit per attached GPU
+/// instance. Each attached GPU counts as held by an external kernel client until the file is closed
+/// (`nvidia_dev_get` -> `rm_set_external_kernel_client_count`), which `gpuIsInUse` reports.
+#[derive(Clone, Copy)]
+struct AttachedFd {
+    owner: u64,
+    gpus: u32,
+}
+
 struct ExportFdTable<A: RmAlloc = DefaultAlloc> {
-    attached_owners: Slab<u64, 0, A>,
+    attached_owners: Slab<AttachedFd, 0, A>,
     fds: Slab<ExportFd, 0, A>,
     slots: Slab<ExportedObject, 0, A>,
 }
@@ -192,7 +201,7 @@ impl<A: RmAlloc> ExportFdTable<A> {
 
     fn purge_owner(&mut self, owner: u64) {
         for slot in self.attached_owners.iter_mut() {
-            if *slot == Some(owner) {
+            if slot.is_some_and(|a| a.owner == owner) {
                 *slot = None;
             }
         }
@@ -1552,9 +1561,17 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             // Commands of the client object read the GPU table and no object state; the id info's IN_USE bit
             // (`gpuIsInUse`: a user client holds a device of the GPU) comes from the object table.
             if matches!(request.cmd, client::CMD_ID_INFO | client::CMD_ID_INFO_V2) {
+                // a user client's device (`_gpuGetUserClientCount`) or a file with the GPU attached
+                // (`externalKernelClientCount`)
+                let mut attached = 0u32;
+                for a in self.exports.attached_owners.iter().flatten() {
+                    attached |= a.gpus;
+                }
                 let classes = &self.classes;
-                self.gpus
-                    .set_in_use(|gpu_id| classes.device_on(gpu_id).is_some());
+                self.gpus.set_in_use(|gpu_id, instance| {
+                    classes.device_on(gpu_id).is_some()
+                        || attached & 1u32.checked_shl(instance).unwrap_or(0) != 0
+                });
             }
             self.server
                 .control(caller, request, params, &self.gpus, &mut NoObjects, writes)
@@ -1583,19 +1600,26 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             .attached_owners
             .iter()
             .flatten()
-            .any(|&o| o == owner)
+            .any(|a| a.owner == owner)
         {
             return EINVAL;
         }
+        let mut gpus = 0u32;
         let mut offset = 0;
         while offset < top.len() {
             let gpu_id = word(top, offset);
-            if gpu_id != 0 && self.gpus.instance_of(gpu_id).is_none() {
-                return EINVAL;
+            if gpu_id != 0 {
+                let Some(instance) = self.gpus.instance_of(gpu_id) else {
+                    return EINVAL;
+                };
+                gpus |= 1u32.checked_shl(instance).unwrap_or(0);
             }
             offset += 4;
         }
-        let _ = self.exports.attached_owners.insert(owner);
+        let _ = self
+            .exports
+            .attached_owners
+            .insert(AttachedFd { owner, gpus });
         0
     }
 

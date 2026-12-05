@@ -342,7 +342,7 @@ fn gpu_id_info_of_a_lone_gsp_gpu() {
     let attached = table.attached(0).unwrap();
     assert_eq!(attached.sli_status, 0x41);
     assert_eq!(attached.flags.word(), 0x8);
-    table.set_in_use(|gpu_id| gpu_id == 0xd00);
+    table.set_in_use(|gpu_id, _| gpu_id == 0xd00);
     let mut block = [0u8; 32];
     block[0..4].copy_from_slice(&0xd00u32.to_le_bytes());
     assert_eq!(

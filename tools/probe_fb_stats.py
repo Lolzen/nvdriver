@@ -43,8 +43,12 @@ def ioctl(fd, req, data):
     return b
 
 
-def alloc(ctl, root, parent, new, cls):
-    b = ioctl(ctl, ESC_ALLOC, struct.pack("<IIII QQ III I", root, parent, new, cls, 0, 0, 0, 0, 0, 0))
+def alloc(ctl, root, parent, new, cls, params=None):
+    # as nvidia-smi: a pointer to the class's parameters with paramsSize 0 (the RM copies them at the class's own
+    # size: NV0080_ALLOC_PARAMETERS / NV2080_ALLOC_PARAMETERS, zero = device / subdevice 0); none for the client
+    keep, addr = buf(params) if params is not None else (None, 0)
+    b = ioctl(ctl, ESC_ALLOC, struct.pack("<IIII QQ III I", root, parent, new, cls, addr, 0, 0, 0, 0, 0))
+    del keep
     return struct.unpack_from("<I", b, 8)[0], struct.unpack_from("<I", b, 40)[0]
 
 
@@ -67,7 +71,14 @@ def stats_entry(raw, at):
 
 def main() -> int:
     index = int(sys.argv[1]) if len(sys.argv) > 1 else 0
-    out = {"driver": open("/proc/driver/nvidia/version").readline().strip()}
+    out = {}
+    for path in ("/proc/driver/nvidia/version", "/proc/driver/nvidia_rs/version"):
+        try:
+            with open(path) as f:
+                out["driver"] = f.readline().strip()
+            break
+        except OSError:
+            pass
     ctl = os.open("/dev/nvidiactl", os.O_RDWR)
     dev = None
     client = 0
@@ -92,11 +103,11 @@ def main() -> int:
         out["gpu_id"] = hex(gpu)
         dev = os.open(f"/dev/nvidia{index}", os.O_RDWR)
         ioctl(dev, ESC_REGISTER_FD, struct.pack("<i", ctl))
-        device, st = alloc(ctl, client, client, 0x5AA50020, 0x80)
+        device, st = alloc(ctl, client, client, 0x5AA50020, 0x80, bytes(128))
         if st:
             out["error"] = f"device alloc {st:#x}"
             return 1
-        sub, st = alloc(ctl, client, device, 0x5AA50030, 0x2080)
+        sub, st = alloc(ctl, client, device, 0x5AA50030, 0x2080, bytes(64))
         if st:
             out["error"] = f"subdevice alloc {st:#x}"
             return 1
