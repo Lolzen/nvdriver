@@ -168,6 +168,10 @@ static NvU64 fnv(const void *p, NvU32 n)
 #define gpuGetRpc(g) (&rpc)
 #undef IS_VIRTUAL
 #define IS_VIRTUAL(g) NV_FALSE
+/* 620: the vGPU branch's forward (never taken: IS_VIRTUAL is false); declared so newer compilers, which refuse an
+   implicit declaration, build it */
+#undef rpcGMCControl
+#define rpcGMCControl(g, r) ((void)(g), (void)(r), NV_ERR_NOT_SUPPORTED)
 #undef IS_GSP_CLIENT
 #define IS_GSP_CLIENT(g) NV_TRUE
 #undef IS_DCE_CLIENT
