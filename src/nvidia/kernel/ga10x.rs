@@ -65,9 +65,10 @@ const EMPTY: Slot = Slot {
     pending_hbm_baseline: AtomicU32::new(0),
 };
 static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
-/// A driver profile's GSP-RM boots at most once per GPU and module load: after a failed boot (or once the GPU went
-/// away) later opens of that GPU are refused instead of booting GSP-RM again on it; other GPUs keep their one boot.
-/// Each entry is `gpu_id + 1` of a GPU that was tried (0: free).
+/// A driver profile's GSP-RM boot of a GPU is tried once until it is confirmed over: after a failed boot later opens of
+/// that GPU are refused instead of booting GSP-RM again on it; a GPU whose GSP-RM was stopped cleanly (`end`: falcons
+/// and DMA confirmed stopped, nothing left to restore, e.g. for suspend or RTD3) is re-armed, so the open after resume
+/// boots it again. Other GPUs keep their own attempt. Each entry is `gpu_id + 1` of a GPU that was tried (0: free).
 static GMC_TRIED: [AtomicU32; MAX_GPUS] = [const { AtomicU32::new(0) }; MAX_GPUS];
 
 /// Records the first GMCAPI boot of `gpu_id`; `true` when it was tried already (or no entry is left to record it).
@@ -85,6 +86,14 @@ fn gmc_tried_before(gpu_id: u32) -> bool {
         }
     }
     true
+}
+
+/// A clean stop of `gpu_id`'s GMCAPI GSP-RM (see [`GMC_TRIED`]): its next open may boot it again.
+fn gmc_rearm(gpu_id: u32) {
+    let key = gpu_id.wrapping_add(1);
+    for t in GMC_TRIED.iter() {
+        let _ = t.compare_exchange(key, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
 }
 
 /// GR context buffers of a GA102 by `NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID` (GRAPHICS 0,
@@ -1646,7 +1655,7 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
         slot.state.store(FREE, Ordering::Release);
         ga10x_gsp::note(
             pci,
-            b"gmc: GSP-RM was already booted once on this GPU in this module load: open refused without booting again (gpu)\0",
+            b"gmc: GSP-RM boot on this GPU failed or was not confirmed stopped in this module load: open refused without booting again (gpu)\0",
             u64::from(gpu_id),
             0,
             0,
@@ -1779,10 +1788,14 @@ pub(crate) fn end(gpu_id: u32) {
             let mut pending_hbm = 0u32;
             let mut pci_raw = ptr::null_mut();
             let mut dsn = 0u64;
+            let mut gmc = false;
+            let mut stopped = false;
             if let Some(mut h) = unsafe { Heap::from_raw(p) } {
                 pci_raw = h.get().pci;
+                gmc = h.get().gmc();
                 dsn = unsafe { nv_rs_pci_dsn(pci_raw) };
                 (dma_leaked, pending_hbm) = h.get().teardown();
+                stopped = true;
                 drop(h);
             }
             if !dma_leaked && pending_hbm != 0 && !pci_raw.is_null() {
@@ -1801,6 +1814,20 @@ pub(crate) fn end(gpu_id: u32) {
                 }
             }
             let quarantine = dma_leaked || pending_hbm != 0;
+            if gmc && stopped && !quarantine {
+                // GSP-RM confirmed stopped after a successful boot: the next open boots it again
+                gmc_rearm(gpu_id);
+                if !pci_raw.is_null() {
+                    ga10x_gsp::note(
+                        pci_raw,
+                        b"gmc: GSP-RM stopped cleanly; the next open boots it again (gpu)\0",
+                        u64::from(gpu_id),
+                        0,
+                        0,
+                        0,
+                    );
+                }
+            }
             // Clear `pci_token` since this `pci` may be freed on removal; retain `dsn` for same-card recovery.
             s.pci_token.store(0, Ordering::Relaxed);
             s.dsn

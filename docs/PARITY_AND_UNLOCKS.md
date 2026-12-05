@@ -37,8 +37,8 @@ one ABI selector, one CPU-RM info rule for both releases, the R620 translations 
 values from the 615.71.09 driver profile) ran on the RTX 4090 in trial 615-12 (built from `b65014b5-dirty`, recorded in `d17ead5a`: `cuda_basic` round trip,
 CUDA parity suite with every digest equal to stock apart from the two known differences above, perf) and in a
 580-mode regression run (built from `f0b61a1d-dirty`, recorded in `4d429d37`: all steps passed). The PR 619 review
-fixes after that (615 event drain, RUSD lifetime and copies, per-GPU boot guard, queue memory failures, status
-record length) are checked offline only.
+fixes after that (615 event drain, RUSD lifetime and copies, per-GPU boot guard re-armed after a clean stop, queue memory failures,
+status record length) are checked offline only; a second 615 boot after suspend/resume has not run on hardware.
 
 ---
 

@@ -191,6 +191,13 @@ stock sends 0 to GSP-RM needs a capture.
 
 ## 0-615. Branch `nv615-renew`: GSP-RM 615.71.09 on the GA10x path, merged into master's structure (2026-12-05 UTC)
 
+- **To test on the RTX 4090 (user's decision 2026-12-05, PR 619 review): a second 615 boot after a clean stop.**
+  The per-GPU guard (`ga10x.rs` `GMC_TRIED`) now re-arms when `end` confirms GSP-RM stopped (`fini.dma_closed`, no
+  HBM restore pending) after a successful boot, so the open after S3/s2idle resume or RTD3 boots GSP-RM 615 again;
+  a failed or unconfirmed boot still refuses later opens. Never run on hardware: check a suspend/resume (or
+  runtime-PM) cycle with `GSP_RM=615`, looking for `gmc: GSP-RM stopped cleanly; the next open boots it again`
+  followed by a second full 615 boot in the kernel log, then `nvidia-smi` and `cuda_basic` again.
+
 - **What this branch is.** `nv615`'s own commits ported onto master (`f3838d6`) as four commits, with one
   implementation per behaviour instead of `nv615`'s and master's side by side. `nv615` itself merged master only up
   to 2026-12-03 and conflicts with today's master in 11 files. `nv615`'s full trial log (615-1 to 615-8, P1 list)
