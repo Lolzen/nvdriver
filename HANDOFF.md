@@ -119,6 +119,18 @@ stock sends 0 to GSP-RM needs a capture.
   615's struct is 28 bytes with `reserved` (+20) and `internalFlags` (+24: TSG id and GSP_OWNED, set by the
   kernel side before the RPC); 580's is 20 bytes. `EXTRA_INSMOD` (new) appends
   module parameters and is recorded in `info.txt`.
+- **Trial 615-12 (run-20261205-173029, git b65014b5-dirty, `gsp_route_trace=1`): `nv615-renew` reaches the
+  `nv615` state on silicon.** Machine healthy throughout (tainted 12288). `cuda_basic` rc 0 (H2D/D2H round trip
+  OK); `cuda_parity` passed, every digest equal to stock; the only differences are the two known ones,
+  `pageable_memory_access` (0 here, 1 stock) and `total_mem` (0x5f0000 apart, as in 615-9). TSG trace: 30 TSGs,
+  each size query / GSP-RM alloc (28 bytes, engineType 1) / method-buffer promote with status 0. Perf (3 runs,
+  torch cu128): HBM D2D 918 GB/s, triad 925, fp16 GEMM 170-171 TFLOPS, fp32 60, eager launch 4.1-4.2 us, PCIe
+  H2D/D2H 25/27 GB/s (run 2: 20/21, the known variance). `nvidia-smi -q` unchanged from 615-10 apart from live
+  values; `0x2080183c` does not appear in either nvidia-smi capture, so the merged host-only answer is not
+  exercised by this userspace. Still open against stock's `-q` (all already there in 615-10): PCIe link width
+  "Current: Unknown Error" and generation current 1 (stock 4/16x), Addressing Mode None (stock HMM, follows
+  pageable memory access), ECC error counters 0 / page blacklist No (stock N/A), Display Active (headless trial).
+  Next: the 580-mode regression run of this branch (`GSP_RM=580`), then the open `-q` items.
 - *Trial 615-11 (run-20261205-171821, git 239288f6-dirty, `gsp_route_trace=1`): cause of the TSG failure found.*
   Same result as 615-10 (machine healthy, nvidia-smi steps pass, `RM_ALLOC 0xa06c` = 0x1f), but the route trace has
   no `alloc (client, object, class, status)` line for the TSG: `gsp_route::post` runs only after the core accepted
