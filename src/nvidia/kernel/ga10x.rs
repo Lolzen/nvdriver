@@ -1552,17 +1552,6 @@ pub(crate) fn is_ga10x(gpu_id: u32) -> bool {
 }
 #[inline(never)]
 fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
-    if ga10x_gsp::gmc_active() && gmc_tried_before(gpu_id) {
-        ga10x_gsp::note(
-            pci,
-            b"gmc: GSP-RM was already booted once on this GPU in this module load: open refused without booting again (gpu)\0",
-            u64::from(gpu_id),
-            0,
-            0,
-            0,
-        );
-        return Err(ga10x_gsp::EOPNOTSUPP);
-    }
     let cur_dsn = unsafe { nv_rs_pci_dsn(pci) };
     // Check any quarantined slot for this `gpu_id`:
     // - If DMA/falcons were not confirmed stopped (`dma_leaked`), refuse new boots until hardware reset.
@@ -1650,6 +1639,20 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
     if twin {
         slot.state.store(FREE, Ordering::Release);
         return Err(EBUSY);
+    }
+    // recorded only here, once every check that refuses without touching the GPU has passed: an open refused
+    // above (quarantine, no slot, a racing boot) does not use up the GPU's one GMCAPI boot
+    if ga10x_gsp::gmc_active() && gmc_tried_before(gpu_id) {
+        slot.state.store(FREE, Ordering::Release);
+        ga10x_gsp::note(
+            pci,
+            b"gmc: GSP-RM was already booted once on this GPU in this module load: open refused without booting again (gpu)\0",
+            u64::from(gpu_id),
+            0,
+            0,
+            0,
+        );
+        return Err(ga10x_gsp::EOPNOTSUPP);
     }
     let r = (|| -> Result<*mut Ga10xGpu, (i32, bool, u32)> {
         // Safety: Ga10xGpu is valid all-zero (integers, bools, raw pointers, and the all-zero parts below).

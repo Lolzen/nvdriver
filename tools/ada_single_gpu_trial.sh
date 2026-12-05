@@ -6,7 +6,10 @@
 # (or when a step hangs).
 #
 #   bash tools/ada_single_gpu_trial.sh prepare      normal boot, as the desktop user (uses sudo for
-#                                                   /lib/firmware only); builds, downloads, checks
+#                                                   /lib/firmware only); offline gate
+#                                                   (tools/validate_all.sh --offline, reused for the
+#                                                   same clean commit; SKIP_OFFLINE_GATE=1 skips it and
+#                                                   the run records that), builds, downloads, checks
 #   sudo bash tools/ada_single_gpu_trial.sh run     test boot only (see below); asks for "YES"
 #   bash tools/ada_single_gpu_trial.sh report       normal boot again; summary + tarball to share
 #   sudo bash tools/ada_single_gpu_trial.sh reboot  sysrq restart (for NO_REBOOT=1 runs over SSH)
@@ -34,7 +37,8 @@
 #   nvidia-smi -L, nvidia-smi -q                       (580.178.04 userspace, extracted, not installed)
 #   tools/ioctl_capture/cuda_basic.py under the recorder
 #   tools/cuda_parity_suite.c                          only if cuda_basic.py round-tripped its data
-#   tools/perf_bench.py (3 runs, no llama.cpp)         only if SKIP_PERF != 1
+#   tools/perf_bench.py (3 runs, no llama.cpp)         only if SKIP_PERF != 1 and the parity suite
+#                                                      passed; a failed perf run ends the series
 # The kernel log is streamed to disk the whole time. After every step: taint and stuck-task check; a
 # new oops/soft-lockup/machine-check taint or a task stuck in uninterruptible sleep stops the
 # remaining steps, and so does a timeout. A separate watchdog restarts the machine through sysrq
@@ -301,6 +305,30 @@ check_userspace615() {
     esac
 }
 
+# AGENTS.md section 1.4: tools/validate_all.sh passes on this tree before anything runs on hardware (prepare's
+# reference run included). --offline: its live step would insmod nvidia_rs here, which the trial does itself.
+# A pass is reused for the same clean commit (the gate takes long); a dirty tree is validated every time.
+# SKIP_OFFLINE_GATE=1 skips it, and the config, the run's info.txt and its bundle say so.
+offline_gate() {
+    local rev
+    rev=$(git -C "$REPO" describe --always --dirty --abbrev=12)
+    if [ "${SKIP_OFFLINE_GATE:-0}" = 1 ]; then
+        log "WARN: SKIP_OFFLINE_GATE=1: the offline gate is not run; the run records 'skipped'"
+        printf 'skipped (%s)\n' "$rev" > "$PREP/validate.ok"
+        return 0
+    fi
+    if [ "${rev%-dirty}" = "$rev" ] && [ "$(cat "$PREP/validate.ok" 2>/dev/null)" = "passed $rev" ]; then
+        log "== offline gate: passed before for $rev ($PREP/validate.txt)"
+        return 0
+    fi
+    rm -f "$PREP/validate.ok"
+    log "== offline gate: tools/validate_all.sh --offline (log: $PREP/validate.txt; this takes a while)"
+    (cd "$REPO" && sh tools/validate_all.sh --offline) > "$PREP/validate.txt" 2>&1 \
+        || die "the offline gate failed (see $PREP/validate.txt and $REPO/target/validate-logs/): no hardware run before it passes"
+    ! grep -q '^FAIL ' "$PREP/validate.txt" || die "the offline gate reported FAIL steps (see $PREP/validate.txt)"
+    printf 'passed %s\n' "$rev" > "$PREP/validate.ok"
+}
+
 worst_case_minutes() {
     if [ "$GSP_RM" = 615 ]; then
         local perf615=0
@@ -343,6 +371,7 @@ prepare() {
         > "$PREP/build.log" 2>&1 || die "rustup toolchain install failed, see $PREP/build.log"
     (cd "$REPO" && rustc --version) 2>&1 | grep -q '^rustc 1\.100\.0 ' \
         || die "rustc in $REPO is not 1.100.0 ($(cd "$REPO" && rustc --version 2>&1)); put ~/.cargo/bin (rustup) before a distribution rustc in PATH"
+    offline_gate
     # a build that was cut off (crash, power loss, OOM) leaves half-written objects make takes as up to date:
     # always start from a clean tree, and never reuse the module copy of an earlier run
     rm -f "$PREP/nvidia_rs.ko"
@@ -461,6 +490,7 @@ prepare() {
         echo "PREPARED=$(date -Iseconds)"
         # the driver the reference results were recorded on: a run is compared only with its own release's
         echo "REF_DRIVER=$(ref_release)"
+        echo "OFFLINE_GATE=$(cat "$PREP/validate.ok" 2>/dev/null || echo none)"
     } > "$CONF"
     sync  # the module, the firmware and the references on disk before the test boot
     log "prepared. Reference results: $PREP/reference-parity.json, $PREP/reference-perf.jsonl"
@@ -586,7 +616,8 @@ watchdog() { # watchdog RUNDIR
         fi
         t=$(now)
         dl=$(cat "$run/deadline" 2>/dev/null)
-        case "$dl" in ''|*[!0-9]*) sleep 5; continue ;; esac
+        # an unreadable step deadline (being replaced, or a failed write) leaves the hard deadline in force
+        case "$dl" in ''|*[!0-9]*) dl=$hard ;; esac
         if [ "$t" -gt "$dl" ] || [ "$t" -gt "$hard" ]; then
             [ -e "$run/disarm" ] && exit 0
             emergency "$run" "watchdog: step '$(cat "$run/step" 2>/dev/null)' overran its time budget"
@@ -664,8 +695,13 @@ STEP_RC=0
 step() { # step NAME BUDGET_SECONDS CMD... (CMD must be a program, not a shell function)
     local name=$1 budget=$2
     shift 2
-    write_atomic "$RUN/step" "$name"
-    write_atomic "$RUN/deadline" "$(( $(now) + budget + 60 ))"
+    if ! { write_atomic "$RUN/step" "$name" && write_atomic "$RUN/deadline" "$(( $(now) + budget + 60 ))"; }; then
+        # the watchdog would time this step by the previous one's deadline: do not start it (gate: rc 125)
+        STEP_RC=125
+        echo "$name not started: the watchdog's step/deadline files could not be written" >> "$RUN/summary.txt"
+        log "$name: not started (deadline file)"
+        return "$STEP_RC"
+    fi
     log "== $name (budget ${budget}s)"
     timeout -k 10 "$budget" "$@" > "$RUN/$name.out" 2>&1
     STEP_RC=$?
@@ -764,6 +800,10 @@ run() {
     sha_ok "$GSP_FW_DST" "$GSP_FW_SHA256" || die "$GSP_FW_DST missing or wrong"
     for f in $BOOT_FW_NAMES; do sha_ok "$BOOT_FW_DIR/$f" "$(boot_fw_sha256 "$f")" || die "$BOOT_FW_DIR/$f missing or wrong"; done
     [ "$GSP_RM" != 615 ] || { check_fw615; check_userspace615; }
+    case "$(cfg OFFLINE_GATE)" in
+        "passed $(cfg GIT_REV)") ;;
+        *) log "WARN: offline gate for this build: '$(cfg OFFLINE_GATE)' (git $(cfg GIT_REV)); AGENTS.md wants a pass before any hardware run" ;;
+    esac
     case "$GSP_RM:$(cfg REF_DRIVER)" in
         615:615.71.09|580:580.178.04) ;;
         *) log "WARN: the reference results were recorded on driver '$(cfg REF_DRIVER)', not the GSP_RM=$GSP_RM release; the run is not compared with its own release (rerun prepare on that driver)" ;;
@@ -794,8 +834,9 @@ EOF
     mkdir -p "$RUN" || die "cannot create $RUN"
     NS=(unshare --mount --propagation private bash "$SELF" __ns "$RUN" "$BDF")
     exec > >(tee -ia "$RUN/console.log") 2>&1
-    write_atomic "$RUN/step" setup
-    write_atomic "$RUN/deadline" "$(( $(now) + 300 ))"
+    # the watchdog runs on these files: without them nothing below may touch the machine
+    write_atomic "$RUN/step" setup && write_atomic "$RUN/deadline" "$(( $(now) + 300 ))" \
+        || die "cannot write the watchdog's step and deadline files in $RUN; not starting"
     # Before the console goes dark nothing needs a restart: an interrupt just disarms and stops.
     trap 'touch "$RUN/disarm"; kill "${KMSG_PID:-0}" 2>/dev/null; echo "interrupted before start" >> "$RUN/summary.txt"; exit 130' INT TERM
     # dmesg --follow retries after EPIPE (ring-buffer overrun), unlike a plain read of /dev/kmsg.
@@ -814,6 +855,7 @@ EOF
         echo "tainted before: $TAINT0"; echo "device: $BDF $(cfg DEVID)"
         echo "ko sha256: $ko_sha"; echo "insmod: pci_target=$BDF $INSMOD_ARGS"; echo "extra insmod: ${EXTRA_INSMOD:-none}"
         echo "gsp_rm: $GSP_RM"
+        echo "offline gate: $(cfg OFFLINE_GATE)"
         if [ "$GSP_RM" = 615 ]; then
             for f in $FW615_NAMES; do echo "fw615 $f sha256: $(sha_of "$FW615_DIR/$f") bytes: $(stat -c %s "$FW615_DIR/$f")"; done
             echo "userspace615: $SMI615 sha256 $(sha_of "$SMI615"); nvml $(readlink -f "$(ldconfig -p | sed -n 's/.*libnvidia-ml\.so\.1 (libc6,x86-64) => //p' | head -n 1)")"
@@ -822,6 +864,8 @@ EOF
     } > "$RUN/info.txt"
     # the run keeps the config and the references it is compared with: a later prepare replaces those in $PREP
     mkdir -p "$RUN/reference" && cp -p "$CONF" "$RUN/config" || die_disarmed "cannot snapshot $CONF into $RUN"
+    [ ! -f "$PREP/validate.txt" ] || cp -p "$PREP/validate.txt" "$RUN/validate.txt" \
+        || die_disarmed "cannot snapshot $PREP/validate.txt into $RUN"
     for f in $REF_FILES; do
         [ ! -f "$PREP/$f" ] || cp -p "$PREP/$f" "$RUN/reference/" || die_disarmed "cannot snapshot $PREP/$f into $RUN"
     done
@@ -888,11 +932,17 @@ EOF
             gate "the parity suite (615)"
             cuda_verdict="$cuda_verdict; parity rc $STEP_RC"
             [ "$STEP_RC" -eq 0 ] && passed=1
-            if [ "${SKIP_PERF:-0}" != 1 ] && [ -f "$PREP/venv-cu128/.ok" ]; then
+            # no benchmark after a failed parity run, no further perf run after a failed one (as in 580 mode)
+            if [ "$STEP_RC" -ne 0 ]; then
+                cuda_verdict="$cuda_verdict; benchmark not run"
+            elif [ "${SKIP_PERF:-0}" != 1 ] && [ -f "$PREP/venv-cu128/.ok" ]; then
                 for i in $(seq "$PERF_RUNS"); do
                     step "perf$i" "$B_PERF" "${NS[@]}" "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)"
                     gate "perf run $i (615)"
-                    [ "$STEP_RC" -eq 0 ] || { passed=0; cuda_verdict="$cuda_verdict; perf run $i rc $STEP_RC"; }
+                    if [ "$STEP_RC" -ne 0 ]; then
+                        passed=0; cuda_verdict="$cuda_verdict; perf run $i rc $STEP_RC, later runs skipped"
+                        break
+                    fi
                 done
                 cuda_verdict="$cuda_verdict; perf ran"
             fi
@@ -925,14 +975,15 @@ EOF
     cu12=$(ls -d "$PREP"/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
     NS_EXTRA_LD=$cu12 step parity "$B_PARITY" "${NS[@]}" "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$BDF"
     gate "the parity suite"
-    # every step runs, so the run still records the benchmark; the result says whether all of them passed
+    # a failed step stops the GPU work after it: a wrong parity result can mean corrupted device state, and the
+    # benchmark would only load it further
     local passed=1 failed=""
-    [ "$STEP_RC" -eq 0 ] || { passed=0; failed=" (parity rc $STEP_RC"; }
+    [ "$STEP_RC" -eq 0 ] || finish "the parity suite failed (rc $STEP_RC); benchmark not run"
     if [ "${SKIP_PERF:-0}" != 1 ] && [ -f "$PREP/venv-cu128/.ok" ]; then
         for i in $(seq "$PERF_RUNS"); do
             step "perf$i" "$B_PERF" "${NS[@]}" "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)"
             gate "perf run $i"
-            [ "$STEP_RC" -eq 0 ] || { passed=0; failed="${failed:- (}${failed:+; }perf run $i rc $STEP_RC"; }
+            [ "$STEP_RC" -eq 0 ] || { passed=0; failed=" (perf run $i rc $STEP_RC; later runs skipped"; break; }
         done
     fi
     finish "all steps ran${failed:+$failed)}" "$passed"

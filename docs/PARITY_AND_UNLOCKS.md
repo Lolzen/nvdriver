@@ -34,10 +34,11 @@ mode). RUSD (`0xde`: one per-GPU buffer GSP-RM writes, poll mask union, `rmapi::
 CPU-RM side are implemented after trial 615-9, offline only (in 615 mode; 580 mode keeps the zeroed per-object
 `0xde` buffer). The form merged with master (`nv615-renew`:
 one ABI selector, one CPU-RM info rule for both releases, the R620 translations limited to 580 GSP-RM, the 615
-values from the 615.71.09 driver profile) ran on the RTX 4090 in trial 615-12 (`b65014b5`: `cuda_basic` round trip,
+values from the 615.71.09 driver profile) ran on the RTX 4090 in trial 615-12 (built from `b65014b5-dirty`, recorded in `d17ead5a`: `cuda_basic` round trip,
 CUDA parity suite with every digest equal to stock apart from the two known differences above, perf) and in a
-580-mode regression run (`f0b61a1d`: all steps passed). The PR 619 review fixes after that (615 event drain,
-RUSD lifetime and copies, per-GPU boot guard) are checked offline only.
+580-mode regression run (built from `f0b61a1d-dirty`, recorded in `4d429d37`: all steps passed). The PR 619 review
+fixes after that (615 event drain, RUSD lifetime and copies, per-GPU boot guard, queue memory failures, status
+record length) are checked offline only.
 
 ---
 
