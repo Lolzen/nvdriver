@@ -117,6 +117,47 @@ class ArchiveBuildTests(unittest.TestCase):
                 f"expected dynamic dependency {host_path} staged at {staged}",
             )
 
+    def test_host_library_dir_links_are_mirrored_for_the_guest_loader(self):
+        # Void Linux: /lib, /lib64 -> usr/lib and /usr/lib64 -> lib. Its glibc loader searches /usr/lib64/
+        # only; a real directory there (left by an earlier build) hid every library ldd reported in /usr/lib.
+        host = self.root / "hostroot"
+        (host / "usr/lib").mkdir(parents=True)
+        os.symlink("usr/lib", host / "lib")
+        os.symlink("usr/lib", host / "lib64")
+        os.symlink("lib", host / "usr/lib64")
+        guest_root = self.root / "target/vm/root"
+        stale = guest_root / "usr/lib64"
+        stale.mkdir(parents=True)
+        (stale / "ld-linux-x86-64.so.2").write_text("stale\n", encoding="utf-8")
+        library = self.root / "busybox"
+        self.stub("ldd", f'printf "\\tlibfixture.so.1 => {library} (0x0)\\n"\nexit 0')
+        self.stub("cpio", 'cat >/dev/null\nprintf "linked archive"')
+        env = dict(os.environ, BUSYBOX=str(self.root / "busybox"), NV_RS_VMLINUZ=str(self.root / "kernel"),
+                   NV_RS_INITRAMFS_HOST_ROOT=str(host), PATH=f"{self.bin_dir}:/usr/bin:/bin")
+        result = subprocess.run(["/bin/sh", str(self.script)], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(os.readlink(guest_root / "lib"), "usr/lib")
+        self.assertEqual(os.readlink(guest_root / "lib64"), "usr/lib")
+        self.assertEqual(os.readlink(guest_root / "usr/lib64"), "../usr/lib")
+        self.assertTrue((guest_root / "usr/lib").is_dir())
+        self.assertFalse((guest_root / "usr/lib/ld-linux-x86-64.so.2").exists())
+        # a second build keeps the links as they are
+        result = subprocess.run(["/bin/sh", str(self.script)], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(os.readlink(guest_root / "usr/lib64"), "../usr/lib")
+
+    def test_static_busybox_is_preferred_when_installed(self):
+        self.stub("busybox.static", "echo static-busybox")
+        self.stub("busybox", "echo dynamic-busybox")
+        self.stub("ldd", 'printf "\\tstatically linked\\n"\nexit 0')
+        self.stub("cpio", 'cat >/dev/null\nprintf "static archive"')
+        env = dict(os.environ, NV_RS_VMLINUZ=str(self.root / "kernel"), PATH=f"{self.bin_dir}:/usr/bin:/bin")
+        env.pop("BUSYBOX", None)
+        result = subprocess.run(["/bin/sh", str(self.script)], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        staged = (self.root / "target/vm/root/bin/busybox").read_text(encoding="utf-8")
+        self.assertIn("static-busybox", staged)
+
     def test_missing_ldd_fails_closed(self):
         # Build a clean PATH without ldd so stage_elf_deps must reject the build.
         minimal_bin = self.root / "minimal_bin"

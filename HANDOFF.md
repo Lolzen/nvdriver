@@ -151,8 +151,13 @@ stock sends 0 to GSP-RM needs a capture.
   `test_kernel_archive.py` (5). The EDU guest module failed modpost on the new profile selection (no GA10x adapter
   in the guest); fixed in `3df01c26` (selection production-only), guest module now builds (frame 1016 B). The
   QEMU runs themselves have not run yet: on Void the initramfs `busybox` is dynamically linked and fails to load its
-  libraries, `/init` dies and the guest panics before any test (environment, not this branch). Next: a static busybox
-  (`BUSYBOX=... sh tools/vm/build_initramfs.sh`) or `stage_elf_deps` fixed for Void's layout, then both runs.
+  libraries, `/init` dies and the guest panics before any test (environment, not this branch). Cause (reproduced
+  with Void's busybox 1.34.1_12 and glibc 2.41_1 in a chroot): Void's loader searches only `/usr/lib64/`, a link to
+  `/usr/lib` on the host but a real directory holding only the loader in the initramfs, so `libm.so.6` is not
+  found. Fixed in `build_initramfs.sh`: host library-directory links (`lib`, `lib64`, `lib32`, `usr/lib64`,
+  `usr/lib32`) are mirrored as relative links in the initramfs (a stale real directory is replaced), and
+  `busybox.static` (Void package `busybox-static`) is preferred when installed; `tests/vm/test_initramfs_build.py`
+  covers both (10 tests). Next: rebuild the initramfs and run both guests.
   Still open before merge: QEMU runs, CodeRabbit review (580-mode regression run: passed, see above).
 - *Trial 615-11 (run-20261205-171821, git 239288f6-dirty, `gsp_route_trace=1`): cause of the TSG failure found.*
   Same result as 615-10 (machine healthy, nvidia-smi steps pass, `RM_ALLOC 0xa06c` = 0x1f), but the route trace has
