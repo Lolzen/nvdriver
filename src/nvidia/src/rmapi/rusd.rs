@@ -245,7 +245,8 @@ impl<A: RmAlloc> Table<A> {
 
     /// The poll state of a GSP-RM just linked to the buffer (`_gpushareddataInitPollingFrequency`): it starts from
     /// the empty mask and the default interval, sent as such (the stock init path ignores the result). A GSP-RM
-    /// started again under live objects (nvdriver unloads GSP-RM on suspend) is then asked for their union.
+    /// started again under live objects (nvdriver unloads GSP-RM on suspend) is then asked for their union; when it
+    /// does not take that request, the update stays pending for [`Self::reconcile`], as a failed one of freed objects.
     pub fn link(
         &mut self,
         gpu: u32,
@@ -266,7 +267,13 @@ impl<A: RmAlloc> Table<A> {
                 interval_ms: b.default_interval_ms,
             },
         );
-        self.helper(gpu, send)
+        let st = self.helper(gpu, send);
+        if st != status::OK {
+            if let Some(b) = self.buffer_mut(gpu) {
+                b.dirty = true;
+            }
+        }
+        st
     }
 
     fn buffer_mut(&mut self, gpu: u32) -> Option<&mut Buffer> {

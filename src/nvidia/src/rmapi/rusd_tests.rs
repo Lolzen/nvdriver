@@ -298,6 +298,13 @@ fn a_restarted_gsp_rm_is_linked_and_then_asked_for_the_union() {
     gsp.reply = NvStatus(0x40);
     assert_eq!(t.link(GPU, gsp.send()), NvStatus(0x40));
     assert_eq!(t.buffer(GPU).unwrap().last_mask, 0);
+    // the refused union of the live objects stays pending: the next reconcile restores their polling
+    assert!(t.needs_reconcile());
+    gsp.reply = status::OK;
+    gsp.sent.clear();
+    t.reconcile(gsp.send());
+    assert_eq!(gsp.sent, [(GPU, req(0x9, 100))]);
+    assert!(!t.needs_reconcile());
     let b = t.take_buffer(GPU).unwrap();
     assert_eq!(b.pages, 0x1000);
     assert_eq!(t.buffer(GPU), None);
