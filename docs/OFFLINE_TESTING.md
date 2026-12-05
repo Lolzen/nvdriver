@@ -65,12 +65,17 @@ they match stock. Stock references are to the open-gpu-kernel-modules 580.178.04
   no checksum (`unpack_message_620`).
 - The kernel crate: `gsp_bringup::GspRpcEngine`, DMA allocation and coherency, session
   teardown, interrupts, timing, the CPU sequencer and boot (`execute_gsp_boot`), and the GA10x
-  runtime's own queues (`ga10x*.rs`). Their 615.71.09 queue library is checked separately:
-  `msgq_gmc` against NVIDIA's compiled `msgq.c` (`tools/oracle_gmc_msgq.py`) and the GMCAPI/NVKV
-  exchange against the compiled sources of each profile's release (`tools/gmc_facts.py`, `oracle_gmc_gmcapi.py`).
-  These tools only generate vectors (`src/nvidia/src/profile/v<release>/vectors/*.rs`, run by
-  `tools/driver_profile.py add`, see `docs/DRIVER_PROFILES.md`); the coverage is the Rust tests that compare
-  `msgq_gmc` / `gsp_gmc` against them (`cargo test -p nv-rs-core gmc`).
+  runtime's own queues (`ga10x*.rs`). Their GMCAPI-generation queue library and GMCAPI/NVKV exchange are
+  checked separately, in two steps:
+  - *Generated reference vectors.* The oracle tools (`tools/oracle_gmc_*.py`, `tools/gmc_facts.py`) compile
+    NVIDIA's sources of a release (`msgq.c`, the GMCAPI dispatch, the NVKV and static-info code, the HS-binary
+    loader) and record their behaviour as `src/nvidia/src/profile/v<release>/vectors/*.rs`.
+    `tools/driver_profile.py add` generates them for each profile's release (`docs/DRIVER_PROFILES.md`). They
+    are data only: generating them for a release tests nothing by itself.
+  - *Rust test coverage.* The tests of `msgq_gmc`, `gsp_gmc` and `nvkv` replay the **615.71.09** vectors
+    (`profile/v615_71_09/vectors/`, included by path) against the Rust code (`cargo test -p nv-rs-core gmc`,
+    `cargo test -p nv-rs-core nvkv`). The vectors of another profile's release are not replayed by any test
+    yet.
 
 ## Fuzz / property tests
 
