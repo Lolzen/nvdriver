@@ -88,7 +88,9 @@ def find_resource_list(o):
                 p = rel.get(base + n * REC + 8)
                 if not p or p[0] is None or p[0] not in o.secs or o.secs[p[0]]["sh_type"] == "SHT_NOBITS":
                     break
-                if p[1] + 8 > len(o.bytes(p[0])):  # a relocation into the last bytes of a section is no class
+                # the classId read at p[1] + 4 must lie inside the section: a relocation into its last bytes, or one
+                # before its start (a negative addend; unpack_from would count it from the end), is no class
+                if p[1] < 0 or p[1] + 8 > len(o.bytes(p[0])):
                     break
                 if o.u32(p[0], p[1] + 4) != o.u32(sec, base + n * REC + 4):
                     break
