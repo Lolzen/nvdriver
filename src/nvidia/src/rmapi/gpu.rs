@@ -6505,6 +6505,20 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             let caps = self.gpus.facts_mut(gpu_id).map_or(0, |g| g.semsurf_caps());
             let monitored_fence = (caps & 1) != 0;
             let is_64bit = (caps & 2) != 0;
+            // the same for a separate max-submitted memory, which semsurfConstruct_IMPL maps and checks for
+            // NVOS32_ATTR_LOCATION_PCI only without 64-bit semaphores (the kernel side writes max values into it)
+            if !is_64bit {
+                if let Some(memory::Object {
+                    gpu,
+                    backing: memory::Backing::System { pages, .. },
+                    ..
+                }) = max_mem
+                {
+                    if self.classes.rusd.is_buffer(gpu, pages) {
+                        return status::INVALID_PARAMETER;
+                    }
+                }
+            }
             if monitored_fence {
                 if let memory::Backing::System { pages, .. } = sem_mem.backing {
                     let shared = self.classes.semsurfs.iter().flatten().any(|existing| {
