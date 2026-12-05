@@ -3,8 +3,10 @@
 
     python3 tools/probe_fb_stats.py [GPU_INDEX] > fb-stats.json
 
-One RM client, a device and a subdevice on GPU `GPU_INDEX` (probe order and device minor, default 0), then three non-privileged
-controls, then the client is freed:
+One RM client, a device and a subdevice on GPU `GPU_INDEX` (probe order, default 0), then three non-privileged
+controls, then the client is freed. The GPU's device and subdevice instance come from
+`NV0000_CTRL_CMD_GPU_GET_ID_INFO_V2` (0x205) and its `/dev/nvidiaN` minor from `/proc/driver/nvidia/gpus/<bdf>/
+information` (bdf from `NV0000_CTRL_CMD_GPU_GET_PCI_INFO`, 0x21b); none of them is assumed from the index.
 
 * `NV2080_CTRL_CMD_FB_STATS_GET` (0x2080132f): total, os, GSP carveout, misc reserved, and for CPU-RM and GSP-RM
   the reserved heap, its free part, the reserved memory and the per-owner reservation table
@@ -13,7 +15,8 @@ controls, then the client is freed:
 * `NV2080_CTRL_CMD_FB_GET_INFO_V2` (0x20801303): TOTAL_RAM_SIZE, HEAP_SIZE, HEAP_FREE, FB_TAX_SIZE_KB, HEAP_START.
 
 The sequence is the one `nvidia-smi -L` issues on the stock 615.71.09 driver (version check, client, probed and
-attached ids, register the device fd, device, subdevice). Layouts are those of the 615.71.09 headers (compiled
+attached ids, register the device fd, device, subdevice), with the id and PCI queries before the device fd.
+Exit status: 0 when every query succeeded, 1 when the setup failed or no query succeeded, 2 when only some did. Layouts are those of the 615.71.09 headers (compiled
 offsets: FB_STATS_GET 9728 bytes, cpuFbInfo +32, gspFbInfo +4880, owner entries 24 bytes from +24 with rsvdSize +16;
 FB region entries 56 bytes from +8, regionTag +52; NVOS64 48 bytes). Nothing is written to the GPU.
 """
@@ -98,16 +101,40 @@ def main() -> int:
             out["error"] = f"probed ids {st:#x} {ids}"
             return 1
         gpu = ids[index]
+        out["gpu_id"] = hex(gpu)
         st, _ = control(ctl, client, client, 0x215, 132, struct.pack("<32I", gpu, *([0xFFFFFFFF] * 31)))
         out["attach_status"] = st
-        out["gpu_id"] = hex(gpu)
-        dev = os.open(f"/dev/nvidia{index}", os.O_RDWR)
+        if st:
+            out["error"] = f"attach {gpu:#x}: {st:#x}"
+            return 1
+        # NV0000_CTRL_GPU_GET_ID_INFO_V2_PARAMS: gpuId, gpuFlags, deviceInstance, subDeviceInstance, ... (32 bytes)
+        st, raw = control(ctl, client, client, 0x205, 32, struct.pack("<I", gpu))
+        if st:
+            out["error"] = f"id info {gpu:#x}: {st:#x}"
+            return 1
+        dev_inst, sub_inst = struct.unpack_from("<II", raw, 8)
+        out["device_instance"], out["subdevice_instance"] = dev_inst, sub_inst
+        # NV0000_CTRL_GPU_GET_PCI_INFO_PARAMS: gpuId, domain, bus (u16), slot (u16)
+        st, raw = control(ctl, client, client, 0x21B, 12, struct.pack("<I", gpu))
+        if st:
+            out["error"] = f"pci info {gpu:#x}: {st:#x}"
+            return 1
+        domain, bus, slot = struct.unpack_from("<IHH", raw, 4)
+        bdf = f"{domain:04x}:{bus:02x}:{slot:02x}.0"
+        out["bdf"] = bdf
+        minor = device_minor(bdf)
+        if minor is None:
+            out["error"] = f"no Device Minor for {bdf} in /proc/driver/nvidia/gpus"
+            return 1
+        out["device_minor"] = minor
+        dev = os.open(f"/dev/nvidia{minor}", os.O_RDWR)
         ioctl(dev, ESC_REGISTER_FD, struct.pack("<i", ctl))
-        device, st = alloc(ctl, client, client, 0x5AA50020, 0x80, bytes(128))
+        # NV0080_ALLOC_PARAMETERS.deviceId / NV2080_ALLOC_PARAMETERS.subDeviceId (rest zero)
+        device, st = alloc(ctl, client, client, 0x5AA50020, 0x80, struct.pack("<I", dev_inst).ljust(128, b"\0"))
         if st:
             out["error"] = f"device alloc {st:#x}"
             return 1
-        sub, st = alloc(ctl, client, device, 0x5AA50030, 0x2080, bytes(64))
+        sub, st = alloc(ctl, client, device, 0x5AA50030, 0x2080, struct.pack("<I", sub_inst).ljust(64, b"\0"))
         if st:
             out["error"] = f"subdevice alloc {st:#x}"
             return 1
@@ -135,6 +162,11 @@ def main() -> int:
         out["fb_info_status"] = st
         if not st:
             out["fb_info_kib"] = {hex(i): struct.unpack_from("<I", raw, 8 + 8 * n)[0] for n, i in enumerate(indices)}
+        ok = [out[k] == 0 for k in ("fb_stats_status", "fb_regions_status", "fb_info_status")]
+        if not any(ok):
+            out["error"] = "no FB query succeeded"
+            return 1
+        return 0 if all(ok) else 2
     finally:
         if client:
             try:
@@ -145,7 +177,19 @@ def main() -> int:
             os.close(dev)
         os.close(ctl)
         print(json.dumps(out, indent=1))
-    return 0
+
+
+def device_minor(bdf: str):
+    """`Device Minor` of the GPU at `bdf` as the loaded driver reports it (stock and nvidia_rs alike)."""
+    try:
+        with open(f"/proc/driver/nvidia/gpus/{bdf}/information") as f:
+            for line in f:
+                key, _, value = line.partition(":")
+                if key.strip() == "Device Minor":
+                    return int(value.strip())
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 if __name__ == "__main__":

@@ -97,10 +97,11 @@ CONFLICTING_MODULES="nvidia nvidia_drm nvidia_modeset nvidia_uvm nouveau nvidia_
 TAINT_STOP_MASK=$(( 16 | 128 | 16384 ))   # M (machine check), D (oops/die), L (soft lockup)
 INSMOD_ARGS="runtime_engines=1 enable_resizable_bar=0 ga10x_gsp=1 gsp_abi=580"
 GSP_RM=${GSP_RM:-580}
+case "$GSP_RM" in 615.71.09) GSP_RM=615 ;; 580.178.04) GSP_RM=580 ;; esac  # the exact release names the same mode
 case "$GSP_RM" in
     580) INSMOD_ARGS="$INSMOD_ARGS driver_version=$NV_VER" ;;
     615) INSMOD_ARGS="$INSMOD_ARGS ga10x_gsp_rm=615 driver_version=615.71.09" ;;
-    *) echo "ABORT: GSP_RM must be 580 or 615" >&2; exit 1 ;;
+    *) echo "ABORT: GSP_RM must be 580 (580.178.04) or 615 (615.71.09)" >&2; exit 1 ;;
 esac
 # EXTRA_INSMOD: further module parameters for a diagnostic run, e.g. EXTRA_INSMOD="gsp_route_trace=1"
 [ -z "${EXTRA_INSMOD:-}" ] || INSMOD_ARGS="$INSMOD_ARGS $EXTRA_INSMOD"
@@ -121,6 +122,10 @@ CONF=$PREP/config
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { printf 'ABORT: %s\n' "$*" >&2; exit 1; }
 sha_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+# The release of the installed (reference) kernel driver, e.g. 615.71.09; empty when none is loaded.
+ref_release() { head -n 1 /proc/driver/nvidia/version 2>/dev/null | grep -oE '[[:space:]][0-9]+\.[0-9]+(\.[0-9]+)?([[:space:]]|$)' | head -n 1 | tr -d '[:space:]'; }
+REF_FILES="reference-parity.json reference-perf.jsonl reference-fb-stats.json reference-capture-cuda-basic.jsonl
+    reference-cuda-basic.out reference-capture-smi-q.jsonl reference-smi-q.out"
 sha_ok() { [ -f "$1" ] && [ "$(sha_of "$1")" = "$2" ]; }
 cfg() { sed -n "s/^$1=//p" "$CONF" | tail -n 1; }
 write_atomic() { printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; }
@@ -279,13 +284,13 @@ check_userspace615() {
     nvml=$(ldconfig -p 2>/dev/null | sed -n 's/.*libnvidia-ml\.so\.1 (libc6,x86-64) => //p' | head -n 1)
     [ -n "$nvml" ] || die "libnvidia-ml.so.1 not found by ldconfig"
     case "$(readlink -f "$nvml")" in
-        *615.71.09*) ;;
+        */*.so.615.71.09) ;;  # the release exactly, not a longer one that contains it
         *) die "libnvidia-ml.so.1 is $(readlink -f "$nvml"), not 615.71.09" ;;
     esac
     cuda=$(ldconfig -p 2>/dev/null | sed -n 's/.*libcuda\.so\.1 (libc6,x86-64) => //p' | head -n 1)
     [ -n "$cuda" ] || die "libcuda.so.1 not found by ldconfig"
     case "$(readlink -f "$cuda")" in
-        *615.71.09*) ;;
+        */*.so.615.71.09) ;;  # the release exactly, not a longer one that contains it
         *) die "libcuda.so.1 is $(readlink -f "$cuda"), not 615.71.09" ;;
     esac
 }
@@ -411,20 +416,20 @@ prepare() {
     log "== reference run on the installed driver ($(head -n 1 /proc/driver/nvidia/version 2>/dev/null))"
     local cu12 rc
     # the stock CPU-RM's FB split (reserved heap and its owners, region table, heap size), before any CUDA load
-    timeout 60 python3 "$REPO/tools/probe_fb_stats.py" > "$PREP/reference-fb-stats.json" 2> "$PREP/reference-fb-stats.err"
+    timeout -k 10 60 python3 "$REPO/tools/probe_fb_stats.py" > "$PREP/reference-fb-stats.json" 2> "$PREP/reference-fb-stats.err"
     rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference FB stats probe failed (rc $rc)"
     # the stock driver's ioctls for the same CUDA load and nvidia-smi -q the 615 run records, in the card's
     # current ECC mode (the run's captures are compared with these)
     NV_CAPTURE_OUT="$PREP/reference-capture-cuda-basic.jsonl" LD_PRELOAD="$PREP/nv_ioctl_capture.so" \
-        timeout 300 python3 "$REPO/tools/ioctl_capture/cuda_basic.py" > "$PREP/reference-cuda-basic.out" 2>&1
+        timeout -k 10 300 python3 "$REPO/tools/ioctl_capture/cuda_basic.py" > "$PREP/reference-cuda-basic.out" 2>&1
     rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference cuda_basic.py capture failed (rc $rc)"
     if command -v nvidia-smi > /dev/null; then
         NV_CAPTURE_OUT="$PREP/reference-capture-smi-q.jsonl" LD_PRELOAD="$PREP/nv_ioctl_capture.so" \
-            timeout 120 nvidia-smi -q > "$PREP/reference-smi-q.out" 2>&1
+            timeout -k 10 120 nvidia-smi -q > "$PREP/reference-smi-q.out" 2>&1
         rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference nvidia-smi -q capture failed (rc $rc)"
     fi
     cu12=$(ls -d "$PREP"/cu12libs/nvidia/*/lib | paste -sd: -)
-    LD_LIBRARY_PATH=$cu12 timeout 900 "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$bdf" \
+    LD_LIBRARY_PATH=$cu12 timeout -k 10 900 "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$bdf" \
         > "$PREP/reference-parity.json" 2> "$PREP/reference-parity.err"
     rc=$?; [ "$rc" -eq 0 ] || log "WARN: reference parity run failed (rc $rc)"
     if [ "${SKIP_PERF:-0}" != 1 ]; then
@@ -432,7 +437,7 @@ prepare() {
         local t0 took
         for n in $(seq "$PERF_RUNS"); do
             t0=$(now)
-            timeout 900 "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)" >> "$PREP/reference-perf.jsonl" \
+            timeout -k 10 900 "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)" >> "$PREP/reference-perf.jsonl" \
                 2>> "$PREP/reference-perf.err"
             rc=$?; took=$(( $(now) - t0 ))
             [ "$rc" -eq 0 ] || log "WARN: reference perf run $n failed (rc $rc)"
@@ -448,6 +453,8 @@ prepare() {
         echo "KO_SHA256=$(sha_of "$PREP/nvidia_rs.ko")"
         echo "GIT_REV=$(git -C "$REPO" describe --always --dirty --abbrev=12)"
         echo "PREPARED=$(date -Iseconds)"
+        # the driver the reference results were recorded on: a run is compared only with its own release's
+        echo "REF_DRIVER=$(ref_release)"
     } > "$CONF"
     sync  # the module, the firmware and the references on disk before the test boot
     log "prepared. Reference results: $PREP/reference-parity.json, $PREP/reference-perf.jsonl"
@@ -586,10 +593,34 @@ watchdog() { # watchdog RUNDIR
 # Runs inside `unshare --mount --propagation private`: presents nvidia_rs's nodes under the names
 # the unmodified libraries open (same layout as tools/vm/run_vfio_guest.py), then execs the command.
 # Setup failures exit with 230..237 (no tested program uses those codes).
+# A /dev private to this mount namespace: a tmpfs holding a bind mount of every host /dev entry (symlinks
+# copied, /dev/char rebuilt), so the mount points and links made for the nvidia nodes below exist only here and
+# nothing is left in the host's /dev when the namespace ends.
+private_dev() { # private_dev STAGEDIR
+    local host=$1/host-dev e n
+    mkdir -p "$host" && mount --rbind /dev "$host" || return 1
+    mount -t tmpfs -o mode=755,nosuid ns-dev /dev || return 1
+    for e in "$host"/* "$host"/.[!.]*; do
+        [ -e "$e" ] || [ -L "$e" ] || continue
+        n=/dev/${e##*/}
+        if [ -L "$e" ]; then
+            cp -P "$e" "$n" || return 1
+        elif [ "$n" = /dev/char ]; then
+            mkdir "$n" && cp -P "$e"/* "$n"/ 2>/dev/null
+            [ -d "$n" ] || return 1
+        elif [ -d "$e" ]; then
+            mkdir "$n" && mount --rbind "$e" "$n" || return 1
+        else
+            touch "$n" && mount --bind "$e" "$n" || return 1
+        fi
+    done
+}
+
 ns_child() { # ns_child RUNDIR BDF CMD...
     local run=$1 bdf=$2 st node idx p
     shift 2
     st=$run/ns-stage
+    private_dev "$st" || exit 238
     touch /dev/nvidiactl /dev/nvidia-uvm || exit 230
     mount --bind /dev/nvidia-rs-rmapi-ctl /dev/nvidiactl || exit 231
     if [ -c /dev/nvidia-rs-uvm ]; then mount --bind /dev/nvidia-rs-uvm /dev/nvidia-uvm || exit 232; fi
@@ -662,7 +693,7 @@ gate() { # gate WHAT
     case "$STEP_RC" in
         124|137) finish "$1 timed out" ;;
         125|126|127) finish "$1: command could not be run (rc $STEP_RC)" ;;
-        23[0-7]) finish "$1: namespace setup failed (rc $STEP_RC)" ;;
+        23[0-8]) finish "$1: namespace setup failed (rc $STEP_RC)" ;;
     esac
 }
 
@@ -727,6 +758,10 @@ run() {
     sha_ok "$GSP_FW_DST" "$GSP_FW_SHA256" || die "$GSP_FW_DST missing or wrong"
     for f in $BOOT_FW_NAMES; do sha_ok "$BOOT_FW_DIR/$f" "$(boot_fw_sha256 "$f")" || die "$BOOT_FW_DIR/$f missing or wrong"; done
     [ "$GSP_RM" != 615 ] || { check_fw615; check_userspace615; }
+    case "$GSP_RM:$(cfg REF_DRIVER)" in
+        615:615.71.09|580:580.178.04) ;;
+        *) log "WARN: the reference results were recorded on driver '$(cfg REF_DRIVER)', not the GSP_RM=$GSP_RM release; the run is not compared with its own release (rerun prepare on that driver)" ;;
+    esac
     for f in lib/libcuda.so.1 bin/nvidia-smi cuda-parity-suite native_hello.ptx nv_ioctl_capture.so; do
         [ -e "$PREP/$f" ] || die "$PREP/$f missing; rerun prepare"
     done
@@ -779,7 +814,12 @@ EOF
         fi
         [ -z "$unlock_note" ] || echo "note: $unlock_note"
     } > "$RUN/info.txt"
-    command -v lspci > /dev/null && timeout 30 lspci -vv -s "$BDF" > "$RUN/lspci-before.txt" 2>&1
+    # the run keeps the config and the references it is compared with: a later prepare replaces those in $PREP
+    mkdir -p "$RUN/reference" && cp -p "$CONF" "$RUN/config" || die "cannot snapshot $CONF into $RUN"
+    for f in $REF_FILES; do
+        [ ! -f "$PREP/$f" ] || cp -p "$PREP/$f" "$RUN/reference/" || die "cannot snapshot $PREP/$f into $RUN"
+    done
+    command -v lspci > /dev/null && timeout -k 10 30 lspci -vv -s "$BDF" > "$RUN/lspci-before.txt" 2>&1
     dmesg > "$RUN/dmesg-before.txt" 2>&1
 
     # From here on the screen is dark, so any interrupt ends in the restart path.
@@ -804,7 +844,7 @@ EOF
     gate "insmod"
     [ "$STEP_RC" -eq 0 ] || finish "insmod failed (rc $STEP_RC)"
     for f in /sys/module/nvidia_rs/parameters/*; do echo "${f##*/}=$(cat "$f" 2>/dev/null)"; done > "$RUN/params.txt"
-    command -v lspci > /dev/null && timeout 30 lspci -vv -s "$BDF" > "$RUN/lspci-after-insmod.txt" 2>&1
+    command -v lspci > /dev/null && timeout -k 10 30 lspci -vv -s "$BDF" > "$RUN/lspci-after-insmod.txt" 2>&1
 
     step nodes "$B_NODES" bash -c 'for i in $(seq 60); do [ -c /dev/nvidia-rs-rmapi-ctl ] && ls /dev/nvidia-rs-rmapi-gpu[0-9]* && exit 0; sleep 1; done; ls -l /dev/nvidia-rs-* 2>&1; exit 1'
     [ "$STEP_RC" -eq 0 ] || finish "device nodes did not appear"
@@ -829,6 +869,7 @@ EOF
         # the FB split as nvidia_rs reports it, before any CUDA load (compared with reference-fb-stats.json)
         step fb_stats 60 "${NS[@]}" python3 "$REPO/tools/probe_fb_stats.py"
         gate "the FB accounting probe (615)"
+        local fb_rc=$STEP_RC  # 0 every FB query answered, 2 some, 1 none or setup failed: counts toward the result
         # CUDA with the installed 615 libcuda (LD_LIBRARY_PATH is unset in the namespace in 615 mode)
         step capture_cuda_basic "$B_CUDA_BASIC" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-cuda-basic.jsonl" \
             "LD_PRELOAD=$PREP/nv_ioctl_capture.so" python3 "$REPO/tools/ioctl_capture/cuda_basic.py"
@@ -854,6 +895,7 @@ EOF
         else
             cuda_verdict="$cuda_verdict, round trip NOT confirmed"
         fi
+        [ "$fb_rc" -eq 0 ] || { passed=0; cuda_verdict="$cuda_verdict; FB probe rc $fb_rc"; }
         dmesg > "$RUN/dmesg-615.txt" 2>&1
         grep -E 'ga10x: |nvidia_rs' "$RUN/dmesg-615.txt" > "$RUN/r615.txt"
         finish "615: nvidia-smi steps ran; $cuda_verdict; $v615" "$passed"
@@ -919,13 +961,16 @@ report() {
     done
     local tarball
     tarball="$PREP/$(basename "$run").tar.gz"
-    local refs=() f
-    for f in reference-parity.json reference-perf.jsonl reference-fb-stats.json reference-capture-cuda-basic.jsonl \
-        reference-cuda-basic.out reference-capture-smi-q.jsonl reference-smi-q.out; do
-        [ -f "$PREP/$f" ] && refs+=("$f")
-    done
-    tar -czf "$tarball" -C "$PREP" "$(basename "$run")" config "${refs[@]}" 2>/dev/null \
-        || tar -czf "$tarball" -C "$PREP" "$(basename "$run")" config
+    if [ -f "$run/config" ]; then
+        # the run carries its own config and references (snapshotted when it started)
+        tar -czf "$tarball" -C "$PREP" "$(basename "$run")" || die "cannot write $tarball"
+    else
+        # a run from before the snapshot: the current config and references may belong to a later prepare
+        echo "NOTE: $run has no config snapshot; packing the current $CONF and references, which may not be the run's"
+        local refs=() f
+        for f in $REF_FILES; do [ -f "$PREP/$f" ] && refs+=("$f"); done
+        tar -czf "$tarball" -C "$PREP" "$(basename "$run")" config "${refs[@]}" || die "cannot write $tarball"
+    fi
     echo "--- everything in one file: $tarball"
     echo "(the capture-*.jsonl files and nvidia-smi output contain the GPU's UUID: share privately)"
 }
