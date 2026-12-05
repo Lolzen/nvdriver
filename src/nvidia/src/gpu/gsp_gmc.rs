@@ -1617,6 +1617,14 @@ pub fn finish_gmc_response(
     if h.size > max_response_size {
         return Err(gmc::err_internal_rm_error());
     }
+    // `payload` is the record (`status_payload`): data the header declares but the record does not hold is refused
+    // like an oversized answer, so the caller never reads past the record. The reference's record always holds it.
+    let room = payload
+        .len()
+        .saturating_sub(crate::gpu::gsp_rpc::GMCAPI_HEADER_BYTES);
+    if h.param == 0 && h.size as usize > room {
+        return Err(gmc::err_internal_rm_error());
+    }
     Ok((h.param, if h.param == 0 { h.size } else { 0 }))
 }
 

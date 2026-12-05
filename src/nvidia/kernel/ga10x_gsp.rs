@@ -2398,7 +2398,12 @@ impl Ga10xGsp {
             sleep_us(20);
         }
         let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
-        let m = fw::RpcReply::parse(&elem[ELEM_PAYLOAD..]).map_err(|_| (EIO, true))?;
+        // the reply is read from its own record only: a length past the record is a malformed reply
+        let payload = status_payload(elem);
+        let m = fw::RpcReply::parse(payload).map_err(|_| (EIO, true))?;
+        if m.length as usize > payload.len() {
+            return Err((EIO, true));
+        }
         let n = (m.length as usize)
             .saturating_sub(RPC_HEADER_BYTES)
             .min(max - RPC_HEADER_BYTES);
@@ -3935,8 +3940,10 @@ impl Ga10xGsp {
     #[inline(never)]
     fn rpc_event_gmc(&mut self, function: u32) -> Result<(), i32> {
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
-        let m = match fw::RpcReply::parse(&elem[ELEM_PAYLOAD..]) {
-            Ok(m) if (m.length as usize) <= fw::MAX_ELEMENT_BYTES - ELEM_PAYLOAD => m,
+        // header and declared length are checked against the event's own record, not the element scratch
+        let record = status_payload(elem).len();
+        let m = match fw::RpcReply::parse(&elem[ELEM_PAYLOAD..ELEM_PAYLOAD + record]) {
+            Ok(m) if (m.length as usize) <= record => m,
             _ => {
                 self.error(
                     b"gmc: RM RPC event with a bad header dropped (function)\0",
@@ -3969,17 +3976,21 @@ impl Ga10xGsp {
     /// otherwise wait out its timeout under `nv_rs_rmapi_lock`.
     #[inline(never)]
     fn gmc_event_gmc(&mut self, command: u32, size: u32) -> Result<(), i32> {
-        if size as usize > fw::MAX_ELEMENT_BYTES - ELEM_GMC_DATA {
+        let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
+        // the GMCAPI header's data length must fit the event's own record (and so the element)
+        let room = status_payload(elem)
+            .len()
+            .saturating_sub(nv_rs_core::gpu::gsp_rpc::GMCAPI_HEADER_BYTES);
+        if size as usize > room {
             self.error(
-                b"gmc: GMCAPI event larger than the element dropped (command, size)\0",
+                b"gmc: GMCAPI event larger than its record dropped (command, size, record data bytes)\0",
                 u64::from(command),
                 u64::from(size),
-                0,
+                room as u64,
                 0,
             );
             return Ok(());
         }
-        let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
         let data = &elem[ELEM_GMC_DATA..ELEM_GMC_DATA + size as usize];
         match gsp_gmc::check_gmc_event(command, data) {
             Ok(gsp_gmc::GmcEvent::ExecHsBinary(p)) => {
@@ -4334,7 +4345,7 @@ impl Ga10xGsp {
         *answered = true;
         let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
         let (status, len) = gsp_gmc::finish_gmc_response(
-            &elem[ELEM_PAYLOAD..],
+            status_payload(elem),
             gsp_gmc::gmc::gsp_init_max_response(),
         )
         .map_err(|s| {

@@ -299,6 +299,38 @@ fn exec_hs_binary_matches_reference_trace() {
 }
 
 #[test]
+fn gmc_response_data_must_fit_its_record() {
+    use crate::gpu::gsp_rpc::{GmcApiHeader, GMCAPI_HEADER_BYTES};
+    let record = |size: u32, status: u32, data: usize| {
+        let mut b = std::vec![0u8; GMCAPI_HEADER_BYTES + data];
+        GmcApiHeader::response(0x0102, size, 7, status)
+            .encode(&mut b)
+            .unwrap();
+        b
+    };
+    // data that the record holds: accepted, as before
+    assert_eq!(
+        finish_gmc_response(&record(0x40, 0, 0x40), 0x100),
+        Ok((0, 0x40))
+    );
+    // more data declared than the record holds (within the requested limit): refused
+    assert_eq!(
+        finish_gmc_response(&record(0x41, 0, 0x40), 0x100),
+        Err(gmc::err_internal_rm_error())
+    );
+    // the requested limit stays its own check, even when the record would hold the data
+    assert_eq!(
+        finish_gmc_response(&record(0x80, 0, 0x80), 0x40),
+        Err(gmc::err_internal_rm_error())
+    );
+    // a failed command carries no data: its declared size is not read
+    assert_eq!(
+        finish_gmc_response(&record(0x41, 0x1f, 0), 0x100),
+        Ok((0x1f, 0))
+    );
+}
+
+#[test]
 fn exec_hs_binary_refuses_oversized_transfers_before_touching_the_falcon() {
     let base = HsBinaryParams {
         imem_phys_addr: 0x1_2345_6700,
