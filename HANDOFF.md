@@ -4,6 +4,66 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-P. In progress: release-agnostic driver profiles for the GMCAPI path (planned 2026-12-05, branch `nv615-renew`)
+
+**Goal (user, 2026-12-05):** install a new beta (`621.73.03`, RTX 4090) without hand-editing the many 615.71.09
+values. Decisions the user made: profiles **side by side** (615.71.09 stays, new releases are added next to it);
+**build pipeline + report** (not runtime parsing: tables, layouts and NVKV keys are in the `.run` and the open
+source tree, not in the firmware); **build the pipeline first**, with 615.71.09 as the first profile. The user runs
+the pipeline for 621.73.03 and all tests/hardware trials on their machine (the container reaches neither
+github.com nor download.nvidia.com).
+
+**Design.**
+- *One procedure, data per release.* The GMCAPI-generation path (MCTP/NVDM queues, GMCAPI `GSP_INIT` with NVKV,
+  `EXEC_HS_BINARY`, the release's own RM API/UVM interface) is written once and named after the family, not the
+  release: `Abi::R615` -> `Abi::Gmc`, `gsp_615` -> `gsp_gmc`, `msgq615` -> `msgq_gmc`, `class_list_615` ->
+  `class_list_gmc`, `fb_heap_615` -> `fb_heap_gmc`, `r615` -> `gmc`, kernel log prefix `615:` -> `gmc:`.
+- *Profile* (`src/nvidia/src/profile.rs`, `DriverProfile`): version, build identity (`nvBldVer.h`), changelist,
+  firmware file names, layouts (`GSP_ARGUMENTS_CACHED`, queue parameters, GMCAPI limits/errors,
+  `GspLoadExecHsBinaryParams`, the RM control/alloc blocks the kernel side fills incl. `NV_CHANNEL_ALLOC_PARAMS`),
+  NVKV keys + engine map + GMCAPI table, RM API tables (methods/ancestors/resources), per-chip class DB, UVM routes
+  that differ from 580 + removed ioctls + the UVM field offsets the code reads, RUSD sizes/commands/intervals,
+  registry defaults (`ImexChannelCount`). Generated per release as `src/nvidia/src/profile/v<release>.rs` +
+  `v<release>/{tables,class_db,keys}.rs` + `v<release>/vectors/*.rs` (the oracle vectors of that release);
+  `profile/gmc_keys.rs` (key struct = union of all profiles' keys, a key a release lacks = never-matching sentinel)
+  and `profile/registry.rs` (`PROFILES`, oldest first) are generated too.
+- *Selection:* `ga10x_gsp_rm` becomes a string: `580` (default, unchanged behaviour), `<release>` (exact),
+  `<major>` (newest profile of that major), `auto` (newest compiled-in profile whose
+  `/lib/firmware/nvidia/<release>/gsp_ga10x.bin` exists). An unknown release keeps the 580 path with a clear
+  warning naming the pipeline command. `rmapi::abi::current()` is `Gmc` exactly when a profile is active;
+  `/proc/driver/nvidia/version`, the auto driver version, firmware paths and the system info sent to GSP-RM come
+  from the active profile.
+- *Pipeline* `tools/driver_profile.py`:
+  * `add --ogkm <open-gpu-kernel-modules@release> --run NVIDIA-Linux-x86_64-<release>.run` (or `--nv-kernel OBJ`,
+    or `--rmapi-tables JSON`): extracts every fact into `analysis/driver-profiles/<release>/` (layout facts compiled
+    from the tree's headers with its own Makefile flags, `tools/gmc_facts.py`; keys/engine map/GMCAPI table,
+    `tools/gmc_keys.py`; class DB, `tools/gmc_class_db.py`; RM API tables, `tools/decode_rmapi_tables.py` on the
+    open-kernel `nv-kernel.o_binary`; UVM routes from the headers + `uvm.c`; identity from `nvBldVer.h`), runs the
+    oracle tools (`tools/oracle_gmc_*.py`, formerly `*_615.py`, now `--root/--out` and release-independent) into
+    the profile's `vectors/`, renders the Rust and regenerates registry and key struct.
+  * `generate [--check]`: re-renders all profiles from `analysis/driver-profiles/*` (no source trees needed; wired
+    into `make check` instead of the old `generate_*_615.py --check`).
+  * `report <release> [--base <release>]` -> `reports/driver-profiles/<release>.md`: (1) data that changed and is
+    carried automatically; (2) **invariants** that changed and need code (MCTP/NVDM framing, RPC function/event
+    numbers, GMCAPI command IDs, shared 620 constants: the old `EXPECTED` set of `oracle_gsp_615.py`); (3) oracle
+    vectors that differ from the base release (logic of msgq/NVKV/static-info/system-info/GMCAPI/HS handler
+    changed -> REA and port before trusting the profile); (4) NVKV keys nvdriver uses that the release dropped or
+    renamed, and new keys; (5) control commands nvdriver answers itself whose size/flags/presence changed; (6) UVM
+    ioctl changes; (7) every reference function cited in nvdriver's comments (`kgsp*_IMPL`, `_kgsp*`, ...) whose
+    body hash changed against the base release, with the Rust files citing it. Per AGENTS.md §1 anything in (2),
+    (3), (5) or (7) is ported REA-first; the profile alone only covers what is data.
+- *Tests:* the vector tests replay the base profile's vectors; the profile tests check selection and that every
+  profile's data is consistent (the user runs them).
+
+**Open point found while planning:** the 615 path sends `NVGMC_SI_KERNEL_DRIVER_CHANGELIST` 38888698
+(`NV_LAST_OFFICIAL_CHANGELIST_NUM`) while the RM API reports `changelistNumber` 0 (observed, open-kernel build
+without `NV_BUILDMEISTER_BLD`); both macros are `NV_BUILD_CHANGELIST_NUM` in `kernel_gsp.c` /
+`client_resource.c`. The profile keeps today's values (`driver_changelist` = last official changelist); whether
+stock sends 0 to GSP-RM needs a capture.
+
+**Status:** renames done; profile type written; oracle tools generalised (`tools/oracle_gmc_*.py`); pipeline,
+consumer switch-over, C parameter and docs (`docs/DRIVER_PROFILES.md`) in progress. Not built yet in this form.
+
 ## 0-615. Branch `nv615-renew`: GSP-RM 615.71.09 on the GA10x path, merged into master's structure (2026-12-05 UTC)
 
 - **What this branch is.** `nv615`'s own commits ported onto master (`f3838d6`) as four commits, with one
