@@ -6648,7 +6648,11 @@ fn rusd_send(gpu: u32, req: rusd::PollRequest) -> nv_rs_abi::NvStatus {
         req.interval_ms,
         err(r),
     );
-    nv_rs_abi::NvStatus(status(r))
+    match r {
+        Ok(st) => nv_rs_abi::NvStatus(st),
+        // the transport failed: GSP-RM may have applied the request without our seeing its answer
+        Err(_) => rusd::UNCONFIRMED,
+    }
 }
 
 /// The poll update of `0xde` objects freed since the last call (their destructors' `_handlePollMaskHelper`).

@@ -4265,15 +4265,15 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
     /// (`dma_stopped`). Pages a memory object or an export still names are released with the last of them; pages
     /// GSP-RM may still write are retired and never released.
     pub fn rusd_release(&mut self, os: &mut dyn OsMemory, gpu: u32, dma_stopped: bool) {
+        if !dma_stopped {
+            // GSP-RM may still write the pages: they stay out of every release path, retired, or (without room
+            // for that) as the GPU's live buffer
+            let _ = self.classes.rusd.retire_buffer(gpu);
+            return;
+        }
         let Some(b) = self.classes.rusd.take_buffer(gpu) else {
             return;
         };
-        if !dma_stopped {
-            // without room to remember them the pages are leaked all the same: none of the release paths sees
-            // them as the buffer then, so the 0xde objects of this GPU must already be gone (detach frees them)
-            let _ = self.classes.rusd.retire(gpu, b.pages);
-            return;
-        }
         let backing = Backing::System {
             pages: b.pages,
             contiguous: true,

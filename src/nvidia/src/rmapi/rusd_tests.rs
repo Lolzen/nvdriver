@@ -320,6 +320,55 @@ fn a_retired_buffer_stays_out_of_every_release_path() {
 }
 
 #[test]
+fn a_buffer_retired_while_gsp_runs_is_never_unprotected() {
+    let mut t: Table = Table::new();
+    t.add_buffer(GPU, 0x1000, false).unwrap();
+    assert!(t.retire_buffer(GPU));
+    assert_eq!(t.buffer(GPU), None);
+    assert!(t.is_buffer(GPU, 0x1000));
+    // nothing left to retire (the host allocator never runs out, so the no-room path is not reached here)
+    assert!(!t.retire_buffer(GPU));
+    assert!(t.is_buffer(GPU, 0x1000));
+}
+
+#[test]
+fn an_unconfirmed_poll_request_is_sent_again_even_when_it_matches() {
+    let mut t: Table = Table::new();
+    t.add_buffer(GPU, 0x1000, false).unwrap();
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    let mut sent = std::vec::Vec::new();
+    assert_eq!(
+        t.request_data_poll(1, 0x10, 0x4, |_, r| {
+            sent.push(r.mask);
+            status::OK
+        }),
+        status::OK
+    );
+    // 0x8 may have reached GSP-RM without its answer: not a rejection, the object keeps 0x4, the state is unknown
+    assert_eq!(
+        t.request_data_poll(1, 0x10, 0x8, |_, r| {
+            sent.push(r.mask);
+            UNCONFIRMED
+        }),
+        UNCONFIRMED
+    );
+    // 0x4 again matches the object and last_mask, but GSP-RM may poll 0x8: it is sent
+    assert_eq!(
+        t.request_data_poll(1, 0x10, 0x4, |_, r| {
+            sent.push(r.mask);
+            status::OK
+        }),
+        status::OK
+    );
+    assert_eq!(sent, [0x4, 0x8, 0x4]);
+    // confirmed: an equal request is answered without sending
+    assert_eq!(
+        t.request_data_poll(1, 0x10, 0x4, |_, _| panic!("sent")),
+        status::OK
+    );
+}
+
+#[test]
 fn a_dup_is_another_reference_to_the_same_object() {
     let mut t: Table = Table::new();
     let mut gsp = Gsp::new();

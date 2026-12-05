@@ -316,25 +316,30 @@ impl Msgq {
         if !self.rx_linked {
             return 0;
         }
-        let mut write = regs.read(self.reg_rx_head);
-        if write.wrapping_sub(self.rx_read_ptr) > self.rx.msg_count {
-            write = if write == 0
-                && self.rx_write_ptr.wrapping_sub(self.rx_read_ptr) == self.rx.msg_count
-            {
-                self.rx_read_ptr
-            } else {
-                self.rx_write_ptr
-            };
-        }
+        let write = self.rx_write_from(regs.read(self.reg_rx_head));
         self.rx_write_ptr = write;
         self.rx_avail = self.rx_write_ptr.wrapping_sub(self.rx_read_ptr);
         self.rx_avail
     }
 
-    /// Whether the status queue's head register is past the read pointer: [`Self::rx_available`] as a read-only
-    /// hint (the cached write pointer is not updated), for a caller that only decides whether to drain.
+    /// The write pointer `msgqRxGetReadAvailable` uses for a head register value `head`: an out-of-window value
+    /// falls back to the cached one (or, at a wrap to 0 with the queue full, to the read pointer).
+    fn rx_write_from(&self, head: u32) -> u32 {
+        if head.wrapping_sub(self.rx_read_ptr) > self.rx.msg_count {
+            if head == 0 && self.rx_write_ptr.wrapping_sub(self.rx_read_ptr) == self.rx.msg_count {
+                self.rx_read_ptr
+            } else {
+                self.rx_write_ptr
+            }
+        } else {
+            head
+        }
+    }
+
+    /// Whether [`Self::rx_available`] would report entries, as a read-only hint (the cached write pointer is used
+    /// for the same out-of-window decision but not updated), for a caller that only decides whether to drain.
     pub fn rx_maybe_available(&self, regs: &mut impl Regs) -> bool {
-        self.rx_linked && regs.read(self.reg_rx_head) != self.rx_read_ptr
+        self.rx_linked && self.rx_write_from(regs.read(self.reg_rx_head)) != self.rx_read_ptr
     }
 
     /// `msgqRxGetReadBuffer`: byte offset of available entry `n` in their backing store.

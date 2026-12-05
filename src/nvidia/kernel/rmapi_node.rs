@@ -4557,9 +4557,15 @@ pub unsafe extern "C" fn nv_rs_profile_select(
         Request::R580 => (None, 0),
         Request::Unknown => (None, -1),
         Request::Profile(i) => (Some(i), 1),
-        Request::Auto => match profile::newest_first()
-            .find(|&i| unsafe { nv_rs_firmware_installed(PROFILES[i].firmware.gsp_ga10x.as_ptr()) })
-        {
+        // the whole firmware set the AD10x/GA10x boot loads (GSP-RM image and the boot ucodes): a partial
+        // install would commit the release's userspace interface and then fail at the first open
+        Request::Auto => match profile::newest_first().find(|&i| {
+            let fw = &PROFILES[i].firmware;
+            unsafe {
+                nv_rs_firmware_installed(fw.gsp_ga10x.as_ptr())
+                    && nv_rs_firmware_installed(fw.ucodes_ga10x.as_ptr())
+            }
+        }) {
             Some(i) => (Some(i), 1),
             None => (None, -2),
         },

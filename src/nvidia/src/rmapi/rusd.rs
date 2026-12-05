@@ -113,7 +113,14 @@ pub struct Buffer {
     pub interval_ms: u32,
     /// An object went since the last [`Table::reconcile`].
     dirty: bool,
+    /// A request may have reached GSP-RM without its answer ([`UNCONFIRMED`]): `last_mask`/`interval_ms` are
+    /// then not known to be what GSP-RM polls, so the next request is sent even when it matches them.
+    unconfirmed: bool,
 }
+
+/// What a poll `send` returns when the request may or may not have reached GSP-RM (the transport failed after
+/// it could have been published): unlike a status GSP-RM returned, it is no rejection.
+pub const UNCONFIRMED: NvStatus = status::TIMEOUT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Object {
@@ -180,6 +187,20 @@ impl<A: RmAlloc> Table<A> {
         self.retired.insert((gpu, pages)).is_some()
     }
 
+    /// The GPU's buffer leaves the live table while GSP-RM may still write it: it is retired first and only then
+    /// taken, so it is never in neither table. Without room to retire it the live record stays (still the buffer
+    /// for every release path; a new buffer for the GPU is then refused). `true` when it was retired.
+    pub fn retire_buffer(&mut self, gpu: u32) -> bool {
+        let Some(b) = self.buffer(gpu) else {
+            return false;
+        };
+        if !self.retire(gpu, b.pages) {
+            return false;
+        }
+        let _ = self.take_buffer(gpu);
+        true
+    }
+
     /// The buffer `gpuCreateRusdMemory_IMPL` made for `gpu`; `tesla` is the GPU's `bIsTesla` branding
     /// (`_gpushareddataInitPollingFrequency`: 100 ms for Tesla boards, otherwise the 500 ms default).
     pub fn add_buffer(&mut self, gpu: u32, pages: OsToken, tesla: bool) -> Result<(), NvStatus> {
@@ -199,6 +220,7 @@ impl<A: RmAlloc> Table<A> {
                 last_mask: 0,
                 interval_ms: interval,
                 dirty: false,
+                unconfirmed: false,
             })
             .map(|_| ())
             .ok_or(status::INSUFFICIENT_RESOURCES)
@@ -227,6 +249,7 @@ impl<A: RmAlloc> Table<A> {
         b.last_mask = 0;
         b.interval_ms = b.default_interval_ms;
         b.dirty = false;
+        b.unconfirmed = false; // a GSP-RM just linked has no earlier request
         let _ = send(
             gpu,
             PollRequest {
@@ -390,15 +413,17 @@ impl<A: RmAlloc> Table<A> {
         let Some(slot) = self.object_slot(client, handle) else {
             return status::INVALID_STATE;
         };
-        let (gpu, original) = match self.objects.as_mut_slice()[slot].as_mut() {
-            Some(o) if o.mask == mask => return status::OK,
-            Some(o) => {
-                let original = o.mask;
-                o.mask = mask;
-                (o.gpu, original)
-            }
-            None => return status::INVALID_STATE,
+        let Some(o) = self.objects.as_slice()[slot] else {
+            return status::INVALID_STATE;
         };
+        // nothing to change, unless GSP-RM may poll something else after an unconfirmed request
+        if o.mask == mask && !self.unconfirmed(o.gpu) {
+            return status::OK;
+        }
+        let (gpu, original) = (o.gpu, o.mask);
+        if let Some(o) = self.objects.as_mut_slice()[slot].as_mut() {
+            o.mask = mask;
+        }
         let st = self.helper(gpu, send);
         if st != status::OK {
             if let Some(o) = self.objects.as_mut_slice()[slot].as_mut() {
@@ -452,8 +477,11 @@ impl<A: RmAlloc> Table<A> {
             }
             return st;
         }
-        // another object holds the shorter global interval, or nothing changes
-        if (global < client_original && global < input) || global == input {
+        // another object holds the shorter global interval, or nothing changes (unless GSP-RM's state is unknown
+        // after an unconfirmed request: then the union is sent again)
+        if ((global < client_original && global < input) || global == input)
+            && !self.unconfirmed(o.gpu)
+        {
             return status::OK;
         }
         // this object held the global interval and asks for a longer one: the minimum over all objects again
@@ -462,6 +490,11 @@ impl<A: RmAlloc> Table<A> {
             self.set_object_interval(slot, client_original);
         }
         st
+    }
+
+    /// Whether GSP-RM's poll state for `gpu` is unknown after an [`UNCONFIRMED`] request.
+    fn unconfirmed(&self, gpu: u32) -> bool {
+        self.buffer(gpu).is_some_and(|b| b.unconfirmed)
     }
 
     fn set_object_interval(&mut self, slot: usize, interval_ms: u32) {
@@ -521,16 +554,22 @@ impl<A: RmAlloc> Table<A> {
         let Some(b) = self.buffer(gpu) else {
             return status::NOT_SUPPORTED;
         };
-        if req.mask == b.last_mask && req.interval_ms == b.interval_ms {
+        if req.mask == b.last_mask && req.interval_ms == b.interval_ms && !b.unconfirmed {
             return status::OK;
         }
         let st = send(gpu, req);
         if st != status::OK {
+            if st == UNCONFIRMED {
+                if let Some(b) = self.buffer_mut(gpu) {
+                    b.unconfirmed = true;
+                }
+            }
             return st;
         }
         if let Some(b) = self.buffer_mut(gpu) {
             b.last_mask = req.mask;
             b.interval_ms = req.interval_ms;
+            b.unconfirmed = false;
         }
         status::OK
     }

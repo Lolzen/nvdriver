@@ -671,6 +671,11 @@ ns_child() { # ns_child RUNDIR BDF CMD...
         ln -sfn "../nvidia$idx" "/dev/char/195:$idx"
     done
     mkdir -p "$st/proc_driver/nvidia/gpus/$bdf" "$st/sys_module/nvidia" "$st/sys_module/nvidia_uvm"
+    # nvidia_rs's own per-GPU information (Device Minor = the N of nvidia-rs-rmapi-gpuN, bound to /dev/nvidiaN
+    # above): tools that map a bus id to its node read it here, as under the stock driver
+    if [ -r "/proc/driver/nvidia/gpus/$bdf/information" ]; then
+        cat "/proc/driver/nvidia/gpus/$bdf/information" > "$st/proc_driver/nvidia/gpus/$bdf/information" || exit 230
+    fi
     printf 'ModifyDeviceFiles: 0\nDeviceFileUID: 0\nDeviceFileGID: 0\nDeviceFileMode: 438\n' \
         > "$st/proc_driver/nvidia/params"
     echo live > "$st/sys_module/nvidia/initstate"
@@ -692,6 +697,12 @@ ns_child() { # ns_child RUNDIR BDF CMD...
 }
 
 STEP_RC=0
+# Required steps that failed but let the run go on (their output is still worth recording): finish counts them,
+# so a later step's success cannot turn the run into a pass.
+REQUIRED_FAILED=""
+required() { # required WHAT (after the step's gate)
+    [ "$STEP_RC" -eq 0 ] || REQUIRED_FAILED="${REQUIRED_FAILED:+$REQUIRED_FAILED; }$1 rc $STEP_RC"
+}
 step() { # step NAME BUDGET_SECONDS CMD... (CMD must be a program, not a shell function)
     local name=$1 budget=$2
     shift 2
@@ -741,6 +752,10 @@ gate() { # gate WHAT
 
 finish() { # finish REASON [PASSED]; never returns. PASSED=1 only when every step of the run passed.
     local passed=${2:-0}
+    if [ -n "$REQUIRED_FAILED" ]; then
+        passed=0
+        set -- "$1 (required steps failed: $REQUIRED_FAILED)"
+    fi
     trap - INT TERM
     write_atomic "$RUN/step" finish
     write_atomic "$RUN/deadline" "$(( $(now) + 180 ))"
@@ -911,9 +926,11 @@ EOF
         step smi_L "$B_SMI" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-615-smi-L.jsonl" \
             "LD_PRELOAD=$PREP/nv_ioctl_capture.so" "$SMI615" -L
         gate "nvidia-smi -L (615)"
+        required "nvidia-smi -L"
         step smi_q "$B_SMI" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-615-smi-q.jsonl" \
             "LD_PRELOAD=$PREP/nv_ioctl_capture.so" "$SMI615" -q
         gate "nvidia-smi -q (615)"
+        required "nvidia-smi -q"
         # the FB split as nvidia_rs reports it, before any CUDA load (compared with reference-fb-stats.json)
         step fb_stats 60 "${NS[@]}" python3 "$REPO/tools/probe_fb_stats.py"
         gate "the FB accounting probe (615)"
@@ -962,8 +979,10 @@ EOF
     [ "$STEP_RC" -eq 0 ] || finish "first open failed (nvidia-smi rc $STEP_RC)"
     step smi_L "$B_SMI" "${NS[@]}" "$PREP/bin/nvidia-smi" -L
     gate "nvidia-smi -L"
+    required "nvidia-smi -L"
     step smi_q "$B_SMI" "${NS[@]}" "$PREP/bin/nvidia-smi" -q
     gate "nvidia-smi -q"
+    required "nvidia-smi -q"
     step capture_cuda_basic "$B_CUDA_BASIC" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-cuda-basic.jsonl" \
         "LD_PRELOAD=$PREP/nv_ioctl_capture.so" python3 "$REPO/tools/ioctl_capture/cuda_basic.py"
     gate "cuda_basic.py"

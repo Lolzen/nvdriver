@@ -547,10 +547,12 @@ def invariant_items(facts: dict) -> list:
 
 
 def open_items(version: str) -> list:
-    """The blocking report items not yet reviewed; without a report (the first profile) the fixed invariants."""
+    """The blocking report items not yet reviewed, recomputed from the current inputs against the report's base
+    (a saved report can be older than the data or nvdriver's code); without a report (the first profile) the
+    fixed invariants."""
     path = REPORTS / f"{version}.json"
     if path.is_file():
-        items = json.loads(path.read_text())["items"]
+        items = report_items(version, json.loads(path.read_text())["base"])
     else:
         items = invariant_items(load(version, "facts.json"))
     return [i for i in items if i["blocking"] and not review_closes(version, i)]
@@ -689,12 +691,23 @@ def generate(check: bool) -> int:
         rustfmt(list(staged.values()))
         rendered = {path: s.read_text() for path, s in staged.items()}
     stale = [p for p, c in rendered.items() if not p.is_file() or p.read_text() != c]
+    for v in versions:
+        path = REPORTS / f"{v}.json"
+        if path.is_file():
+            saved = json.loads(path.read_text())
+            if saved["items"] != report_items(v, saved["base"]):
+                # the report no longer says what open_items counts: regenerate it with `report`
+                stale.append(path)
     if check:
         for p in stale:
             print(f"stale: {p.relative_to(ROOT)}")
         print(f"driver profiles: {len(versions)} ({', '.join(versions)}), " + ("up to date" if not stale else "STALE"))
         return 1 if stale else 0
     for p in stale:
+        if p not in rendered:
+            print(f"  stale report {p.relative_to(ROOT)}: python3 tools/driver_profile.py report "
+                  f"{p.stem} --base {json.loads(p.read_text())['base']}")
+            continue
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(rendered[p])
         print(f"  wrote {p.relative_to(ROOT)}")
@@ -757,7 +770,8 @@ def report_items(version: str, base: str) -> list:
             items.append(item("vectors", f"vectors:{name}",
                               f"`vectors/{name}` differs from {base}: the reference procedure behaves differently",
                               True, f"diff -u src/nvidia/src/profile/{module(base)}/vectors/{name} "
-                                    f"src/nvidia/src/profile/{module(version)}/vectors/{name}"))
+                                    f"src/nvidia/src/profile/{module(version)}/vectors/{name}",
+                              evidence={"base": [base, body(a)], "release": body(b)}))
     # 4. NVKV keys
     nk, ok = load(version, "keys.json"), load(base, "keys.json")
     used = used_keys()
@@ -825,7 +839,8 @@ def report_items(version: str, base: str) -> list:
             continue
         what = "removed" if not b else "new" if not a else f"body changed ({b['file']})"
         items.append(item("functions", f"function:{name}", f"`{name}` {what}; cited in "
-                          f"{', '.join(cited.get(name, ['?'])[:5])}", True))
+                          f"{', '.join(cited.get(name, ['?'])[:5])}", True,
+                          evidence={"base": [base, a], "release": b}))
     return items
 
 
