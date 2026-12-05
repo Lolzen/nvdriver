@@ -106,9 +106,7 @@ def probe(rm: Path) -> str:
     if "nv_ioctl_query_device_intr_t" not in (rm.parent.parent / "kernel-open/common/inc/nv-ioctl.h").read_text():
         lines.append("typedef nv_ioctl_query_device_intr nv_ioctl_query_device_intr_t;")
     lines += [f"{t} *probe_{i};" for i, (_, t) in enumerate(TYPES)]
-    lines.append("#ifndef NV2080_CTRL_INTERNAL_KGR_MAX_SUBCTX_COUNT")
-    lines.append("#define NV2080_CTRL_INTERNAL_KGR_MAX_SUBCTX_COUNT -1")
-    lines.append("#endif")
+    # no stand-in value for a number a tree lacks: it prints "undefined" and counts as MISSING, never as "same"
     lines.append("int main(void) {")
     for n in NUMBERS:
         lines.append(f'#ifdef {n}\n    printf("{n} %lld\\n", (long long)({n}));\n#else\n    printf("{n} undefined\\n");\n#endif')
