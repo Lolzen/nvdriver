@@ -301,9 +301,17 @@ def cmd_add(args) -> int:
 
 def publish(src: Path, dst: Path):
     """`dst` becomes a copy of `src` in one step: a reader sees the old file or the new one, never a part."""
-    tmp = dst.with_name(f".{dst.name}.tmp")
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    # a temporary name of its own beside `dst` (same filesystem, so the rename is atomic): concurrent runs never
+    # write into each other's copy
+    fd, name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
+    os.close(fd)
+    tmp = Path(name)
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def previous(version: str):
