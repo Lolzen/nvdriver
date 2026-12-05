@@ -131,6 +131,8 @@ stock sends 0 to GSP-RM needs a capture.
   "Current: Unknown Error" and generation current 1 (stock 4/16x), Addressing Mode None (stock HMM, follows
   pageable memory access), ECC error counters 0 / page blacklist No (stock N/A), Display Active (headless trial).
   Next: the 580-mode regression run of this branch (`GSP_RM=580`), then the open `-q` items.
+  `cargo test --workspace` on `d17ead5a` (user's machine, 2026-12-05): core 1651 passed, 0 failed, 153 ignored;
+  all integration tests pass.
 - *Trial 615-11 (run-20261205-171821, git 239288f6-dirty, `gsp_route_trace=1`): cause of the TSG failure found.*
   Same result as 615-10 (machine healthy, nvidia-smi steps pass, `RM_ALLOC 0xa06c` = 0x1f), but the route trace has
   no `alloc (client, object, class, status)` line for the TSG: `gsp_route::post` runs only after the core accepted
