@@ -57,7 +57,7 @@
 # are added (an existing file with different content is never overwritten).
 #
 # GSP_RM=615, e.g. `sudo GSP_RM=615 bash tools/ada_single_gpu_trial.sh run`: boots
-# GSP-RM 615.71.09 instead (insmod ... ga10x_gsp_rm=615 driver_version=615.71.09) from the files the installed 615.71.09 driver
+# GSP-RM 615.71.09 instead (insmod ... ga10x_gsp_rm=615.71.09 driver_version=615.71.09; GSP_RM=615.71.09 is the same) from the files the installed 615.71.09 driver
 # put under /lib/firmware/nvidia/615.71.09/ (gsp_ga10x.bin, ucodes_ga10x.bin; nothing is installed or
 # changed there; the AD102 boot ucode of 615 is byte-identical to the 580 files above). nvidia_rs boots
 # GSP-RM, sends GMCAPI GSP_INIT, sets up the kernel-side RM over 615 RPCs (heap, BAR1 window, GR buffers,
@@ -104,7 +104,9 @@ GSP_RM=${GSP_RM:-580}
 case "$GSP_RM" in 615.71.09) GSP_RM=615 ;; 580.178.04) GSP_RM=580 ;; esac  # the exact release names the same mode
 case "$GSP_RM" in
     580) INSMOD_ARGS="$INSMOD_ARGS driver_version=$NV_VER" ;;
-    615) INSMOD_ARGS="$INSMOD_ARGS ga10x_gsp_rm=615 driver_version=615.71.09" ;;
+    # the exact release, not the major: the firmware and userspace checks are for 615.71.09, and `615` would pick
+    # the newest compiled-in 615 profile
+    615) INSMOD_ARGS="$INSMOD_ARGS ga10x_gsp_rm=615.71.09 driver_version=615.71.09" ;;
     *) echo "ABORT: GSP_RM must be 580 (580.178.04) or 615 (615.71.09)" >&2; exit 1 ;;
 esac
 # EXTRA_INSMOD: further module parameters for a diagnostic run, e.g. EXTRA_INSMOD="gsp_route_trace=1"
