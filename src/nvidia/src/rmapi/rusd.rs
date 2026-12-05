@@ -116,7 +116,14 @@ pub struct Buffer {
     /// A request may have reached GSP-RM without its answer ([`UNCONFIRMED`]): `last_mask`/`interval_ms` are
     /// then not known to be what GSP-RM polls, so the next request is sent even when it matches them.
     unconfirmed: bool,
+    /// Consecutive [`Table::reconcile`] updates of this GPU that failed (refused or unconfirmed).
+    reconcile_failures: u8,
 }
+
+/// How many consecutive failed reconcile updates of a GPU stay pending: reconcile runs after every escape, so a
+/// GSP-RM that keeps refusing or timing out must not cost every later escape an RPC. After that the GPU's next
+/// poll request (or a new GSP-RM link) brings the state back.
+pub const RECONCILE_RETRIES: u8 = 3;
 
 /// What a poll `send` returns when the request may or may not have reached GSP-RM (the transport failed after
 /// it could have been published): unlike a status GSP-RM returned, it is no rejection.
@@ -221,6 +228,7 @@ impl<A: RmAlloc> Table<A> {
                 interval_ms: interval,
                 dirty: false,
                 unconfirmed: false,
+                reconcile_failures: 0,
             })
             .map(|_| ())
             .ok_or(status::INSUFFICIENT_RESOURCES)
@@ -250,6 +258,7 @@ impl<A: RmAlloc> Table<A> {
         b.interval_ms = b.default_interval_ms;
         b.dirty = false;
         b.unconfirmed = false; // a GSP-RM just linked has no earlier request
+        b.reconcile_failures = 0;
         let _ = send(
             gpu,
             PollRequest {
@@ -505,6 +514,8 @@ impl<A: RmAlloc> Table<A> {
 
     /// The poll update the destructors of freed objects ask for (`_handlePollMaskHelper(pGpu, FALSE, TRUE)`, errors
     /// only logged), once per GPU an object left.
+    /// A failed update stays pending for the GPU (up to [`RECONCILE_RETRIES`] in a row): the objects' owners have
+    /// let go of them, so no later request of theirs would repair GSP-RM's poll state.
     pub fn reconcile(&mut self, mut send: impl FnMut(u32, PollRequest) -> NvStatus) {
         for i in 0..self.buffers.len() {
             let gpu = match self.buffers.as_mut_slice()[i].as_mut() {
@@ -514,7 +525,15 @@ impl<A: RmAlloc> Table<A> {
                 }
                 _ => continue,
             };
-            let _ = self.helper(gpu, &mut send);
+            let st = self.helper(gpu, &mut send);
+            if let Some(b) = self.buffers.as_mut_slice()[i].as_mut() {
+                if st == status::OK {
+                    b.reconcile_failures = 0;
+                } else {
+                    b.reconcile_failures = b.reconcile_failures.saturating_add(1);
+                    b.dirty = b.reconcile_failures < RECONCILE_RETRIES;
+                }
+            }
         }
     }
 
@@ -560,8 +579,11 @@ impl<A: RmAlloc> Table<A> {
         let st = send(gpu, req);
         if st != status::OK {
             if st == UNCONFIRMED {
+                // GSP-RM may poll what was asked although the caller undoes it (a failed allocation drops its
+                // object, a failed control keeps the old mask): the GPU owes GSP-RM an update
                 if let Some(b) = self.buffer_mut(gpu) {
                     b.unconfirmed = true;
+                    b.dirty = true;
                 }
             }
             return st;

@@ -369,6 +369,53 @@ fn an_unconfirmed_poll_request_is_sent_again_even_when_it_matches() {
 }
 
 #[test]
+fn an_unconfirmed_allocation_leaves_a_pending_update() {
+    let mut t: Table = Table::new();
+    t.add_buffer(GPU, 0x1000, false).unwrap();
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x4, |_, _| UNCONFIRMED), UNCONFIRMED);
+    // the object is gone, but GSP-RM may poll 0x4: the GPU has an update pending without anyone's help
+    assert_eq!(t.object_gpu(1, 0x10), None);
+    assert!(t.needs_reconcile());
+    let mut sent = std::vec::Vec::new();
+    t.reconcile(|_, r| {
+        sent.push(r.mask);
+        status::OK
+    });
+    assert_eq!(sent, [0]);
+    assert!(!t.needs_reconcile());
+}
+
+#[test]
+fn a_failed_reconcile_stays_pending_for_a_few_tries() {
+    let mut t: Table = Table::new();
+    t.add_buffer(GPU, 0x1000, false).unwrap();
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x4, |_, _| status::OK), status::OK);
+    t.remove_object(1, 0x10);
+    let mut tries = 0u8;
+    while t.needs_reconcile() {
+        t.reconcile(|_, _| {
+            tries += 1;
+            status::INVALID_STATE
+        });
+        assert!(tries <= RECONCILE_RETRIES);
+    }
+    assert_eq!(tries, RECONCILE_RETRIES);
+    // GSP-RM still polls 0x4: the next request sends the union again
+    assert_eq!(t.add_object(GPU, 2, 0x20), status::OK);
+    let mut sent = std::vec::Vec::new();
+    assert_eq!(
+        t.request_data_poll(2, 0x20, 0x8, |_, r| {
+            sent.push(r.mask);
+            status::OK
+        }),
+        status::OK
+    );
+    assert_eq!(sent, [0x8]);
+}
+
+#[test]
 fn a_dup_is_another_reference_to_the_same_object() {
     let mut t: Table = Table::new();
     let mut gsp = Gsp::new();
