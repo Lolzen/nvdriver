@@ -32,15 +32,30 @@ HEADERS = {
 DEFINE = re.compile(r"^#define\s+NVGMC_(SI|SC)_(\w+)\s+(\S+)")
 
 
+CONDITIONAL = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else)\b")
+
+
 def collect(root: Path, group: str):
+    """The keys as the headers define them. The headers are read as text, so a definition that depends on the
+    preprocessor (anything inside a conditional other than the include guard) or a key defined twice is refused
+    rather than taken from whichever line comes last."""
     out = []
+    seen = {}
     for name in HEADERS[group]:
         path = root / "src/nvidia/interface/gmcapi" / name
-        for line in path.read_text().splitlines():
+        lines = path.read_text().splitlines()
+        conditionals = [i for i, line in enumerate(lines, 1) if CONDITIONAL.match(line)]
+        if len(conditionals) > 1:  # the first is the include guard
+            raise SystemExit(f"{name}: preprocessor conditionals at lines {conditionals[1:]}: the keys depend on the "
+                             "build configuration; extend tools/gmc_keys.py to evaluate them with the compiler")
+        for line in lines:
             m = DEFINE.match(line)
             if not m or m.group(1).lower() != group:
                 continue
             key, value = m.group(2), m.group(3)
+            if key in seen:
+                raise SystemExit(f"{name}: NVGMC_{group.upper()}_{key} is defined again (first in {seen[key]})")
+            seen[key] = name
             r = re.fullmatch(r"(\d+):(\d+)", value)
             if r:
                 out.append((key, "field", int(r.group(1)), int(r.group(2)), name))

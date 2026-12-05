@@ -666,21 +666,23 @@ gate() { # gate WHAT
     esac
 }
 
-finish() { # finish REASON; never returns
+finish() { # finish REASON [PASSED]; never returns. PASSED=1 only when every step of the run passed.
+    local passed=${2:-0}
     trap - INT TERM
     write_atomic "$RUN/step" finish
     write_atomic "$RUN/deadline" "$(( $(now) + 180 ))"
     dmesg > "$RUN/dmesg-final.txt" 2>&1
     cat /proc/modules > "$RUN/modules-final.txt" 2>&1
     cat /proc/sys/kernel/tainted > "$RUN/tainted-final.txt"
-    echo "finished $(date -Iseconds) reason=$1" >> "$RUN/summary.txt"
+    echo "finished $(date -Iseconds) reason=$1 result=$([ "$passed" = 1 ] && echo pass || echo fail)" >> "$RUN/summary.txt"
     chown -R "$OWNER": "$RUN" 2>/dev/null
     touch "$RUN/finished"
     if [ "${NO_REBOOT:-0}" = 1 ]; then
         touch "$RUN/disarm"
         [ -n "${KMSG_PID:-}" ] && kill "$KMSG_PID" 2>/dev/null
         log "done ($1, NO_REBOOT=1). Do not load the installed NVIDIA driver in this boot; restart with: sudo bash $SELF reboot"
-        exit 0
+        [ "$passed" = 1 ] && exit 0
+        exit 1
     fi
     # The watchdog stays armed (deadline above) in case anything below blocks.
     echo "$(date -Iseconds) restarting through sysrq" >> "$RUN/summary.txt"
@@ -759,6 +761,12 @@ EOF
     setsid dmesg --follow < /dev/null > "$RUN/kmsg-live.txt" 2>&1 &
     KMSG_PID=$!
     setsid bash "$SELF" __watchdog "$RUN" < /dev/null > /dev/null 2>&1 &
+    local wd_pid=$!
+    sleep 1
+    if ! kill -0 "$wd_pid" 2>/dev/null; then
+        kill "$KMSG_PID" 2>/dev/null
+        die "the watchdog did not start; not starting (nothing has touched the GPU)"
+    fi
 
     {
         echo "git: $(cfg GIT_REV)"; echo "kernel: $(uname -a)"; echo "cmdline: $(cat /proc/cmdline)"
@@ -779,7 +787,14 @@ EOF
     # The firmware console draws into BAR1 of this GPU; stop it before the driver owns BAR1.
     for f in /sys/class/vtconsole/vtcon*; do
         grep -qi 'frame buffer' "$f/name" 2>/dev/null || continue
-        echo 0 > "$f/bind" && echo "unbound console: $(cat "$f/name")" >> "$RUN/info.txt"
+        if echo 0 > "$f/bind" && [ "$(cat "$f/bind" 2>/dev/null)" = 0 ]; then
+            echo "unbound console: $(cat "$f/name")" >> "$RUN/info.txt"
+        else
+            # nothing has touched the GPU yet: no restart needed, but the driver must not share BAR1 with it
+            touch "$RUN/disarm"; kill "${KMSG_PID:-0}" 2>/dev/null
+            echo "stopped: could not unbind $(cat "$f/name" 2>/dev/null)" >> "$RUN/summary.txt"
+            die "could not unbind the framebuffer console $(cat "$f/name" 2>/dev/null); not loading nvidia_rs"
+        fi
     done
     dmesg -n 1
     sync
@@ -818,7 +833,7 @@ EOF
         step capture_cuda_basic "$B_CUDA_BASIC" "${NS[@]}" env "NV_CAPTURE_OUT=$RUN/capture-cuda-basic.jsonl" \
             "LD_PRELOAD=$PREP/nv_ioctl_capture.so" python3 "$REPO/tools/ioctl_capture/cuda_basic.py"
         gate "cuda_basic.py (615)"
-        local cuda_verdict="cuda_basic rc $STEP_RC"
+        local cuda_verdict="cuda_basic rc $STEP_RC" passed=0
         if [ "$STEP_RC" -eq 0 ] && grep -q '^roundtrip_match True' "$RUN/capture_cuda_basic.out"; then
             cuda_verdict="$cuda_verdict, host-device round trip OK"
             # as in 580 mode: the parity suite, then the benchmark (compared with the stock 615 reference)
@@ -827,10 +842,12 @@ EOF
             NS_EXTRA_LD=$cu12 step parity "$B_PARITY" "${NS[@]}" "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$BDF"
             gate "the parity suite (615)"
             cuda_verdict="$cuda_verdict; parity rc $STEP_RC"
+            [ "$STEP_RC" -eq 0 ] && passed=1
             if [ "${SKIP_PERF:-0}" != 1 ] && [ -f "$PREP/venv-cu128/.ok" ]; then
                 for i in $(seq "$PERF_RUNS"); do
                     step "perf$i" "$B_PERF" "${NS[@]}" "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)"
                     gate "perf run $i (615)"
+                    [ "$STEP_RC" -eq 0 ] || { passed=0; cuda_verdict="$cuda_verdict; perf run $i rc $STEP_RC"; }
                 done
                 cuda_verdict="$cuda_verdict; perf ran"
             fi
@@ -839,7 +856,7 @@ EOF
         fi
         dmesg > "$RUN/dmesg-615.txt" 2>&1
         grep -E 'ga10x: |nvidia_rs' "$RUN/dmesg-615.txt" > "$RUN/r615.txt"
-        finish "615: nvidia-smi steps ran; $cuda_verdict; $v615"
+        finish "615: nvidia-smi steps ran; $cuda_verdict; $v615" "$passed"
     fi
     # First open of the GPU node boots GSP-RM; record it, and stop if it fails (a failed boot is
     # retried in full by every later open, on a GPU in an unknown state).
@@ -862,13 +879,17 @@ EOF
     cu12=$(ls -d "$PREP"/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
     NS_EXTRA_LD=$cu12 step parity "$B_PARITY" "${NS[@]}" "$PREP/cuda-parity-suite" "$PREP/native_hello.ptx" "$BDF"
     gate "the parity suite"
+    # every step runs, so the run still records the benchmark; the result says whether all of them passed
+    local passed=1 failed=""
+    [ "$STEP_RC" -eq 0 ] || { passed=0; failed=" (parity rc $STEP_RC"; }
     if [ "${SKIP_PERF:-0}" != 1 ] && [ -f "$PREP/venv-cu128/.ok" ]; then
         for i in $(seq "$PERF_RUNS"); do
             step "perf$i" "$B_PERF" "${NS[@]}" "$PREP/venv-cu128/bin/python" -c "$(perf_snippet)"
             gate "perf run $i"
+            [ "$STEP_RC" -eq 0 ] || { passed=0; failed="${failed:- (}${failed:+; }perf run $i rc $STEP_RC"; }
         done
     fi
-    finish "all steps ran"
+    finish "all steps ran${failed:+$failed)}" "$passed"
 }
 
 report() {

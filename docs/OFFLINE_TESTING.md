@@ -93,4 +93,4 @@ NV_RS_FUZZ_ITERS=30 cargo test -p nv-rs-core --lib fuzz_   # random payloads per
   single-bit corruption detection, RM control/alloc header round trips, and random-byte
   decoders that must not panic (CrashCat packets, the GA10x `GspStaticConfigInfo` parser
   `ga10x_gsp::parse_static_info`, the GMCAPI NVKV walker `nvkv::decode` and
-  `gsp_615::decode_static_info`).
+  `gsp_gmc::decode_static_info`).
