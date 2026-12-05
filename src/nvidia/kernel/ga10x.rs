@@ -801,6 +801,11 @@ impl Ga10xGpu {
     #[inline(never)]
     pub(crate) fn poll_hwmon(&mut self) -> nv_rs_core::gpu::hwmon_telemetry::HwmonSample {
         use nv_rs_core::gpu::hwmon_telemetry as ht;
+        // as at bring-up: the PMGR/CLK/PERF/thermal controls are not sent to a GMCAPI-release GSP-RM (their layouts
+        // there are not verified); the sample stays empty, so no hwmon value is valid
+        if self.gmc() {
+            return ht::HwmonSample::default();
+        }
         let transport_ok = if self.hwmon_disc.should_probe() {
             self.probe_hwmon_static()
         } else {
@@ -1533,13 +1538,8 @@ pub(crate) fn hwmon_poll(
     let Some(g) = get(gpu_id) else {
         return -19; // -ENODEV
     };
-    // as at bring-up: the PMGR/CLK/PERF/thermal controls are not sent to a GMCAPI-release GSP-RM (their layouts
-    // there are not verified); the sample stays empty, so no hwmon value is valid
-    let sample = if g.gmc() {
-        nv_rs_core::gpu::hwmon_telemetry::HwmonSample::default()
-    } else {
-        g.poll_hwmon()
-    };
+    // a GMCAPI-release GPU gets an empty sample (`poll_hwmon`)
+    let sample = g.poll_hwmon();
     unsafe { core::ptr::write(out, sample) };
     0
 }
