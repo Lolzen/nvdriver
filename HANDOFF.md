@@ -133,6 +133,15 @@ stock sends 0 to GSP-RM needs a capture.
   Next: the 580-mode regression run of this branch (`GSP_RM=580`), then the open `-q` items.
   `cargo test --workspace` on `d17ead5a` (user's machine, 2026-12-05): core 1651 passed, 0 failed, 153 ignored;
   all integration tests pass.
+- *PR gate status (user's machine, 2026-12-05; WIP PR `nv615-renew` -> master planned):* green: `cargo fmt --check`,
+  `clippy -D warnings`, `cargo test --workspace`, `make modules` + `check_kernel_module.py` (trial 615-12 build),
+  `audit-codegen` + `check_native_codegen.py` (largest frame 856 B), `test_gate_cases.py` (37 cases, IBT forced) +
+  `test_kernel_archive.py` (5). The EDU guest module failed modpost on the new profile selection (no GA10x adapter
+  in the guest); fixed in `3df01c26` (selection production-only), guest module now builds (frame 1016 B). The
+  QEMU runs themselves have not run yet: on Void the initramfs `busybox` is dynamically linked and fails to load its
+  libraries, `/init` dies and the guest panics before any test (environment, not this branch). Next: a static busybox
+  (`BUSYBOX=... sh tools/vm/build_initramfs.sh`) or `stage_elf_deps` fixed for Void's layout, then both runs.
+  Still open before merge: the 580-mode regression run on the RTX 4090, CodeRabbit review.
 - *Trial 615-11 (run-20261205-171821, git 239288f6-dirty, `gsp_route_trace=1`): cause of the TSG failure found.*
   Same result as 615-10 (machine healthy, nvidia-smi steps pass, `RM_ALLOC 0xa06c` = 0x1f), but the route trace has
   no `alloc (client, object, class, status)` line for the TSG: `gsp_route::post` runs only after the core accepted
