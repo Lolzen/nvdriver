@@ -136,8 +136,9 @@ die_disarmed() {
 sha_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 # The release of the installed (reference) kernel driver, e.g. 615.71.09; empty when none is loaded.
 ref_release() { head -n 1 /proc/driver/nvidia/version 2>/dev/null | grep -oE '[[:space:]][0-9]+\.[0-9]+(\.[0-9]+)?([[:space:]]|$)' | head -n 1 | tr -d '[:space:]'; }
-REF_FILES="reference-parity.json reference-perf.jsonl reference-fb-stats.json reference-capture-cuda-basic.jsonl
-    reference-cuda-basic.out reference-capture-smi-q.jsonl reference-smi-q.out"
+REF_FILES="reference-parity.json reference-parity.err reference-perf.jsonl reference-perf.err reference-fb-stats.json
+    reference-fb-stats.err reference-capture-cuda-basic.jsonl reference-cuda-basic.out reference-capture-smi-q.jsonl
+    reference-smi-q.out"
 sha_ok() { [ -f "$1" ] && [ "$(sha_of "$1")" = "$2" ]; }
 cfg() { sed -n "s/^$1=//p" "$CONF" | tail -n 1; }
 write_atomic() { printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; }
@@ -876,6 +877,7 @@ EOF
         echo "tainted before: $TAINT0"; echo "device: $BDF $(cfg DEVID)"
         echo "ko sha256: $ko_sha"; echo "insmod: pci_target=$BDF $INSMOD_ARGS"; echo "extra insmod: ${EXTRA_INSMOD:-none}"
         echo "gsp_rm: $GSP_RM"
+        echo "reference driver: $(cfg REF_DRIVER)"
         echo "offline gate: $(cfg OFFLINE_GATE)"
         if [ "$GSP_RM" = 615 ]; then
             for f in $FW615_NAMES; do echo "fw615 $f sha256: $(sha_of "$FW615_DIR/$f") bytes: $(stat -c %s "$FW615_DIR/$f")"; done
