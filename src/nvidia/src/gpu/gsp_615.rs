@@ -1,0 +1,1899 @@
+//! GSP-RM 615.71.09 interface for the GA10x/Ada path (branch `nv615`).
+//!
+//! 615 belongs to the 620 protocol generation (see `reports/nv615-port-scope.md`): queue elements are
+//! MCTP/NVDM framed (the shared constants and encoders are in `gsp_rpc.rs`), the boot handshake is GMCAPI
+//! `GSP_INIT` with NVKV-encoded system info in and NVKV-encoded static info out (`GspStaticConfigInfo` is no longer
+//! sent as a struct on the native path), and `GSP_ARGUMENTS_CACHED` has a new layout. Every layout constant here is checked by
+//! `tools/oracle_gsp_615.py` against NVIDIA's open kernel modules at tag 615.71.09, compiled with that tree's own
+//! include paths and defines; the procedures cite the reference function they follow.
+use crate::gpu::ga10x_gsp::{wr16, wr32, wr64, Result};
+
+pub const RELEASE: &str = "615.71.09";
+
+/// `RM_PAGE_SIZE` / `RM_PAGE_SHIFT` (`rm_page_size.h`).
+pub const RM_PAGE_SIZE: u64 = 4096;
+pub const RM_PAGE_SHIFT: u32 = 12;
+
+/// Queue parameters of the RM task queue, `_getMsgQueueParams` (`message_queue_cpu.c:60`), on silicon without
+/// Confidential Computing and without the status-queue registry override.
+pub mod queue {
+    use super::RM_PAGE_SIZE;
+    /// `GSP_MSG_QUEUE_ELEMENT_SIZE_NO_ENCRYPTION` (MCTP/NVDM 16 bytes + `nvdmPayloadSize` + `reserved`).
+    pub const ELEMENT_HDR_BYTES: u32 = 0x18;
+    pub const ELEMENT_SIZE_MIN: u32 = RM_PAGE_SIZE as u32;
+    pub const ELEMENT_SIZE_MAX: u32 = RM_PAGE_SIZE as u32 * 16;
+    pub const HEADER_ALIGN: u32 = 4;
+    /// `queueElementAlign = RM_PAGE_SHIFT` (a shift, not a byte count).
+    pub const ELEMENT_ALIGN: u32 = super::RM_PAGE_SHIFT;
+    /// `defaultCommandQueueSize` / `defaultStatusQueueSize` (256 KiB each).
+    pub const COMMAND_QUEUE_BYTES: u64 = 0x4_0000;
+    pub const STATUS_QUEUE_BYTES: u64 = 0x4_0000;
+}
+
+/// `numPtes` and `pageTableSize` of `_getMsgQueueParams`: one PTE per queue page plus the pages holding the PTEs,
+/// the table rounded up to a page so the command queue that follows it is page aligned.
+pub const fn queue_page_table(command_bytes: u64, status_bytes: u64) -> (u32, u64) {
+    let pages = (command_bytes + status_bytes) >> RM_PAGE_SHIFT;
+    let ptes = pages + (pages * 8).div_ceil(RM_PAGE_SIZE);
+    let table = (ptes * 8).div_ceil(RM_PAGE_SIZE) * RM_PAGE_SIZE;
+    (ptes as u32, table)
+}
+
+/// `GSP_ARGUMENTS_CACHED` (`gsp_init_args.h`), 184 bytes.
+pub mod rm_args {
+    pub const BYTES: usize = 184;
+    pub const MAGIC: usize = 0;
+    pub const SIZE: usize = 4;
+    pub const FLAGS: usize = 8;
+    pub const MQ_FLAGS: usize = 16;
+    pub const MQ_SHARED_MEM_PA: usize = 24;
+    pub const MQ_CMD_QUEUE_OFFSET: usize = 32;
+    pub const MQ_STAT_QUEUE_OFFSET: usize = 40;
+    pub const MQ_ELEMENT_HDR_SIZE: usize = 48;
+    pub const MQ_ELEMENT_SIZE_MIN: usize = 52;
+    pub const MQ_ELEMENT_SIZE_MAX: usize = 56;
+    pub const MQ_HEADER_ALIGN: usize = 60;
+    pub const MQ_ELEMENT_ALIGN: usize = 64;
+    pub const MQ_PTE_COUNT: usize = 68;
+    pub const SR_INIT: usize = 80;
+    pub const GPU_INSTANCE: usize = 100;
+    pub const PROFILER: usize = 104;
+    pub const SYSMEM_HEAP: usize = 120;
+    pub const RM_STATE_MONITOR: usize = 136;
+    pub const BINDATA: usize = 152;
+    pub const VBIOS_OVERRIDE: usize = 168;
+    /// `GSP_ARGUMENTS_MAGIC_VALUE` = `' ' << 24 | 'P' << 16 | 'S' << 8 | 'G'` ("GSP ").
+    pub const MAGIC_VALUE: u32 = 0x2050_5347;
+    pub const FLAG_IN_PM_TRANSITION: u64 = 0x01;
+    pub const FLAG_STACK_IN_DMEM: u64 = 0x02;
+    /// `MESSAGE_QUEUE_INIT_FLAG_ENCRYPTION`
+    pub const MQ_FLAG_ENCRYPTION: u64 = 0x01;
+}
+
+/// Inputs of `kgspPopulateGspRmInitArgs` for a normal (not PM-transition) boot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RmArgs {
+    /// Physical address of the queues' shared memory (page table first, then command and status queue).
+    pub shared_mem_pa: u64,
+    pub pte_count: u32,
+    /// Size of the page table, i.e. the command queue's offset in the shared memory.
+    pub page_table_bytes: u64,
+    pub command_queue_bytes: u64,
+    /// `GSP_ARGUMENTS_FLAG_STACK_IN_DMEM`: set by stock 615 when `RmGspStackPlacement` is default/DMEM and
+    /// `RmGspPagingConfig` does not enable the RM stack (both unset on a default install).
+    pub stack_in_dmem: bool,
+    pub gpu_instance: u32,
+}
+
+/// `kgspPopulateGspRmInitArgs_IMPL` (`kernel_gsp.c:6138`) for `pGspInitArgs == NULL`, no Confidential Computing,
+/// no profiler, sysmem heap, state-monitor buffer or external bindata: `out` must be at least `rm_args::BYTES` and
+/// is zeroed first, as `portMemSet` does.
+pub fn write_rm_args(out: &mut [u8], a: &RmArgs) -> Result<()> {
+    use crate::gpu::ga10x_gsp::{span_mut, zero};
+    use rm_args::*;
+    zero(span_mut(out, 0, BYTES)?);
+    wr32(out, MAGIC, MAGIC_VALUE)?;
+    wr16(out, SIZE, BYTES as u16)?;
+    wr64(out, MQ_SHARED_MEM_PA, a.shared_mem_pa)?;
+    wr32(out, MQ_PTE_COUNT, a.pte_count)?;
+    wr64(out, MQ_CMD_QUEUE_OFFSET, a.page_table_bytes)?;
+    wr64(
+        out,
+        MQ_STAT_QUEUE_OFFSET,
+        a.page_table_bytes + a.command_queue_bytes,
+    )?;
+    wr32(out, MQ_ELEMENT_HDR_SIZE, queue::ELEMENT_HDR_BYTES)?;
+    wr32(out, MQ_ELEMENT_SIZE_MIN, queue::ELEMENT_SIZE_MIN)?;
+    wr32(out, MQ_ELEMENT_SIZE_MAX, queue::ELEMENT_SIZE_MAX)?;
+    wr32(out, MQ_HEADER_ALIGN, queue::HEADER_ALIGN)?;
+    wr32(out, MQ_ELEMENT_ALIGN, queue::ELEMENT_ALIGN)?;
+    // srInitArguments.oldLevel / flags stay 0 on a normal boot
+    wr64(
+        out,
+        FLAGS,
+        if a.stack_in_dmem {
+            FLAG_STACK_IN_DMEM
+        } else {
+            0
+        },
+    )?;
+    wr32(out, GPU_INSTANCE, a.gpu_instance)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use crate::gpu::ga10x_gsp::{rd32, rd64};
+
+    #[test]
+    fn default_queue_page_table_matches_get_msg_queue_params() {
+        // 2 x 256 KiB = 128 pages -> 128 PTEs + ceil(128 * 8 / 4096) = 1 page of PTEs = 129; table 1032 B -> 4 KiB
+        assert_eq!(
+            queue_page_table(queue::COMMAND_QUEUE_BYTES, queue::STATUS_QUEUE_BYTES),
+            (129, 0x1000)
+        );
+        // a 1 MiB + 256 KiB layout: 320 pages + 1 PTE page = 321 PTEs, 2568 B -> 4 KiB
+        assert_eq!(queue_page_table(0x10_0000, 0x4_0000), (321, 0x1000));
+        // 4 MiB + 4 MiB: 2048 pages + 4 PTE pages = 2052 PTEs, 16416 B -> 20 KiB
+        assert_eq!(queue_page_table(0x40_0000, 0x40_0000), (2052, 0x5000));
+    }
+
+    #[test]
+    fn rm_args_layout_follows_populate_gsp_rm_init_args() {
+        let mut page = [0xa5u8; 0x1000];
+        let (ptes, table) = queue_page_table(queue::COMMAND_QUEUE_BYTES, queue::STATUS_QUEUE_BYTES);
+        let a = RmArgs {
+            shared_mem_pa: 0x1_2345_6000,
+            pte_count: ptes,
+            page_table_bytes: table,
+            command_queue_bytes: queue::COMMAND_QUEUE_BYTES,
+            stack_in_dmem: true,
+            gpu_instance: 0,
+        };
+        write_rm_args(&mut page, &a).unwrap();
+        assert_eq!(&page[0..4], b"GSP ");
+        assert_eq!(rd32(&page, rm_args::SIZE).unwrap() & 0xffff, 184);
+        assert_eq!(
+            rd64(&page, rm_args::FLAGS).unwrap(),
+            rm_args::FLAG_STACK_IN_DMEM
+        );
+        assert_eq!(rd64(&page, rm_args::MQ_FLAGS).unwrap(), 0);
+        assert_eq!(
+            rd64(&page, rm_args::MQ_SHARED_MEM_PA).unwrap(),
+            0x1_2345_6000
+        );
+        assert_eq!(rd64(&page, rm_args::MQ_CMD_QUEUE_OFFSET).unwrap(), 0x1000);
+        assert_eq!(rd64(&page, rm_args::MQ_STAT_QUEUE_OFFSET).unwrap(), 0x41000);
+        assert_eq!(rd32(&page, rm_args::MQ_ELEMENT_HDR_SIZE).unwrap(), 0x18);
+        assert_eq!(rd32(&page, rm_args::MQ_ELEMENT_SIZE_MIN).unwrap(), 0x1000);
+        assert_eq!(rd32(&page, rm_args::MQ_ELEMENT_SIZE_MAX).unwrap(), 0x10000);
+        assert_eq!(rd32(&page, rm_args::MQ_HEADER_ALIGN).unwrap(), 4);
+        assert_eq!(rd32(&page, rm_args::MQ_ELEMENT_ALIGN).unwrap(), 12);
+        assert_eq!(rd32(&page, rm_args::MQ_PTE_COUNT).unwrap(), 129);
+        // srInitArguments and the optional buffer arguments are zero; bytes past the struct are untouched
+        assert!(page[rm_args::SR_INIT..rm_args::GPU_INSTANCE]
+            .iter()
+            .all(|&b| b == 0));
+        assert!(page[rm_args::PROFILER..rm_args::BYTES]
+            .iter()
+            .all(|&b| b == 0));
+        assert_eq!(page[rm_args::BYTES], 0xa5);
+        assert!(write_rm_args(&mut page[..rm_args::BYTES - 1], &a).is_err());
+    }
+
+    mod sysinfo_vectors {
+        include!("gsp_615_sysinfo_vectors.rs");
+    }
+
+    /// (opcode, key, count) of every instruction in an NVKV buffer, payload words skipped.
+    fn instructions(kv: &[u8], words: u64) -> std::vec::Vec<(u64, u64, u64)> {
+        let mut out = std::vec::Vec::new();
+        let mut i = 0u64;
+        while i < words {
+            let w = rd64(kv, (i * 8) as usize).unwrap();
+            let (key, op, count) = (w & 0xffff, (w >> 28) & 0xf, w >> 32);
+            out.push((op, key, if op == 0 { 1 } else { count }));
+            i += 1 + match op {
+                0 => 0,
+                1 => (count * 4).div_ceil(8),
+                2 | 5 => count,
+                3 => count.div_ceil(8),
+                4 => (count * 4).div_ceil(8),
+                _ => panic!("bad opcode"),
+            };
+        }
+        out
+    }
+
+    fn full_system_info<'a>(
+        dod: &'a [u32],
+        mux: &'a [(AcpiMuxEntry, AcpiMuxEntry, AcpiMuxEntry)],
+        registry: &'a [RegEntry<'a>],
+    ) -> SystemInfo<'a> {
+        SystemInfo {
+            pci_device_id: 0x2684_10de,
+            pci_sub_device_id: 0x8890_1043,
+            pci_revision_id: 0xa1,
+            gpu_phys_addr: 0xfb00_0000,
+            gpu_phys_fb_addr: 0x78_0000_0000,
+            gpu_phys_inst_addr: 0x7f_f000_0000,
+            nv_domain_bus_device_func: 0x0d00,
+            host_arch: 1,
+            host_os_type: 1,
+            bif: Some(Bif {
+                link_cap: 0x0047_0d04,
+                flr_supported: true,
+                ..Bif::default()
+            }),
+            sim_access_buf_phys_addr: Some(0x1000),
+            notify_op_shared_surf_phys_addr: Some(0x2000),
+            max_user_va: 0x7fff_ffff_f000,
+            core_logic: Some(CoreLogic {
+                flags: 1,
+                ..CoreLogic::default()
+            }),
+            host_page_size: 4096,
+            acpi: Some(Acpi {
+                dod_status: 0xffff,
+                dod_acpi_ids: dod,
+                mux,
+                ..Acpi::default()
+            }),
+            is_primary: true,
+            display: Some((false, false)),
+            fsp_clock_boost: Some(false),
+            driver_version: DRIVER_VERSION,
+            driver_changelist: DRIVER_CHANGELIST,
+            registry,
+            ..SystemInfo::default()
+        }
+    }
+
+    #[test]
+    fn system_info_follows_reference_call_sequence() {
+        let dod = [0x8000_0100u32, 0x8000_0200];
+        let mux = [(
+            AcpiMuxEntry::default(),
+            AcpiMuxEntry::default(),
+            AcpiMuxEntry::default(),
+        )];
+        let reg = [
+            RegEntry {
+                name: b"RMSecBusResetEnable\0",
+                value: RegValue::Dword(1),
+            },
+            RegEntry {
+                name: b"RmBinary\0",
+                value: RegValue::Binary(&[1, 2, 3]),
+            },
+            RegEntry {
+                name: b"RmString\0",
+                value: RegValue::String(b"on\0"),
+            },
+        ];
+        let s = full_system_info(&dod, &mux, &reg);
+        let mut buf = [0u8; 4096];
+        let n = encode_system_info(&mut buf, &s).unwrap();
+        let got = instructions(&buf, n);
+        let want = sysinfo_vectors::SYSINFO_CALLS;
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(want.iter()) {
+            assert_eq!(
+                (g.0, g.1),
+                (w.0, w.1),
+                "instruction {g:?} vs reference {w:?}"
+            );
+            if let Some(count) = w.2 {
+                assert_eq!(g.2, count, "count of key {:#x}", w.1);
+            }
+        }
+        // the whole payload decodes cleanly with the reference decoder's rules
+        assert_eq!(crate::gpu::nvkv::decode(&buf, n, |_| true), Ok(()));
+        // spot values: version string with its NUL, unstable support RPC|EVENTS, IS_PRIMARY in platform flags
+        let mut version = None;
+        let mut flags = [0u64; 4];
+        crate::gpu::nvkv::decode(&buf, n, |it| {
+            use crate::gpu::nvgmc_keys::si;
+            use crate::gpu::nvkv::Value;
+            match (it.key, it.value) {
+                (k, Value::Array8(b)) if k == si::KERNEL_DRIVER_VERSION_STRING => {
+                    version = Some(b.to_vec())
+                }
+                (k, Value::U64(v)) if (si::PCIE_FLAGS..=si::VF_FLAGS).contains(&k) => {
+                    flags[(k - si::PCIE_FLAGS) as usize] = v
+                }
+                (k, Value::U32(v)) if k == si::UNSTABLE_INTERFACE_SUPPORT => assert_eq!(v, 3),
+                _ => {}
+            }
+            true
+        })
+        .unwrap();
+        assert_eq!(version.as_deref(), Some(&b"615.71.09\0"[..]));
+        assert_eq!(flags[1], 1 << 2, "PLATFORM_FLAGS: only IS_PRIMARY");
+        assert_eq!(flags[0], 1 << 1, "PCIE_FLAGS: only FLR_SUPPORTED");
+    }
+
+    #[test]
+    fn system_info_registry_and_bounds_rules() {
+        let long = [b'a'; 300];
+        let empty: [RegEntry<'_>; 0] = [];
+        let big = [0u8; 4097];
+        let mut buf = [0u8; 4096];
+        let base = encode_system_info(&mut buf, &full_system_info(&[], &[], &empty)).unwrap();
+        // zero-length and >4096-byte values add nothing
+        let skipped = [
+            RegEntry {
+                name: b"Empty\0",
+                value: RegValue::Binary(&[]),
+            },
+            RegEntry {
+                name: b"Big\0",
+                value: RegValue::Binary(&big),
+            },
+            RegEntry {
+                name: b"EmptyStr\0",
+                value: RegValue::String(&[]),
+            },
+        ];
+        assert_eq!(
+            encode_system_info(&mut buf, &full_system_info(&[], &[], &skipped)),
+            Ok(base)
+        );
+        // a name of 256 bytes with its NUL is accepted, 257 is not
+        let ok = [RegEntry {
+            name: &long[..255],
+            value: RegValue::Dword(0),
+        }];
+        assert!(encode_system_info(&mut buf, &full_system_info(&[], &[], &ok)).is_ok());
+        let too_long = [RegEntry {
+            name: &long[..256],
+            value: RegValue::Dword(0),
+        }];
+        assert_eq!(
+            encode_system_info(&mut buf, &full_system_info(&[], &[], &too_long)),
+            Err(SystemInfoError::RegistryNameTooLong)
+        );
+        // a too small buffer reports the size it needs
+        let mut small = [0u8; 64];
+        assert_eq!(
+            encode_system_info(&mut small, &full_system_info(&[], &[], &empty)),
+            Err(SystemInfoError::BufferTooSmall { needed_words: base })
+        );
+    }
+
+    mod static_vectors {
+        include!("gsp_615_static_vectors.rs");
+    }
+
+    /// The value the reference harness printed for `name`, from the Rust decoder's result.
+    fn field(o: &StaticInfo, name: &str) -> std::string::String {
+        use std::format;
+        let hex = |b: &[u8]| {
+            b.iter()
+                .map(|x| format!("{x:02x}"))
+                .collect::<std::string::String>()
+        };
+        if let Some(rest) = name.strip_prefix("fbRegionInfoParams.fbRegion[") {
+            let (idx, f) = rest.split_once("].").unwrap();
+            let r = &o.fb_regions[idx.parse::<usize>().unwrap()];
+            let v: u64 = match f {
+                "base" => r.base,
+                "limit" => r.limit,
+                "reserved" => r.reserved,
+                "performance" => u64::from(r.performance),
+                "regionTag" => u64::from(r.tag),
+                "supportCompressed" => u64::from(r.support_compressed),
+                "supportISO" => u64::from(r.support_iso),
+                "bProtected" => u64::from(r.protected),
+                _ => panic!("{name}"),
+            };
+            return format!("{v}");
+        }
+        let branding = [
+            "bIsQuadroGeneric",
+            "bIsQuadroAd",
+            "bIsNvidiaNvs",
+            "bIsVgx",
+            "bIsTesla",
+            "bIsTitan",
+            "bIsMobile",
+            "bGeforceSmb",
+            "bIsCmpSku",
+        ];
+        let power = [
+            "bIsGc6Rtd3Allowed",
+            "bIsGc8Rtd3Allowed",
+            "bIsGcOffRtd3Allowed",
+            "bIsGcoffLegacyAllowed",
+        ];
+        let misc = [
+            "bIsMigSupported",
+            "bSelfHostedMode",
+            "bAtsSupported",
+            "bIsGpuUefi",
+            "bIsEfiInit",
+            "bBusResetRequired",
+            "bPageRetirementSupported",
+            "bSplitVasBetweenServerClientRm",
+            "bClRootportNeedsNosnoopWAR",
+            "poisonFuseEnabled",
+            "bSysL2CacheCoherentMode",
+        ];
+        if let Some(i) = branding.iter().position(|&n| n == name) {
+            return format!("{}", u8::from(o.branding[i]));
+        }
+        if let Some(i) = power.iter().position(|&n| n == name) {
+            return format!("{}", u8::from(o.power[i]));
+        }
+        if let Some(i) = misc.iter().position(|&n| n == name) {
+            return format!("{}", u8::from(o.misc[i]));
+        }
+        let v: u64 = match name {
+            "gpuNameString" => return hex(&o.gpu_name),
+            "gpuShortNameString" => return hex(&o.gpu_short_name),
+            "gidInfo.data" => return hex(&o.gid),
+            "SKUInfo.chipSKU" => return hex(&o.chip_sku),
+            "SKUInfo.chipSKUMod" => return hex(&o.chip_sku_mod),
+            "SKUInfo.project" => return hex(&o.project),
+            "SKUInfo.projectSKU" => return hex(&o.project_sku),
+            "SKUInfo.projectSKUMod" => return hex(&o.project_sku_mod),
+            "SKUInfo.CDP" => return hex(&o.cdp),
+            "vmmuSegmentSize" => o.vmmu_segment_size,
+            "ipVersion" => u64::from(o.vgx_version.unwrap_or(u32::MAX)),
+            "SKUInfo.BoardID" => u64::from(o.sku_board_id),
+            "SKUInfo.skuConfigVersion" => u64::from(o.sku_config_version),
+            "SKUInfo.businessCycle" => u64::from(o.sku_business_cycle),
+            "chipSubRev" => u64::from(o.chip_sub_rev),
+            "emulationRev1" => u64::from(o.emulation_rev1),
+            "hInternalClient" => u64::from(o.internal_client),
+            "hInternalDevice" => u64::from(o.internal_device),
+            "hInternalSubdevice" => u64::from(o.internal_subdevice),
+            "fbRegionInfoParams.numFBRegions" => u64::from(o.num_fb_regions),
+            "RTD3GC6TotalBoardPower" => u64::from(o.rtd3_gc6_total_board_power),
+            "RTD3GC6PerstDelay" => u64::from(o.rtd3_gc6_perst_delay),
+            "fb_length" => o.fb_length,
+            "sriovMaxGfid" => u64::from(o.sriov_max_gfid),
+            "sriovCaps.bar0Size" => o.sriov_bar_size[0],
+            "sriovCaps.bar1Size" => o.sriov_bar_size[1],
+            "sriovCaps.bar2Size" => o.sriov_bar_size[2],
+            "bar1PdeBase" => o.bar1_pde_base,
+            "bar2PdeBase" => o.bar2_pde_base,
+            "ecidInfo.info[0]" => o.ecid[0],
+            "ecidInfo.info[1]" => o.ecid[1],
+            "pdi" => o.pdi,
+            "bPdiValid" => u64::from(o.pdi_valid),
+            "vbiosSubVendor" => u64::from(o.vbios_sub_vendor),
+            "vbiosSubDevice" => u64::from(o.vbios_sub_device),
+            "vbiosRevision" => u64::from(o.vbios_revision),
+            "vbiosOemRevision" => u64::from(o.vbios_oem_revision),
+            "bVbiosValid" => u64::from(o.vbios_valid),
+            "fwWprLayoutOffset.nonWprHeapOffset" => o.non_wpr_heap_offset,
+            "fwWprLayoutOffset.frtsOffset" => o.frts_offset,
+            "engineCaps[0]" => u64::from(o.engine_caps[0]),
+            "engineCaps[1]" => u64::from(o.engine_caps[1]),
+            "engineCaps[2]" => u64::from(o.engine_caps[2]),
+            _ => panic!("unmapped reference field {name}"),
+        };
+        format!("{v}")
+    }
+
+    #[test]
+    fn static_info_matches_reference_key_handler() {
+        let mut o = std::boxed::Box::new(StaticInfo::ZERO);
+        for &(case, words, status, fields) in static_vectors::CASES {
+            let kv: std::vec::Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let r = decode_static_info(&kv, words.len() as u64, &mut o);
+            let got_status = r.err().map_or(0, |e| e.nv_status());
+            assert_eq!(got_status, status, "{case}: status");
+            for &(name, value) in fields {
+                assert_eq!(field(&o, name), value, "{case}: {name}");
+            }
+        }
+    }
+}
+
+/// `BUSINFO` of the first host bridge / the chipset (`clSyncWithGsp`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BusInfo {
+    pub device_id: u16,
+    pub vendor_id: u16,
+    pub subdevice_id: u16,
+    pub subvendor_id: u16,
+    pub revision_id: u8,
+}
+
+impl BusInfo {
+    /// `NVKV_NUM64(BUSINFO_DEVICE_ID, ...) | VENDOR_ID | SUBDEVICE_ID | SUBVENDOR_ID`
+    pub const fn packed(&self) -> u64 {
+        use crate::gpu::nvgmc_keys::si;
+        si::BUSINFO_DEVICE_ID.num64(self.device_id as u64)
+            | si::BUSINFO_VENDOR_ID.num64(self.vendor_id as u64)
+            | si::BUSINFO_SUBDEVICE_ID.num64(self.subdevice_id as u64)
+            | si::BUSINFO_SUBVENDOR_ID.num64(self.subvendor_id as u64)
+    }
+}
+
+/// `OBJCL` state sent when the core logic object exists (always on a PCIe host).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoreLogic {
+    /// `clPdbProperties` (`NVGMC_SI_CL_FLAGS_*`)
+    pub flags: u64,
+    pub chipset_id: u32,
+    pub fhb: BusInfo,
+    pub chipset: BusInfo,
+}
+
+/// `KernelBif` state (present on every discrete GPU).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bif {
+    pub pci_config_mirror_base: u32,
+    pub pci_config_mirror_size: u32,
+    pub mnoc_available: bool,
+    pub flr_supported: bool,
+    pub pcie_power_control_present: bool,
+    pub bar0_64b_supported: bool,
+    pub chipset_l1ss_enable: u32,
+    pub pcie_power_control_value: u32,
+    pub pf0_device_control2: u32,
+    pub link_cap: u32,
+    pub pcie_atomics_op_mask: u64,
+    pub pcie_atomics_cpl_dev_cap_mask: u32,
+}
+
+/// One `acpiIdMux*Table` row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AcpiMuxEntry {
+    pub acpi_id: u32,
+    pub mode: u32,
+    pub status: u32,
+}
+
+/// `ACPI_METHOD_DATA` when `bValid` (any ACPI key tells GSP-RM the data is valid).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Acpi<'a> {
+    pub dod_status: u32,
+    /// `acpiIdList[acpiIdListLen / 4]`
+    pub dod_acpi_ids: &'a [u32],
+    pub jt_status: u32,
+    pub jt_caps: u32,
+    pub jt_rev_id: u32,
+    pub jt_sbios_caps: u32,
+    /// (mode, part, state) per mux table row; `ACPI_MUX_TABLE_LEN` is its length.
+    pub mux: &'a [(AcpiMuxEntry, AcpiMuxEntry, AcpiMuxEntry)],
+    pub caps_status: u32,
+    pub optimus_caps: u32,
+}
+
+/// One `PACKED_REGISTRY_ENTRY` (`_kgspEncodePackedRegistryKeys`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegValue<'a> {
+    Dword(u32),
+    /// Entries longer than 4096 bytes are skipped, as stock does.
+    Binary(&'a [u8]),
+    /// The string's bytes as stored (`length` includes its NUL in a packed table).
+    String(&'a [u8]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegEntry<'a> {
+    /// NUL-terminated name.
+    pub name: &'a [u8],
+    pub value: RegValue<'a>,
+}
+
+/// Everything `_kgspEncodeSystemInfo` (`kernel_gsp.c:4975`) reads from GPU and RM state, in its terms.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemInfo<'a> {
+    /// `idInfo.PCIDeviceID` = `device << 16 | vendor`
+    pub pci_device_id: u32,
+    /// `idInfo.PCISubDeviceID` = `subdevice << 16 | subvendor`
+    pub pci_sub_device_id: u32,
+    pub pci_revision_id: u32,
+    pub gpu_phys_addr: u64,
+    pub gpu_phys_fb_addr: u64,
+    pub gpu_phys_inst_addr: u64,
+    pub gpu_phys_io_addr: u64,
+    /// `gpuEncodeDomainBusDevice`: `(domain << 32) | (bus << 8) | slot`
+    pub nv_domain_bus_device_func: u64,
+    /// `NVGMC_SI_HOST_ARCH_*`
+    pub host_arch: u32,
+    /// `NVGMC_SI_HOST_OS_TYPE_*`
+    pub host_os_type: u32,
+    pub bif: Option<Bif>,
+    pub sim_access_buf_phys_addr: Option<u64>,
+    pub notify_op_shared_surf_phys_addr: Option<u64>,
+    pub console_mem_size: u64,
+    pub max_user_va: u64,
+    pub core_logic: Option<CoreLogic>,
+    pub host_page_size: u32,
+    pub acpi: Option<Acpi<'a>>,
+    pub hypervisor_type: u32,
+    pub virtual_config_bits: u32,
+    pub vf_total_vfs: u32,
+    pub vf_first_vf_offset: u32,
+    pub vf_first_bar_address: [u64; 3],
+    pub sys_timer_offset_ns: u64,
+    pub grid_build_csp: u32,
+    pub gpu_behind_bridge: bool,
+    pub upstream_l0s_unsupported: bool,
+    pub upstream_l1_unsupported: bool,
+    pub upstream_l1_por_supported: bool,
+    pub upstream_l1_por_mobile_only: bool,
+    pub is_cxl_device: bool,
+    pub upstream_address_valid: bool,
+    pub system_has_mux: bool,
+    pub is_passthru: bool,
+    pub is_primary: bool,
+    pub s0ix_support: bool,
+    pub gsp_nocat_enabled: bool,
+    pub enable_dyn_gran_page_arrays: bool,
+    pub is_grid_build: bool,
+    pub reserve_zero_fb_addr_as_region: bool,
+    pub unix_hdmi_frl_compliance: bool,
+    pub preserve_video_mem_allocs: bool,
+    pub tdr_event_supported: bool,
+    /// `KernelDisplay` present: its two properties.
+    pub display: Option<(bool, bool)>,
+    /// `KernelFsp` present: `bClockBoostSupported`.
+    pub fsp_clock_boost: Option<bool>,
+    pub vf_64bit_bar: [bool; 3],
+    /// `NV_VERSION_STRING` (and its `sizeof`, including the NUL, as the length bound).
+    pub driver_version: &'a [u8],
+    /// `NV_BUILD_CHANGELIST_NUM`
+    pub driver_changelist: u32,
+    pub registry: &'a [RegEntry<'a>],
+}
+
+/// `NV_VERSION_STRING` and `NV_BUILD_CHANGELIST_NUM` of 615.71.09 (`nvUnixVersion.h`, `nvBldVer.h`).
+pub const DRIVER_VERSION: &[u8] = b"615.71.09\0";
+pub const DRIVER_CHANGELIST: u32 = 38_888_698;
+/// `NVGMC_SI_REGKEY_NAME_MAX_LEN`
+pub const REGKEY_NAME_MAX_LEN: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemInfoError {
+    /// `NV_ERR_INVALID_ARGUMENT`: a registry name (with its NUL) longer than `REGKEY_NAME_MAX_LEN`.
+    RegistryNameTooLong,
+    /// `NV_ERR_BUFFER_TOO_SMALL`: the encoding needs `needed_words`.
+    BufferTooSmall { needed_words: u64 },
+}
+
+fn flag(field: crate::gpu::nvgmc_keys::Field, on: bool) -> u64 {
+    field.num64(u64::from(on))
+}
+
+/// `_kgspEncodeSystemInfo` with `_kgspEncodePackedRegistryKeys`: the NVKV payload of `GMCAPI_CMD_GSP_INIT`.
+/// Returns the number of NVKV words. Key order, opcodes and grouping follow the reference call by call
+/// (checked by `tools/oracle_sysinfo_615.py`).
+pub fn encode_system_info(
+    out: &mut [u8],
+    s: &SystemInfo<'_>,
+) -> core::result::Result<u64, SystemInfoError> {
+    use crate::gpu::nvgmc_keys::si;
+    use crate::gpu::nvkv::Encoder;
+    let mut e = Encoder::new(out, 0);
+
+    e.seq32(
+        0,
+        si::PCI_DEVICE_ID,
+        &[s.pci_device_id, s.pci_sub_device_id, s.pci_revision_id],
+    );
+    e.seq64(
+        0,
+        si::GPU_PHYS_ADDR,
+        &[
+            s.gpu_phys_addr,
+            s.gpu_phys_fb_addr,
+            s.gpu_phys_inst_addr,
+            s.gpu_phys_io_addr,
+        ],
+    );
+    e.seq64(
+        0,
+        si::NV_DOMAIN_BUS_DEVICE_FUNC,
+        &[s.nv_domain_bus_device_func],
+    );
+    e.imm32(0, si::HOST_ARCH, s.host_arch);
+    e.imm32(0, si::HOST_OS_TYPE, s.host_os_type);
+
+    let mut pcie_flags = 0u64;
+    if let Some(b) = &s.bif {
+        e.seq32(
+            0,
+            si::PCI_CONFIG_MIRROR_BASE,
+            &[b.pci_config_mirror_base, b.pci_config_mirror_size],
+        );
+        pcie_flags |= flag(si::PCIE_FLAGS_MNOC_AVAILABLE, b.mnoc_available)
+            | flag(si::PCIE_FLAGS_FLR_SUPPORTED, b.flr_supported)
+            | flag(
+                si::PCIE_FLAGS_PCIE_POWER_CONTROL_PRESENT,
+                b.pcie_power_control_present,
+            )
+            | flag(si::PCIE_FLAGS_64B_BAR0_SUPPORTED, b.bar0_64b_supported);
+        e.imm32(0, si::CHIPSET_L1SS_ENABLE, b.chipset_l1ss_enable);
+        e.seq32(
+            0,
+            si::PCIE_POWER_CONTROL_VALUE,
+            &[
+                b.pcie_power_control_value,
+                b.pf0_device_control2,
+                b.link_cap,
+            ],
+        );
+        e.seq64(0, si::PCIE_ATOMICS_OP_MASK, &[b.pcie_atomics_op_mask]);
+        e.imm32(
+            0,
+            si::PCIE_ATOMICS_CPL_DEV_CAP_MASK,
+            b.pcie_atomics_cpl_dev_cap_mask,
+        );
+    }
+    if let Some(pa) = s.sim_access_buf_phys_addr {
+        e.seq64(0, si::SIM_ACCESS_BUF_PHYS_ADDR, &[pa]);
+    }
+    if let Some(pa) = s.notify_op_shared_surf_phys_addr {
+        e.seq64(0, si::NOTIFY_OP_SHARED_SURF_PHYS_ADDR, &[pa]);
+    }
+    e.seq64(
+        0,
+        si::CONSOLE_MEM_SIZE,
+        &[s.console_mem_size, s.max_user_va],
+    );
+    if let Some(cl) = &s.core_logic {
+        e.seq64(0, si::CL_FLAGS, &[cl.flags]);
+        e.seq64(0, si::FHB_BUSINFO, &[cl.fhb.packed(), cl.chipset.packed()]);
+        e.seq32(
+            0,
+            si::FHB_BUSINFO_REVISION_ID,
+            &[
+                u32::from(cl.fhb.revision_id),
+                u32::from(cl.chipset.revision_id),
+            ],
+        );
+        e.imm32(0, si::CHIPSET, cl.chipset_id);
+    }
+    e.imm32(0, si::HOST_PAGE_SIZE, s.host_page_size);
+    if let Some(a) = &s.acpi {
+        e.imm32(0, si::ACPI_DOD_STATUS, a.dod_status);
+        e.array32(0, si::ACPI_DOD_ACPI_IDS, a.dod_acpi_ids);
+        e.seq32(
+            0,
+            si::ACPI_JT_STATUS,
+            &[a.jt_status, a.jt_caps, a.jt_rev_id, a.jt_sbios_caps],
+        );
+        e.imm32(0, si::ACPI_MUX_TABLE_LEN, a.mux.len() as u32);
+        for (i, (mode, part, state)) in a.mux.iter().enumerate() {
+            let i = i as u64;
+            e.seq32(
+                i,
+                si::ACPI_MUX_MODE_ACPI_ID,
+                &[mode.acpi_id, mode.mode, mode.status],
+            );
+            e.seq32(
+                i,
+                si::ACPI_MUX_PART_ACPI_ID,
+                &[part.acpi_id, part.mode, part.status],
+            );
+            e.seq32(
+                i,
+                si::ACPI_MUX_STATE_ACPI_ID,
+                &[state.acpi_id, state.mode, state.status],
+            );
+        }
+        e.seq32(0, si::ACPI_CAPS_STATUS, &[a.caps_status, a.optimus_caps]);
+    }
+    e.seq32(
+        0,
+        si::HYPERVISOR_TYPE,
+        &[s.hypervisor_type, s.virtual_config_bits],
+    );
+    e.seq32(0, si::VF_TOTAL_VFS, &[s.vf_total_vfs, s.vf_first_vf_offset]);
+    e.seq64(0, si::VF_FIRST_BAR0_ADDRESS, &s.vf_first_bar_address);
+    e.seq64(0, si::SYS_TIMER_OFFSET_NS, &[s.sys_timer_offset_ns]);
+    e.imm32(0, si::GRID_BUILD_CSP, s.grid_build_csp);
+
+    pcie_flags |= flag(si::PCIE_FLAGS_GPU_BEHIND_BRIDGE, s.gpu_behind_bridge)
+        | flag(
+            si::PCIE_FLAGS_UPSTREAM_L0S_UNSUPPORTED,
+            s.upstream_l0s_unsupported,
+        )
+        | flag(
+            si::PCIE_FLAGS_UPSTREAM_L1_UNSUPPORTED,
+            s.upstream_l1_unsupported,
+        )
+        | flag(
+            si::PCIE_FLAGS_UPSTREAM_L1_POR_SUPPORTED,
+            s.upstream_l1_por_supported,
+        )
+        | flag(
+            si::PCIE_FLAGS_UPSTREAM_L1_POR_MOBILE_ONLY,
+            s.upstream_l1_por_mobile_only,
+        )
+        | flag(si::PCIE_FLAGS_IS_CXL_DEVICE, s.is_cxl_device)
+        | flag(
+            si::PCIE_FLAGS_UPSTREAM_ADDRESS_VALID,
+            s.upstream_address_valid,
+        );
+    let platform_flags = flag(si::PLATFORM_FLAGS_SYSTEM_HAS_MUX, s.system_has_mux)
+        | flag(si::PLATFORM_FLAGS_IS_PASSTHRU, s.is_passthru)
+        | flag(si::PLATFORM_FLAGS_IS_PRIMARY, s.is_primary)
+        | flag(si::PLATFORM_FLAGS_S0IX_SUPPORT, s.s0ix_support)
+        | flag(si::PLATFORM_FLAGS_GSP_NOCAT_ENABLED, s.gsp_nocat_enabled)
+        | flag(
+            si::PLATFORM_FLAGS_ENABLE_DYN_GRAN_PAGE_ARRAYS,
+            s.enable_dyn_gran_page_arrays,
+        )
+        | flag(si::PLATFORM_FLAGS_IS_GRID_BUILD, s.is_grid_build)
+        | flag(
+            si::PLATFORM_FLAGS_RESERVE_ZERO_FB_ADDR_AS_REGION,
+            s.reserve_zero_fb_addr_as_region,
+        );
+    let mut feature_flags = flag(
+        si::FEATURE_FLAGS_UNIX_HDMI_FRL_COMPLIANCE,
+        s.unix_hdmi_frl_compliance,
+    ) | flag(
+        si::FEATURE_FLAGS_PRESERVE_VIDEO_MEM_ALLOCS,
+        s.preserve_video_mem_allocs,
+    ) | flag(si::FEATURE_FLAGS_TDR_EVENT_SUPPORTED, s.tdr_event_supported);
+    if let Some((stretch_vblank, window_channel_always_mapped)) = s.display {
+        feature_flags |= flag(si::FEATURE_FLAGS_STRETCH_VBLANK_CAPABLE, stretch_vblank)
+            | flag(
+                si::FEATURE_FLAGS_WINDOW_CHANNEL_ALWAYS_MAPPED,
+                window_channel_always_mapped,
+            );
+    }
+    if let Some(clock_boost) = s.fsp_clock_boost {
+        feature_flags |= flag(si::FEATURE_FLAGS_CLOCK_BOOST_SUPPORTED, clock_boost);
+    }
+    let vf_flags = flag(si::VF_FLAGS_64BIT_BAR0, s.vf_64bit_bar[0])
+        | flag(si::VF_FLAGS_64BIT_BAR1, s.vf_64bit_bar[1])
+        | flag(si::VF_FLAGS_64BIT_BAR2, s.vf_64bit_bar[2]);
+    e.seq64(
+        0,
+        si::PCIE_FLAGS,
+        &[pcie_flags, platform_flags, feature_flags, vf_flags],
+    );
+
+    // NVKV_SET_STRING8 bounds by sizeof(the literal), i.e. the string plus its NUL
+    e.string8(0, si::KERNEL_DRIVER_NAME, b"NVRM\0", 5);
+    e.string8(
+        0,
+        si::KERNEL_DRIVER_VERSION_STRING,
+        s.driver_version,
+        s.driver_version.len(),
+    );
+    e.imm32(0, si::KERNEL_DRIVER_CHANGELIST, s.driver_changelist);
+    let unstable = si::UNSTABLE_INTERFACE_SUPPORT_RPC.num64(1)
+        | si::UNSTABLE_INTERFACE_SUPPORT_EVENTS.num64(1);
+    e.imm32(0, si::UNSTABLE_INTERFACE_SUPPORT, unstable as u32);
+
+    for r in s.registry {
+        // `pEntry->length == 0` entries are skipped before anything else (a DWORD's length is 4)
+        if matches!(r.value, RegValue::Binary(b) | RegValue::String(b) if b.is_empty()) {
+            continue;
+        }
+        let name_len = r.name.iter().position(|&b| b == 0).unwrap_or(r.name.len()) + 1;
+        if name_len > REGKEY_NAME_MAX_LEN {
+            return Err(SystemInfoError::RegistryNameTooLong);
+        }
+        match r.value {
+            RegValue::Dword(v) => {
+                e.string8(0, si::REGKEY_NAME, r.name, name_len);
+                e.imm32(0, si::REGKEY_VALUE_U32, v);
+            }
+            RegValue::Binary(b) => {
+                if b.len() <= 4096 {
+                    e.string8(0, si::REGKEY_NAME, r.name, name_len);
+                    e.array8(0, si::REGKEY_VALUE_BINARY, b);
+                }
+            }
+            RegValue::String(v) => {
+                e.string8(0, si::REGKEY_NAME, r.name, name_len);
+                e.string8(0, si::REGKEY_VALUE_STRING, v, v.len());
+            }
+        }
+    }
+    if !e.fits() {
+        return Err(SystemInfoError::BufferTooSmall {
+            needed_words: e.index(),
+        });
+    }
+    Ok(e.index())
+}
+
+/// `NV2080_CTRL_CMD_FB_GET_FB_REGION_INFO_MAX_ENTRIES`
+pub const FB_REGION_MAX: usize = 16;
+
+/// One `NV2080_CTRL_CMD_FB_GET_FB_REGION_FB_REGION_INFO` as the static info decoder fills it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FbRegion {
+    pub base: u64,
+    pub limit: u64,
+    pub reserved: u64,
+    pub performance: u32,
+    pub tag: u32,
+    pub support_compressed: bool,
+    pub support_iso: bool,
+    pub protected: bool,
+}
+
+/// The `GspStaticConfigInfo` fields `_kgspStaticInfoKeyHandler` (`kernel_gsp.c:7730`) sets from the NVKV answer to
+/// `GMCAPI_CMD_GSP_INIT`, at the widths of the reference fields (narrower ones truncate as the C assignments do),
+/// plus `OBJGPU::vmmuSegmentSize` and the `VGX_VERSION` handed to `rpcSetIpVersion`.
+///
+/// About 1.3 KiB: callers keep it in heap memory (the kernel build allows no stack frame over 1 KiB).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaticInfo {
+    pub gpu_name: [u8; 64],
+    pub gpu_short_name: [u8; 64],
+    /// `gidInfo.data` (the 16-byte SHA-1 GID lands in its first bytes)
+    pub gid: [u8; 256],
+    pub sku_board_id: u32,
+    pub sku_config_version: u32,
+    pub sku_business_cycle: u32,
+    pub chip_sku: [u8; 9],
+    pub chip_sku_mod: [u8; 5],
+    pub project: [u8; 5],
+    pub project_sku: [u8; 5],
+    pub project_sku_mod: [u8; 2],
+    pub cdp: [u8; 6],
+    pub chip_sub_rev: u8,
+    pub emulation_rev1: u32,
+    pub internal_client: u32,
+    pub internal_device: u32,
+    pub internal_subdevice: u32,
+    pub num_fb_regions: u32,
+    pub fb_regions: [FbRegion; FB_REGION_MAX],
+    pub rtd3_gc6_total_board_power: u16,
+    pub rtd3_gc6_perst_delay: u16,
+    pub fb_length: u64,
+    pub sriov_max_gfid: u32,
+    pub sriov_bar_size: [u64; 3],
+    pub bar1_pde_base: u64,
+    pub bar2_pde_base: u64,
+    pub ecid: [u64; 2],
+    pub vmmu_segment_size: u64,
+    pub pdi: u64,
+    pub pdi_valid: bool,
+    pub vbios_sub_vendor: u32,
+    pub vbios_sub_device: u32,
+    pub vbios_revision: u32,
+    pub vbios_oem_revision: u32,
+    pub vbios_valid: bool,
+    pub non_wpr_heap_offset: u64,
+    pub frts_offset: u64,
+    /// `BRANDING` bits 0..8 in `NVGMC_SC_BRANDING_*` order (quadro generic, quadro AD, NVS, VGX, Tesla, Titan,
+    /// mobile, GeForce SMB, CMP SKU).
+    pub branding: [bool; 9],
+    /// `POWER_FEATURES` bits 0..3 (GC6 RTD3, GC8 RTD3, GCOFF RTD3, GCOFF legacy).
+    pub power: [bool; 4],
+    /// `MISC_FEATURES` bits 0..10 (MIG, self-hosted, ATS, GPU UEFI, EFI init, bus reset required, page
+    /// retirement, split VAS, CL root port no-snoop WAR, poison fuse, sys L2 coherent).
+    pub misc: [bool; 11],
+    /// `engineCaps[NVGPU_ENGINE_CAPS_MASK_ARRAY_MAX]`, bit = RM_ENGINE_TYPE (same numbering as 580.178.04).
+    pub engine_caps: [u32; 3],
+    pub vgx_version: Option<u32>,
+}
+
+impl StaticInfo {
+    pub const ZERO: Self = Self {
+        gpu_name: [0; 64],
+        gpu_short_name: [0; 64],
+        gid: [0; 256],
+        sku_board_id: 0,
+        sku_config_version: 0,
+        sku_business_cycle: 0,
+        chip_sku: [0; 9],
+        chip_sku_mod: [0; 5],
+        project: [0; 5],
+        project_sku: [0; 5],
+        project_sku_mod: [0; 2],
+        cdp: [0; 6],
+        chip_sub_rev: 0,
+        emulation_rev1: 0,
+        internal_client: 0,
+        internal_device: 0,
+        internal_subdevice: 0,
+        num_fb_regions: 0,
+        fb_regions: [FbRegion {
+            base: 0,
+            limit: 0,
+            reserved: 0,
+            performance: 0,
+            tag: 0,
+            support_compressed: false,
+            support_iso: false,
+            protected: false,
+        }; FB_REGION_MAX],
+        rtd3_gc6_total_board_power: 0,
+        rtd3_gc6_perst_delay: 0,
+        fb_length: 0,
+        sriov_max_gfid: 0,
+        sriov_bar_size: [0; 3],
+        bar1_pde_base: 0,
+        bar2_pde_base: 0,
+        ecid: [0; 2],
+        vmmu_segment_size: 0,
+        pdi: 0,
+        pdi_valid: false,
+        vbios_sub_vendor: 0,
+        vbios_sub_device: 0,
+        vbios_revision: 0,
+        vbios_oem_revision: 0,
+        vbios_valid: false,
+        non_wpr_heap_offset: 0,
+        frts_offset: 0,
+        branding: [false; 9],
+        power: [false; 4],
+        misc: [false; 11],
+        engine_caps: [0; 3],
+        vgx_version: None,
+    };
+
+    /// `portMemSet(pSCI, 0, sizeof(*pSCI))`, field by field: in the kernel object a whole-struct store would become
+    /// a `memset` call. `black_box` keeps the stores from being merged back into one.
+    pub fn clear(&mut self) {
+        use crate::gpu::ga10x_gsp::zero;
+        use core::hint::black_box as z;
+        zero(&mut self.gpu_name);
+        zero(&mut self.gpu_short_name);
+        zero(&mut self.gid);
+        self.sku_board_id = z(0);
+        self.sku_config_version = z(0);
+        self.sku_business_cycle = z(0);
+        zero(&mut self.chip_sku);
+        zero(&mut self.chip_sku_mod);
+        zero(&mut self.project);
+        zero(&mut self.project_sku);
+        zero(&mut self.project_sku_mod);
+        zero(&mut self.cdp);
+        self.chip_sub_rev = z(0);
+        self.emulation_rev1 = z(0);
+        self.internal_client = z(0);
+        self.internal_device = z(0);
+        self.internal_subdevice = z(0);
+        self.num_fb_regions = z(0);
+        for r in self.fb_regions.iter_mut() {
+            r.base = z(0);
+            r.limit = z(0);
+            r.reserved = z(0);
+            r.performance = z(0);
+            r.tag = z(0);
+            r.support_compressed = z(false);
+            r.support_iso = z(false);
+            r.protected = z(false);
+        }
+        self.rtd3_gc6_total_board_power = z(0);
+        self.rtd3_gc6_perst_delay = z(0);
+        self.fb_length = z(0);
+        self.sriov_max_gfid = z(0);
+        for v in self.sriov_bar_size.iter_mut() {
+            *v = z(0);
+        }
+        self.bar1_pde_base = z(0);
+        self.bar2_pde_base = z(0);
+        for v in self.ecid.iter_mut() {
+            *v = z(0);
+        }
+        self.vmmu_segment_size = z(0);
+        self.pdi = z(0);
+        self.pdi_valid = z(false);
+        self.vbios_sub_vendor = z(0);
+        self.vbios_sub_device = z(0);
+        self.vbios_revision = z(0);
+        self.vbios_oem_revision = z(0);
+        self.vbios_valid = z(false);
+        self.non_wpr_heap_offset = z(0);
+        self.frts_offset = z(0);
+        for v in self
+            .branding
+            .iter_mut()
+            .chain(self.power.iter_mut())
+            .chain(self.misc.iter_mut())
+        {
+            *v = z(false);
+        }
+        for v in self.engine_caps.iter_mut() {
+            *v = z(0);
+        }
+        self.vgx_version = z(None);
+    }
+}
+
+/// Why `_kgspDecodeGspStaticInfo` failed, as its NV_STATUS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaticInfoError {
+    /// `NV_ERR_INVALID_ARGUMENT` from the key handler: a known key with the wrong type, count or index (decoding
+    /// stops there; fields set before it stay).
+    BadKey { key: u64, index: u64 },
+    /// `nvkvDecode` itself failed.
+    Nvkv(crate::gpu::nvkv::DecodeError),
+}
+
+impl StaticInfoError {
+    pub const fn nv_status(&self) -> u32 {
+        match self {
+            Self::BadKey { .. } => 0x1f,
+            Self::Nvkv(crate::gpu::nvkv::DecodeError::OutOfRange { .. }) => 0x5b,
+            Self::Nvkv(crate::gpu::nvkv::DecodeError::InvalidCommand { .. }) => 0x24,
+        }
+    }
+}
+
+/// `portStringCopy(dest, sizeof(dest), src, count)` into a zeroed destination.
+fn string_copy(dest: &mut [u8], src: &[u8]) {
+    let mut len = src.iter().position(|&b| b == 0).unwrap_or(src.len());
+    if len == src.len() {
+        len -= 1;
+    }
+    let n = dest.len().min(len + 1);
+    crate::gpu::ga10x_gsp::copy(&mut dest[..n - 1], &src[..n - 1]);
+    dest[n - 1] = 0;
+}
+
+/// `gpuGetRmEngineTypeCapsFromGMCEngineIdMasks_IMPL`: mask `i` covers NVGMC engine type `start + i`, bit `j` its
+/// instance `j`; mapped RM engine types other than NULL set their caps bit.
+fn engine_caps_from_gmc_masks(caps: &mut [u32; 3], masks: &[u8], start: u64) {
+    use crate::gpu::nvgmc_keys::engine::GMC_TO_RM;
+    for (i, chunk) in masks.as_chunks::<8>().0.iter().enumerate() {
+        let mask = u64::from_le_bytes(*chunk);
+        let engine_type = (start + i as u64) as u32;
+        for j in 0..64u32 {
+            if mask & (1u64 << j) == 0 {
+                continue;
+            }
+            let id = (engine_type & 0xffff) | ((j & 0xffff) << 16);
+            if let Some(&(_, rm)) = GMC_TO_RM.iter().find(|&&(gmc, _)| gmc == id) {
+                if rm != 0 {
+                    caps[(rm / 32) as usize] |= 1 << (rm % 32);
+                }
+            }
+        }
+    }
+}
+
+/// `_kgspDecodeGspStaticInfo` (`kernel_gsp.c:7864`): `out` is reset to zero first (`portMemSet`), then every key
+/// is applied as `_kgspStaticInfoKeyHandler` does; unknown keys are ignored.
+pub fn decode_static_info(
+    kv: &[u8],
+    words: u64,
+    out: &mut StaticInfo,
+) -> core::result::Result<(), StaticInfoError> {
+    use crate::gpu::nvgmc_keys::sc;
+    use crate::gpu::nvkv::{decode, Item, Value};
+    out.clear();
+    let mut failure = None;
+    // one scalar of `ty` (2 = u32, 3 = u64) at index 0, or at an index below `max_index`
+    let single = |it: &Item<'_>, want_u64: bool, max_index: u64| -> Option<u64> {
+        match (it.value, want_u64) {
+            (Value::U32(v), false) if it.index < max_index => Some(u64::from(v)),
+            (Value::U64(v), true) if it.index < max_index => Some(v),
+            (Value::Array32(b), false) if b.len() == 4 && it.index < max_index => {
+                Some(u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+            }
+            (Value::Array64(b), true) if b.len() == 8 && it.index < max_index => {
+                let mut w = [0u8; 8];
+                crate::gpu::ga10x_gsp::copy(&mut w, b);
+                Some(u64::from_le_bytes(w))
+            }
+            _ => None,
+        }
+    };
+    fn array8<'a>(it: &Item<'a>, cap: usize) -> Option<&'a [u8]> {
+        match it.value {
+            Value::Array8(b) if it.index == 0 && b.len() <= cap => Some(b),
+            _ => None,
+        }
+    }
+    let r = decode(kv, words, |it| {
+        let o = &mut *out;
+        let ok = match it.key {
+            k if k == sc::GPU_NAME_STRING || k == sc::GPU_SHORT_NAME_STRING => match it.value {
+                Value::Array8(b) if it.index == 0 && !b.is_empty() => {
+                    let dest = if k == sc::GPU_NAME_STRING {
+                        &mut o.gpu_name
+                    } else {
+                        &mut o.gpu_short_name
+                    };
+                    string_copy(dest, b);
+                    true
+                }
+                _ => false,
+            },
+            k if k == sc::GPU_GID_SHA1 => array8(&it, 256)
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.gid[..b.len()], b))
+                .is_some(),
+            k if k == sc::CHIP_SKU => array8(&it, 9)
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.chip_sku[..b.len()], b))
+                .is_some(),
+            k if k == sc::CHIP_SKU_MODIFIER => array8(&it, 5)
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.chip_sku_mod[..b.len()], b))
+                .is_some(),
+            k if k == sc::PROJECT => array8(&it, 5)
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.project[..b.len()], b))
+                .is_some(),
+            k if k == sc::PROJECT_SKU => array8(&it, 5)
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.project_sku[..b.len()], b))
+                .is_some(),
+            k if k == sc::PROJECT_SKU_MODIFIER => array8(&it, 2)
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.project_sku_mod[..b.len()], b))
+                .is_some(),
+            k if k == sc::CDP => array8(&it, 6)
+                .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.cdp[..b.len()], b))
+                .is_some(),
+            k if k == sc::ECID_INFO => match it.value {
+                Value::Array64(b) if it.index == 0 && b.len() <= 16 => {
+                    for (i, c) in b.as_chunks::<8>().0.iter().enumerate() {
+                        o.ecid[i] = u64::from_le_bytes(*c);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            k if k == sc::FB_REGION_COUNT => match single(&it, false, 1) {
+                Some(v) if v <= FB_REGION_MAX as u64 => {
+                    o.num_fb_regions = v as u32;
+                    true
+                }
+                _ => false,
+            },
+            k if (sc::FB_REGION_BASE..=sc::FB_REGION_RESERVED).contains(&k) => {
+                match single(&it, true, u64::from(o.num_fb_regions)) {
+                    Some(v) => {
+                        let r = &mut o.fb_regions[it.index as usize];
+                        match k - sc::FB_REGION_BASE {
+                            0 => r.base = v,
+                            1 => r.limit = v,
+                            _ => r.reserved = v,
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            }
+            k if k == sc::FB_REGION_PERFORMANCE
+                || k == sc::FB_REGION_TAG
+                || k == sc::FB_REGION_FLAGS =>
+            {
+                match single(&it, false, u64::from(o.num_fb_regions)) {
+                    Some(v) => {
+                        let r = &mut o.fb_regions[it.index as usize];
+                        if k == sc::FB_REGION_PERFORMANCE {
+                            r.performance = v as u32;
+                        } else if k == sc::FB_REGION_TAG {
+                            r.tag = v as u32;
+                        } else {
+                            r.support_compressed =
+                                sc::FB_REGION_FLAGS_IS_COMPRESSION_SUPPORTED.val64(v) != 0;
+                            r.support_iso = sc::FB_REGION_FLAGS_IS_ISO_SUPPORTED.val64(v) != 0;
+                            r.protected = sc::FB_REGION_FLAGS_IS_PROTECTED.val64(v) != 0;
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            }
+            k if k == sc::ENGINE_MASK => match it.value {
+                Value::U64(v) => {
+                    engine_caps_from_gmc_masks(&mut o.engine_caps, &v.to_le_bytes(), it.index);
+                    true
+                }
+                Value::Array64(b) => {
+                    engine_caps_from_gmc_masks(&mut o.engine_caps, b, it.index);
+                    true
+                }
+                _ => false,
+            },
+            k => {
+                // the single-value keys: u32 ones, then u64 ones; anything else is ignored
+                let u32_keys = [
+                    sc::SKU_BOARD_ID,
+                    sc::SKU_CONFIG_VERSION,
+                    sc::SKU_BUSINESS_CYCLE,
+                    sc::CHIP_SUB_REV,
+                    sc::EMULATION_REV1,
+                    sc::INTERNAL_CLIENT_HANDLE,
+                    sc::INTERNAL_DEVICE_HANDLE,
+                    sc::INTERNAL_SUBDEVICE_HANDLE,
+                    sc::GC6_RTD3_TOTAL_BOARD_POWER,
+                    sc::GC6_RTD3_PERST_DELAY,
+                    sc::SRIOV_MAX_GFID,
+                    sc::VBIOS_SUB_VENDOR,
+                    sc::VBIOS_SUB_DEVICE,
+                    sc::VBIOS_REVISION,
+                    sc::VBIOS_OEM_REVISION,
+                    sc::VGX_VERSION,
+                ];
+                let u64_keys = [
+                    sc::FB_LENGTH,
+                    sc::SRIOV_BAR0_SIZE,
+                    sc::SRIOV_BAR1_SIZE,
+                    sc::SRIOV_BAR2_SIZE,
+                    sc::BAR1_PDE_BASE,
+                    sc::BAR2_PDE_BASE,
+                    sc::VMMU_SEGMENT_SIZE,
+                    sc::PDI,
+                    sc::WPR_LAYOUT_NON_WPR_HEAP_OFFSET,
+                    sc::WPR_LAYOUT_FRTS_OFFSET,
+                    sc::BRANDING,
+                    sc::POWER_FEATURES,
+                    sc::MISC_FEATURES,
+                ];
+                if u32_keys.contains(&k) {
+                    match single(&it, false, 1) {
+                        Some(v) => {
+                            let v32 = v as u32;
+                            match k {
+                                _ if k == sc::SKU_BOARD_ID => o.sku_board_id = v32,
+                                _ if k == sc::SKU_CONFIG_VERSION => o.sku_config_version = v32,
+                                _ if k == sc::SKU_BUSINESS_CYCLE => o.sku_business_cycle = v32,
+                                _ if k == sc::CHIP_SUB_REV => o.chip_sub_rev = v as u8,
+                                _ if k == sc::EMULATION_REV1 => o.emulation_rev1 = v32,
+                                _ if k == sc::INTERNAL_CLIENT_HANDLE => o.internal_client = v32,
+                                _ if k == sc::INTERNAL_DEVICE_HANDLE => o.internal_device = v32,
+                                _ if k == sc::INTERNAL_SUBDEVICE_HANDLE => {
+                                    o.internal_subdevice = v32
+                                }
+                                _ if k == sc::GC6_RTD3_TOTAL_BOARD_POWER => {
+                                    o.rtd3_gc6_total_board_power = v as u16
+                                }
+                                _ if k == sc::GC6_RTD3_PERST_DELAY => {
+                                    o.rtd3_gc6_perst_delay = v as u16
+                                }
+                                _ if k == sc::SRIOV_MAX_GFID => o.sriov_max_gfid = v32,
+                                _ if k == sc::VBIOS_SUB_VENDOR => o.vbios_sub_vendor = v32,
+                                _ if k == sc::VBIOS_SUB_DEVICE => o.vbios_sub_device = v32,
+                                _ if k == sc::VBIOS_REVISION => o.vbios_revision = v32,
+                                _ if k == sc::VBIOS_OEM_REVISION => o.vbios_oem_revision = v32,
+                                _ => o.vgx_version = Some(v32),
+                            }
+                            if (sc::VBIOS_SUB_VENDOR..=sc::VBIOS_OEM_REVISION).contains(&k) {
+                                o.vbios_valid = true;
+                            }
+                            true
+                        }
+                        None => false,
+                    }
+                } else if u64_keys.contains(&k) {
+                    match single(&it, true, 1) {
+                        Some(v) => {
+                            match k {
+                                _ if k == sc::FB_LENGTH => o.fb_length = v,
+                                _ if k == sc::SRIOV_BAR0_SIZE => o.sriov_bar_size[0] = v,
+                                _ if k == sc::SRIOV_BAR1_SIZE => o.sriov_bar_size[1] = v,
+                                _ if k == sc::SRIOV_BAR2_SIZE => o.sriov_bar_size[2] = v,
+                                _ if k == sc::BAR1_PDE_BASE => o.bar1_pde_base = v,
+                                _ if k == sc::BAR2_PDE_BASE => o.bar2_pde_base = v,
+                                _ if k == sc::VMMU_SEGMENT_SIZE => o.vmmu_segment_size = v,
+                                _ if k == sc::PDI => {
+                                    o.pdi = v;
+                                    o.pdi_valid = true;
+                                }
+                                _ if k == sc::WPR_LAYOUT_NON_WPR_HEAP_OFFSET => {
+                                    o.non_wpr_heap_offset = v
+                                }
+                                _ if k == sc::WPR_LAYOUT_FRTS_OFFSET => o.frts_offset = v,
+                                _ if k == sc::BRANDING => {
+                                    for (i, b) in o.branding.iter_mut().enumerate() {
+                                        *b = (v >> i) & 1 != 0;
+                                    }
+                                }
+                                _ if k == sc::POWER_FEATURES => {
+                                    for (i, b) in o.power.iter_mut().enumerate() {
+                                        *b = (v >> i) & 1 != 0;
+                                    }
+                                }
+                                _ => {
+                                    for (i, b) in o.misc.iter_mut().enumerate() {
+                                        *b = (v >> i) & 1 != 0;
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        None => false,
+                    }
+                } else {
+                    true // `default:` ignored key
+                }
+            }
+        };
+        if !ok {
+            failure = Some(StaticInfoError::BadKey {
+                key: it.key,
+                index: it.index,
+            });
+        }
+        ok
+    });
+    if let Some(f) = failure {
+        return Err(f);
+    }
+    r.map_err(StaticInfoError::Nvkv)
+}
+
+// ---- GMCAPI over the RM task queue -------------------------------------------------------------------------
+// `gmcapiDispatch` (src/kernel/core/gmcapi_impl.c), `gpuSendGmcRpc_KERNEL` (src/kernel/gpu/gpu.c),
+// `_kgspRpcDrainOneEvent` and `kgspSendInitRpcs_IMPL` (src/kernel/gpu/gsp/kernel_gsp.c).
+
+pub mod gmc {
+    /// `pRpc->maxRpcSize` = `gspMsgQueueGetMaxRpcSize(queueElementSizeMax, queueElementHdrSize)` (`kernel_gsp.c:3550`).
+    pub const MAX_RPC_SIZE: u32 = 0x10000 - 0x18;
+    /// `maxStaticInfoDataSize` of `kgspSendInitRpcs_IMPL`: the `max_response_size` of `GSP_INIT`.
+    pub const GSP_INIT_MAX_RESPONSE: u32 = 48 * 1024;
+    pub const ERR_INVALID_COMMAND_ID: u32 = 0x92;
+    pub const ERR_REQUEST_SIZE_TOO_LARGE: u32 = 0x93;
+    pub const ERR_REQUEST_SIZE_TOO_SMALL: u32 = 0x94;
+    pub const ERR_MAX_RESPONSE_SIZE_TOO_SMALL: u32 = 0x95;
+    pub const ERR_INTERNAL_RM_ERROR: u32 = 0x9e;
+}
+
+/// `gpuSendGmcRpc_KERNEL` up to `kgspSendRpc`: writes the `GMCAPI_HEADER` (command, request size, `sequence`
+/// from the RPC sequence counter, `max_response_size`, reserved words zero) at the start of `payload` (the queue
+/// element's `noEncryption.payload`). The request data must already be at `payload[GMCAPI_HEADER_BYTES..]`.
+/// Returns the NVDM payload size to send (`size + sizeof(GMCAPI_HEADER)`) or an `NV_STATUS`.
+pub fn stage_gmc_request(
+    payload: &mut [u8],
+    command: u32,
+    sequence: u32,
+    request_size: u32,
+    max_response_size: u32,
+) -> core::result::Result<u32, u32> {
+    use crate::gpu::gsp_rpc::{GmcApiHeader, GMCAPI_HEADER_BYTES};
+    if request_size > gmc::MAX_RPC_SIZE - GMCAPI_HEADER_BYTES as u32 {
+        return Err(gmc::ERR_REQUEST_SIZE_TOO_LARGE);
+    }
+    GmcApiHeader::request(
+        command,
+        request_size,
+        u64::from(sequence),
+        max_response_size,
+    )
+    .encode(payload)
+    .map_err(|_| gmc::ERR_INTERNAL_RM_ERROR)?;
+    Ok(request_size + GMCAPI_HEADER_BYTES as u32)
+}
+
+/// What `_kgspRpcDrainOneEvent` makes of one status record that `receive_status` returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusRecord {
+    /// The awaited answer (RM RPC `function` + `sequence`, or GMCAPI command ID + `sequence`); left in the staging area.
+    Awaited,
+    /// An RM RPC event (`_kgspProcessRpcEvent`).
+    RpcEvent { function: u32, sequence: u32 },
+    /// A GMCAPI request from GSP-RM, dispatched locally (`gmcapiCommand` with no output buffer).
+    GmcEvent { command: u32, size: u32 },
+    /// Any other NVDM type: dropped without a status.
+    Ignored,
+}
+
+/// `_kgspRpcDrainOneEvent` (`kernel_gsp.c:1959`) after a successful `GspMsgQueueReceiveStatus`. `payload` is the
+/// element's payload; `expected_func` is the RPC function or GMCAPI command ID being waited for (0 = none: no
+/// GMCAPI record matches).
+pub fn classify_status_record(
+    nvdm_type: u8,
+    payload: &[u8],
+    expected_func: u32,
+    expected_sequence: u32,
+) -> StatusRecord {
+    use crate::gpu::gsp_rpc::{GmcApiHeader, NVDM_TYPE_GMCAPI, NVDM_TYPE_RM_RPC};
+    let le32 =
+        |o: usize| u32::from_le_bytes([payload[o], payload[o + 1], payload[o + 2], payload[o + 3]]);
+    if nvdm_type == NVDM_TYPE_RM_RPC {
+        // rpc_message_header_v: function at 12, sequence at 24
+        let (function, sequence) = (le32(12), le32(24));
+        if function == expected_func && sequence == expected_sequence {
+            return StatusRecord::Awaited;
+        }
+        return StatusRecord::RpcEvent { function, sequence };
+    }
+    if nvdm_type == NVDM_TYPE_GMCAPI {
+        let Ok(h) = GmcApiHeader::decode(payload) else {
+            return StatusRecord::Ignored;
+        };
+        let cmd = h.command_id();
+        if expected_func != 0 && cmd == expected_func && h.sequence == u64::from(expected_sequence)
+        {
+            return StatusRecord::Awaited;
+        }
+        return StatusRecord::GmcEvent {
+            command: cmd,
+            size: h.size,
+        };
+    }
+    StatusRecord::Ignored
+}
+
+/// The GMCAPI response handling of `gpuSendGmcRpc_KERNEL` and `gmcapiCommand` for the awaited record in `payload`:
+/// a response larger than `max_response_size` is `NV_ERR_GMCAPI_INTERNAL_RM_ERROR`; otherwise the result is
+/// `Ok((status, size))`, where `size` is the response data length at `payload[GMCAPI_HEADER_BYTES..]` when
+/// `status` is `NV_OK` and 0 otherwise.
+pub fn finish_gmc_response(
+    payload: &[u8],
+    max_response_size: u32,
+) -> core::result::Result<(u32, u32), u32> {
+    use crate::gpu::gsp_rpc::GmcApiHeader;
+    let h = GmcApiHeader::decode(payload).map_err(|_| gmc::ERR_INTERNAL_RM_ERROR)?;
+    if h.size > max_response_size {
+        return Err(gmc::ERR_INTERNAL_RM_ERROR);
+    }
+    Ok((h.param, if h.param == 0 { h.size } else { 0 }))
+}
+
+/// `GspLoadExecHsBinaryParams` (`rmgspseq.h`), the request of `GMCAPI_CMD_EXEC_HS_BINARY`.
+pub mod hs_params {
+    pub const BYTES: usize = 80;
+    pub const IMEM_PHYS_ADDR: usize = 0;
+    pub const DMEM_PHYS_ADDR: usize = 8;
+    pub const UCODE_IMEM_VA: usize = 32;
+    pub const UCODE_IMEM_PA: usize = 36;
+    pub const UCODE_IMEM_SIZE: usize = 40;
+    pub const UCODE_DMEM_VA: usize = 44;
+    pub const UCODE_DMEM_PA: usize = 48;
+    pub const UCODE_DMEM_SIZE: usize = 52;
+    pub const HS_SIG_DMEM_ADDR: usize = 56;
+    pub const ENGINE_ID_MASK: usize = 60;
+    pub const UCODE_ID: usize = 64;
+    /// `FLCN_DMEM_VA_INVALID` (`falcon_common.h`): no DMEM tag.
+    pub const DMEM_VA_INVALID: u32 = 0xffff_ffff;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HsBinaryParams {
+    pub imem_phys_addr: u64,
+    pub dmem_phys_addr: u64,
+    pub ucode_imem_va: u32,
+    pub ucode_imem_pa: u32,
+    pub ucode_imem_size: u32,
+    pub ucode_dmem_va: u32,
+    pub ucode_dmem_pa: u32,
+    pub ucode_dmem_size: u32,
+    pub hs_sig_dmem_addr: u32,
+    pub engine_id_mask: u32,
+    pub ucode_id: u32,
+}
+
+impl HsBinaryParams {
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() < hs_params::BYTES {
+            return None;
+        }
+        let r32 = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let r64 = |o: usize| u64::from(r32(o)) | (u64::from(r32(o + 4)) << 32);
+        Some(Self {
+            imem_phys_addr: r64(hs_params::IMEM_PHYS_ADDR),
+            dmem_phys_addr: r64(hs_params::DMEM_PHYS_ADDR),
+            ucode_imem_va: r32(hs_params::UCODE_IMEM_VA),
+            ucode_imem_pa: r32(hs_params::UCODE_IMEM_PA),
+            ucode_imem_size: r32(hs_params::UCODE_IMEM_SIZE),
+            ucode_dmem_va: r32(hs_params::UCODE_DMEM_VA),
+            ucode_dmem_pa: r32(hs_params::UCODE_DMEM_PA),
+            ucode_dmem_size: r32(hs_params::UCODE_DMEM_SIZE),
+            hs_sig_dmem_addr: r32(hs_params::HS_SIG_DMEM_ADDR),
+            engine_id_mask: r32(hs_params::ENGINE_ID_MASK),
+            ucode_id: r32(hs_params::UCODE_ID),
+        })
+    }
+}
+
+/// GSP falcon registers the `EXEC_HS_BINARY` handler touches (`kgspConfigureFalcon_GA102`: `registerBase`
+/// `NV_PGSP`, `riscvRegisterBase` `NV_FALCON2_GSP_BASE`, `fbifBase` `NV_PGSP_FBIF_BASE`; `dev_falcon_v4.h`,
+/// `dev_falcon_second_pri.h`, `dev_fbif_v4.h` of GA102).
+pub mod hs_regs {
+    pub const FALCON: u32 = 0x0011_0000;
+    pub const RISCV: u32 = 0x0011_1000;
+    pub const FBIF: u32 = 0x0011_0600;
+    pub const MAILBOX0: u32 = FALCON + 0x040;
+    pub const DMACTL: u32 = FALCON + 0x10c;
+    pub const DMATRFBASE: u32 = FALCON + 0x110;
+    pub const DMATRFMOFFS: u32 = FALCON + 0x114;
+    pub const DMATRFCMD: u32 = FALCON + 0x118;
+    pub const DMATRFFBOFFS: u32 = FALCON + 0x11c;
+    pub const DMATRFBASE1: u32 = FALCON + 0x128;
+    pub const BOOTVEC: u32 = FALCON + 0x104;
+    pub const FBIF_TRANSCFG0: u32 = FBIF;
+    pub const FBIF_CTL: u32 = FBIF + 0x24;
+    pub const BROM_PARAADDR0: u32 = RISCV + 0x210;
+    pub const BROM_ENGIDMASK: u32 = RISCV + 0x19c;
+    pub const BROM_CURR_UCODE_ID: u32 = RISCV + 0x198;
+    pub const MOD_SEL: u32 = RISCV + 0x180;
+    /// `NV_PFALCON_FALCON_DMATRFCMD_FULL` / `_IDLE`
+    pub const DMATRFCMD_FULL: u32 = 1 << 0;
+    pub const DMATRFCMD_IDLE: u32 = 1 << 1;
+    /// `FLCN_ERR_BINARY_NOT_STARTED`
+    pub const ERR_BINARY_NOT_STARTED: u32 = 0xfe;
+    /// `FLCN_BLK_ALIGNMENT`
+    pub const BLK: u32 = 256;
+}
+
+/// The operations of `kgspLoadAndExecuteHsBinary_GA102` that are whole HAL calls of their own, plus register access.
+/// `poll` is `gpuTimeoutCondWait` on `(rd(addr) & mask) == value` and returns the timeout status.
+pub trait HsFalconIo {
+    fn rd(&mut self, addr: u32) -> u32;
+    fn wr(&mut self, addr: u32, value: u32);
+    fn poll(&mut self, addr: u32, mask: u32, value: u32) -> core::result::Result<(), u32>;
+    /// `kgspWaitForProcessorSuspend_HAL(..., NV_FALSE)`: `MAILBOX0 & 0x80000000` without processing RPCs.
+    fn wait_processor_suspend(&mut self) -> core::result::Result<(), u32>;
+    /// `kflcnReset_HAL`
+    fn falcon_reset(&mut self) -> core::result::Result<(), u32>;
+    /// `kflcnStartCpu_HAL`
+    fn start_cpu(&mut self);
+    /// `kflcnWaitForHalt_HAL(GPU_TIMEOUT_DEFAULT, 0)`
+    fn wait_for_halt(&mut self) -> core::result::Result<(), u32>;
+    /// `kgspExecuteCoreResume_HAL` (`kgspExecuteCoreResume_TU102`)
+    fn core_resume(&mut self) -> core::result::Result<(), u32>;
+}
+
+/// `s_dmaTransfer_GA102`. A transfer larger than 16 MiB is refused (`NV_ERR_INVALID_ARGUMENT`) instead of being
+/// looped over: falcon memories are far smaller, and the request comes from GSP-RM.
+fn hs_dma_transfer(
+    io: &mut impl HsFalconIo,
+    mut dest: u32,
+    mut mem_off: u32,
+    src: u64,
+    size: u32,
+    cmd: u32,
+) -> core::result::Result<(), u32> {
+    use hs_regs::*;
+    if size > 16 << 20 {
+        return Err(0x1f);
+    }
+    io.poll(DMATRFCMD, DMATRFCMD_FULL, 0)?;
+    io.wr(DMATRFBASE, (src >> 8) as u32);
+    io.wr(DMATRFBASE1, ((src >> 8) >> 32) as u32 & 0x1ff);
+    let mut done = 0u32;
+    while done < size {
+        io.poll(DMATRFCMD, DMATRFCMD_FULL, 0)?;
+        io.wr(DMATRFMOFFS, dest & 0x00ff_ffff);
+        io.wr(DMATRFFBOFFS, mem_off);
+        io.wr(DMATRFCMD, cmd);
+        done += BLK;
+        dest = dest.wrapping_add(BLK);
+        mem_off = mem_off.wrapping_add(BLK);
+    }
+    io.poll(DMATRFCMD, DMATRFCMD_IDLE, DMATRFCMD_IDLE)
+}
+
+/// `kgspLoadAndExecuteHsBinary_GA102` (`kernel_gsp_falcon_ga102.c`), the CPU side of GMCAPI `EXEC_HS_BINARY`:
+/// wait for the GSP core to suspend, reset the falcon, DMA IMEM and DMEM from the given FB addresses, program
+/// the PKC boot ROM registers, `MAILBOX0 = FLCN_ERR_BINARY_NOT_STARTED`, `BOOTVEC`, start, wait for halt, then
+/// resume the GSP core. Returns the reference's `NV_STATUS` on failure.
+pub fn exec_hs_binary(
+    io: &mut impl HsFalconIo,
+    p: &HsBinaryParams,
+) -> core::result::Result<(), u32> {
+    use hs_regs::*;
+    if let Err(s) = io.wait_processor_suspend() {
+        let _ = io.rd(MAILBOX0); // printed by the reference
+        return Err(s);
+    }
+    io.falcon_reset()?;
+    // kflcnDisableCtxReq_TU102
+    let ctl = io.rd(FBIF_CTL);
+    io.wr(FBIF_CTL, ctl | (1 << 7)); // ALLOW_PHYS_NO_CTX
+    io.wr(DMACTL, 0);
+    // TRANSCFG(0): TARGET LOCAL_FB, MEM_TYPE PHYSICAL, ENGINE_ID_FLAG BAR2_FN0
+    let cfg = io.rd(FBIF_TRANSCFG0);
+    io.wr(FBIF_TRANSCFG0, (cfg & !0x0001_0007) | (1 << 2));
+    // DMATRFCMD: WRITE false, SIZE 256B, CTXDMA 0; IMEM true, SEC 1
+    let imem_cmd = (6 << 8) | (1 << 4) | (1 << 2);
+    hs_dma_transfer(
+        io,
+        p.ucode_imem_pa,
+        p.ucode_imem_va,
+        p.imem_phys_addr,
+        p.ucode_imem_size,
+        imem_cmd,
+    )?;
+    // IMEM false, SEC 0; SET_DMTAG with a DMEM VA
+    let mut dmem_cmd = imem_cmd & !((1 << 4) | (3 << 2));
+    let mut mem_off = 0;
+    if p.ucode_dmem_va != hs_params::DMEM_VA_INVALID {
+        dmem_cmd |= 1 << 16;
+        mem_off = p.ucode_dmem_va;
+    }
+    hs_dma_transfer(
+        io,
+        p.ucode_dmem_pa,
+        mem_off,
+        p.dmem_phys_addr,
+        p.ucode_dmem_size,
+        dmem_cmd,
+    )?;
+    // _kgspSetupPkcParams
+    io.wr(BROM_PARAADDR0, p.hs_sig_dmem_addr);
+    io.wr(BROM_ENGIDMASK, p.engine_id_mask);
+    io.wr(BROM_CURR_UCODE_ID, p.ucode_id & 0xff);
+    io.wr(MOD_SEL, 1); // ALGO RSA3K
+    io.wr(MAILBOX0, ERR_BINARY_NOT_STARTED);
+    io.wr(BOOTVEC, p.ucode_imem_va);
+    io.start_cpu();
+    io.wait_for_halt()?;
+    io.core_resume()
+}
+
+/// A GMCAPI event after the checks of `gmcapiDispatch` (called with no output buffer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GmcEvent {
+    /// `gmcapiLoadAndExecHsBinary` -> `kgspLoadAndExecuteHsBinary_GA102`.
+    ExecHsBinary(HsBinaryParams),
+    /// Another `GMCAPI_KERNEL` command (generic bootloader, resume done, vGPU, MMU fault queued).
+    Kernel(&'static crate::gpu::nvgmc_keys::gmcapi::Entry),
+    /// A `GMCAPI_PHYSICAL` command: the reference would forward it to GSP-RM again.
+    Physical(&'static crate::gpu::nvgmc_keys::gmcapi::Entry),
+}
+
+/// `gmcapiDispatch` for an event (`gmcapiCommand(pGpu, cmd, data, size, NULL, NULL)`): unknown ID, request too
+/// small for a fixed-size type and an output type that does not fit the zero-byte output are refused with the
+/// reference's status, in its order.
+pub fn check_gmc_event(command: u32, data: &[u8]) -> core::result::Result<GmcEvent, u32> {
+    use crate::gpu::nvgmc_keys::gmcapi::{DYNAMIC, TABLE};
+    if command == 0 {
+        return Err(gmc::ERR_INTERNAL_RM_ERROR); // NV_ASSERT_OR_RETURN(pCtx->command != 0, ...)
+    }
+    let Some(e) = TABLE.iter().find(|e| e.id == command) else {
+        return Err(gmc::ERR_INVALID_COMMAND_ID);
+    };
+    if e.request_size != DYNAMIC && (data.len() as u64) < u64::from(e.request_size) {
+        return Err(gmc::ERR_REQUEST_SIZE_TOO_SMALL);
+    }
+    if e.response_size != DYNAMIC && e.response_size > 0 {
+        return Err(gmc::ERR_MAX_RESPONSE_SIZE_TOO_SMALL);
+    }
+    if !e.kernel {
+        return Ok(GmcEvent::Physical(e));
+    }
+    if e.id == crate::gpu::gsp_rpc::gmcapi_cmd::EXEC_HS_BINARY {
+        // request_size (80) was checked above
+        return HsBinaryParams::decode(data)
+            .map(GmcEvent::ExecHsBinary)
+            .ok_or(gmc::ERR_REQUEST_SIZE_TOO_SMALL);
+    }
+    Ok(GmcEvent::Kernel(e))
+}
+
+#[cfg(test)]
+#[path = "gsp_615_gmc_tests.rs"]
+mod gmc_tests;
+
+// ---- the kernel-side RM on 615: control/alloc layouts that changed since 580.178.04 ----
+
+/// Sizes and offsets of the RM structures the GA10x kernel side uses whose 615.71.09 layout differs from
+/// 580.178.04 (found by `tools/diff_rm_layouts_615.py`; each value checked by `tools/oracle_gsp_615.py`).
+pub mod rm_layout {
+    /// `NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS` (580: 3712): `engineInfo[8]` of `infoList[63]`.
+    pub const KGR_GET_INFO_BYTES: usize = 4032;
+    /// `NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT` (unchanged): its `data` sits at `8 * index + 4`.
+    pub const GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT: usize = 0x2c;
+    /// `NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_PARAMS` (580: 3212) and its `NV2080_CTRL_FIFO_DEVICE_ENTRY` (580: 100;
+    /// `engineData[17]`: `ENGINE_INFO_TYPE_IS_PREEMPTABLE` was added at index 15).
+    pub const DEVICE_INFO_TABLE_BYTES: usize = 3340;
+    pub const DEVICE_INFO_ENTRIES: usize = 12;
+    pub const DEVICE_INFO_ENTRY_BYTES: usize = 104;
+    /// `ENGINE_INFO_TYPE_RM_ENGINE_TYPE` / `ENGINE_INFO_TYPE_RUNLIST` (unchanged indices into `engineData`).
+    pub const ENGINE_INFO_TYPE_RM_ENGINE_TYPE: usize = 2;
+    pub const ENGINE_INFO_TYPE_RUNLIST: usize = 3;
+    /// `NV2080_CTRL_GR_GET_INFO_V2_PARAMS` (580: 488, route at 472, 58 entries): the inline `grInfoList` has
+    /// `NV2080_CTRL_GR_INFO_MAX_SIZE` (63) entries, `grRouteInfo` follows 8-aligned.
+    pub const GR_GET_INFO_V2_BYTES: usize = 528;
+    pub const GR_GET_INFO_V2_ROUTE: usize = 512;
+    pub const GR_INFO_MAX_SIZE: usize = 63;
+
+    /// `NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS` (580: 20): `reserved` and `internalFlags` appended.
+    pub const CHANNEL_GROUP_ALLOC_BYTES: usize = 28;
+
+    /// The fields of `NV_CHANNEL_ALLOC_PARAMS` the kernel side reads or fills, by offset. 615 inserts
+    /// `hHandleVASpace` (+0x20) after `hVASpace`, which moves everything from `hUserdMemory` on by 4 and, from the
+    /// 8-aligned `userdOffset` on, by 8 (376 bytes instead of 368). `hObjectError` (+0), `hObjectBuffer` (+4),
+    /// `gpFifoOffset` (+8), `gpFifoEntries` (+0x10), `flags` (+0x14), `hContextShare` (+0x18) and `hVASpace`
+    /// (+0x1c) are where they were.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ChannelAlloc {
+        pub bytes: usize,
+        /// The end of the part a client fills (`hObjectEccError` included).
+        pub user_end: usize,
+        pub h_userd_memory: usize,
+        pub userd_offset: usize,
+        pub engine_type: usize,
+        pub cid: usize,
+        pub sub_device_id: usize,
+        pub instance_mem: usize,
+        pub userd_mem: usize,
+        pub ramfc_mem: usize,
+        pub mthdbuf_mem: usize,
+        pub h_phys_channel_group: usize,
+        pub internal_flags: usize,
+        pub error_notifier_mem: usize,
+        pub process_id: usize,
+    }
+
+    /// 580.178.04 (the offsets the GA10x path has used since trial 2).
+    pub const CHANNEL_ALLOC_580: ChannelAlloc = ChannelAlloc {
+        bytes: 0x170,
+        user_end: 0x90,
+        h_userd_memory: 0x20,
+        userd_offset: 0x40,
+        engine_type: 0x80,
+        cid: 0x84,
+        sub_device_id: 0x88,
+        instance_mem: 0x90,
+        userd_mem: 0xa8,
+        ramfc_mem: 0xc0,
+        mthdbuf_mem: 0xd8,
+        h_phys_channel_group: 0xf0,
+        internal_flags: 0xf4,
+        error_notifier_mem: 0xf8,
+        process_id: 0x128,
+    };
+
+    /// 615.71.09 (`alloc/alloc_channel.h`; checked by tools/oracle_gsp_615.py).
+    pub const CHANNEL_ALLOC_615: ChannelAlloc = ChannelAlloc {
+        bytes: 0x178,
+        user_end: 0x98,
+        h_userd_memory: 0x24,
+        userd_offset: 0x48,
+        engine_type: 0x88,
+        cid: 0x8c,
+        sub_device_id: 0x90,
+        instance_mem: 0x98,
+        userd_mem: 0xb0,
+        ramfc_mem: 0xc8,
+        mthdbuf_mem: 0xe0,
+        h_phys_channel_group: 0xf8,
+        internal_flags: 0xfc,
+        error_notifier_mem: 0x100,
+        process_id: 0x130,
+    };
+
+    /// `kchannelConstruct_IMPL` of 615 (new there): a nonzero `subDeviceId` must be one-hot within
+    /// `NVA06F_DMA_SUBDEVICE_MASK` (15:4), else INVALID_ARGUMENT.
+    pub const fn sub_device_id_valid(id: u32) -> bool {
+        id == 0 || (id & !0xfff0 == 0 && id.count_ones() == 1)
+    }
+}
+
+/// What the GA10x kernel side takes from the static info (`parse_static_info` of the 580 path), from the 615
+/// `GSP_INIT` answer: the same fields, the UUID from `gidInfo.data` (16 bytes, `RM_SHA1_GID_SIZE`; all zero = none,
+/// as `gpu_gspclient.c` treats it), split VAS from `MISC_FEATURES` bit 7, and the client heap chosen as the 580 path
+/// chooses it (the largest unprotected region less its reserved part). `None`: no usable region.
+pub fn static_info_for_ga10x(s: &StaticInfo) -> Option<crate::gpu::ga10x_gsp::StaticInfo> {
+    let mut out = crate::gpu::ga10x_gsp::StaticInfo {
+        fb_length: s.fb_length,
+        bar1_pde: s.bar1_pde_base,
+        bar2_pde: s.bar2_pde_base,
+        split_vas: s.misc[7],
+        client: s.internal_client,
+        device: s.internal_device,
+        subdevice: s.internal_subdevice,
+        engine_caps: s.engine_caps,
+        ..crate::gpu::ga10x_gsp::StaticInfo::default()
+    };
+    let gid = &s.gid[..16];
+    if gid.iter().any(|&b| b != 0) {
+        let mut u = [0u8; 16];
+        crate::gpu::ga10x_gsp::copy(&mut u, gid);
+        out.uuid = Some(u);
+    }
+    let mut best = 0u64;
+    for r in s
+        .fb_regions
+        .iter()
+        .take((s.num_fb_regions as usize).min(FB_REGION_MAX))
+    {
+        if r.protected || r.limit <= r.base {
+            continue;
+        }
+        let len = r.limit - r.base + 1;
+        if len > r.reserved && len - r.reserved > best {
+            best = len - r.reserved;
+            out.heap_base = r.base;
+            out.heap_limit = r.limit - r.reserved;
+        }
+    }
+    if best == 0 {
+        return None;
+    }
+    let regions = &s.fb_regions[..(s.num_fb_regions as usize).min(FB_REGION_MAX)];
+    out.pma_total = crate::gpu::fb_heap_615::pma_total(regions).unwrap_or(0);
+    Some(out)
+}
