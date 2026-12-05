@@ -360,11 +360,11 @@ def profile_values(root: Path, facts: dict) -> tuple:
             missing[field] = f"fact {fact} not produced"
     for field, (rel, pattern, base) in PROFILE_SOURCE_FACTS.items():
         path = root / rel
-        found = {m.group(1) for m in re.finditer(pattern, _live_source(path))} if path.is_file() else set()
+        found = [m.group(1) for m in re.finditer(pattern, _live_source(path))] if path.is_file() else []
         if len(found) == 1:
-            values[field] = int(found.pop(), base)
+            values[field] = int(found[0], base)
         elif found:
-            missing[field] = f"{rel}: /{pattern}/ matches with different values {sorted(found)}"
+            missing[field] = f"{rel}: /{pattern}/ matches {len(found)} times ({found}): ambiguous"
         else:
             missing[field] = f"{rel}: /{pattern}/ not found"
     for field, (rel, pattern, expr) in PROFILE_SOURCE_EXPR.items():
