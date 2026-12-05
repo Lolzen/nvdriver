@@ -30,6 +30,7 @@ closing the item when that data changes (a re-extraction, a different base): the
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -275,14 +276,16 @@ def cmd_add(args) -> int:
             if r.returncode != 0:
                 print(r.stdout[-3000:] + r.stderr[-3000:])
                 die(f"oracle_gmc_{tool}.py failed on {version}: the reference code changed shape; port it first")
-        # publish: the extracted files replace their earlier copies (reviewed.json and other files stay)
-        final.mkdir(parents=True, exist_ok=True)
-        for f in sorted(out.iterdir()):
-            shutil.copy2(f, final / f.name)
+        # publish: the extracted files replace their earlier copies (reviewed.json and other files stay), each one
+        # whole (copied beside it, then renamed over it). The vectors go first and facts.json, by which releases()
+        # finds a profile, last: a first `add` is not seen before all of it is in place
         vectors = PROFILE_DIR / module(version) / "vectors"
         vectors.mkdir(parents=True, exist_ok=True)
         for f in sorted(staged_vectors.iterdir()):
-            shutil.copy2(f, vectors / f.name)
+            publish(f, vectors / f.name)
+        final.mkdir(parents=True, exist_ok=True)
+        for f in sorted(out.iterdir(), key=lambda f: (f.name == "facts.json", f.name)):
+            publish(f, final / f.name)
     base = args.base or previous(version)
     if base:
         # the report first: generate() refuses a release that dropped NVKV keys nvdriver uses, and the report is
@@ -294,6 +297,13 @@ def cmd_add(args) -> int:
         for i in open_items(version):
             print(f"  OPEN {i['text']}")
     return 0
+
+
+def publish(src: Path, dst: Path):
+    """`dst` becomes a copy of `src` in one step: a reader sees the old file or the new one, never a part."""
+    tmp = dst.with_name(f".{dst.name}.tmp")
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
 
 
 def previous(version: str):
