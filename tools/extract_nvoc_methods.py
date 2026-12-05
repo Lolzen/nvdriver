@@ -63,6 +63,15 @@ def extract(root: Path, jobs_dir: Path):
     return methods, failed
 
 
+def class_names(root: Path):
+    """NVOC classId -> class name of a tree (`#define __nvoc_class_id_<Name> <id>` in the generated headers)."""
+    ids = {}
+    for h in (root.resolve() / "src/nvidia/generated").glob("g_*_nvoc.h"):
+        for name, cid in re.findall(r"#define __nvoc_class_id_(\w+) (0x[0-9a-fA-F]+)", h.read_text(errors="replace")):
+            ids[int(cid, 16)] = name
+    return ids
+
+
 def by_key(methods):
     """(exporting class, methodId) -> rows: one control can be exported by several classes with different
     sizes, flags or access rights, and each export is its own entry point."""
@@ -93,15 +102,22 @@ def main() -> int:
         rc = 0
         if args.check_dossier:
             dossier = json.loads(DOSSIER.read_text())["methods"]
-            # dossier rows: method, handler, flags, access, size, owner, name
-            want = {(m, f, a, s) for m, _h, f, a, s, _o, _n in dossier}
-            got = {(m["id"], m["flags"], m["access"], m["size"]) for m in methods}
+            # dossier rows: method, handler, flags, access, size, owner, name. The owner is the exporting class's name,
+            # or its classId in hex where the binary carries no name: named here from the tree's class ids. Each
+            # export is compared under its owner, so one that moved to another class does not match.
+            names = class_names(Path(args.root))
+
+            def owner(o):
+                return names.get(int(o, 16), o) if o.startswith("0x") else o
+
+            want = {(owner(o), m, f, a, s) for m, _h, f, a, s, o, _n in dossier}
+            got = {(m["class"], m["id"], m["flags"], m["access"], m["size"]) for m in methods}
             print(f"dossier {len(want)} entries, source {len(got)}; only in dossier {len(want - got)}, "
                   f"only in source {len(got - want)}")
             for e in sorted(want - got)[:20]:
-                print("  only in binary:", [hex(x) for x in e])
+                print("  only in binary:", e[0], [hex(x) for x in e[1:]])
             for e in sorted(got - want)[:20]:
-                print("  only in source:", [hex(x) for x in e])
+                print("  only in source:", e[0], [hex(x) for x in e[1:]])
             rc = 1 if want != got else 0
         if args.diff:
             other, failed2 = extract(Path(args.diff), Path(d))
