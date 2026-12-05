@@ -203,7 +203,24 @@ def function_bodies(tree: Path, wanted: set) -> dict:
     return found
 
 
+# what `add` runs besides Python: the compiler of the probes and oracles, gdb for the UVM struct layouts
+# (diff_uvm_ioctls.py, `ptype /o`), rustfmt for the rendered profile, and pyelftools for decode_rmapi_tables.py
+TOOLS_NEEDED = ("gcc", "gdb", "rustfmt")
+MODULES_NEEDED = {"elftools": "pyelftools (Void: python3-pyelftools; Debian: python3-pyelftools; pip: pyelftools)"}
+
+
+def check_prerequisites():
+    """All missing programs and modules at once, before anything is extracted."""
+    import importlib.util
+    missing = [f"program `{t}`" for t in TOOLS_NEEDED if shutil.which(t) is None]
+    missing += [f"Python module `{m}` ({how})" for m, how in MODULES_NEEDED.items()
+                if importlib.util.find_spec(m) is None]
+    if missing:
+        die("missing prerequisites: " + "; ".join(missing))
+
+
 def cmd_add(args) -> int:
+    check_prerequisites()
     tree = Path(args.ogkm).resolve()
     if not (tree / "version.mk").is_file():
         die(f"{tree} is not an open-gpu-kernel-modules checkout")
