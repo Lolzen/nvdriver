@@ -5692,7 +5692,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 client: object.client,
                 handle: object.handle,
                 gpu: device.gpu_id,
-                size: rusd::SHARED_DATA_BYTES,
+                size: rusd::shared_data_bytes(),
                 backing: Backing::System {
                     pages: buffer.pages,
                     contiguous: true,

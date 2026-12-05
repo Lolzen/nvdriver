@@ -4074,9 +4074,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         if let Some(b) = self.classes.rusd.buffer(gpu) {
             return Ok(b);
         }
-        let pages = os.alloc_pages(gpu, rusd::SHARED_DATA_PAGES, 0x1000, true, 0, -1)?;
+        let pages = os.alloc_pages(gpu, rusd::shared_data_pages(), 0x1000, true, 0, -1)?;
         if let Err(st) = self.classes.rusd.add_buffer(gpu, pages, tesla) {
-            os.free_pages(gpu, pages, rusd::SHARED_DATA_PAGES, true, 0);
+            os.free_pages(gpu, pages, rusd::shared_data_pages(), true, 0);
             return Err(st);
         }
         self.classes.rusd.buffer(gpu).ok_or(status::INVALID_STATE)
@@ -4096,7 +4096,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             kernel_mapped: false,
         };
         if dma_stopped && !self.classes.memory.has_backing_ref(gpu, backing) {
-            os.free_pages(gpu, b.pages, rusd::SHARED_DATA_PAGES, true, 0);
+            os.free_pages(gpu, b.pages, rusd::shared_data_pages(), true, 0);
         }
     }
 

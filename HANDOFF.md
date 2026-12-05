@@ -88,10 +88,12 @@ stock sends 0 to GSP-RM needs a capture.
   * Gates: `cargo fmt`, `clippy -D warnings`, `cargo test --workspace` (1620 core tests), kernel build with IBT and
     `check_kernel_module.py` passed (largest stack 1016 B). Two kernel-object traps met on the way:
     `core::str::from_utf8` is not built with return thunks, and byte-slice `==` / `starts_with` call `memcmp`.
-- *Still constants instead of profile data (next):* the queue sizes and `GSP_ARGUMENTS_CACHED` offsets, GMCAPI
-  limits/errors (`gsp_gmc::gmc::ERR_*`), `GspLoadExecHsBinaryParams` offsets, RUSD sizes/commands/intervals, the
-  kernel's `LOGS_GMC` (615's LibOS log regions). The profile carries all of them; the consumers still read the
-  615 constants (equal values for 615.71.09, so behaviour is unchanged).
+- *Consumers read the profile:* queue parameters, `GSP_ARGUMENTS_CACHED` offsets/flags, GMCAPI limits and errors
+  (`gsp_gmc::queue/rm_args/gmc/hs_params` are functions over the profile now), the system-info driver version and
+  changelist, the RUSD commands/size/poll intervals (`rmapi::rusd`), next to the items above. Test
+  `profile::tests::the_615_profile_equals_the_former_constants` pins the 615.71.09 profile to every former
+  constant. Still code, not data: the kernel's `LOGS_GMC` (stock 615's LibOS log regions on AD10x), the CPU-RM
+  answers of `gpu/cpu_rm_info.rs`, and every procedure (a changed procedure shows in the report's sections 2-7).
 - *For a new release (the user, e.g. 621.73.03):* `python3 tools/driver_profile.py add --ogkm
   <open-gpu-kernel-modules@621.73.03> --run NVIDIA-Linux-x86_64-621.73.03.run`, then work off
   `reports/driver-profiles/621.73.03.md` (docs/DRIVER_PROFILES.md).

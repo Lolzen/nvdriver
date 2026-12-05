@@ -1414,7 +1414,7 @@ impl Ga10xGpu {
         if self.rusd_linked {
             let mut p = nv_rs_core::rmapi::rusd::init_params(false, 0);
             let _ =
-                self.internal_control(nv_rs_core::rmapi::rusd::CMD_INIT_USER_SHARED_DATA, &mut p);
+                self.internal_control(nv_rs_core::rmapi::rusd::cmd_init_user_shared_data(), &mut p);
             self.rusd_linked = false;
         }
         crate::ga10x_events::stop(self);

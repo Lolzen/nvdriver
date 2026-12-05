@@ -54,7 +54,7 @@ fn parameter_blocks_match_the_615_headers() {
     );
     assert_eq!(u32::from_le_bytes(p[8..12].try_into().unwrap()), 250);
     assert_eq!(&p[12..16], &[0; 4]);
-    assert_eq!(SHARED_DATA_PAGES, 1);
+    assert_eq!(shared_data_pages(), 1);
 }
 
 #[test]
@@ -64,14 +64,14 @@ fn control_sizes_and_flags_follow_the_615_tables() {
     // (command, size, ROUTE_TO_PHYSICAL): the two internal controls go to GSP-RM, the kernel-side RM answers the rest
     for (cmd, size, physical) in [
         (
-            CMD_INIT_USER_SHARED_DATA,
+            cmd_init_user_shared_data(),
             INTERNAL_PARAMS_BYTES as u32,
             true,
         ),
-        (CMD_SET_DATA_POLL, INTERNAL_PARAMS_BYTES as u32, true),
+        (cmd_set_data_poll(), INTERNAL_PARAMS_BYTES as u32, true),
         (CMD_REQUEST_DATA_POLL, 8, false),
         (CMD_REQUEST_POLL_INTERVAL, 4, false),
-        (CMD_GET_SUPPORTED_FEATURES, 4, false),
+        (cmd_get_supported_features(), 4, false),
     ] {
         let m = control_info_in(Abi::Gmc, cmd).unwrap_or_else(|| panic!("{cmd:#010x}"));
         assert_eq!(m.param_size, size, "{cmd:#010x}");

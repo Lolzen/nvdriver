@@ -33,25 +33,46 @@ pub const CLASS: u32 = 0xde;
 pub const CMD_REQUEST_DATA_POLL: u32 = 0x00de_0001;
 /// `NV00DE_CTRL_CMD_REQUEST_POLL_INTERVAL` (`{ NvU32 pollingIntervalMs }`).
 pub const CMD_REQUEST_POLL_INTERVAL: u32 = 0x00de_0002;
-/// `NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA`.
-pub const CMD_INIT_USER_SHARED_DATA: u32 = 0x2080_0afe;
-/// `NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL`.
-pub const CMD_SET_DATA_POLL: u32 = 0x2080_0aff;
-/// `NV2080_CTRL_CMD_RUSD_GET_SUPPORTED_FEATURES` (615 numbering; 580 has it at `0x2080_81ea`).
-pub const CMD_GET_SUPPORTED_FEATURES: u32 = 0x2080_01ea;
+fn profile() -> &'static crate::profile::Rusd {
+    &crate::profile::current().rusd
+}
+/// `NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA` of the active driver profile (615.71.09: 0x2080_0afe).
+pub fn cmd_init_user_shared_data() -> u32 {
+    profile().cmd_init
+}
+/// `NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL` (615.71.09: 0x2080_0aff).
+pub fn cmd_set_data_poll() -> u32 {
+    profile().cmd_set_data_poll
+}
+/// `NV2080_CTRL_CMD_RUSD_GET_SUPPORTED_FEATURES` (615.71.09: 0x2080_01ea; 580 has it at `0x2080_81ea`).
+pub fn cmd_get_supported_features() -> u32 {
+    profile().cmd_get_supported_features
+}
 /// `RUSD_FEATURE_NON_POLLING | RUSD_FEATURE_POLLING`: what `subdeviceCtrlCmdRusdGetSupportedFeatures_IMPL` answers
 /// for a bare-metal GSP client without confidential computing.
 pub const FEATURES_GSP_CLIENT: u32 = 0x1 | 0x2;
 
-/// `sizeof(NV00DE_SHARED_DATA)` in 615.71.09 (`cl00de.h`): the length of every `0xde` memory object.
-pub const SHARED_DATA_BYTES: u64 = 3184;
+/// `sizeof(NV00DE_SHARED_DATA)` of the active driver profile (`cl00de.h`; 3184 in 615.71.09): the length of every
+/// `0xde` memory object.
+pub fn shared_data_bytes() -> u64 {
+    u64::from(profile().shared_data_bytes)
+}
 /// The pages behind it.
-pub const SHARED_DATA_PAGES: u64 = SHARED_DATA_BYTES.div_ceil(0x1000);
+pub fn shared_data_pages() -> u64 {
+    shared_data_bytes().div_ceil(0x1000)
+}
 
-/// `NV_REG_STR_RM_RUSD_POLLING_INTERVAL_DEFAULT` (Linux), `_TESLA` and `_MIN` (`nvrm_registry.h`).
-pub const POLL_INTERVAL_DEFAULT_MS: u32 = 500;
-pub const POLL_INTERVAL_TESLA_MS: u32 = 100;
-pub const POLL_INTERVAL_MIN_MS: u32 = 100;
+/// `NV_REG_STR_RM_RUSD_POLLING_INTERVAL_DEFAULT` (Linux), `_TESLA` and `_MIN` (`nvrm_registry.h`; 500, 100, 100 in
+/// 615.71.09).
+pub fn poll_interval_default_ms() -> u32 {
+    profile().poll_interval_default_ms
+}
+pub fn poll_interval_tesla_ms() -> u32 {
+    profile().poll_interval_tesla_ms
+}
+pub fn poll_interval_min_ms() -> u32 {
+    profile().poll_interval_min_ms
+}
 
 /// Both internal parameter blocks are 16 bytes (`NvBool` + `NV_DECLARE_ALIGNED(NvU64)`, and `NvU64` + `NvU32`
 /// padded to 8).
@@ -146,9 +167,9 @@ impl<A: RmAlloc> Table<A> {
             return Err(status::INVALID_STATE);
         }
         let interval = if tesla {
-            POLL_INTERVAL_TESLA_MS
+            poll_interval_tesla_ms()
         } else {
-            POLL_INTERVAL_DEFAULT_MS
+            poll_interval_default_ms()
         };
         self.buffers
             .insert(Buffer {
@@ -320,7 +341,7 @@ impl<A: RmAlloc> Table<A> {
             return status::NOT_SUPPORTED;
         };
         // 0 resets the object to the default; below the minimum is refused
-        if interval_ms < POLL_INTERVAL_MIN_MS && interval_ms != 0 {
+        if interval_ms < poll_interval_min_ms() && interval_ms != 0 {
             return status::INVALID_ARGUMENT;
         }
         // longer than the default is satisfied by the default

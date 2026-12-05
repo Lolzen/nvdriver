@@ -570,7 +570,7 @@ fn rusd_objects_share_the_gpus_read_only_buffer() {
     assert!(os.events.is_empty(), "{:?}", os.events);
     for handle in [first, second] {
         let object = node.classes.memory.find(client, handle).unwrap();
-        assert_eq!(object.size, rusd::SHARED_DATA_BYTES);
+        assert_eq!(object.size, rusd::shared_data_bytes());
         assert!(matches!(object.backing, Backing::System { pages, .. } if pages == buffer.pages));
         assert_eq!(node.classes.rusd.object_gpu(client, handle), Some(0xb300));
     }
@@ -579,7 +579,7 @@ fn rusd_objects_share_the_gpus_read_only_buffer() {
     map[0..4].copy_from_slice(&client.to_le_bytes());
     map[4..8].copy_from_slice(&subdevice.to_le_bytes());
     map[8..12].copy_from_slice(&first.to_le_bytes());
-    map[24..32].copy_from_slice(&rusd::SHARED_DATA_BYTES.to_le_bytes());
+    map[24..32].copy_from_slice(&rusd::shared_data_bytes().to_le_bytes());
     map[48..52].copy_from_slice(&10u32.to_le_bytes());
     let (result, top) = run(
         &mut node,
@@ -654,7 +654,7 @@ fn rusd_objects_share_the_gpus_read_only_buffer() {
             .buffer(0xb300)
             .unwrap()
             .default_interval_ms,
-        rusd::POLL_INTERVAL_TESLA_MS
+        rusd::poll_interval_tesla_ms()
     );
     os.events.clear();
     node.rusd_release(&mut os, 0xb300, true);

@@ -1582,10 +1582,9 @@ impl Ga10xGsp {
         }
         let shm_bytes = if self.gmc {
             // GspMsgQueuesInit: page table, command queue, status queue in one block
-            use gsp_gmc::queue::{COMMAND_QUEUE_BYTES, STATUS_QUEUE_BYTES};
-            gsp_gmc::queue_page_table(COMMAND_QUEUE_BYTES, STATUS_QUEUE_BYTES).1
-                + COMMAND_QUEUE_BYTES
-                + STATUS_QUEUE_BYTES
+            gsp_gmc::queue_page_table(gsp_gmc::queue::command_queue_bytes(), gsp_gmc::queue::status_queue_bytes()).1
+                + gsp_gmc::queue::command_queue_bytes()
+                + gsp_gmc::queue::status_queue_bytes()
         } else {
             self.queues = fw::Queues::new(QUEUE_BYTES);
             self.queues.total_bytes()
@@ -1641,8 +1640,7 @@ impl Ga10xGsp {
     /// registry, `bindataArgs` = the `ucodes_ga10x.bin` radix3 table).
     #[inline(never)]
     fn queues_init_gmc(&mut self) -> Result<(), i32> {
-        use gsp_gmc::queue::*;
-        let (ptes, pt_bytes) = gsp_gmc::queue_page_table(COMMAND_QUEUE_BYTES, STATUS_QUEUE_BYTES);
+        let (ptes, pt_bytes) = gsp_gmc::queue_page_table(gsp_gmc::queue::command_queue_bytes(), gsp_gmc::queue::status_queue_bytes());
         let shm_dma = self.shm.addr();
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
         // portMemSet(pVaKernel, 0, sharedBufSize)
@@ -1663,10 +1661,10 @@ impl Ga10xGsp {
         self.mq = msgq_gmc::Msgq::new();
         let r = self.mq.tx_create(
             &mut BarRegs(self.regs),
-            COMMAND_QUEUE_BYTES as u32,
-            ELEMENT_SIZE_MIN,
-            HEADER_ALIGN,
-            ELEMENT_ALIGN,
+            gsp_gmc::queue::command_queue_bytes() as u32,
+            gsp_gmc::queue::element_size_min(),
+            gsp_gmc::queue::header_align(),
+            gsp_gmc::queue::element_align(),
             msgq_gmc::gsp_queue_head(0),
             msgq_gmc::gsp_queue_tail(0),
         );
@@ -1685,7 +1683,7 @@ impl Ga10xGsp {
             shared_mem_pa: shm_dma,
             pte_count: ptes,
             page_table_bytes: pt_bytes,
-            command_queue_bytes: COMMAND_QUEUE_BYTES,
+            command_queue_bytes: gsp_gmc::queue::command_queue_bytes(),
             stack_in_dmem: true,
             gpu_instance: 0,
         };
@@ -1701,13 +1699,13 @@ impl Ga10xGsp {
         }
         fw::wr64(
             rm,
-            gsp_gmc::rm_args::RM_STATE_MONITOR,
+            gsp_gmc::rm_args::rm_state_monitor(),
             self.rm_state_monitor.addr(),
         )
         .map_err(fw_errno)?;
-        fw::wr64(rm, gsp_gmc::rm_args::RM_STATE_MONITOR + 8, GSP_PAGE).map_err(fw_errno)?;
-        fw::wr64(rm, gsp_gmc::rm_args::BINDATA, self.ucodes_radix3.addr()).map_err(fw_errno)?;
-        fw::wr64(rm, gsp_gmc::rm_args::BINDATA + 8, self.ucodes_len).map_err(fw_errno)?;
+        fw::wr64(rm, gsp_gmc::rm_args::rm_state_monitor() + 8, GSP_PAGE).map_err(fw_errno)?;
+        fw::wr64(rm, gsp_gmc::rm_args::bindata(), self.ucodes_radix3.addr()).map_err(fw_errno)?;
+        fw::wr64(rm, gsp_gmc::rm_args::bindata() + 8, self.ucodes_len).map_err(fw_errno)?;
         self.rmargs.write(&mut self.dma, 0, rm)?;
         self.note(
             b"gmc: LibOS args, queues (dma, PTEs, msgCount, entryOff)\0",
@@ -2309,7 +2307,7 @@ impl Ga10xGsp {
         tx_len: usize,
     ) -> Result<(u32, usize), (i32, bool)> {
         use nv_rs_core::gpu::gsp_rpc::{RpcHeader, NVDM_TYPE_RM_RPC, RPC_HEADER_BYTES};
-        let max = gsp_gmc::gmc::MAX_RPC_SIZE as usize;
+        let max = gsp_gmc::gmc::max_rpc_size() as usize;
         if tx_len + RPC_HEADER_BYTES > max {
             return Err((E2BIG, false));
         }
@@ -3726,9 +3724,8 @@ impl gsp_gmc::HsFalconIo for GspHs<'_> {
 
 impl Ga10xGsp {
     fn stat_queue_offset_gmc() -> (u64, u64) {
-        use gsp_gmc::queue::{COMMAND_QUEUE_BYTES, STATUS_QUEUE_BYTES};
-        let pt = gsp_gmc::queue_page_table(COMMAND_QUEUE_BYTES, STATUS_QUEUE_BYTES).1;
-        (pt, pt + COMMAND_QUEUE_BYTES)
+        let pt = gsp_gmc::queue_page_table(gsp_gmc::queue::command_queue_bytes(), gsp_gmc::queue::status_queue_bytes()).1;
+        (pt, pt + gsp_gmc::queue::command_queue_bytes())
     }
 
     /// `GspMsgQueueSendCommand`: the NVDM payload (`size` bytes) is at `ELEM_PAYLOAD` of the element scratch. The
@@ -4091,13 +4088,13 @@ impl Ga10xGsp {
             gpu_behind_bridge: info.behind_bridge != 0,
             is_passthru: info.is_passthru != 0,
             is_primary: primary,
-            driver_version: gsp_gmc::DRIVER_VERSION,
-            driver_changelist: gsp_gmc::DRIVER_CHANGELIST,
+            driver_version: gsp_gmc::driver_version(),
+            driver_changelist: gsp_gmc::driver_changelist(),
             registry: &REGISTRY_GMC,
             ..gsp_gmc::SystemInfo::default()
         };
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
-        let limit = (gsp_gmc::gmc::MAX_RPC_SIZE as usize
+        let limit = (gsp_gmc::gmc::max_rpc_size() as usize
             - nv_rs_core::gpu::gsp_rpc::GMCAPI_HEADER_BYTES)
             & !7;
         let out = &mut elem[ELEM_GMC_DATA..ELEM_GMC_DATA + limit];
@@ -4133,7 +4130,6 @@ impl Ga10xGsp {
 
     #[inline(never)]
     fn init_gmc_steps(&mut self, t0: u64, answered: &mut bool) -> Result<(), i32> {
-        use gsp_gmc::queue::{ELEMENT_SIZE_MIN, STATUS_QUEUE_BYTES};
         let (_, stat) = Self::stat_queue_offset_gmc();
         let end = now_ns() + STATUS_LINK_TIMEOUT_US * 1000;
         let mut hdr = [0u8; msgq_gmc::TX_HEADER_BYTES];
@@ -4143,8 +4139,8 @@ impl Ga10xGsp {
             let r = self.mq.rx_link(
                 &mut BarRegs(self.regs),
                 &their,
-                STATUS_QUEUE_BYTES as u32,
-                ELEMENT_SIZE_MIN,
+                gsp_gmc::queue::status_queue_bytes() as u32,
+                gsp_gmc::queue::element_size_min(),
                 msgq_gmc::gsp_msgq_head(0),
                 msgq_gmc::gsp_msgq_tail(0),
             );
@@ -4184,7 +4180,7 @@ impl Ga10xGsp {
             nv_rs_core::gpu::gsp_rpc::gmcapi_cmd::GSP_INIT,
             seq,
             size,
-            gsp_gmc::gmc::GSP_INIT_MAX_RESPONSE,
+            gsp_gmc::gmc::gsp_init_max_response(),
         )
         .map_err(|s| {
             self.error(
@@ -4243,7 +4239,7 @@ impl Ga10xGsp {
         let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
         let (status, len) = gsp_gmc::finish_gmc_response(
             &elem[ELEM_PAYLOAD..],
-            gsp_gmc::gmc::GSP_INIT_MAX_RESPONSE,
+            gsp_gmc::gmc::gsp_init_max_response(),
         )
         .map_err(|s| {
             self.error(

@@ -64,7 +64,7 @@ fn event(log: &mut Vec<String>, command: u32, data: &[u8]) -> u32 {
             0
         }
         Err(s) => {
-            if s == gmc::ERR_INTERNAL_RM_ERROR {
+            if s == gmc::err_internal_rm_error() {
                 log.push(String::from("ASSERT"));
             }
             s
@@ -179,7 +179,7 @@ fn gmcapi_matches_reference_trace() {
 
 #[test]
 fn hs_binary_params_decode() {
-    let mut b = [0u8; hs_params::BYTES];
+    let mut b = std::vec![0u8; hs_params::bytes()];
     for (i, x) in b.iter_mut().enumerate() {
         *x = i as u8;
     }

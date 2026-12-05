@@ -689,7 +689,7 @@ fn pass_through_gmc(
         return None;
     };
     // the largest block one 615 GSP_RM_CONTROL RPC carries: the element's RPC limit less the RPC and control headers
-    let flat = nv_rs_core::gpu::gsp_gmc::gmc::MAX_RPC_SIZE as usize
+    let flat = nv_rs_core::gpu::gsp_gmc::gmc::max_rpc_size() as usize
         - nv_rs_core::gpu::gsp_rpc::RPC_HEADER_BYTES
         - nv_rs_core::gpu::gsp_rpc::RM_CONTROL_HEADER_BYTES;
     let st = match checked {
@@ -1037,8 +1037,10 @@ pub(crate) fn pre(
         // NV2080_CTRL_CMD_RUSD_GET_SUPPORTED_FEATURES (flags 0x10b, not ROUTE_TO_PHYSICAL): the kernel-side RM's
         // `subdeviceCtrlCmdRusdGetSupportedFeatures_IMPL`, NON_POLLING | POLLING for a bare-metal GSP client. Answered
         // where the GPU has a buffer; GSP-RM's own answer describes GSP-RM, not the client side.
-        rusd::CMD_GET_SUPPORTED_FEATURES
-            if g.gmc() && m.class == 0x2080 && node.classes.rusd.buffer(m.gpu).is_some() =>
+        c if c == rusd::cmd_get_supported_features()
+            && g.gmc()
+            && m.class == 0x2080
+            && node.classes.rusd.buffer(m.gpu).is_some() =>
         {
             wr(params, 0, rusd::FEATURES_GSP_CLIENT);
             wr(top, 28, 0);
@@ -6616,7 +6618,7 @@ pub(crate) fn rusd_link(
     }
     let mut p = rusd::init_params(true, dma);
     let (c, s) = (g.mem.info.client, g.mem.info.subdevice);
-    let r = g.rm_control(c, s, rusd::CMD_INIT_USER_SHARED_DATA, &mut p);
+    let r = g.rm_control(c, s, rusd::cmd_init_user_shared_data(), &mut p);
     g.rusd_linked = r == Ok(0);
     crate::ga10x_gsp::note(
         g.pci,
@@ -6636,7 +6638,7 @@ fn rusd_send(gpu: u32, req: rusd::PollRequest) -> nv_rs_abi::NvStatus {
     };
     let mut p = rusd::set_data_poll_params(req);
     let (c, s) = (g.mem.info.client, g.mem.info.subdevice);
-    let r = g.rm_control(c, s, rusd::CMD_SET_DATA_POLL, &mut p);
+    let r = g.rm_control(c, s, rusd::cmd_set_data_poll(), &mut p);
     trace(
         b"RUSD SET_DATA_POLL (mask lo, mask hi, interval ms, status)\0",
         req.mask as u32,

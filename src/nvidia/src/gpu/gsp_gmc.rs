@@ -8,26 +8,40 @@
 //! include paths and defines; the procedures cite the reference function they follow.
 use crate::gpu::ga10x_gsp::{wr16, wr32, wr64, Result};
 
-pub const RELEASE: &str = "615.71.09";
-
 /// `RM_PAGE_SIZE` / `RM_PAGE_SHIFT` (`rm_page_size.h`).
 pub const RM_PAGE_SIZE: u64 = 4096;
 pub const RM_PAGE_SHIFT: u32 = 12;
 
 /// Queue parameters of the RM task queue, `_getMsgQueueParams` (`message_queue_cpu.c:60`), on silicon without
-/// Confidential Computing and without the status-queue registry override.
+/// Confidential Computing and without the status-queue registry override, from the active driver profile.
 pub mod queue {
-    use super::RM_PAGE_SIZE;
+    fn p() -> &'static crate::profile::QueueParams {
+        &crate::profile::current().layout.queue
+    }
     /// `GSP_MSG_QUEUE_ELEMENT_SIZE_NO_ENCRYPTION` (MCTP/NVDM 16 bytes + `nvdmPayloadSize` + `reserved`).
-    pub const ELEMENT_HDR_BYTES: u32 = 0x18;
-    pub const ELEMENT_SIZE_MIN: u32 = RM_PAGE_SIZE as u32;
-    pub const ELEMENT_SIZE_MAX: u32 = RM_PAGE_SIZE as u32 * 16;
-    pub const HEADER_ALIGN: u32 = 4;
+    pub fn element_hdr_bytes() -> u32 {
+        p().element_hdr_bytes
+    }
+    pub fn element_size_min() -> u32 {
+        p().element_size_min
+    }
+    pub fn element_size_max() -> u32 {
+        p().element_size_max
+    }
+    pub fn header_align() -> u32 {
+        p().header_align
+    }
     /// `queueElementAlign = RM_PAGE_SHIFT` (a shift, not a byte count).
-    pub const ELEMENT_ALIGN: u32 = super::RM_PAGE_SHIFT;
+    pub fn element_align() -> u32 {
+        p().element_align
+    }
     /// `defaultCommandQueueSize` / `defaultStatusQueueSize` (256 KiB each).
-    pub const COMMAND_QUEUE_BYTES: u64 = 0x4_0000;
-    pub const STATUS_QUEUE_BYTES: u64 = 0x4_0000;
+    pub fn command_queue_bytes() -> u64 {
+        p().command_queue_bytes as u64
+    }
+    pub fn status_queue_bytes() -> u64 {
+        p().status_queue_bytes as u64
+    }
 }
 
 /// `numPtes` and `pageTableSize` of `_getMsgQueueParams`: one PTE per queue page plus the pages holding the PTEs,
@@ -39,35 +53,88 @@ pub const fn queue_page_table(command_bytes: u64, status_bytes: u64) -> (u32, u6
     (ptes as u32, table)
 }
 
-/// `GSP_ARGUMENTS_CACHED` (`gsp_init_args.h`), 184 bytes.
+/// `GSP_ARGUMENTS_CACHED` (`gsp_init_args.h`; 184 bytes in 615.71.09), from the active driver profile.
 pub mod rm_args {
-    pub const BYTES: usize = 184;
-    pub const MAGIC: usize = 0;
-    pub const SIZE: usize = 4;
-    pub const FLAGS: usize = 8;
-    pub const MQ_FLAGS: usize = 16;
-    pub const MQ_SHARED_MEM_PA: usize = 24;
-    pub const MQ_CMD_QUEUE_OFFSET: usize = 32;
-    pub const MQ_STAT_QUEUE_OFFSET: usize = 40;
-    pub const MQ_ELEMENT_HDR_SIZE: usize = 48;
-    pub const MQ_ELEMENT_SIZE_MIN: usize = 52;
-    pub const MQ_ELEMENT_SIZE_MAX: usize = 56;
-    pub const MQ_HEADER_ALIGN: usize = 60;
-    pub const MQ_ELEMENT_ALIGN: usize = 64;
-    pub const MQ_PTE_COUNT: usize = 68;
-    pub const SR_INIT: usize = 80;
-    pub const GPU_INSTANCE: usize = 100;
-    pub const PROFILER: usize = 104;
-    pub const SYSMEM_HEAP: usize = 120;
-    pub const RM_STATE_MONITOR: usize = 136;
-    pub const BINDATA: usize = 152;
-    pub const VBIOS_OVERRIDE: usize = 168;
+    fn p() -> &'static crate::profile::RmArgs {
+        &crate::profile::current().layout.rm_args
+    }
+    pub fn bytes() -> usize {
+        p().bytes as usize
+    }
+    pub fn magic() -> usize {
+        p().magic as usize
+    }
+    pub fn size() -> usize {
+        p().size as usize
+    }
+    pub fn flags() -> usize {
+        p().flags as usize
+    }
+    pub fn mq_flags() -> usize {
+        p().mq_flags as usize
+    }
+    pub fn mq_shared_mem_pa() -> usize {
+        p().mq_shared_mem_pa as usize
+    }
+    pub fn mq_cmd_queue_offset() -> usize {
+        p().mq_cmd_queue_offset as usize
+    }
+    pub fn mq_stat_queue_offset() -> usize {
+        p().mq_stat_queue_offset as usize
+    }
+    pub fn mq_element_hdr_size() -> usize {
+        p().mq_element_hdr_size as usize
+    }
+    pub fn mq_element_size_min() -> usize {
+        p().mq_element_size_min as usize
+    }
+    pub fn mq_element_size_max() -> usize {
+        p().mq_element_size_max as usize
+    }
+    pub fn mq_header_align() -> usize {
+        p().mq_header_align as usize
+    }
+    pub fn mq_element_align() -> usize {
+        p().mq_element_align as usize
+    }
+    pub fn mq_pte_count() -> usize {
+        p().mq_pte_count as usize
+    }
+    pub fn sr_init() -> usize {
+        p().sr_init as usize
+    }
+    pub fn gpu_instance() -> usize {
+        p().gpu_instance as usize
+    }
+    pub fn profiler() -> usize {
+        p().profiler as usize
+    }
+    pub fn sysmem_heap() -> usize {
+        p().sysmem_heap as usize
+    }
+    pub fn rm_state_monitor() -> usize {
+        p().rm_state_monitor as usize
+    }
+    pub fn bindata() -> usize {
+        p().bindata as usize
+    }
+    pub fn vbios_override() -> usize {
+        p().vbios_override as usize
+    }
     /// `GSP_ARGUMENTS_MAGIC_VALUE` = `' ' << 24 | 'P' << 16 | 'S' << 8 | 'G'` ("GSP ").
-    pub const MAGIC_VALUE: u32 = 0x2050_5347;
-    pub const FLAG_IN_PM_TRANSITION: u64 = 0x01;
-    pub const FLAG_STACK_IN_DMEM: u64 = 0x02;
+    pub fn magic_value() -> u32 {
+        p().magic_value
+    }
+    pub fn flag_in_pm_transition() -> u64 {
+        p().flag_in_pm_transition as u64
+    }
+    pub fn flag_stack_in_dmem() -> u64 {
+        p().flag_stack_in_dmem as u64
+    }
     /// `MESSAGE_QUEUE_INIT_FLAG_ENCRYPTION`
-    pub const MQ_FLAG_ENCRYPTION: u64 = 0x01;
+    pub fn mq_flag_encryption() -> u64 {
+        p().mq_flag_encryption as u64
+    }
 }
 
 /// Inputs of `kgspPopulateGspRmInitArgs` for a normal (not PM-transition) boot.
@@ -86,38 +153,39 @@ pub struct RmArgs {
 }
 
 /// `kgspPopulateGspRmInitArgs_IMPL` (`kernel_gsp.c:6138`) for `pGspInitArgs == NULL`, no Confidential Computing,
-/// no profiler, sysmem heap, state-monitor buffer or external bindata: `out` must be at least `rm_args::BYTES` and
+/// no profiler, sysmem heap, state-monitor buffer or external bindata: `out` must be at least `rm_args::bytes()` and
 /// is zeroed first, as `portMemSet` does.
 pub fn write_rm_args(out: &mut [u8], a: &RmArgs) -> Result<()> {
     use crate::gpu::ga10x_gsp::{span_mut, zero};
-    use rm_args::*;
-    zero(span_mut(out, 0, BYTES)?);
-    wr32(out, MAGIC, MAGIC_VALUE)?;
-    wr16(out, SIZE, BYTES as u16)?;
-    wr64(out, MQ_SHARED_MEM_PA, a.shared_mem_pa)?;
-    wr32(out, MQ_PTE_COUNT, a.pte_count)?;
-    wr64(out, MQ_CMD_QUEUE_OFFSET, a.page_table_bytes)?;
+    let l = &crate::profile::current().layout.rm_args;
+    let at = |offset: u32| offset as usize;
+    zero(span_mut(out, 0, at(l.bytes))?);
+    wr32(out, at(l.magic), l.magic_value)?;
+    wr16(out, at(l.size), l.bytes as u16)?;
+    wr64(out, at(l.mq_shared_mem_pa), a.shared_mem_pa)?;
+    wr32(out, at(l.mq_pte_count), a.pte_count)?;
+    wr64(out, at(l.mq_cmd_queue_offset), a.page_table_bytes)?;
     wr64(
         out,
-        MQ_STAT_QUEUE_OFFSET,
+        at(l.mq_stat_queue_offset),
         a.page_table_bytes + a.command_queue_bytes,
     )?;
-    wr32(out, MQ_ELEMENT_HDR_SIZE, queue::ELEMENT_HDR_BYTES)?;
-    wr32(out, MQ_ELEMENT_SIZE_MIN, queue::ELEMENT_SIZE_MIN)?;
-    wr32(out, MQ_ELEMENT_SIZE_MAX, queue::ELEMENT_SIZE_MAX)?;
-    wr32(out, MQ_HEADER_ALIGN, queue::HEADER_ALIGN)?;
-    wr32(out, MQ_ELEMENT_ALIGN, queue::ELEMENT_ALIGN)?;
+    wr32(out, at(l.mq_element_hdr_size), queue::element_hdr_bytes())?;
+    wr32(out, at(l.mq_element_size_min), queue::element_size_min())?;
+    wr32(out, at(l.mq_element_size_max), queue::element_size_max())?;
+    wr32(out, at(l.mq_header_align), queue::header_align())?;
+    wr32(out, at(l.mq_element_align), queue::element_align())?;
     // srInitArguments.oldLevel / flags stay 0 on a normal boot
     wr64(
         out,
-        FLAGS,
+        at(l.flags),
         if a.stack_in_dmem {
-            FLAG_STACK_IN_DMEM
+            u64::from(l.flag_stack_in_dmem)
         } else {
             0
         },
     )?;
-    wr32(out, GPU_INSTANCE, a.gpu_instance)
+    wr32(out, at(l.gpu_instance), a.gpu_instance)
 }
 
 #[cfg(test)]
@@ -130,7 +198,7 @@ mod tests {
     fn default_queue_page_table_matches_get_msg_queue_params() {
         // 2 x 256 KiB = 128 pages -> 128 PTEs + ceil(128 * 8 / 4096) = 1 page of PTEs = 129; table 1032 B -> 4 KiB
         assert_eq!(
-            queue_page_table(queue::COMMAND_QUEUE_BYTES, queue::STATUS_QUEUE_BYTES),
+            queue_page_table(queue::command_queue_bytes(), queue::status_queue_bytes()),
             (129, 0x1000)
         );
         // a 1 MiB + 256 KiB layout: 320 pages + 1 PTE page = 321 PTEs, 2568 B -> 4 KiB
@@ -142,44 +210,51 @@ mod tests {
     #[test]
     fn rm_args_layout_follows_populate_gsp_rm_init_args() {
         let mut page = [0xa5u8; 0x1000];
-        let (ptes, table) = queue_page_table(queue::COMMAND_QUEUE_BYTES, queue::STATUS_QUEUE_BYTES);
+        let (ptes, table) =
+            queue_page_table(queue::command_queue_bytes(), queue::status_queue_bytes());
         let a = RmArgs {
             shared_mem_pa: 0x1_2345_6000,
             pte_count: ptes,
             page_table_bytes: table,
-            command_queue_bytes: queue::COMMAND_QUEUE_BYTES,
+            command_queue_bytes: queue::command_queue_bytes(),
             stack_in_dmem: true,
             gpu_instance: 0,
         };
         write_rm_args(&mut page, &a).unwrap();
         assert_eq!(&page[0..4], b"GSP ");
-        assert_eq!(rd32(&page, rm_args::SIZE).unwrap() & 0xffff, 184);
+        assert_eq!(rd32(&page, rm_args::size()).unwrap() & 0xffff, 184);
         assert_eq!(
-            rd64(&page, rm_args::FLAGS).unwrap(),
-            rm_args::FLAG_STACK_IN_DMEM
+            rd64(&page, rm_args::flags()).unwrap(),
+            rm_args::flag_stack_in_dmem()
         );
-        assert_eq!(rd64(&page, rm_args::MQ_FLAGS).unwrap(), 0);
+        assert_eq!(rd64(&page, rm_args::mq_flags()).unwrap(), 0);
         assert_eq!(
-            rd64(&page, rm_args::MQ_SHARED_MEM_PA).unwrap(),
+            rd64(&page, rm_args::mq_shared_mem_pa()).unwrap(),
             0x1_2345_6000
         );
-        assert_eq!(rd64(&page, rm_args::MQ_CMD_QUEUE_OFFSET).unwrap(), 0x1000);
-        assert_eq!(rd64(&page, rm_args::MQ_STAT_QUEUE_OFFSET).unwrap(), 0x41000);
-        assert_eq!(rd32(&page, rm_args::MQ_ELEMENT_HDR_SIZE).unwrap(), 0x18);
-        assert_eq!(rd32(&page, rm_args::MQ_ELEMENT_SIZE_MIN).unwrap(), 0x1000);
-        assert_eq!(rd32(&page, rm_args::MQ_ELEMENT_SIZE_MAX).unwrap(), 0x10000);
-        assert_eq!(rd32(&page, rm_args::MQ_HEADER_ALIGN).unwrap(), 4);
-        assert_eq!(rd32(&page, rm_args::MQ_ELEMENT_ALIGN).unwrap(), 12);
-        assert_eq!(rd32(&page, rm_args::MQ_PTE_COUNT).unwrap(), 129);
+        assert_eq!(rd64(&page, rm_args::mq_cmd_queue_offset()).unwrap(), 0x1000);
+        assert_eq!(
+            rd64(&page, rm_args::mq_stat_queue_offset()).unwrap(),
+            0x41000
+        );
+        assert_eq!(rd32(&page, rm_args::mq_element_hdr_size()).unwrap(), 0x18);
+        assert_eq!(rd32(&page, rm_args::mq_element_size_min()).unwrap(), 0x1000);
+        assert_eq!(
+            rd32(&page, rm_args::mq_element_size_max()).unwrap(),
+            0x10000
+        );
+        assert_eq!(rd32(&page, rm_args::mq_header_align()).unwrap(), 4);
+        assert_eq!(rd32(&page, rm_args::mq_element_align()).unwrap(), 12);
+        assert_eq!(rd32(&page, rm_args::mq_pte_count()).unwrap(), 129);
         // srInitArguments and the optional buffer arguments are zero; bytes past the struct are untouched
-        assert!(page[rm_args::SR_INIT..rm_args::GPU_INSTANCE]
+        assert!(page[rm_args::sr_init()..rm_args::gpu_instance()]
             .iter()
             .all(|&b| b == 0));
-        assert!(page[rm_args::PROFILER..rm_args::BYTES]
+        assert!(page[rm_args::profiler()..rm_args::bytes()]
             .iter()
             .all(|&b| b == 0));
-        assert_eq!(page[rm_args::BYTES], 0xa5);
-        assert!(write_rm_args(&mut page[..rm_args::BYTES - 1], &a).is_err());
+        assert_eq!(page[rm_args::bytes()], 0xa5);
+        assert!(write_rm_args(&mut page[..rm_args::bytes() - 1], &a).is_err());
     }
 
     mod sysinfo_vectors {
@@ -243,8 +318,8 @@ mod tests {
             is_primary: true,
             display: Some((false, false)),
             fsp_clock_boost: Some(false),
-            driver_version: DRIVER_VERSION,
-            driver_changelist: DRIVER_CHANGELIST,
+            driver_version: driver_version(),
+            driver_changelist: driver_changelist(),
             registry,
             ..SystemInfo::default()
         }
@@ -645,9 +720,14 @@ pub struct SystemInfo<'a> {
     pub registry: &'a [RegEntry<'a>],
 }
 
-/// `NV_VERSION_STRING` and `NV_BUILD_CHANGELIST_NUM` of 615.71.09 (`nvUnixVersion.h`, `nvBldVer.h`).
-pub const DRIVER_VERSION: &[u8] = b"615.71.09\0";
-pub const DRIVER_CHANGELIST: u32 = 38_888_698;
+/// The driver version (NUL-terminated) and changelist the system info carries (`NVGMC_SI_KERNEL_DRIVER_VERSION_STRING`,
+/// `NVGMC_SI_KERNEL_DRIVER_CHANGELIST`): the active driver profile's.
+pub fn driver_version() -> &'static [u8] {
+    crate::profile::current().identity.driver_version_z
+}
+pub fn driver_changelist() -> u32 {
+    crate::profile::current().driver_changelist
+}
 /// `NVGMC_SI_REGKEY_NAME_MAX_LEN`
 pub const REGKEY_NAME_MAX_LEN: usize = 256;
 
@@ -1413,15 +1493,32 @@ pub fn decode_static_info(
 // `_kgspRpcDrainOneEvent` and `kgspSendInitRpcs_IMPL` (src/kernel/gpu/gsp/kernel_gsp.c).
 
 pub mod gmc {
+    fn p() -> &'static crate::profile::Gmc {
+        &crate::profile::current().layout.gmc
+    }
     /// `pRpc->maxRpcSize` = `gspMsgQueueGetMaxRpcSize(queueElementSizeMax, queueElementHdrSize)` (`kernel_gsp.c:3550`).
-    pub const MAX_RPC_SIZE: u32 = 0x10000 - 0x18;
+    pub fn max_rpc_size() -> u32 {
+        p().max_rpc_size
+    }
     /// `maxStaticInfoDataSize` of `kgspSendInitRpcs_IMPL`: the `max_response_size` of `GSP_INIT`.
-    pub const GSP_INIT_MAX_RESPONSE: u32 = 48 * 1024;
-    pub const ERR_INVALID_COMMAND_ID: u32 = 0x92;
-    pub const ERR_REQUEST_SIZE_TOO_LARGE: u32 = 0x93;
-    pub const ERR_REQUEST_SIZE_TOO_SMALL: u32 = 0x94;
-    pub const ERR_MAX_RESPONSE_SIZE_TOO_SMALL: u32 = 0x95;
-    pub const ERR_INTERNAL_RM_ERROR: u32 = 0x9e;
+    pub fn gsp_init_max_response() -> u32 {
+        p().gsp_init_max_response
+    }
+    pub fn err_invalid_command_id() -> u32 {
+        p().err_invalid_command_id
+    }
+    pub fn err_request_size_too_large() -> u32 {
+        p().err_request_size_too_large
+    }
+    pub fn err_request_size_too_small() -> u32 {
+        p().err_request_size_too_small
+    }
+    pub fn err_max_response_size_too_small() -> u32 {
+        p().err_max_response_size_too_small
+    }
+    pub fn err_internal_rm_error() -> u32 {
+        p().err_internal_rm_error
+    }
 }
 
 /// `gpuSendGmcRpc_KERNEL` up to `kgspSendRpc`: writes the `GMCAPI_HEADER` (command, request size, `sequence`
@@ -1436,8 +1533,8 @@ pub fn stage_gmc_request(
     max_response_size: u32,
 ) -> core::result::Result<u32, u32> {
     use crate::gpu::gsp_rpc::{GmcApiHeader, GMCAPI_HEADER_BYTES};
-    if request_size > gmc::MAX_RPC_SIZE - GMCAPI_HEADER_BYTES as u32 {
-        return Err(gmc::ERR_REQUEST_SIZE_TOO_LARGE);
+    if request_size > gmc::max_rpc_size() - GMCAPI_HEADER_BYTES as u32 {
+        return Err(gmc::err_request_size_too_large());
     }
     GmcApiHeader::request(
         command,
@@ -1446,7 +1543,7 @@ pub fn stage_gmc_request(
         max_response_size,
     )
     .encode(payload)
-    .map_err(|_| gmc::ERR_INTERNAL_RM_ERROR)?;
+    .map_err(|_| gmc::err_internal_rm_error())?;
     Ok(request_size + GMCAPI_HEADER_BYTES as u32)
 }
 
@@ -1509,29 +1606,58 @@ pub fn finish_gmc_response(
     max_response_size: u32,
 ) -> core::result::Result<(u32, u32), u32> {
     use crate::gpu::gsp_rpc::GmcApiHeader;
-    let h = GmcApiHeader::decode(payload).map_err(|_| gmc::ERR_INTERNAL_RM_ERROR)?;
+    let h = GmcApiHeader::decode(payload).map_err(|_| gmc::err_internal_rm_error())?;
     if h.size > max_response_size {
-        return Err(gmc::ERR_INTERNAL_RM_ERROR);
+        return Err(gmc::err_internal_rm_error());
     }
     Ok((h.param, if h.param == 0 { h.size } else { 0 }))
 }
 
 /// `GspLoadExecHsBinaryParams` (`rmgspseq.h`), the request of `GMCAPI_CMD_EXEC_HS_BINARY`.
 pub mod hs_params {
-    pub const BYTES: usize = 80;
-    pub const IMEM_PHYS_ADDR: usize = 0;
-    pub const DMEM_PHYS_ADDR: usize = 8;
-    pub const UCODE_IMEM_VA: usize = 32;
-    pub const UCODE_IMEM_PA: usize = 36;
-    pub const UCODE_IMEM_SIZE: usize = 40;
-    pub const UCODE_DMEM_VA: usize = 44;
-    pub const UCODE_DMEM_PA: usize = 48;
-    pub const UCODE_DMEM_SIZE: usize = 52;
-    pub const HS_SIG_DMEM_ADDR: usize = 56;
-    pub const ENGINE_ID_MASK: usize = 60;
-    pub const UCODE_ID: usize = 64;
+    fn p() -> &'static crate::profile::HsParams {
+        &crate::profile::current().layout.hs
+    }
+    pub fn bytes() -> usize {
+        p().bytes as usize
+    }
+    pub fn imem_phys_addr() -> usize {
+        p().imem_phys_addr as usize
+    }
+    pub fn dmem_phys_addr() -> usize {
+        p().dmem_phys_addr as usize
+    }
+    pub fn ucode_imem_va() -> usize {
+        p().ucode_imem_va as usize
+    }
+    pub fn ucode_imem_pa() -> usize {
+        p().ucode_imem_pa as usize
+    }
+    pub fn ucode_imem_size() -> usize {
+        p().ucode_imem_size as usize
+    }
+    pub fn ucode_dmem_va() -> usize {
+        p().ucode_dmem_va as usize
+    }
+    pub fn ucode_dmem_pa() -> usize {
+        p().ucode_dmem_pa as usize
+    }
+    pub fn ucode_dmem_size() -> usize {
+        p().ucode_dmem_size as usize
+    }
+    pub fn hs_sig_dmem_addr() -> usize {
+        p().hs_sig_dmem_addr as usize
+    }
+    pub fn engine_id_mask() -> usize {
+        p().engine_id_mask as usize
+    }
+    pub fn ucode_id() -> usize {
+        p().ucode_id as usize
+    }
     /// `FLCN_DMEM_VA_INVALID` (`falcon_common.h`): no DMEM tag.
-    pub const DMEM_VA_INVALID: u32 = 0xffff_ffff;
+    pub fn dmem_va_invalid() -> u32 {
+        p().dmem_va_invalid
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1551,23 +1677,23 @@ pub struct HsBinaryParams {
 
 impl HsBinaryParams {
     pub fn decode(b: &[u8]) -> Option<Self> {
-        if b.len() < hs_params::BYTES {
+        if b.len() < hs_params::bytes() {
             return None;
         }
         let r32 = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
         let r64 = |o: usize| u64::from(r32(o)) | (u64::from(r32(o + 4)) << 32);
         Some(Self {
-            imem_phys_addr: r64(hs_params::IMEM_PHYS_ADDR),
-            dmem_phys_addr: r64(hs_params::DMEM_PHYS_ADDR),
-            ucode_imem_va: r32(hs_params::UCODE_IMEM_VA),
-            ucode_imem_pa: r32(hs_params::UCODE_IMEM_PA),
-            ucode_imem_size: r32(hs_params::UCODE_IMEM_SIZE),
-            ucode_dmem_va: r32(hs_params::UCODE_DMEM_VA),
-            ucode_dmem_pa: r32(hs_params::UCODE_DMEM_PA),
-            ucode_dmem_size: r32(hs_params::UCODE_DMEM_SIZE),
-            hs_sig_dmem_addr: r32(hs_params::HS_SIG_DMEM_ADDR),
-            engine_id_mask: r32(hs_params::ENGINE_ID_MASK),
-            ucode_id: r32(hs_params::UCODE_ID),
+            imem_phys_addr: r64(hs_params::imem_phys_addr()),
+            dmem_phys_addr: r64(hs_params::dmem_phys_addr()),
+            ucode_imem_va: r32(hs_params::ucode_imem_va()),
+            ucode_imem_pa: r32(hs_params::ucode_imem_pa()),
+            ucode_imem_size: r32(hs_params::ucode_imem_size()),
+            ucode_dmem_va: r32(hs_params::ucode_dmem_va()),
+            ucode_dmem_pa: r32(hs_params::ucode_dmem_pa()),
+            ucode_dmem_size: r32(hs_params::ucode_dmem_size()),
+            hs_sig_dmem_addr: r32(hs_params::hs_sig_dmem_addr()),
+            engine_id_mask: r32(hs_params::engine_id_mask()),
+            ucode_id: r32(hs_params::ucode_id()),
         })
     }
 }
@@ -1684,7 +1810,7 @@ pub fn exec_hs_binary(
     // IMEM false, SEC 0; SET_DMTAG with a DMEM VA
     let mut dmem_cmd = imem_cmd & !((1 << 4) | (3 << 2));
     let mut mem_off = 0;
-    if p.ucode_dmem_va != hs_params::DMEM_VA_INVALID {
+    if p.ucode_dmem_va != hs_params::dmem_va_invalid() {
         dmem_cmd |= 1 << 16;
         mem_off = p.ucode_dmem_va;
     }
@@ -1726,16 +1852,16 @@ pub fn check_gmc_event(command: u32, data: &[u8]) -> core::result::Result<GmcEve
     use crate::profile::gmc_keys::gmcapi::DYNAMIC;
     let table = crate::profile::keys().gmcapi;
     if command == 0 {
-        return Err(gmc::ERR_INTERNAL_RM_ERROR); // NV_ASSERT_OR_RETURN(pCtx->command != 0, ...)
+        return Err(gmc::err_internal_rm_error()); // NV_ASSERT_OR_RETURN(pCtx->command != 0, ...)
     }
     let Some(e) = table.iter().find(|e| e.id == command) else {
-        return Err(gmc::ERR_INVALID_COMMAND_ID);
+        return Err(gmc::err_invalid_command_id());
     };
     if e.request_size != DYNAMIC && (data.len() as u64) < u64::from(e.request_size) {
-        return Err(gmc::ERR_REQUEST_SIZE_TOO_SMALL);
+        return Err(gmc::err_request_size_too_small());
     }
     if e.response_size != DYNAMIC && e.response_size > 0 {
-        return Err(gmc::ERR_MAX_RESPONSE_SIZE_TOO_SMALL);
+        return Err(gmc::err_max_response_size_too_small());
     }
     if !e.kernel {
         return Ok(GmcEvent::Physical(e));
@@ -1744,7 +1870,7 @@ pub fn check_gmc_event(command: u32, data: &[u8]) -> core::result::Result<GmcEve
         // request_size (80) was checked above
         return HsBinaryParams::decode(data)
             .map(GmcEvent::ExecHsBinary)
-            .ok_or(gmc::ERR_REQUEST_SIZE_TOO_SMALL);
+            .ok_or(gmc::err_request_size_too_small());
     }
     Ok(GmcEvent::Kernel(e))
 }
