@@ -429,8 +429,11 @@ def makefile_flags(rm: Path) -> list:
         if not m:
             continue
         value = m.group(1).replace("$(SRC_COMMON)", str(common)).replace("$(MBEDTLS_VERSION)", mbed)
+        if value.strip() == "$(CONDITIONAL_CFLAGS)":
+            continue  # code generation and hardening flags only (-fcf-protection, -fno-jump-tables, ...)
         if "$(" in value:
-            continue
+            # an unresolved variable could hide -D/-I flags the probe needs: refuse rather than drop them
+            raise SystemExit(f"{rm / 'Makefile'}: cannot expand `{line.strip()}`; extend makefile_flags")
         # one line may carry several flags (`CFLAGS += -I a -I b -DX`): walk them token by token
         tokens = shlex.split(value, comments=True)
         i = 0
