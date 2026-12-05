@@ -808,7 +808,9 @@ def report_items(version: str, base: str) -> list:
                 what = f"changed {a[name]} -> {b[name]}"
             blocking = uses or (g == "si" and what == "new")
             note = " (nvdriver uses it)" if uses else (" (new system-info key: does stock send it?)" if blocking else "")
-            items.append(item("keys", f"key:{g}:{name}", f"`NVGMC_{g.upper()}_{name}` {what}{note}", blocking))
+            # bound to both records: a decision on a new or removed key stops closing it when its value changes
+            items.append(item("keys", f"key:{g}:{name}", f"`NVGMC_{g.upper()}_{name}` {what}{note}", blocking,
+                              evidence={"base": [base, a.get(name)], "release": b.get(name), "uses": uses}))
     if ok["engine_map"] != nk["engine_map"]:
         items.append(item("keys", "key:engine_map", "`_NV_ENGINE_MAPPINGS` changed", False))
     a = {e["id"]: e for e in ok["gmcapi"]}
@@ -866,11 +868,13 @@ CONTROL_HEX = re.compile(r"\b0x([0-9a-fA-F]{4})_?([0-9a-fA-F]{4})\b")
 
 
 def referenced_controls() -> dict:
-    """Control commands nvdriver's GMCAPI-path code names (hex literals of the form 0xCCCC_MMMM)."""
+    """Control commands nvdriver's GMCAPI-path code and its native control handlers name (hex literals of the form
+    0xCCCC_MMMM)."""
     out = {}
     for path in [ROOT / "src/nvidia/kernel/gsp_route.rs", ROOT / "src/nvidia/kernel/ga10x.rs",
                  ROOT / "src/nvidia/kernel/ga10x_objects.rs", ROOT / "src/nvidia/src/rmapi/rusd.rs",
-                 ROOT / "src/nvidia/src/rmapi/abi.rs", ROOT / "src/nvidia/src/gpu/cpu_rm_info.rs"]:
+                 ROOT / "src/nvidia/src/rmapi/abi.rs", ROOT / "src/nvidia/src/gpu/cpu_rm_info.rs",
+                 ROOT / "src/nvidia/src/rmapi/gpu.rs"]:  # the controls CPU-RM answers natively
         if not path.is_file():
             continue
         for a, b in CONTROL_HEX.findall(path.read_text()):
