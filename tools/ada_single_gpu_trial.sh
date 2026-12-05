@@ -668,9 +668,16 @@ ns_child() { # ns_child RUNDIR BDF CMD...
     done
     mkdir -p "$st/proc_driver/nvidia/gpus/$bdf" "$st/sys_module/nvidia" "$st/sys_module/nvidia_uvm"
     # nvidia_rs's own per-GPU information (Device Minor = the N of nvidia-rs-rmapi-gpuN, bound to /dev/nvidiaN
-    # above): tools that map a bus id to its node read it here, as under the stock driver
+    # above): tools that map a bus id to its node read it here, as under the stock driver. Without it (no procfs
+    # tree of nvidia_rs) the trial's one GPU node is the mapping; anything else stops the step.
     if [ -r "/proc/driver/nvidia/gpus/$bdf/information" ]; then
         cat "/proc/driver/nvidia/gpus/$bdf/information" > "$st/proc_driver/nvidia/gpus/$bdf/information" || exit 230
+    else
+        local nodes=()   # not `set --`: "$@" is the command exec'd below
+        for node in /dev/nvidia-rs-rmapi-gpu[0-9]*; do [ -c "$node" ] && nodes+=("$node"); done
+        [ "${#nodes[@]}" -eq 1 ] || exit 230
+        printf 'Bus Location: \t %s\nDevice Minor: \t %s\n' "$bdf" "${nodes[0]#/dev/nvidia-rs-rmapi-gpu}" \
+            > "$st/proc_driver/nvidia/gpus/$bdf/information" || exit 230
     fi
     printf 'ModifyDeviceFiles: 0\nDeviceFileUID: 0\nDeviceFileGID: 0\nDeviceFileMode: 438\n' \
         > "$st/proc_driver/nvidia/params"
