@@ -4152,6 +4152,24 @@ impl Ga10xGsp {
             registry: &REGISTRY_GMC,
             ..gsp_gmc::SystemInfo::default()
         };
+        // the 580 path's optional SET_REGISTRY entries are GSP-RM keys no open tree defines: whether a GMCAPI
+        // release still reads them is not verified, so they are not sent; say so when one was asked for
+        let (ecc_off, dyn_bar1, unpriv) = unsafe {
+            (
+                nv_rs_disable_ecc(),
+                nv_rs_dyn_bar1_p2p(),
+                nv_rs_unpriv_profiling(),
+            )
+        };
+        if ecc_off || dyn_bar1 || unpriv {
+            self.error(
+                b"gmc: registry options not sent to this GSP-RM release (disable_ecc, dyn_bar1_p2p, unpriv_profiling)\0",
+                u64::from(ecc_off),
+                u64::from(dyn_bar1),
+                u64::from(unpriv),
+                0,
+            );
+        }
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
         let limit = (gsp_gmc::gmc::max_rpc_size() as usize
             - nv_rs_core::gpu::gsp_rpc::GMCAPI_HEADER_BYTES)

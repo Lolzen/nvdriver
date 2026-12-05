@@ -131,6 +131,10 @@ pub struct Table<A: RmAlloc = DefaultAlloc> {
     /// `(gpu, pages)` of buffers whose GPU went while GSP-RM could still write them: never released (a leaked
     /// page set is safe, a reused one is not), so no memory object or export that maps them frees them either.
     retired: Slab<(u32, OsToken), 0, A>,
+    /// `NV_ESC_RM_DUP_OBJECT` copies of a `0xde` object (`gpushareddataCanCopy_IMPL`: NV_TRUE): `(client, handle)`
+    /// of the copy and `(client, handle)` of the object it shares. A copy is another reference to the same
+    /// resource, so its controls act on that object, and the object's state goes only with its last reference.
+    aliases: Slab<(u32, u32, u32, u32), 0, A>,
 }
 
 impl<A: RmAlloc> Default for Table<A> {
@@ -145,6 +149,7 @@ impl<A: RmAlloc> Table<A> {
             buffers: Slab::new(),
             objects: Slab::new(),
             retired: Slab::new(),
+            aliases: Slab::new(),
         }
     }
 
@@ -236,10 +241,50 @@ impl<A: RmAlloc> Table<A> {
         self.buffers.iter_mut().flatten().find(|b| b.gpu == gpu)
     }
 
+    fn alias_slot(&self, client: u32, handle: u32) -> Option<usize> {
+        self.aliases
+            .iter()
+            .position(|a| a.is_some_and(|(c, h, _, _)| c == client && h == handle))
+    }
+
+    /// The object a handle refers to: itself, or the object a copy of it shares.
+    fn resolve(&self, client: u32, handle: u32) -> (u32, u32) {
+        match self.alias_slot(client, handle) {
+            Some(i) => {
+                let (_, _, c, h) = self.aliases.as_slice()[i].expect("alias slot is live");
+                (c, h)
+            }
+            None => (client, handle),
+        }
+    }
+
     fn object_slot(&self, client: u32, handle: u32) -> Option<usize> {
+        let (client, handle) = self.resolve(client, handle);
         self.objects
             .iter()
             .position(|o| o.is_some_and(|o| o.client == client && o.handle == handle))
+    }
+
+    /// `NV_ESC_RM_DUP_OBJECT` of a `0xde` object: `(dst_client, dst_handle)` becomes another reference to the object
+    /// `(src_client, src_handle)` refers to. A source that is no RUSD object here needs nothing.
+    pub fn add_alias(
+        &mut self,
+        src_client: u32,
+        src_handle: u32,
+        dst_client: u32,
+        dst_handle: u32,
+    ) -> NvStatus {
+        let (client, handle) = self.resolve(src_client, src_handle);
+        if self.object_slot(client, handle).is_none() {
+            return status::OK;
+        }
+        match self
+            .aliases
+            .insert((dst_client, dst_handle, client, handle))
+        {
+            Some(_) => status::OK,
+            None => status::INSUFFICIENT_RESOURCES,
+        }
     }
 
     /// The GPU of a `0xde` object that maps a buffer.
@@ -269,9 +314,34 @@ impl<A: RmAlloc> Table<A> {
     /// `gpushareddataDestruct_IMPL`: the object's mask and interval go back to the defaults and the poll state is
     /// computed again, by [`Self::reconcile`] once the free is complete.
     pub fn remove_object(&mut self, client: u32, handle: u32) {
+        // a copy goes: the object keeps its other references
+        if let Some(i) = self.alias_slot(client, handle) {
+            let _ = self.aliases.clear_slot(i);
+            return;
+        }
         let Some(slot) = self.object_slot(client, handle) else {
             return;
         };
+        // the original goes while copies remain: the first copy carries the object on, the others follow it
+        let heir = self
+            .aliases
+            .iter()
+            .position(|a| a.is_some_and(|(_, _, c, h)| c == client && h == handle));
+        if let Some(i) = heir {
+            let (new_client, new_handle, _, _) =
+                self.aliases.clear_slot(i).expect("alias slot is live");
+            if let Some(o) = self.objects.as_mut_slice()[slot].as_mut() {
+                o.client = new_client;
+                o.handle = new_handle;
+            }
+            for a in self.aliases.iter_mut().flatten() {
+                if a.2 == client && a.3 == handle {
+                    a.2 = new_client;
+                    a.3 = new_handle;
+                }
+            }
+            return;
+        }
         if let Some(o) = self.objects.clear_slot(slot) {
             if let Some(b) = self.buffer_mut(o.gpu) {
                 b.dirty = true;

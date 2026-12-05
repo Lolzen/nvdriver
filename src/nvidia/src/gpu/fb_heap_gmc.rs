@@ -67,11 +67,12 @@ fn size(r: &FbRegion) -> u64 {
 /// `pmaGetTotalMemory` after the CPU-RM's region setup: the sum of the non-reserved regions minus the reserved heap
 /// carved from one of them. `None` without a usable region.
 pub fn pma_total(regions: &[FbRegion]) -> Option<u64> {
+    // GSP-RM's region table: a sum past u64 is a table the RM never builds, not a panic in the kernel
     let usable: u64 = regions
         .iter()
         .filter(|r| r.reserved == 0 && r.limit > r.base)
         .map(size)
-        .sum();
+        .try_fold(0u64, |acc, n| acc.checked_add(n))?;
     if usable == 0 {
         return None;
     }

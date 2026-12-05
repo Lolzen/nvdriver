@@ -318,3 +318,27 @@ fn a_retired_buffer_stays_out_of_every_release_path() {
     t.add_buffer(GPU, 0x2000, false).unwrap();
     assert!(t.is_buffer(GPU, 0x2000) && t.is_buffer(GPU, b.pages));
 }
+
+#[test]
+fn a_dup_is_another_reference_to_the_same_object() {
+    let mut t: Table = Table::new();
+    let mut gsp = Gsp::new();
+    t.add_buffer(GPU, 0x1000, false).unwrap();
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.add_alias(1, 0x10, 2, 0x20), status::OK);
+    // the copy's controls act on the original's state
+    assert_eq!(t.object_gpu(2, 0x20), Some(GPU));
+    assert_eq!(t.request_data_poll(2, 0x20, 0x4, gsp.send()), status::OK);
+    // the original goes: the copy carries the object on, nothing to reconcile
+    t.remove_object(1, 0x10);
+    assert_eq!(t.object_gpu(1, 0x10), None);
+    assert_eq!(t.object_gpu(2, 0x20), Some(GPU));
+    assert!(!t.needs_reconcile());
+    // the last reference goes: the object leaves
+    t.remove_object(2, 0x20);
+    assert_eq!(t.object_gpu(2, 0x20), None);
+    assert!(t.needs_reconcile());
+    // a source that is no RUSD object needs no alias
+    assert_eq!(t.add_alias(3, 0x30, 4, 0x40), status::OK);
+    assert_eq!(t.object_gpu(4, 0x40), None);
+}

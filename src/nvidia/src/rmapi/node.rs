@@ -1012,6 +1012,22 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             self.server.remove_resource(obj.client, obj.handle);
             return status::INSUFFICIENT_RESOURCES;
         }
+        // a copy of a 0xde object is another reference to it (its controls act on the same poll state)
+        let st = self
+            .classes
+            .rusd
+            .add_alias(src_client, src_handle, obj.client, obj.handle);
+        if st != status::OK {
+            let _ = self.classes.remove_entry(obj.client, obj.handle);
+            if inserted_space {
+                self.classes.remove_space(obj.client, obj.handle);
+            }
+            if inserted_mem {
+                let _ = self.classes.memory.remove(obj.client, obj.handle);
+            }
+            self.server.remove_resource(obj.client, obj.handle);
+            return st;
+        }
         if src_entry.kind == Kind::SemaphoreSurface && src_entry.instance != 0 {
             self.classes.inc_semsurf_ref(src_entry.instance);
         }

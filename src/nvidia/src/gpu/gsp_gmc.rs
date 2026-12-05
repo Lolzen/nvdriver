@@ -2035,7 +2035,10 @@ pub fn static_info_for_ga10x(s: &StaticInfo) -> Option<crate::gpu::ga10x_gsp::St
         if r.protected || r.limit <= r.base {
             continue;
         }
-        let len = r.limit - r.base + 1;
+        // limit > base here; a region of the whole 64-bit space (len 2^64) is not a heap candidate
+        let Some(len) = (r.limit - r.base).checked_add(1) else {
+            continue;
+        };
         if len > r.reserved && len - r.reserved > best {
             best = len - r.reserved;
             out.heap_base = r.base;

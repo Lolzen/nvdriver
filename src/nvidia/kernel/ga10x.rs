@@ -65,9 +65,27 @@ const EMPTY: Slot = Slot {
     pending_hbm_baseline: AtomicU32::new(0),
 };
 static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
-/// `ga10x_gsp_rm=615` boots GSP-RM at most once per module load: after a failed boot (or once the GPU went away)
-/// later opens are refused instead of booting GSP-RM 615 again on the same GPU.
-static GMC_TRIED: AtomicBool = AtomicBool::new(false);
+/// A driver profile's GSP-RM boots at most once per GPU and module load: after a failed boot (or once the GPU went
+/// away) later opens of that GPU are refused instead of booting GSP-RM again on it; other GPUs keep their one boot.
+/// Each entry is `gpu_id + 1` of a GPU that was tried (0: free).
+static GMC_TRIED: [AtomicU32; MAX_GPUS] = [const { AtomicU32::new(0) }; MAX_GPUS];
+
+/// Records the first GMCAPI boot of `gpu_id`; `true` when it was tried already (or no entry is left to record it).
+fn gmc_tried_before(gpu_id: u32) -> bool {
+    let key = gpu_id.wrapping_add(1);
+    if GMC_TRIED.iter().any(|t| t.load(Ordering::Acquire) == key) {
+        return true;
+    }
+    // rmapi_node serializes boots under its lock; the CAS keeps one entry per GPU even so
+    for t in GMC_TRIED.iter() {
+        match t.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return false,
+            Err(v) if v == key => return true,
+            Err(_) => {}
+        }
+    }
+    true
+}
 
 /// GR context buffers of a GA102 by `NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID` (GRAPHICS 0,
 /// GRAPHICS_PM 9, PATCH 0x10, BUNDLE_CB 0x11, PAGEPOOL_GLOBAL 0x12, ATTRIBUTE_CB 0x13, RTV_CB_GLOBAL 0x14,
@@ -1506,7 +1524,13 @@ pub(crate) fn hwmon_poll(
     let Some(g) = get(gpu_id) else {
         return -19; // -ENODEV
     };
-    let sample = g.poll_hwmon();
+    // as at bring-up: the PMGR/CLK/PERF/thermal controls are not sent to a GMCAPI-release GSP-RM (their layouts
+    // there are not verified); the sample stays empty, so no hwmon value is valid
+    let sample = if g.gmc() {
+        nv_rs_core::gpu::hwmon_telemetry::HwmonSample::default()
+    } else {
+        g.poll_hwmon()
+    };
     unsafe { core::ptr::write(out, sample) };
     0
 }
@@ -1528,11 +1552,11 @@ pub(crate) fn is_ga10x(gpu_id: u32) -> bool {
 }
 #[inline(never)]
 fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
-    if ga10x_gsp::gmc_active() && GMC_TRIED.swap(true, Ordering::AcqRel) {
+    if ga10x_gsp::gmc_active() && gmc_tried_before(gpu_id) {
         ga10x_gsp::note(
             pci,
-            b"gmc: GSP-RM was already booted once in this module load: open refused without booting again\0",
-            0,
+            b"gmc: GSP-RM was already booted once on this GPU in this module load: open refused without booting again (gpu)\0",
+            u64::from(gpu_id),
             0,
             0,
             0,
