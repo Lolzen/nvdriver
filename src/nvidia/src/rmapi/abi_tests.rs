@@ -215,7 +215,10 @@ fn native_bodies_only_on_unchanged_blocks() {
     assert!(!abi::native_body_applies(Abi::Gmc, 0x2080_0110, 68));
     assert!(!abi::native_body_applies(Abi::Gmc, 0x2080_0102, 580));
     // new in 615
-    assert!(!abi::native_body_applies(Abi::Gmc, 0x2080_183c, 28));
+    assert!(!abi::native_body_applies(Abi::Gmc, 0x2080_01fa, 1));
+    // BUS_GET_PCI_INFO_V2: not in the 580.178.04 table, but nvdriver's synthetic 28-byte body is the 615 layout
+    // and, as the v1 form (both flags 0x10518, no ROUTE_TO_PHYSICAL), the kernel side's own control
+    assert!(abi::native_body_applies(Abi::Gmc, 0x2080_183c, 28));
     // the 580 interface is not affected
     assert!(abi::native_body_applies(Abi::R580, 0x2080_0110, 132));
 }

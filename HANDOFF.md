@@ -101,6 +101,27 @@ stock sends 0 to GSP-RM needs a capture.
   prefix `ga10x: gmc:`), RUSD (power draw in `nvidia-smi -q`), HOST_GET_CAPS_V2 answered by the CPU-RM side,
   IN_USE from attached files, GPU_PHYS_IO_ADDR 0, the fixed FB probe. The trial script accepts both log prefixes.
   The 580-mode regression run (580 mode also changed) is still to do.
+- *Trial 615-10 result (run-20261205-165859, git c7f379b8-dirty):* machine healthy throughout (tainted 12288
+  before and after). Profile selected (`nvidia_rs: ga10x_gsp_rm=615: driver profile 615.71.09`), GMCAPI GSP_INIT
+  status 0, RUSD buffer linked (poll 500 ms), the nvidia-smi steps and the FB probe pass. **`cuda_basic` fails:
+  `cuCtxCreate_v2` = 1.** The capture matches stock up to record 120 (except the known 0x46); the first divergence
+  is `RM_ALLOC` of class 0xa06c (KEPLER_CHANNEL_GROUP_A, TSG) = status 0x1f, where stock succeeds (dmesg
+  `rt RM_ALLOC class=0xa06c status=0x1f`). The profile's 0xa06c entry (28 B, required) and core
+  `channel::group_alloc` are unchanged from `nv615`, so the suspects are master code running in 615 mode for the
+  first time: kernel `ga10x_objects::tsg_alloc` (zeroes hObjectError/hObjectEccError, adds the VAS, admin/privileged,
+  interleave and schedule fields before `rm_alloc(.., 0xa06c, ..)`) and `gsp_route`'s TSG post-alloc
+  (`rmapi_node::on_tsg_alloc` / `apply_tsg_policy_ga10x`, GPU nice). *Next run (no new prepare needed for the
+  diagnosis, but the merge below needs one):* `sudo GSP_RM=615 EXTRA_INSMOD=gsp_route_trace=1 bash
+  tools/ada_single_gpu_trial.sh run`, so the route trace shows which step returns 0x1f. `EXTRA_INSMOD` (new) appends
+  module parameters and is recorded in `info.txt`.
+- *Master merged (21 commits, 2026-12-05, up to 5e519089):* mostly GV11B/Jetson; for Ada relevant: VBIOS read through
+  `fw::pci_rom_offset` (0 for a plain PCI ROM), peer BAR1 PTEs non-coherent, UVM file capacity 16384, rtN kthread in
+  TASK_IDLE, dma-buf address bounds. Conflicts resolved: the Makefile `-u` list (union, `profile_select` kept),
+  `rmapi_node.rs` facts (`primary_device` and `pci_class`), the UVM tests (both added), and `gsp_route`'s host-only
+  list: `0x2080_183c` (BUS_GET_PCI_INFO_V2, in the stock 615 capture) is now answered by master's native 28-byte
+  body instead of GSP-RM, under 615 as well; in the 615 table it has the v1 form's flags (0x10518, no
+  ROUTE_TO_PHYSICAL), i.e. the kernel side's own control there too. `abi_tests` asserts this now; the next
+  `nvidia-smi -q` parity checks the bytes.
 - *For a new release (the user, e.g. 621.73.03):* `python3 tools/driver_profile.py add --ogkm
   <open-gpu-kernel-modules@621.73.03> --run NVIDIA-Linux-x86_64-621.73.03.run`, then work off
   `reports/driver-profiles/621.73.03.md` (docs/DRIVER_PROFILES.md).
