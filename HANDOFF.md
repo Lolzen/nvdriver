@@ -119,6 +119,18 @@ stock sends 0 to GSP-RM needs a capture.
   615's struct is 28 bytes with `reserved` (+20) and `internalFlags` (+24: TSG id and GSP_OWNED, set by the
   kernel side before the RPC); 580's is 20 bytes. `EXTRA_INSMOD` (new) appends
   module parameters and is recorded in `info.txt`.
+- **580-mode regression run of this branch (run-20261205-180153, git f0b61a1d-dirty, no trace): all steps ran.**
+  Machine healthy throughout (tainted 12288). First open (GSP-RM 580 boots with `GPU_PHYS_IO_ADDR` 0), nvidia-smi
+  -L/-q, `cuda_basic` round trip, `cuda_parity` passed, perf. Against master's last 580 run on this card
+  (run-20261202-094951, 3d522137, ECC then on): parity differs only by ECC (`ecc_enabled` 1 -> 0, `total_mem`
+  accordingly) and the suite's newer fields; perf HBM D2D 797 -> 918 GB/s and PCIe D2H 16-23 -> 26-27 GB/s (ECC off
+  now), fp16 170, fp32 60 TFLOPS, launch 4.7 -> 3.9-4.2 us. `nvidia-smi -q`: PCIe generation now Max/Device Max/Host
+  Max 4 (master: 3 from GSP-RM's link caps; this branch answers them from config space, as stock's CPU-RM), current
+  1 at idle; link width 16x/16x. So the 615 `-q` "Link Width Current: Unknown Error" is 615-specific (580 mode shows
+  16x with the same `cpu_rm_info` answers). 615 `-q` control statuses differing from stock (capture 615-12):
+  0x208001a3 and 0x2080a0a4 NOT_SUPPORTED here (stock OK), 0x20801322 OK here (stock NOT_SUPPORTED), 0x90e70113
+  0x55 here (stock 0x56); 0x3d0e and 0x2080018e not issued here. Next for 615: find which reply feeds NVML's link
+  width (start with these).
 - **Trial 615-12 (run-20261205-173029, git b65014b5-dirty, `gsp_route_trace=1`): `nv615-renew` reaches the
   `nv615` state on silicon.** Machine healthy throughout (tainted 12288). `cuda_basic` rc 0 (H2D/D2H round trip
   OK); `cuda_parity` passed, every digest equal to stock; the only differences are the two known ones,
@@ -141,7 +153,7 @@ stock sends 0 to GSP-RM needs a capture.
   QEMU runs themselves have not run yet: on Void the initramfs `busybox` is dynamically linked and fails to load its
   libraries, `/init` dies and the guest panics before any test (environment, not this branch). Next: a static busybox
   (`BUSYBOX=... sh tools/vm/build_initramfs.sh`) or `stage_elf_deps` fixed for Void's layout, then both runs.
-  Still open before merge: the 580-mode regression run on the RTX 4090, CodeRabbit review.
+  Still open before merge: QEMU runs, CodeRabbit review (580-mode regression run: passed, see above).
 - *Trial 615-11 (run-20261205-171821, git 239288f6-dirty, `gsp_route_trace=1`): cause of the TSG failure found.*
   Same result as 615-10 (machine healthy, nvidia-smi steps pass, `RM_ALLOC 0xa06c` = 0x1f), but the route trace has
   no `alloc (client, object, class, status)` line for the TSG: `gsp_route::post` runs only after the core accepted
