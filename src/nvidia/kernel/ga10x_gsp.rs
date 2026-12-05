@@ -2194,9 +2194,16 @@ impl Ga10xGsp {
         self.posted_count > 0
     }
 
-    /// True if the GSP-RM message queue currently has unread pages.
+    /// True if the GSP-RM message queue currently has unread pages. On the 615 path the status queue is the
+    /// MCTP/NVDM one (`self.mq`); the 580 queue layout (`self.queues`) is never set up there.
     pub(crate) fn has_pending_msgq(&self) -> bool {
-        self.running && self.msgq_used() >= 1
+        if !self.running {
+            return false;
+        }
+        if self.gmc {
+            return self.mq.rx_maybe_available(&mut BarRegs(self.regs));
+        }
+        self.msgq_used() >= 1
     }
 
     /// Pops the next queued `EVENT_POST_EVENT` (`0x1003`) record, if any.
@@ -2208,7 +2215,7 @@ impl Ga10xGsp {
         let ev = self.posted_events[usize::from(self.posted_head)];
         self.posted_head = ((usize::from(self.posted_head) + 1) % cap) as u16;
         self.posted_count -= 1;
-        if self.running && self.msgq_used() >= 1 && (self.posted_count as usize) < cap {
+        if self.has_pending_msgq() && (self.posted_count as usize) < cap {
             unsafe { nv_rs_rmapi_engine_events_later() };
         }
         Some(ev)
@@ -2222,6 +2229,9 @@ impl Ga10xGsp {
     pub(crate) fn drain_events(&mut self) -> usize {
         if !self.running {
             return 0;
+        }
+        if self.gmc {
+            return self.drain_events_gmc();
         }
         let mut drained = 0usize;
         while drained < 64
@@ -2241,6 +2251,43 @@ impl Ga10xGsp {
             }
         }
         if self.running && self.msgq_used() >= 1 {
+            unsafe { nv_rs_rmapi_engine_events_later() };
+        }
+        drained
+    }
+
+    /// 615: [`Self::drain_events`] over the MCTP/NVDM status queue, one record at a time as `drain_gmc` takes them
+    /// (`_kgspRpcDrainOneEvent` with no awaited function). No RPC is outstanding here (both run under
+    /// `nv_rs_rmapi_lock`), so a record is an RM RPC event, a GMCAPI request, or a reply that came after its wait.
+    #[inline(never)]
+    fn drain_events_gmc(&mut self) -> usize {
+        use gsp_gmc::StatusRecord;
+        let mut drained = 0usize;
+        let mut records = 0usize;
+        while records < 64 && (self.posted_count as usize) < POSTED_EVENT_RING {
+            records += 1;
+            let t = match self.recv_gmc() {
+                Ok(Some(t)) => t,
+                Ok(None) | Err(_) => break,
+            };
+            let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
+            match gsp_gmc::classify_status_record(t, &elem[ELEM_PAYLOAD..], 0, u32::MAX) {
+                StatusRecord::RpcEvent { function, .. } => {
+                    if self.rpc_event_gmc(function).is_err() {
+                        break;
+                    }
+                    if function >= 0x1000 {
+                        drained += 1;
+                    }
+                }
+                StatusRecord::GmcEvent { command, size } => {
+                    self.gmc_event_gmc(command, size);
+                    drained += 1;
+                }
+                StatusRecord::Awaited | StatusRecord::Ignored => {}
+            }
+        }
+        if self.has_pending_msgq() {
             unsafe { nv_rs_rmapi_engine_events_later() };
         }
         drained
@@ -2329,9 +2376,10 @@ impl Ga10xGsp {
             &mut msg[RPC_HEADER_BYTES..RPC_HEADER_BYTES + tx_len],
             &buf[..tx_len],
         );
-        // a failed send may have published part of a multi-element record: counted as published (ambiguous)
+        // the write pointer moves only in msgqTxSubmitBuffers: no room before it (ETIMEDOUT) or a record too long
+        // (E2BIG) published nothing; any other failure is counted as published (ambiguous)
         self.send_gmc(NVDM_TYPE_RM_RPC, (RPC_HEADER_BYTES + tx_len) as u32)
-            .map_err(|e| (e, true))?;
+            .map_err(|e| (e, e != ETIMEDOUT && e != E2BIG))?;
         let end = now_ns() + RPC_TIMEOUT_MS * 1_000_000;
         loop {
             match self.drain_gmc(function, seq, end, false) {
@@ -3774,7 +3822,12 @@ impl Ga10xGsp {
                 u64::from(size),
                 0,
             );
-            return Err(EIO);
+            // both return before msgqTxSubmitBuffers, so the record was not published
+            return Err(match e {
+                msgq_gmc::QueueError::BusyRetry => ETIMEDOUT,
+                msgq_gmc::QueueError::InvalidParamStruct => E2BIG,
+                _ => EIO,
+            });
         }
         if failed {
             self.error(

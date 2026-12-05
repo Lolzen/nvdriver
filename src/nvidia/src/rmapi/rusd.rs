@@ -128,6 +128,9 @@ struct Object {
 pub struct Table<A: RmAlloc = DefaultAlloc> {
     buffers: Slab<Buffer, 0, A>,
     objects: Slab<Object, 0, A>,
+    /// `(gpu, pages)` of buffers whose GPU went while GSP-RM could still write them: never released (a leaked
+    /// page set is safe, a reused one is not), so no memory object or export that maps them frees them either.
+    retired: Slab<(u32, OsToken), 0, A>,
 }
 
 impl<A: RmAlloc> Default for Table<A> {
@@ -141,6 +144,7 @@ impl<A: RmAlloc> Table<A> {
         Self {
             buffers: Slab::new(),
             objects: Slab::new(),
+            retired: Slab::new(),
         }
     }
 
@@ -152,12 +156,23 @@ impl<A: RmAlloc> Table<A> {
             .copied()
     }
 
-    /// Whether `pages` is `gpu`'s buffer (objects that map it never release it).
+    /// Whether `pages` is `gpu`'s buffer, live or retired (objects that map it never release it).
     pub fn is_buffer(&self, gpu: u32, pages: OsToken) -> bool {
         self.buffers
             .iter()
             .flatten()
             .any(|b| b.gpu == gpu && b.pages == pages)
+            || self
+                .retired
+                .iter()
+                .flatten()
+                .any(|&(g, p)| g == gpu && p == pages)
+    }
+
+    /// A buffer taken with [`Self::take_buffer`] that GSP-RM may still write: kept out of every release path.
+    /// `false` when there is no room to remember it (the caller then must not free it either).
+    pub fn retire(&mut self, gpu: u32, pages: OsToken) -> bool {
+        self.retired.insert((gpu, pages)).is_some()
     }
 
     /// The buffer `gpuCreateRusdMemory_IMPL` made for `gpu`; `tesla` is the GPU's `bIsTesla` branding

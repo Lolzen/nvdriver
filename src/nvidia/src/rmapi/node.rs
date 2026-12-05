@@ -3482,10 +3482,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         }
         let _ = self.classes.remove_entry(client, object);
         if let Some(mem) = self.classes.memory.remove(client, object) {
-            if !self.classes.memory.has_backing_ref(mem.gpu, mem.backing) {
-                self.classes.memory.release_video_scatter(mem.backing);
-                memory::release(&mem, os);
-            }
+            self.classes.release_unreferenced(&mem, os);
         }
     }
 
@@ -4077,10 +4074,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 if let Some(exp) = slot.take() {
                     if let Some(mem) = exp.mem {
                         self.classes.memory.unpin_export(mem.gpu, mem.backing);
-                        if !self.classes.memory.has_backing_ref(mem.gpu, mem.backing) {
-                            self.classes.memory.release_video_scatter(mem.backing);
-                            memory::release(&mem, os);
-                        }
+                        self.classes.release_unreferenced(&mem, os);
                     }
                 }
             }
@@ -4252,11 +4246,18 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
     }
 
     /// `gpuDestroyRusdMemory_IMPL`'s release, once the GPU goes and GSP-RM no longer writes the buffer
-    /// (`dma_stopped`). Pages a memory object still names, or that GSP-RM may still write, are kept.
+    /// (`dma_stopped`). Pages a memory object or an export still names are released with the last of them; pages
+    /// GSP-RM may still write are retired and never released.
     pub fn rusd_release(&mut self, os: &mut dyn OsMemory, gpu: u32, dma_stopped: bool) {
         let Some(b) = self.classes.rusd.take_buffer(gpu) else {
             return;
         };
+        if !dma_stopped {
+            // without room to remember them the pages are leaked all the same: none of the release paths sees
+            // them as the buffer then, so the 0xde objects of this GPU must already be gone (detach frees them)
+            let _ = self.classes.rusd.retire(gpu, b.pages);
+            return;
+        }
         let backing = Backing::System {
             pages: b.pages,
             contiguous: true,
@@ -4264,7 +4265,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             gpu_cacheable: false,
             kernel_mapped: false,
         };
-        if dma_stopped && !self.classes.memory.has_backing_ref(gpu, backing) {
+        if !self.classes.memory.has_backing_ref(gpu, backing) {
             os.free_pages(gpu, b.pages, rusd::shared_data_pages(), true, 0);
         }
     }

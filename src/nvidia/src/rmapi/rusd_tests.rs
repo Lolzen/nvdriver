@@ -301,3 +301,20 @@ fn a_restarted_gsp_rm_is_linked_and_then_asked_for_the_union() {
     assert_eq!(t.buffer(GPU), None);
     assert_eq!(t.link(GPU, gsp.send()), status::NOT_SUPPORTED);
 }
+
+#[test]
+fn a_retired_buffer_stays_out_of_every_release_path() {
+    let mut t: Table = Table::new();
+    t.add_buffer(GPU, 0x1000, false).unwrap();
+    let b = t.take_buffer(GPU).unwrap();
+    // taken: no longer the GPU's buffer, so the last object mapping it may release it (GSP-RM stopped)
+    assert!(!t.is_buffer(GPU, b.pages));
+    // GSP-RM may still write it: retired, still seen as the buffer, while the GPU has none
+    assert!(t.retire(GPU, b.pages));
+    assert!(t.is_buffer(GPU, b.pages));
+    assert!(!t.is_buffer(OTHER, b.pages));
+    assert_eq!(t.buffer(GPU), None);
+    // a new buffer of the same GPU is a separate one
+    t.add_buffer(GPU, 0x2000, false).unwrap();
+    assert!(t.is_buffer(GPU, 0x2000) && t.is_buffer(GPU, b.pages));
+}

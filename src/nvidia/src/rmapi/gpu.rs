@@ -4323,6 +4323,20 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
             s.refcount = s.refcount.saturating_add(1);
         }
     }
+    /// Releases `mem`'s backing once no object or export names it any more, except a GPU's RUSD buffer
+    /// (`rusd::Table::is_buffer`), which only [`crate::rmapi::node`]'s `rusd_release` frees.
+    pub fn release_unreferenced(&mut self, mem: &memory::Object, os: &mut dyn OsMemory) {
+        if let Backing::System { pages, .. } = mem.backing {
+            if self.rusd.is_buffer(mem.gpu, pages) {
+                return;
+            }
+        }
+        if !self.memory.has_backing_ref(mem.gpu, mem.backing) {
+            self.memory.release_video_scatter(mem.backing);
+            memory::release(mem, os);
+        }
+    }
+
     pub fn release_semsurf_ref(&mut self, id: u32, os: &mut dyn OsMemory) {
         if id == 0 {
             return;
@@ -4348,9 +4362,7 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
             }
             for pin_handle in [0x8000_0000 | id, 0x9000_0000 | id] {
                 if let Some(mem) = self.memory.remove(0, pin_handle) {
-                    if !self.memory.has_backing_ref(mem.gpu, mem.backing) {
-                        memory::release(&mem, os);
-                    }
+                    self.release_unreferenced(&mem, os);
                 }
             }
         }

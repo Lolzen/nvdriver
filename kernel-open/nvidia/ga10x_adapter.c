@@ -52,7 +52,15 @@ bool nv_rs_ga10x_gsp_enabled(void)
 const char *nv_rs_ga10x_gsp_rm(void);
 const char *nv_rs_ga10x_gsp_rm(void)
 {
-    return ga10x_gsp_rm ? ga10x_gsp_rm : "580";
+    const char *want = ga10x_gsp_rm ? ga10x_gsp_rm : "580";
+
+    /* a driver profile is a GSP-RM release of the ga10x_gsp=1 path: without that path no GPU boots it, so its
+     * userspace interface is not selected either */
+    if (!ga10x_gsp && strcmp(want, "580") != 0) {
+        pr_warn("nvidia_rs: ga10x_gsp_rm=%s needs ga10x_gsp=1; keeping 580.178.04\n", want);
+        return "580";
+    }
+    return want;
 }
 
 /* Whether a firmware file (path below the firmware directory, NUL-terminated) is installed, for

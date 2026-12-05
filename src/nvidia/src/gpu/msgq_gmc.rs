@@ -331,6 +331,12 @@ impl Msgq {
         self.rx_avail
     }
 
+    /// Whether the status queue's head register is past the read pointer: [`Self::rx_available`] as a read-only
+    /// hint (the cached write pointer is not updated), for a caller that only decides whether to drain.
+    pub fn rx_maybe_available(&self, regs: &mut impl Regs) -> bool {
+        self.rx_linked && regs.read(self.reg_rx_head) != self.rx_read_ptr
+    }
+
     /// `msgqRxGetReadBuffer`: byte offset of available entry `n` in their backing store.
     pub fn rx_read_buffer(&mut self, regs: &mut impl Regs, n: u32) -> Option<u32> {
         if !self.rx_linked {

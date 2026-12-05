@@ -47,7 +47,10 @@ pub const CLASSLIST_MAX: usize = 200;
 pub trait Engines {
     /// The engine of this NV2080 type is in FIFO's device info table (`kfifoCheckEngine`).
     fn in_fifo(&self, engine_type: u32) -> bool;
-    /// The engine caps of the static info have the bit of this NV2080 engine type.
+    /// The engine caps of the static info have the bit of this NV2080 engine type. The reference converts the
+    /// caps to an RM-engine-type mask (`gpuGetRmEngineTypeCapMask`) and tests `RM_ENGINE_TYPE_NVDEC(i)` etc.;
+    /// that conversion maps each NV2080 instance to its RM instance one to one, so testing the NV2080 bit of
+    /// `NV2080_ENGINE_TYPE_NVDEC(i)` (the database's engine type) is the same test.
     fn in_caps(&self, engine_type: u32) -> bool;
 }
 
