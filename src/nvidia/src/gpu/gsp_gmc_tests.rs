@@ -300,106 +300,62 @@ fn exec_hs_binary_matches_reference_trace() {
 
 #[test]
 fn static_info_clear_is_zero() {
-    // every field set to a non-zero value, then cleared: must equal the all-zero value field for field
-    let mut s = StaticInfo::ZERO;
-    s.gpu_name.fill(1);
-    s.gpu_short_name.fill(1);
-    s.gid.fill(1);
-    s.sku_board_id = 1;
-    s.sku_config_version = 1;
-    s.sku_business_cycle = 1;
-    s.chip_sku.fill(1);
-    s.chip_sku_mod.fill(1);
-    s.project.fill(1);
-    s.project_sku.fill(1);
-    s.project_sku_mod.fill(1);
-    s.cdp.fill(1);
-    s.chip_sub_rev = 1;
-    s.emulation_rev1 = 1;
-    s.internal_client = 1;
-    s.internal_device = 1;
-    s.internal_subdevice = 1;
-    s.num_fb_regions = 1;
-    for r in s.fb_regions.iter_mut() {
-        *r = FbRegion {
-            base: 1,
-            limit: 1,
-            reserved: 1,
-            performance: 1,
-            tag: 1,
-            support_compressed: true,
-            support_iso: true,
-            protected: true,
-        };
-    }
-    s.rtd3_gc6_total_board_power = 1;
-    s.rtd3_gc6_perst_delay = 1;
-    s.fb_length = 1;
-    s.sriov_max_gfid = 1;
-    s.sriov_bar_size = [1; 3];
-    s.bar1_pde_base = 1;
-    s.bar2_pde_base = 1;
-    s.ecid = [1; 2];
-    s.vmmu_segment_size = 1;
-    s.pdi = 1;
-    s.pdi_valid = true;
-    s.vbios_sub_vendor = 1;
-    s.vbios_sub_device = 1;
-    s.vbios_revision = 1;
-    s.vbios_oem_revision = 1;
-    s.vbios_valid = true;
-    s.non_wpr_heap_offset = 1;
-    s.frts_offset = 1;
-    s.branding = [true; 9];
-    s.power = [true; 4];
-    s.misc = [true; 11];
-    s.engine_caps = [1; 3];
-    s.vgx_version = Some(1);
-    // a struct literal without `..`: adding a field to StaticInfo breaks this test until it is listed above
-    let StaticInfo {
-        gpu_name: _,
-        gpu_short_name: _,
-        gid: _,
-        sku_board_id: _,
-        sku_config_version: _,
-        sku_business_cycle: _,
-        chip_sku: _,
-        chip_sku_mod: _,
-        project: _,
-        project_sku: _,
-        project_sku_mod: _,
-        cdp: _,
-        chip_sub_rev: _,
-        emulation_rev1: _,
-        internal_client: _,
-        internal_device: _,
-        internal_subdevice: _,
-        num_fb_regions: _,
-        fb_regions: _,
-        rtd3_gc6_total_board_power: _,
-        rtd3_gc6_perst_delay: _,
-        fb_length: _,
-        sriov_max_gfid: _,
-        sriov_bar_size: _,
-        bar1_pde_base: _,
-        bar2_pde_base: _,
-        ecid: _,
-        vmmu_segment_size: _,
-        pdi: _,
-        pdi_valid: _,
-        vbios_sub_vendor: _,
-        vbios_sub_device: _,
-        vbios_revision: _,
-        vbios_oem_revision: _,
-        vbios_valid: _,
-        non_wpr_heap_offset: _,
-        frts_offset: _,
-        branding: _,
-        power: _,
-        misc: _,
-        engine_caps: _,
-        vgx_version: _,
-    } = &s;
+    // every field set to a non-zero value, then cleared: must equal the all-zero value field for field. One struct
+    // literal without `..`: a field added to StaticInfo breaks this test until it is given a non-zero value here.
+    let region = FbRegion {
+        base: 1,
+        limit: 1,
+        reserved: 1,
+        performance: 1,
+        tag: 1,
+        support_compressed: true,
+        support_iso: true,
+        protected: true,
+    };
+    let mut s = StaticInfo {
+        gpu_name: [1; 64],
+        gpu_short_name: [1; 64],
+        gid: [1; 256],
+        sku_board_id: 1,
+        sku_config_version: 1,
+        sku_business_cycle: 1,
+        chip_sku: [1; 9],
+        chip_sku_mod: [1; 5],
+        project: [1; 5],
+        project_sku: [1; 5],
+        project_sku_mod: [1; 2],
+        cdp: [1; 6],
+        chip_sub_rev: 1,
+        emulation_rev1: 1,
+        internal_client: 1,
+        internal_device: 1,
+        internal_subdevice: 1,
+        num_fb_regions: 1,
+        fb_regions: [region; FB_REGION_MAX],
+        rtd3_gc6_total_board_power: 1,
+        rtd3_gc6_perst_delay: 1,
+        fb_length: 1,
+        sriov_max_gfid: 1,
+        sriov_bar_size: [1; 3],
+        bar1_pde_base: 1,
+        bar2_pde_base: 1,
+        ecid: [1; 2],
+        vmmu_segment_size: 1,
+        pdi: 1,
+        pdi_valid: true,
+        vbios_sub_vendor: 1,
+        vbios_sub_device: 1,
+        vbios_revision: 1,
+        vbios_oem_revision: 1,
+        vbios_valid: true,
+        non_wpr_heap_offset: 1,
+        frts_offset: 1,
+        branding: [true; 9],
+        power: [true; 4],
+        misc: [true; 11],
+        engine_caps: [1; 3],
+        vgx_version: Some(1),
+    };
     s.clear();
     assert_eq!(s, StaticInfo::ZERO);
 }
