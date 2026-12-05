@@ -71,6 +71,7 @@ use crate::rmapi::providers::class_db::{self, DisplayFuse, Stage};
 use crate::rmapi::providers::kernel_bus::{self, Chipset};
 use crate::rmapi::providers::kernel_ce::{self, CeMapping};
 use crate::rmapi::providers::kernel_rc::{self, Requests, Watchdog};
+use crate::rmapi::rusd;
 use crate::rmapi::server::{ObjectRef, Objects, Scope};
 use crate::rmapi::slab::{DefaultAlloc, HandleIndex, RmAlloc, Slab};
 use crate::rmapi::status;
@@ -4239,6 +4240,8 @@ pub struct GpuClasses<const N: usize, A: RmAlloc = DefaultAlloc> {
     pub channels: channel::Table<A>,
     /// OS event records and registered events (`rmapi::event`).
     pub events: event::Table<A>,
+    /// RM User Shared Data buffers of GPUs run by GSP-RM 615 and the `0xde` objects mapping them (`rmapi::rusd`).
+    pub rusd: rusd::Table<A>,
     /// Handles in the order the server destroyed them (the oracle comparison reads it).
     #[cfg(test)]
     pub destroyed: std::vec::Vec<u32>,
@@ -4266,6 +4269,7 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
             memory: memory::Table::new(),
             channels: channel::Table::new_in(),
             events: event::Table::new(),
+            rusd: rusd::Table::new(),
             #[cfg(test)]
             destroyed: std::vec::Vec::new(),
         }
@@ -5664,6 +5668,50 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         )
     }
 
+    /// `0xde` on a GPU with an RUSD buffer (`gpushareddataConstruct_IMPL`): a system-memory object of
+    /// `sizeof(NV00DE_SHARED_DATA)` bytes on the GPU's one buffer, which it never releases. `None` for a GPU without
+    /// a buffer. The allocation's `polledDataMask` is the kernel side's to send (`rusd::Table::alloc_poll`).
+    fn shared_data(&mut self, object: &ObjectRef) -> Option<NvStatus> {
+        let Some(device) = self.device_above(object) else {
+            return Some(status::INVALID_OBJECT_PARENT);
+        };
+        let buffer = self.classes.rusd.buffer(device.gpu_id)?;
+        if !self.classes.memory.has_room() {
+            return Some(status::INSUFFICIENT_RESOURCES);
+        }
+        let st = self
+            .classes
+            .rusd
+            .add_object(device.gpu_id, object.client, object.handle);
+        if st != status::OK {
+            return Some(st);
+        }
+        let st = self.memory_entry(
+            object,
+            memory::Object {
+                client: object.client,
+                handle: object.handle,
+                gpu: device.gpu_id,
+                size: rusd::SHARED_DATA_BYTES,
+                backing: Backing::System {
+                    pages: buffer.pages,
+                    contiguous: true,
+                    cache: 0, // NV_MEMORY_CACHED
+                    gpu_cacheable: false,
+                    kernel_mapped: false,
+                },
+                p2p: 0,
+                duped: false,
+            },
+        );
+        if st != status::OK {
+            self.classes
+                .rusd
+                .remove_object(object.client, object.handle);
+        }
+        Some(st)
+    }
+
     /// 0x50a0 (`memory::virtual_memory`): a range of an RM-managed address space.
     fn virtual_memory(&mut self, object: &ObjectRef, params: &mut [u8]) -> NvStatus {
         let Some(device) = self.device_above(object) else {
@@ -6857,8 +6905,12 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             }
             // `NV_MEMORY_EXPORT` (`0x00e0`).
             0x00e0 => self.child(object, Kind::BinaryApi),
-            // `RM_USER_SHARED_DATA` (`0xde`): 16 KiB shared-data sysmem buffer.
-            0xde => {
+            // `RM_USER_SHARED_DATA` (`0xde`): the GPU's RUSD buffer where it has one (`rmapi::rusd`); otherwise a
+            // zeroed 16 KiB sysmem buffer of its own, whose data GSP-RM never writes (every timestamp 0, invalid).
+            rusd::CLASS => {
+                if let Some(st) = self.shared_data(object) {
+                    return st;
+                }
                 let mut synth = [0u8; memory::PARAMS];
                 put(&mut synth, 0, 0x4e56_5253);
                 put(&mut synth, 24, 0x2a00_0000);
@@ -7010,6 +7062,11 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             .classes
             .channels
             .userd_released(object.client, object.handle);
+        if object.class == rusd::CLASS {
+            self.classes
+                .rusd
+                .remove_object(object.client, object.handle);
+        }
         if let Some(memory) = self.classes.memory.remove(object.client, object.handle) {
             // The object's CPU mappings end with it, in the order they were made.
             let os = &mut *self.os;
@@ -7056,7 +7113,8 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 Backing::Video { scatter_id: 0, .. }
                     | Backing::Virtual { .. }
                     | Backing::Register { .. }
-            );
+            ) && !matches!(memory.backing, Backing::System { pages, .. }
+                    if self.classes.rusd.is_buffer(memory.gpu, pages));
             if needs_release
                 && !self
                     .classes

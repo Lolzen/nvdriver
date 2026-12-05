@@ -1613,6 +1613,9 @@ pub struct StaticInfo {
     /// GSP-RM 615: the heap size the stock CPU-RM reports for this region table (`fb_heap_615::pma_total`); 0 when
     /// not known (580).
     pub pma_total: u64,
+    /// GSP-RM 615: `BRANDING_IS_TESLA` of the static config (`bIsTesla`, `gpuIsTeslaBranded`); false when not
+    /// decoded (580).
+    pub is_tesla: bool,
 }
 
 fn hex_digit(c: u8) -> Option<u8> {

@@ -21,6 +21,7 @@ use crate::rmapi::memory::{self, Backing, MappingContext, NoOs, OsMemory};
 use crate::rmapi::providers::class_db::{self, DisplayFuse};
 use crate::rmapi::providers::kernel_ce::{self, CeMapping};
 use crate::rmapi::r620_translate;
+use crate::rmapi::rusd;
 use crate::rmapi::server::{self, Alloc, Caller, Control, ControlPlan, NoObjects, Server};
 use crate::rmapi::slab::{DefaultAlloc, RmAlloc, Slab};
 use crate::rmapi::status;
@@ -1158,12 +1159,19 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     });
                     return status::OK;
                 }
+                // An RUSD buffer (`MEMDESC_FLAGS_USER_READ_ONLY`) maps read-only whatever was asked
+                // (osapi.c `RmGetAllocPrivate`: `if (bReadOnlyMem) *pProtection = NV_PROTECT_READABLE`).
+                let protection = if self.classes.rusd.is_buffer(object.gpu, pages) {
+                    1
+                } else {
+                    memory::map_protection(flags)
+                };
                 let address = match os.user_map(
                     pages,
                     offset / 0x1000,
                     (offset % 0x1000) as u32,
                     length,
-                    memory::map_protection(flags),
+                    protection,
                 ) {
                     Ok(address) => address,
                     Err(status) => return status,
@@ -1179,7 +1187,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 };
                 let result = os.add_context(&MappingContext {
                     descriptor,
-                    protection: memory::map_protection(flags),
+                    protection,
                     pages,
                     page_index,
                     address,
@@ -4052,6 +4060,44 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
     /// Frees the devices bound to `gpu_id` (the GPU is going away).
     pub fn detach(&mut self, gpu_id: u32) -> usize {
         self.detach_with(&mut NoOs, gpu_id)
+    }
+
+    /// `gpuCreateRusdMemory_IMPL`'s buffer for `gpu` (`rmapi::rusd`): one zeroed, cached system-memory page set,
+    /// made once and kept while the GPU is listed (GSP-RM restarts relink the same buffer). `tesla` is the GPU's
+    /// `bIsTesla` branding, which sets the default poll interval.
+    pub fn rusd_buffer(
+        &mut self,
+        os: &mut dyn OsMemory,
+        gpu: u32,
+        tesla: bool,
+    ) -> Result<rusd::Buffer, NvStatus> {
+        if let Some(b) = self.classes.rusd.buffer(gpu) {
+            return Ok(b);
+        }
+        let pages = os.alloc_pages(gpu, rusd::SHARED_DATA_PAGES, 0x1000, true, 0, -1)?;
+        if let Err(st) = self.classes.rusd.add_buffer(gpu, pages, tesla) {
+            os.free_pages(gpu, pages, rusd::SHARED_DATA_PAGES, true, 0);
+            return Err(st);
+        }
+        self.classes.rusd.buffer(gpu).ok_or(status::INVALID_STATE)
+    }
+
+    /// `gpuDestroyRusdMemory_IMPL`'s release, once the GPU goes and GSP-RM no longer writes the buffer
+    /// (`dma_stopped`). Pages a memory object still names, or that GSP-RM may still write, are kept.
+    pub fn rusd_release(&mut self, os: &mut dyn OsMemory, gpu: u32, dma_stopped: bool) {
+        let Some(b) = self.classes.rusd.take_buffer(gpu) else {
+            return;
+        };
+        let backing = Backing::System {
+            pages: b.pages,
+            contiguous: true,
+            cache: 0,
+            gpu_cacheable: false,
+            kernel_mapped: false,
+        };
+        if dma_stopped && !self.classes.memory.has_backing_ref(gpu, backing) {
+            os.free_pages(gpu, b.pages, rusd::SHARED_DATA_PAGES, true, 0);
+        }
     }
 
     /// [`Self::detach`] with the operating-system side of memory objects.

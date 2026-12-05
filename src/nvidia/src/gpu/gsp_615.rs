@@ -1866,6 +1866,7 @@ pub fn static_info_for_ga10x(s: &StaticInfo) -> Option<crate::gpu::ga10x_gsp::St
         device: s.internal_device,
         subdevice: s.internal_subdevice,
         engine_caps: s.engine_caps,
+        is_tesla: s.branding[4],
         ..crate::gpu::ga10x_gsp::StaticInfo::default()
     };
     let gid = &s.gid[..16];
