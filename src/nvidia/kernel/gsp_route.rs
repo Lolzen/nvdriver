@@ -3031,11 +3031,17 @@ fn map_dma_ga10x_no_flush(
     } else {
         avail
     };
+    // System and user-page backings hold whole pages, so a sub-page object (the 0xc70-byte RUSD buffer) still
+    // maps its last page; video ranges stay inside the object's own bytes.
+    let backing_end = match mem.backing {
+        nv_rs_core::rmapi::memory::Backing::Video { .. } => mem.size,
+        _ => mem.size.div_ceil(0x1000).saturating_mul(0x1000),
+    };
     let map_len = page_off
         .saturating_add(raw_len)
         .div_ceil(0x1000)
         .saturating_mul(0x1000)
-        .min(mem.size - aligned_off);
+        .min(backing_end.saturating_sub(aligned_off));
     let Some(va_end_excl) = va.checked_add(map_len) else {
         return Err(ST_INVALID_ARGUMENT);
     };

@@ -25,7 +25,7 @@ use crate::rmapi::rusd;
 use crate::rmapi::server::{self, Alloc, Caller, Control, ControlPlan, NoObjects, Server};
 use crate::rmapi::slab::{DefaultAlloc, RmAlloc, Slab};
 use crate::rmapi::status;
-use crate::rmapi::system::{self, GpuTable, EINVAL};
+use crate::rmapi::system::{self, GpuTable, EINVAL, ENOMEM};
 use nv_rs_abi::NvStatus;
 
 /// Result for an escape that the dispatcher accepts but that has no body in this slice.
@@ -178,22 +178,19 @@ struct ExportedObject {
     mem: Option<memory::Object>,
 }
 
-/// A `/dev/nvidiactl` file with GPUs attached (`NV_ESC_ATTACH_GPUS_TO_FD`): the attached GPUs by GPU ID (not by
-/// instance, which a later GPU can reuse). Each attached GPU counts as held by an external kernel client until the
-/// file is closed (`nvidia_dev_get` -> `rm_set_external_kernel_client_count`), which `gpuIsInUse` reports.
+/// One GPU a `/dev/nvidiactl` file attached (`NV_ESC_ATTACH_GPUS_TO_FD`), by GPU ID (not by instance, which a later
+/// GPU can reuse); `gpu_id` 0 marks the file as attached (the call is accepted once per file, even with no GPU). Each
+/// attached GPU counts as held by an external kernel client until the file is closed (`nvidia_dev_get` ->
+/// `rm_set_external_kernel_client_count`), which `gpuIsInUse` reports.
 #[derive(Clone, Copy)]
 struct AttachedFd {
     owner: u64,
-    gpus: [u32; ATTACHED_GPUS_MAX],
-    count: u8,
+    gpu_id: u32,
 }
-
-/// GPUs one file can attach: one per GPU instance.
-const ATTACHED_GPUS_MAX: usize = 32;
 
 impl AttachedFd {
     fn has(&self, gpu_id: u32) -> bool {
-        self.gpus[..usize::from(self.count)].contains(&gpu_id)
+        gpu_id != 0 && self.gpu_id == gpu_id
     }
 }
 
@@ -1561,11 +1558,17 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             } else {
                 avail
             };
+            // System and user-page backings hold whole pages, so a sub-page object (the 0xc70-byte RUSD
+            // buffer) still maps its last page; video ranges stay inside the object's own bytes.
+            let backing_end = match backing {
+                Backing::Video { .. } => size,
+                _ => size.div_ceil(0x1000).saturating_mul(0x1000),
+            };
             let aligned_len = page_off
                 .saturating_add(map_len)
                 .div_ceil(0x1000)
                 .saturating_mul(0x1000)
-                .min(size.saturating_sub(aligned_off));
+                .min(backing_end.saturating_sub(aligned_off));
             if let Backing::Video { .. } = backing {
                 if let Err(st) = self.classes.memory.visit_video_range(
                     &mem,
@@ -3429,30 +3432,39 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         {
             return EINVAL;
         }
-        let mut fd = AttachedFd {
-            owner,
-            gpus: [0; ATTACHED_GPUS_MAX],
-            count: 0,
-        };
         let mut offset = 0;
         while offset < top.len() {
             let gpu_id = word(top, offset);
-            if gpu_id != 0 {
-                if self.gpus.instance_of(gpu_id).is_none() {
-                    return EINVAL;
-                }
-                if !fd.has(gpu_id) {
-                    // every attached GPU has its own instance, so a valid list never holds more
-                    if usize::from(fd.count) == ATTACHED_GPUS_MAX {
-                        return EINVAL;
-                    }
-                    fd.gpus[usize::from(fd.count)] = gpu_id;
-                    fd.count += 1;
-                }
+            if gpu_id != 0 && self.gpus.instance_of(gpu_id).is_none() {
+                return EINVAL;
             }
             offset += 4;
         }
-        let _ = self.exports.attached_owners.insert(fd);
+        // the marker first, then one record per distinct GPU; the owner had no record before, so a failed insert
+        // drops exactly this call's records
+        let attached = &mut self.exports.attached_owners;
+        if attached.insert(AttachedFd { owner, gpu_id: 0 }).is_none() {
+            return ENOMEM;
+        }
+        let mut offset = 0;
+        while offset < top.len() {
+            let gpu_id = word(top, offset);
+            if gpu_id != 0
+                && !attached
+                    .iter()
+                    .flatten()
+                    .any(|a| a.owner == owner && a.has(gpu_id))
+                && attached.insert(AttachedFd { owner, gpu_id }).is_none()
+            {
+                for slot in attached.iter_mut() {
+                    if slot.is_some_and(|a| a.owner == owner) {
+                        *slot = None;
+                    }
+                }
+                return ENOMEM;
+            }
+            offset += 4;
+        }
         0
     }
 
@@ -3870,6 +3882,19 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             }
             self.server.remove_resource(obj.client, obj.handle);
             return Err(status::INSUFFICIENT_RESOURCES);
+        }
+        // an imported 0xde object is another reference to the exported one, as a `NV_ESC_RM_DUP_OBJECT` copy is
+        let st =
+            self.classes
+                .rusd
+                .add_alias(exp.entry.client, exp.entry.handle, obj.client, obj.handle);
+        if st != status::OK {
+            let _ = self.classes.remove_entry(obj.client, obj.handle);
+            if exp.mem.is_some() {
+                let _ = self.classes.memory.remove(obj.client, obj.handle);
+            }
+            self.server.remove_resource(obj.client, obj.handle);
+            return Err(st);
         }
         if dup_entry.kind == Kind::SemaphoreSurface && dup_entry.instance != 0 {
             self.classes.inc_semsurf_ref(dup_entry.instance);

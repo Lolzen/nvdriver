@@ -14,6 +14,7 @@ pub const EINVAL: i32 = -22;
 pub const EBUSY: i32 = -16;
 pub const ENOSPC: i32 = -28;
 pub const ENOENT: i32 = -2;
+pub const ENOMEM: i32 = -12;
 
 const NO_SLOT: u8 = u8::MAX;
 
