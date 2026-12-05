@@ -2274,7 +2274,9 @@ impl Ga10xGsp {
                     }
                 }
                 StatusRecord::GmcEvent { command, size } => {
-                    self.gmc_event_gmc(command, size);
+                    if self.gmc_event_gmc(command, size).is_err() {
+                        break; // the transport was taken out of service
+                    }
                     drained += 1;
                 }
                 StatusRecord::Awaited | StatusRecord::Ignored => {}
@@ -3912,7 +3914,7 @@ impl Ga10xGsp {
                 StatusRecord::Awaited => return Ok(true),
                 StatusRecord::RpcEvent { function, .. } => self.rpc_event_gmc(function)?,
                 StatusRecord::GmcEvent { command, size } => {
-                    self.gmc_event_gmc(command, size);
+                    self.gmc_event_gmc(command, size)?;
                     if suspend_cond && self.frd(GSP, 0x040) & 0x8000_0000 != 0 {
                         return Ok(true);
                     }
@@ -3959,8 +3961,14 @@ impl Ga10xGsp {
 
     /// A GMCAPI request from GSP-RM (`gmcapiCommand(pGpu, cmd, data, size, NULL, NULL)`): `EXEC_HS_BINARY` runs; other
     /// kernel-side commands are only logged in this boot-only mode; refusals are logged as the reference does.
+    ///
+    /// A failed `EXEC_HS_BINARY` takes the GSP-RM transport out of service (`running = false`, `Err(ENODEV)`), as a
+    /// message that cannot be skipped does: GSP-RM may sit suspended waiting for the binary (the core is resumed
+    /// only at its end), so no later RPC may be sent to it. The reference only logs here ("GMCAPI event failed") and
+    /// relies on its RPC timeout and GPU recovery handling, which nvidia_rs does not have; every later request would
+    /// otherwise wait out its timeout under `nv_rs_rmapi_lock`.
     #[inline(never)]
-    fn gmc_event_gmc(&mut self, command: u32, size: u32) {
+    fn gmc_event_gmc(&mut self, command: u32, size: u32) -> Result<(), i32> {
         if size as usize > fw::MAX_ELEMENT_BYTES - ELEM_GMC_DATA {
             self.error(
                 b"gmc: GMCAPI event larger than the element dropped (command, size)\0",
@@ -3969,7 +3977,7 @@ impl Ga10xGsp {
                 0,
                 0,
             );
-            return;
+            return Ok(());
         }
         let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
         let data = &elem[ELEM_GMC_DATA..ELEM_GMC_DATA + size as usize];
@@ -3991,8 +3999,10 @@ impl Ga10xGsp {
                         0,
                     ),
                     Err(s) => {
-                        self.error(b"gmc: EXEC_HS_BINARY failed (NV_STATUS, GSP mailbox0, SEC2 mailbox0)\0", u64::from(s), u64::from(self.frd(GSP, 0x040)), u64::from(self.frd(SEC2, 0x040)), 0);
+                        self.error(b"gmc: EXEC_HS_BINARY failed: GSP-RM transport stopped (NV_STATUS, GSP mailbox0, SEC2 mailbox0)\0", u64::from(s), u64::from(self.frd(GSP, 0x040)), u64::from(self.frd(SEC2, 0x040)), 0);
                         self.dump(b"gmc: EXEC_HS_BINARY\0");
+                        self.running = false;
+                        return Err(ENODEV);
                     }
                 }
             }
@@ -4018,6 +4028,7 @@ impl Ga10xGsp {
                 0,
             ),
         }
+        Ok(())
     }
 
     /// 615: what GSP-RM left behind when it did not come up: its mailboxes, the CrashCat wayfinder
