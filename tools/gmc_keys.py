@@ -108,9 +108,12 @@ def engine_map(root: Path):
 
 def gmcapi_table(root: Path):
     rm = root / "src/nvidia"
+    # every GMCAPI interface header of the release (each declares the parameter types of its commands; a release adds
+    # headers with its commands, e.g. gmcapi_gr.h in 620), not a fixed list
+    headers = sorted(h.name for h in (rm / "interface/gmcapi").glob("gmcapi_*.h") if h.name != "gmcapi_table.h")
     probe = "\n".join([
         "#include <stdatomic.h>", "#include <stdio.h>", '#include "nvtypes.h"', '#include "nvstatus.h"', '#include "core/gmcapi_impl.h"',
-        '#include "rmgspseq.h"', '#include "gmcapi/gmcapi_vgpu.h"', '#include "gmcapi/gmcapi_gsp.h"',
+        '#include "rmgspseq.h"', *(f'#include "gmcapi/{h}"' for h in headers),
         "#define SZ(t) (sizeof(t) == sizeof(GMCAPI_NONE) ? 0ull : sizeof(t) == sizeof(GMCAPI_DYNAMIC) ? "
         "0xffffffffull : (unsigned long long)sizeof(t))",
         "#define ROW(local, id, sym, fn, in, out, flags, ...) "
