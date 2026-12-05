@@ -273,7 +273,7 @@ pub const fn r620_resized_control(cmd: u32) -> Option<u32> {
 pub fn extra_control_size(cmd: u32) -> Option<u32> {
     match abi::current() {
         abi::Abi::R580 => r620_resized_control(cmd),
-        abi::Abi::R615 => None,
+        abi::Abi::Gmc => None,
     }
 }
 
@@ -1719,7 +1719,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let tables = abi::tables(active);
         let internal = match active {
             abi::Abi::R580 => object.internal_class,
-            abi::Abi::R615 => abi::resource_in(active, object.class)
+            abi::Abi::Gmc => abi::resource_in(active, object.class)
                 .map_or(object.internal_class, |d| d.internal_class),
         };
         let method = if let Some(method) = object_method(&tables, internal, request.cmd) {

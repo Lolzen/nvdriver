@@ -4386,7 +4386,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_set_force_p2p(node: *mut Node, force_p2p: u
 
 fn auto_default_version_for_abi() -> &'static [u8] {
     // The 615 interface (`ga10x_gsp_rm=615`) is that release's userspace ABI, whatever `gsp_abi` says.
-    if nv_rs_core::rmapi::abi::current() == nv_rs_core::rmapi::abi::Abi::R615 {
+    if nv_rs_core::rmapi::abi::current() == nv_rs_core::rmapi::abi::Abi::Gmc {
         return nv_rs_core::rmapi::abi::IDENTITY_615.driver_version;
     }
     #[cfg(not(nv_rs_edu_guest))]
@@ -4444,7 +4444,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_get_driver_version(out: *mut u8, out_len: u
 pub extern "C" fn nv_rs_rmapi_set_rm_abi(release: u32) {
     use nv_rs_core::rmapi::abi;
     abi::set(if release == 615 {
-        abi::Abi::R615
+        abi::Abi::Gmc
     } else {
         abi::Abi::R580
     });

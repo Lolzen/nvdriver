@@ -1964,7 +1964,7 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
     ) -> Result<NvStatus, Unavailable> {
         // UVM_UNREGISTER_CHANNEL_PARAMS: 580 { gpuUuid, hClient +0x10, hChannel +0x14 }, 615 { hClient, hChannel }
         // (the UUID was never read); the handler is the same in both (uvm_unregister_channel)
-        let at = if crate::rmapi::abi::current() == crate::rmapi::abi::Abi::R615 {
+        let at = if crate::rmapi::abi::current() == crate::rmapi::abi::Abi::Gmc {
             0
         } else {
             0x10
@@ -2968,7 +2968,7 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
         command: u32,
         block: &mut [u8],
     ) -> Result<NvStatus, Unavailable> {
-        let r615 = crate::rmapi::abi::current() == crate::rmapi::abi::Abi::R615;
+        let r615 = crate::rmapi::abi::current() == crate::rmapi::abi::Abi::Gmc;
         Ok(match command {
             // 615.71.09: the session/counter/event-queue commands (new layouts) and the residency and dma-buf
             // commands are not ported; their blocks are routed at the 615 sizes and answered NOT_SUPPORTED

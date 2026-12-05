@@ -1,46 +1,32 @@
-//! The userspace RM API the driver presents: 580.178.04 (default) or 615.71.09 (module parameter
-//! `ga10x_gsp_rm=615`, where GSP-RM 615.71.09 runs and the installed userspace is 615.71.09).
+//! The userspace RM API the driver presents: 580.178.04 (default) or that of a GMCAPI-generation release
+//! (615.71.09 and later), whose data comes from the active driver profile (`crate::profile`; module parameter
+//! `ga10x_gsp_rm=<release>|<major>|auto`, where that release's GSP-RM runs and its userspace is installed).
 //!
 //! What differs between the two, as far as the RM API escape surface goes:
 //!
-//! * the control tables (`tables_615`: exported methods, NVOC ancestry, resource list), decoded from the
-//!   615.71.09 open-kernel flavor's `nv-kernel.o_binary` (the stock driver on the RTX 4090) by
+//! * the control tables (the profile's `tables`: exported methods, NVOC ancestry, resource list), decoded from
+//!   the release's open-kernel flavor `nv-kernel.o_binary` (the stock driver on the RTX 4090) by
 //!   `tools/decode_rmapi_tables.py`, the decoder that reproduces the 580.178.04 dossier exactly;
-//! * GSS-legacy commands (bit 15), which the 615 RM forwards to GSP-RM before any table lookup
+//! * GSS-legacy commands (bit 15), which the GMCAPI-generation RM forwards to GSP-RM before any table lookup
 //!   ([`gss_legacy`]);
-//! * the build identity strings and changelists (`.rodata` of the 615 objects). The stock 615 driver on the
-//!   RTX 4090 is the open-kernel flavor, whose `cliresCtrlCmdSystemGetBuildVersionV2_IMPL` stores
-//!   `changelistNumber` 0 and `officialChangelistNumber` 0x025164fa (one 64-bit store of 0x025164fa00000000;
-//!   a non-buildmeister build, `NV_BUILD_CHANGELIST_NUM` = `NV_BUILD_CL` = 0), and the captured `0x101` reply
-//!   carries exactly that [O]; the proprietary flavor (`_nv020310rm`) stores 0x025164fa in both, as 580's
-//!   `_nv019691rm` does 0x024ae753.
+//! * the build identity strings and changelists (the profile's `identity`, `nvBldVer.h`). The stock driver on
+//!   the RTX 4090 is the open-kernel flavor, whose `cliresCtrlCmdSystemGetBuildVersionV2_IMPL` stores
+//!   `changelistNumber` 0 and `officialChangelistNumber` `NV_LAST_OFFICIAL_CHANGELIST_NUM` (615.71.09:
+//!   0x025164fa; a non-buildmeister build, `NV_BUILD_CHANGELIST_NUM` = `NV_BUILD_CL` = 0), and the captured
+//!   `0x101` reply carries exactly that [O]; the proprietary flavor stores the official changelist in both, as
+//!   580's `_nv019691rm` does 0x024ae753.
 //!
-//! The escape parameter blocks (`NVOS*`, `nv_ioctl_*`) are identical in both trees
-//! (`tools/diff_rm_layouts_615.py --set userspace`).
-
-use core::sync::atomic::{AtomicU32, Ordering};
+//! The escape parameter blocks (`NVOS*`, `nv_ioctl_*`) are identical in 580 and 615 (`tools/diff_rm_layouts.py
+//! --set userspace`).
 
 use crate::resources::{self, ResourceDescriptor};
 use crate::rmapi::control_table::{ControlMethod, ANCESTORS, METHODS};
-use crate::rmapi::tables_615::{ANCESTORS_615, METHODS_615, RESOURCES_615};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Abi {
     R580,
-    R615,
-}
-
-static ACTIVE: AtomicU32 = AtomicU32::new(580);
-
-/// Selects the interface; called once at module load, before the device nodes exist.
-pub fn set(abi: Abi) {
-    ACTIVE.store(
-        match abi {
-            Abi::R580 => 580,
-            Abi::R615 => 615,
-        },
-        Ordering::Release,
-    );
+    /// A GMCAPI-generation release: the active driver profile's interface.
+    Gmc,
 }
 
 #[cfg(test)]
@@ -52,19 +38,21 @@ std::thread_local! {
 }
 
 /// Tests only: the interface the calling thread sees (`None`: the global one), so a test can exercise
-/// the 615 paths without touching the global the other tests run under.
+/// the GMCAPI paths (with the oldest profile, `profile::current`) without touching the global the other tests
+/// run under.
 #[cfg(test)]
 pub fn set_thread_override(abi: Option<Abi>) {
     THREAD_ABI.with(|c| c.set(abi));
 }
 
+/// `Gmc` exactly when a driver profile is active.
 pub fn current() -> Abi {
     #[cfg(test)]
     if let Some(abi) = THREAD_ABI.with(|c| c.get()) {
         return abi;
     }
-    if ACTIVE.load(Ordering::Acquire) == 615 {
-        Abi::R615
+    if crate::profile::active().is_some() {
+        Abi::Gmc
     } else {
         Abi::R580
     }
@@ -85,18 +73,6 @@ pub struct Identity {
     pub official_changelist: u32,
 }
 
-pub const IDENTITY_615: Identity = Identity {
-    driver_version: b"615.71.09",
-    driver_version_z: b"615.71.09\0",
-    version: b"rel/gpu_drv/r615/r616_69-202",
-    version_z: b"rel/gpu_drv/r615/r616_69-202\0",
-    branch: b"r616_69",
-    title: b"Private r616_69 rel/gpu_drv/r615/r616_69-202 unknown",
-    title_z: b"Private r616_69 rel/gpu_drv/r615/r616_69-202 unknown\0",
-    changelist: 0,
-    official_changelist: 0x0251_64fa,
-};
-
 pub const IDENTITY_580: Identity = Identity {
     driver_version: crate::rmapi::client::DRIVER_VERSION,
     driver_version_z: crate::rmapi::client::DRIVER_VERSION_Z,
@@ -112,7 +88,7 @@ pub const IDENTITY_580: Identity = Identity {
 pub fn identity(abi: Abi) -> &'static Identity {
     match abi {
         Abi::R580 => &IDENTITY_580,
-        Abi::R615 => &IDENTITY_615,
+        Abi::Gmc => &crate::profile::current().identity,
     }
 }
 
@@ -135,12 +111,15 @@ pub fn tables(abi: Abi) -> Tables {
             ancestors: &ANCESTORS,
             resources: &resources::RESOURCES,
         },
-        Abi::R615 => Tables {
-            methods: &METHODS_615,
-            extra: &[],
-            ancestors: &ANCESTORS_615,
-            resources: &RESOURCES_615,
-        },
+        Abi::Gmc => {
+            let t = &crate::profile::current().tables;
+            Tables {
+                methods: t.methods,
+                extra: &[],
+                ancestors: t.ancestors,
+                resources: t.resources,
+            }
+        }
     }
 }
 
@@ -154,7 +133,7 @@ pub fn resource_in(abi: Abi, class: u32) -> Option<&'static ResourceDescriptor> 
 }
 
 /// `NV2080_CTRL_GR_INFO_MAX_SIZE` (= `NV0080_CTRL_GR_INFO_MAX_SIZE`): the longest GR_GET_INFO list the
-/// interface's own handler takes, 0x3a in 580.178.04, 0x3f in 615.71.09 (`gsp_615::rm_layout::GR_INFO_MAX_SIZE`,
+/// interface's own handler takes, 0x3a in 580.178.04, the profile's in a GMCAPI release (0x3f in 615.71.09,
 /// oracle-checked). The nested copy-in plan takes 0x3f under both: under 580 for R620 userspace, whose list
 /// `gsp_route` batches to GSP-RM.
 pub fn gr_info_max_size() -> usize {
@@ -164,7 +143,7 @@ pub fn gr_info_max_size() -> usize {
 pub fn gr_info_max_size_in(abi: Abi) -> usize {
     match abi {
         Abi::R580 => 0x3a,
-        Abi::R615 => crate::gpu::gsp_615::rm_layout::GR_INFO_MAX_SIZE,
+        Abi::Gmc => crate::profile::current().layout.rm.gr_info_max_size as usize,
     }
 }
 
@@ -184,7 +163,7 @@ pub fn parameter_size_in(
 ) -> Result<u32, nv_rs_abi::NvStatus> {
     match abi {
         Abi::R580 => resources::parameter_size(class, pointer_nonnull),
-        Abi::R615 => {
+        Abi::Gmc => {
             let desc = resource_in(abi, class).ok_or(nv_rs_abi::NvStatus::INVALID_CLASS)?;
             if desc.required && !pointer_nonnull {
                 return Err(nv_rs_abi::NvStatus::INVALID_ARGUMENT);
@@ -212,7 +191,7 @@ pub const PARAM_COPY_MAX_PRIVILEGED: u32 = 32 * 1024 * 1024;
 /// the block goes to GSP-RM as it is. Stock 580's proprietary RM keeps such commands in its tables, so
 /// this rule applies to the 615 interface only.
 pub fn gss_legacy(abi: Abi, cmd: u32) -> bool {
-    abi == Abi::R615 && cmd & GSS_LEGACY_MASK != 0
+    abi == Abi::Gmc && cmd & GSS_LEGACY_MASK != 0
 }
 
 /// `RmGssLegacyRpcCmd`'s checks before the forward (rmapi_gss_legacy_control.c, 615.71.09), in its order:
@@ -250,8 +229,8 @@ pub fn gss_legacy_check(
 /// such an object under `abi`; `Some(true)`: privileged.
 pub fn binary_api(abi: Abi, class: u32) -> Option<bool> {
     match (abi, class) {
-        (Abi::R615, 0x2081) => Some(false),
-        (Abi::R615, 0x2082) => Some(true),
+        (Abi::Gmc, 0x2081) => Some(false),
+        (Abi::Gmc, 0x2082) => Some(true),
         _ => None,
     }
 }
@@ -265,7 +244,7 @@ pub fn native_body_applies(abi: Abi, cmd: u32, size: u32) -> bool {
     match abi {
         Abi::R580 => true,
         // a GSS-legacy command is GSP-RM's alone in the 615 RM; never a 580 body
-        Abi::R615 => {
+        Abi::Gmc => {
             !gss_legacy(abi, cmd)
                 && crate::rmapi::server::control_info_in(Abi::R580, cmd)
                     .is_some_and(|m| m.param_size == size)

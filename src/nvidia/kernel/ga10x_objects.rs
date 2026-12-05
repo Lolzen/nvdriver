@@ -1038,8 +1038,8 @@ pub(crate) fn channel_alloc(
 }
 
 /// The `NV_CHANNEL_ALLOC_PARAMS` layout GSP-RM speaks (and the client sent): 615.71.09's with `ga10x_gsp_rm=615`.
-pub(crate) fn channel_layout(g: &Ga10xGpu) -> nv_rs_core::gpu::gsp_615::rm_layout::ChannelAlloc {
-    use nv_rs_core::gpu::gsp_615::rm_layout::{CHANNEL_ALLOC_580, CHANNEL_ALLOC_615};
+pub(crate) fn channel_layout(g: &Ga10xGpu) -> nv_rs_core::gpu::gsp_gmc::rm_layout::ChannelAlloc {
+    use nv_rs_core::gpu::gsp_gmc::rm_layout::{CHANNEL_ALLOC_580, CHANNEL_ALLOC_615};
     if g.r615() {
         CHANNEL_ALLOC_615
     } else {

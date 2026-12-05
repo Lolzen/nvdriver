@@ -840,7 +840,7 @@ pub fn features<S: SystemView>(system: &S, params: &mut [u8]) -> NvStatus {
     if params.len() < 4 {
         return status::INVALID_PARAM_STRUCT;
     }
-    let r615 = crate::rmapi::abi::current() == crate::rmapi::abi::Abi::R615;
+    let r615 = crate::rmapi::abi::current() == crate::rmapi::abi::Abi::Gmc;
     let imex = if r615 {
         IMEX_CHANNEL_COUNT_615
     } else {
@@ -1610,7 +1610,7 @@ pub(crate) mod tests {
     #[test]
     fn features_of_the_615_open_kernel_rm() {
         // stock 615.71.09 on the RTX 4090 answers 8: no SLI bit, IMEX channels at the default count [O]
-        crate::rmapi::abi::set_thread_override(Some(crate::rmapi::abi::Abi::R615));
+        crate::rmapi::abi::set_thread_override(Some(crate::rmapi::abi::Abi::Gmc));
         let mut mask = [0xa5u8; 4];
         let st = features(&ONE, &mut mask);
         crate::rmapi::abi::set_thread_override(None);

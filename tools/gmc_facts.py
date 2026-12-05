@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""Compiler-exact facts of the GSP-RM 615.71.09 interface, checked against nvdriver's constants.
+"""Compiler-exact facts of a GMCAPI-generation release (615.71.09 and later), for its driver profile.
 
-The kernel-side RM in NVIDIA's open kernel modules at tag 615.71.09 is the code that talks to the very
-`gsp_ga10x.bin` of that release, so its headers are the reference for the transport (MCTP/NVDM queue elements),
-the GMCAPI boot handshake, `GSP_ARGUMENTS_CACHED` and the `GspStaticConfigInfo` layout. This tool
+The kernel-side RM in NVIDIA's open kernel modules at a release's tag is the code that talks to that release's
+`gsp_ga10x.bin`, so its headers are the reference for the transport (MCTP/NVDM queue elements), the GMCAPI boot
+handshake, `GSP_ARGUMENTS_CACHED`, `GspLoadExecHsBinaryParams` and the RM blocks the kernel side fills. This module
 
   1. derives the include paths and defines from the tree's own `src/nvidia/Makefile`,
   2. compiles a probe with the same include prelude as `src/kernel/gpu/gsp/message_queue_cpu.c`,
-  3. prints every size, offset and constant the 615 port relies on (`--emit`), and
-  4. compares them with the values nvdriver uses (`EXPECTED` below; the Rust side is
-     `src/nvidia/src/gpu/gsp_615.rs` and the shared MCTP/GMCAPI constants in `gsp_rpc.rs`).
+  3. returns every size, offset and constant nvdriver relies on (`collect`), the values read from function bodies
+     and registry defaults (`profile_values`) and the build identity (`identity`), and
+  4. checks the invariants: the values the GMCAPI code in nvdriver keeps as constants because the procedure is
+     written against them (`INVARIANTS`; a change there needs code, not only a new profile).
+
+`tools/driver_profile.py` turns the result into a profile (`src/nvidia/src/profile/v<release>.rs`).
 
 Usage:
-    OPEN_GPU_ROOT_615=/path/to/open-gpu-kernel-modules@615.71.09 python3 tools/oracle_gsp_615.py
-    python3 tools/oracle_gsp_615.py --root DIR --emit        # facts as JSON, no comparison
+    python3 tools/gmc_facts.py --root DIR [--emit]   # invariants check, or all facts and profile values as JSON
+    (env OPEN_GPU_ROOT instead of --root)
 
-Exit status 0 = every expected value matches; 1 = a difference (listed); 2 = the tree is missing or not 615.71.09.
+Exit status 0 = every invariant holds; 1 = an invariant differs (listed); 2 = no tree.
 """
 import argparse
 import json
@@ -25,8 +28,6 @@ import re
 import subprocess
 import sys
 import tempfile
-
-EXPECTED_SOURCE_VERSION = "615.71.09"
 
 # key -> C expression (evaluated as unsigned long long in the probe)
 FACTS = {
@@ -191,11 +192,22 @@ FACTS = {
     "chan.flags": "offsetof(NV_CHANNEL_ALLOC_PARAMS, flags)",
     "chan.hVASpace": "offsetof(NV_CHANNEL_ALLOC_PARAMS, hVASpace)",
     "chan.gpFifoEntries": "offsetof(NV_CHANNEL_ALLOC_PARAMS, gpFifoEntries)",
+    # RM_USER_SHARED_DATA (cl00de.h, ctrl2080internal.h, ctrl2080gpu.h, nvrm_registry.h)
+    "rusd.sizeof": "sizeof(NV00DE_SHARED_DATA)",
+    "NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA": "NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA",
+    "NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL":
+        "NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL",
+    "NV2080_CTRL_CMD_RUSD_GET_SUPPORTED_FEATURES": "NV2080_CTRL_CMD_RUSD_GET_SUPPORTED_FEATURES",
+    "NV_REG_STR_RM_RUSD_POLLING_INTERVAL_DEFAULT": "NV_REG_STR_RM_RUSD_POLLING_INTERVAL_DEFAULT",
+    "NV_REG_STR_RM_RUSD_POLLING_INTERVAL_TESLA": "NV_REG_STR_RM_RUSD_POLLING_INTERVAL_TESLA",
+    "NV_REG_STR_RM_RUSD_POLLING_INTERVAL_MIN": "NV_REG_STR_RM_RUSD_POLLING_INTERVAL_MIN",
 }
 
-# What nvdriver uses for 615.71.09. Values marked "shared" are the 620 constants in gsp_rpc.rs, which the
-# 615 headers must equal for the 620 framing code to be reusable; the others are src/nvidia/src/gpu/gsp_615.rs.
-EXPECTED = {
+# Values nvdriver's GMCAPI code keeps as constants (the procedure is written against them), 615.71.09's. Values
+# marked "shared" are the 620 constants in gsp_rpc.rs, which a release's headers must equal for the 620 framing
+# code to be reusable; the others are constants of src/nvidia/src/gpu/gsp_gmc.rs and kernel/ga10x_gsp.rs. A
+# difference is reported as needing code. `None`: recorded only, reported when it changes between releases.
+INVARIANTS = {
     "elem.sizeof": 40, "elem.mctpMagic": 0, "elem.mctpPayloadSize": 4, "elem.mctpHeader": 8, "elem.nvdmHeader": 12,
     "elem.noEncryption.nvdmPayloadSize": 16, "elem.noEncryption.payload": 24, "elem.withEncryption.payload": 40,
     "elem.SIZE_NO_ENCRYPTION": 0x18,      # shared: MSG_ELEM_HDR_620_NO_ENC
@@ -219,7 +231,11 @@ EXPECTED = {
     "ev.UCODE_LIBOS_PRINT": 0x100C, "ev.PERF_BRIDGELESS_INFO_UPDATE": 0x100F, "ev.GSP_LOCKDOWN_NOTICE": 0x101C,
     "ev.GSP_POST_NOCAT_RECORD": 0x1020,
     "GMCAPI_HEADER_COMMAND_FLAGS_RESPONSE": 0x1000000,  # shared: gsp_rpc.rs
-    "GMCAPI_FLAGS_FIRE_AND_FORGET": 1,                 # nvgmc_keys.rs gmcapi::FLAGS_FIRE_AND_FORGET
+    "GMCAPI_FLAGS_FIRE_AND_FORGET": 1,                 # profile/gmc_keys.rs gmcapi::FLAGS_FIRE_AND_FORGET
+    "RM_PAGE_SIZE": 4096, "RM_PAGE_SHIFT": 12,         # gsp_gmc.rs RM_PAGE_SIZE / RM_PAGE_SHIFT
+    "wpr.sizeof": None, "wpr.revision": None, "wpr.pagingConfig": None, "wpr.flags": None,
+    "GSP_FW_WPR_META_REVISION": None,
+    "static.sizeof": None,
 }
 
 PRELUDE_SOURCE = "src/kernel/gpu/gsp/message_queue_cpu.c"
@@ -228,125 +244,156 @@ EXTRA_HEADERS = (
     "gpu/gsp/gsp_static_config.h", "gmcapi/gmcapi_base.h", "gmcapi/gmcapi_gsp.h", "mctp_format.h",
     "nvdm_format.h", "vgpu/rpc_global_enums.h", "gpu/mem_mgr/rm_page_size.h", "rmgspseq.h",
     "ctrl/ctrl2080.h", "ctrl/ctrl0080.h", "gpu/fifo/engine_info.h", "alloc/alloc_channel.h", "class/cla06c.h",
+    "class/cl00de.h", "nvrm_registry.h",
 )
 
-# gsp_615.rs constant (module::NAME) -> header fact it must equal
-RUST_FACTS = {
-    "RM_PAGE_SIZE": "RM_PAGE_SIZE", "RM_PAGE_SHIFT": "RM_PAGE_SHIFT",
-    "queue::ELEMENT_HDR_BYTES": "elem.SIZE_NO_ENCRYPTION",
-    "rm_args::BYTES": "args.sizeof", "rm_args::MAGIC": "args.magic", "rm_args::SIZE": "args.size",
-    "rm_args::FLAGS": "args.flags", "rm_args::MQ_FLAGS": "args.mq.flags",
-    "rm_args::MQ_SHARED_MEM_PA": "args.mq.sharedMemPhysAddr", "rm_args::MQ_CMD_QUEUE_OFFSET": "args.mq.cmdQueueOffset",
-    "rm_args::MQ_STAT_QUEUE_OFFSET": "args.mq.statQueueOffset",
-    "rm_args::MQ_ELEMENT_HDR_SIZE": "args.mq.queueElementHdrSize",
-    "rm_args::MQ_ELEMENT_SIZE_MIN": "args.mq.queueElementSizeMin",
-    "rm_args::MQ_ELEMENT_SIZE_MAX": "args.mq.queueElementSizeMax",
-    "rm_args::MQ_HEADER_ALIGN": "args.mq.queueHeaderAlign", "rm_args::MQ_ELEMENT_ALIGN": "args.mq.queueElementAlign",
-    "rm_args::MQ_PTE_COUNT": "args.mq.pageTableEntryCount", "rm_args::SR_INIT": "args.srInitArguments",
-    "rm_args::GPU_INSTANCE": "args.gpuInstance", "rm_args::PROFILER": "args.profilerArgs",
-    "rm_args::SYSMEM_HEAP": "args.sysmemHeapArgs", "rm_args::RM_STATE_MONITOR": "args.rmStateMonitorBufferArgs",
-    "rm_args::BINDATA": "args.bindataArgs", "rm_args::VBIOS_OVERRIDE": "args.vbiosOverrideArgs",
-    "rm_args::MAGIC_VALUE": "GSP_ARGUMENTS_MAGIC_VALUE",
-    "rm_args::FLAG_IN_PM_TRANSITION": "GSP_ARGUMENTS_FLAG_IN_PM_TRANSITION",
-    "rm_args::FLAG_STACK_IN_DMEM": "GSP_ARGUMENTS_FLAG_STACK_IN_DMEM",
-    "rm_args::MQ_FLAG_ENCRYPTION": "MESSAGE_QUEUE_INIT_FLAG_ENCRYPTION",
-    "gmc::MAX_RPC_SIZE": "maxRpcSize",
-    "gmc::ERR_INVALID_COMMAND_ID": "NV_ERR_GMCAPI_INVALID_COMMAND_ID",
-    "gmc::ERR_REQUEST_SIZE_TOO_LARGE": "NV_ERR_GMCAPI_REQUEST_SIZE_TOO_LARGE",
-    "gmc::ERR_REQUEST_SIZE_TOO_SMALL": "NV_ERR_GMCAPI_REQUEST_SIZE_TOO_SMALL",
-    "gmc::ERR_MAX_RESPONSE_SIZE_TOO_SMALL": "NV_ERR_GMCAPI_MAX_RESPONSE_SIZE_TOO_SMALL",
-    "gmc::ERR_INTERNAL_RM_ERROR": "NV_ERR_GMCAPI_INTERNAL_RM_ERROR",
-    "hs_params::BYTES": "hs.sizeof", "hs_params::IMEM_PHYS_ADDR": "hs.imemPhysAddr",
-    "hs_params::DMEM_PHYS_ADDR": "hs.dmemPhysAddr", "hs_params::UCODE_IMEM_VA": "hs.ucodeImemVA",
-    "hs_params::UCODE_IMEM_PA": "hs.ucodeImemPA", "hs_params::UCODE_IMEM_SIZE": "hs.ucodeImemSize",
-    "hs_params::UCODE_DMEM_VA": "hs.ucodeDmemVA", "hs_params::UCODE_DMEM_PA": "hs.ucodeDmemPA",
-    "hs_params::UCODE_DMEM_SIZE": "hs.ucodeDmemSize", "hs_params::HS_SIG_DMEM_ADDR": "hs.hsSigDmemAddr",
-    "hs_params::ENGINE_ID_MASK": "hs.engineIdMask", "hs_params::UCODE_ID": "hs.ucodeId",
-    "rm_layout::KGR_GET_INFO_BYTES": "kgr_get_info.sizeof",
-    "rm_layout::GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT": "NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT",
-    "rm_layout::DEVICE_INFO_TABLE_BYTES": "devinfo.sizeof",
-    "rm_layout::DEVICE_INFO_ENTRIES": "devinfo.entries",
-    "rm_layout::DEVICE_INFO_ENTRY_BYTES": "devinfo.entry.sizeof",
-    "rm_layout::ENGINE_INFO_TYPE_RM_ENGINE_TYPE": "ENGINE_INFO_TYPE_RM_ENGINE_TYPE",
-    "rm_layout::ENGINE_INFO_TYPE_RUNLIST": "ENGINE_INFO_TYPE_RUNLIST",
-    "rm_layout::GR_GET_INFO_V2_BYTES": "gr_info_v2.sizeof",
-    "rm_layout::GR_GET_INFO_V2_ROUTE": "gr_info_v2.grRouteInfo",
-    "rm_layout::GR_INFO_MAX_SIZE": "NV2080_CTRL_GR_INFO_MAX_SIZE",
-    "rm_layout::CHANNEL_GROUP_ALLOC_BYTES": "tsg.sizeof",
-    "rm_layout::CHANNEL_ALLOC_615.bytes": "chan.sizeof",
-    "rm_layout::CHANNEL_ALLOC_615.user_end": "chan.hObjectEccError.end",
-    "rm_layout::CHANNEL_ALLOC_615.h_userd_memory": "chan.hUserdMemory",
-    "rm_layout::CHANNEL_ALLOC_615.userd_offset": "chan.userdOffset",
-    "rm_layout::CHANNEL_ALLOC_615.engine_type": "chan.engineType",
-    "rm_layout::CHANNEL_ALLOC_615.cid": "chan.cid",
-    "rm_layout::CHANNEL_ALLOC_615.sub_device_id": "chan.subDeviceId",
-    "rm_layout::CHANNEL_ALLOC_615.instance_mem": "chan.instanceMem",
-    "rm_layout::CHANNEL_ALLOC_615.userd_mem": "chan.userdMem",
-    "rm_layout::CHANNEL_ALLOC_615.ramfc_mem": "chan.ramfcMem",
-    "rm_layout::CHANNEL_ALLOC_615.mthdbuf_mem": "chan.mthdbufMem",
-    "rm_layout::CHANNEL_ALLOC_615.h_phys_channel_group": "chan.hPhysChannelGroup",
-    "rm_layout::CHANNEL_ALLOC_615.internal_flags": "chan.internalFlags",
-    "rm_layout::CHANNEL_ALLOC_615.error_notifier_mem": "chan.errorNotifierMem",
-    "rm_layout::CHANNEL_ALLOC_615.process_id": "chan.ProcessID",
+# profile field (`DriverProfile` path in src/nvidia/src/profile.rs) -> header fact
+PROFILE_FACTS = {
+    "layout.queue.element_hdr_bytes": "elem.SIZE_NO_ENCRYPTION",
+    "layout.rm_args.bytes": "args.sizeof", "layout.rm_args.magic": "args.magic", "layout.rm_args.size": "args.size",
+    "layout.rm_args.flags": "args.flags", "layout.rm_args.mq_flags": "args.mq.flags",
+    "layout.rm_args.mq_shared_mem_pa": "args.mq.sharedMemPhysAddr",
+    "layout.rm_args.mq_cmd_queue_offset": "args.mq.cmdQueueOffset",
+    "layout.rm_args.mq_stat_queue_offset": "args.mq.statQueueOffset",
+    "layout.rm_args.mq_element_hdr_size": "args.mq.queueElementHdrSize",
+    "layout.rm_args.mq_element_size_min": "args.mq.queueElementSizeMin",
+    "layout.rm_args.mq_element_size_max": "args.mq.queueElementSizeMax",
+    "layout.rm_args.mq_header_align": "args.mq.queueHeaderAlign",
+    "layout.rm_args.mq_element_align": "args.mq.queueElementAlign",
+    "layout.rm_args.mq_pte_count": "args.mq.pageTableEntryCount", "layout.rm_args.sr_init": "args.srInitArguments",
+    "layout.rm_args.gpu_instance": "args.gpuInstance", "layout.rm_args.profiler": "args.profilerArgs",
+    "layout.rm_args.sysmem_heap": "args.sysmemHeapArgs", "layout.rm_args.rm_state_monitor": "args.rmStateMonitorBufferArgs",
+    "layout.rm_args.bindata": "args.bindataArgs", "layout.rm_args.vbios_override": "args.vbiosOverrideArgs",
+    "layout.rm_args.magic_value": "GSP_ARGUMENTS_MAGIC_VALUE",
+    "layout.rm_args.flag_in_pm_transition": "GSP_ARGUMENTS_FLAG_IN_PM_TRANSITION",
+    "layout.rm_args.flag_stack_in_dmem": "GSP_ARGUMENTS_FLAG_STACK_IN_DMEM",
+    "layout.rm_args.mq_flag_encryption": "MESSAGE_QUEUE_INIT_FLAG_ENCRYPTION",
+    "layout.gmc.max_rpc_size": "maxRpcSize",
+    "layout.gmc.err_invalid_command_id": "NV_ERR_GMCAPI_INVALID_COMMAND_ID",
+    "layout.gmc.err_request_size_too_large": "NV_ERR_GMCAPI_REQUEST_SIZE_TOO_LARGE",
+    "layout.gmc.err_request_size_too_small": "NV_ERR_GMCAPI_REQUEST_SIZE_TOO_SMALL",
+    "layout.gmc.err_max_response_size_too_small": "NV_ERR_GMCAPI_MAX_RESPONSE_SIZE_TOO_SMALL",
+    "layout.gmc.err_internal_rm_error": "NV_ERR_GMCAPI_INTERNAL_RM_ERROR",
+    "layout.hs.bytes": "hs.sizeof", "layout.hs.imem_phys_addr": "hs.imemPhysAddr",
+    "layout.hs.dmem_phys_addr": "hs.dmemPhysAddr", "layout.hs.ucode_imem_va": "hs.ucodeImemVA",
+    "layout.hs.ucode_imem_pa": "hs.ucodeImemPA", "layout.hs.ucode_imem_size": "hs.ucodeImemSize",
+    "layout.hs.ucode_dmem_va": "hs.ucodeDmemVA", "layout.hs.ucode_dmem_pa": "hs.ucodeDmemPA",
+    "layout.hs.ucode_dmem_size": "hs.ucodeDmemSize", "layout.hs.hs_sig_dmem_addr": "hs.hsSigDmemAddr",
+    "layout.hs.engine_id_mask": "hs.engineIdMask", "layout.hs.ucode_id": "hs.ucodeId",
+    "layout.rm.kgr_get_info_bytes": "kgr_get_info.sizeof",
+    "layout.rm.gr_info_index_max_subcontext_count": "NV0080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT",
+    "layout.rm.device_info_table_bytes": "devinfo.sizeof",
+    "layout.rm.device_info_entries": "devinfo.entries",
+    "layout.rm.device_info_entry_bytes": "devinfo.entry.sizeof",
+    "layout.rm.engine_info_type_rm_engine_type": "ENGINE_INFO_TYPE_RM_ENGINE_TYPE",
+    "layout.rm.engine_info_type_runlist": "ENGINE_INFO_TYPE_RUNLIST",
+    "layout.rm.gr_get_info_v2_bytes": "gr_info_v2.sizeof",
+    "layout.rm.gr_get_info_v2_route": "gr_info_v2.grRouteInfo",
+    "layout.rm.gr_info_max_size": "NV2080_CTRL_GR_INFO_MAX_SIZE",
+    "layout.rm.channel_group_alloc_bytes": "tsg.sizeof",
+    "layout.rm.channel_alloc.bytes": "chan.sizeof",
+    "layout.rm.channel_alloc.user_end": "chan.hObjectEccError.end",
+    "layout.rm.channel_alloc.h_userd_memory": "chan.hUserdMemory",
+    "layout.rm.channel_alloc.userd_offset": "chan.userdOffset",
+    "layout.rm.channel_alloc.engine_type": "chan.engineType",
+    "layout.rm.channel_alloc.cid": "chan.cid",
+    "layout.rm.channel_alloc.sub_device_id": "chan.subDeviceId",
+    "layout.rm.channel_alloc.instance_mem": "chan.instanceMem",
+    "layout.rm.channel_alloc.userd_mem": "chan.userdMem",
+    "layout.rm.channel_alloc.ramfc_mem": "chan.ramfcMem",
+    "layout.rm.channel_alloc.mthdbuf_mem": "chan.mthdbufMem",
+    "layout.rm.channel_alloc.h_phys_channel_group": "chan.hPhysChannelGroup",
+    "layout.rm.channel_alloc.internal_flags": "chan.internalFlags",
+    "layout.rm.channel_alloc.error_notifier_mem": "chan.errorNotifierMem",
+    "layout.rm.channel_alloc.process_id": "chan.ProcessID",
+    "rusd.shared_data_bytes": "rusd.sizeof",
+    "rusd.cmd_init": "NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA",
+    "rusd.cmd_set_data_poll": "NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL",
+    "rusd.cmd_get_supported_features": "NV2080_CTRL_CMD_RUSD_GET_SUPPORTED_FEATURES",
+    "rusd.poll_interval_default_ms": "NV_REG_STR_RM_RUSD_POLLING_INTERVAL_DEFAULT",
+    "rusd.poll_interval_tesla_ms": "NV_REG_STR_RM_RUSD_POLLING_INTERVAL_TESLA",
+    "rusd.poll_interval_min_ms": "NV_REG_STR_RM_RUSD_POLLING_INTERVAL_MIN",
 }
 
-# Values that are local to a .c function, checked against the source text:
-# gsp_615.rs constant -> (file under src/nvidia, regex with one group, base)
-RUST_SOURCE_FACTS = {
-    "queue::COMMAND_QUEUE_BYTES": (PRELUDE_SOURCE, r"defaultCommandQueueSize\s*=\s*(0x[0-9a-fA-F]+);", 16),
-    "queue::STATUS_QUEUE_BYTES": (PRELUDE_SOURCE, r"defaultStatusQueueSize\s*=\s*(0x[0-9a-fA-F]+);", 16),
-    "queue::HEADER_ALIGN": (PRELUDE_SOURCE, r"queueHeaderAlign\s*=\s*(\d+);", 10),
-    "hs_params::DMEM_VA_INVALID": ("inc/kernel/gpu/falcon/falcon_common.h",
-                                   r"#define FLCN_DMEM_VA_INVALID\s+(0x[0-9a-fA-F]+)", 16),
+# Values that are local to a .c function (or a registry default), read from the source text:
+# profile field -> (file under the tree root, regex with one group, base)
+PROFILE_SOURCE_FACTS = {
+    "layout.queue.command_queue_bytes": ("src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c",
+                                         r"defaultCommandQueueSize\s*=\s*(0x[0-9a-fA-F]+);", 16),
+    "layout.queue.status_queue_bytes": ("src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c",
+                                        r"defaultStatusQueueSize\s*=\s*(0x[0-9a-fA-F]+);", 16),
+    "layout.queue.header_align": ("src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c",
+                                  r"queueHeaderAlign\s*=\s*(\d+);", 10),
+    "layout.hs.dmem_va_invalid": ("src/nvidia/inc/kernel/gpu/falcon/falcon_common.h",
+                                  r"#define FLCN_DMEM_VA_INVALID\s+(0x[0-9a-fA-F]+)", 16),
+    "defaults.imex_channel_count": ("kernel-open/nvidia/nv-reg.h",
+                                    r"NV_DEFINE_REG_ENTRY_GLOBAL\(__NV_IMEX_CHANNEL_COUNT,\s*(\d+)\)", 10),
 }
-RUST_SOURCE_EXPR = {
-    "queue::ELEMENT_SIZE_MIN": (PRELUDE_SOURCE, r"queueElementSizeMin\s*=\s*RM_PAGE_SIZE;", "RM_PAGE_SIZE"),
-    "queue::ELEMENT_SIZE_MAX": (PRELUDE_SOURCE, r"queueElementSizeMax\s*=\s*RM_PAGE_SIZE \* 16;", "RM_PAGE_SIZE*16"),
-    "queue::ELEMENT_ALIGN": (PRELUDE_SOURCE, r"queueElementAlign\s*=\s*RM_PAGE_SHIFT;", "RM_PAGE_SHIFT"),
-    "gmc::GSP_INIT_MAX_RESPONSE": ("src/kernel/gpu/gsp/kernel_gsp.c",
-                                   r"NvU32 maxStaticInfoDataSize = 48 \* 1024;", "48 * 1024"),
+# Values written as an expression in a .c function: profile field -> (file under the tree root, regex that must
+# match, expression over the header facts)
+PROFILE_SOURCE_EXPR = {
+    "layout.queue.element_size_min": ("src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c",
+                                      r"queueElementSizeMin\s*=\s*RM_PAGE_SIZE;", "RM_PAGE_SIZE"),
+    "layout.queue.element_size_max": ("src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c",
+                                      r"queueElementSizeMax\s*=\s*RM_PAGE_SIZE \* 16;", "RM_PAGE_SIZE*16"),
+    "layout.queue.element_align": ("src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c",
+                                   r"queueElementAlign\s*=\s*RM_PAGE_SHIFT;", "RM_PAGE_SHIFT"),
+    "layout.gmc.gsp_init_max_response": ("src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c",
+                                         r"NvU32 maxStaticInfoDataSize = 48 \* 1024;", "48 * 1024"),
 }
-RUST_FILE = Path(__file__).resolve().parents[1] / "src/nvidia/src/gpu/gsp_615.rs"
 
 
-def rust_constants(path: Path) -> dict:
-    """`pub const NAME: T = <literal or simple expression>;` of gsp_615.rs, keyed `module::NAME` (top level: NAME)."""
-    consts, stack, record = {}, [], None
-    for line in path.read_text().splitlines():
-        # a struct constant `pub const NAME: Type = Type { field: value, ... };` -> `module::NAME.field`
-        if record is not None:
-            if re.match(r"\s*\};", line):
-                record = None
-                continue
-            m = re.match(r"\s*(\w+): (0x[0-9a-fA-F_]+|\d[\d_]*),", line)
-            if m:
-                consts[record + "." + m.group(1)] = int(m.group(2).replace("_", ""), 0)
-            continue
-        m = re.match(r"\s*pub const (\w+): \w+ = \w+ \{$", line)
+def profile_values(root: Path, facts: dict) -> tuple:
+    """Profile field -> value, and the fields that could not be determined (field -> reason)."""
+    values, missing = {}, {}
+    for field, fact in PROFILE_FACTS.items():
+        if fact in facts:
+            values[field] = facts[fact]
+        else:
+            missing[field] = f"fact {fact} not produced"
+    for field, (rel, pattern, base) in PROFILE_SOURCE_FACTS.items():
+        path = root / rel
+        m = re.search(pattern, path.read_text()) if path.is_file() else None
         if m:
-            record = ("::".join(stack) + "::" if stack else "") + m.group(1)
-            continue
-        m = re.match(r"\s*pub mod (\w+) \{", line)
-        if m:
-            stack.append(m.group(1))
-            continue
-        if re.match(r"^\}", line) and stack:
-            stack.pop()
-            continue
-        m = re.match(r"\s*pub const (\w+): \w+ = (.+);", line)
-        if not m:
-            continue
-        expr = re.sub(r"\bas (u\d+|usize)\b", "", m.group(2)).replace("super::", "")
-        expr = re.sub(r"(?<=[0-9a-fA-Fx])_(?=[0-9a-fA-F])", "", expr)
-        env = {k: v for k, v in consts.items() if "::" not in k}
-        env.update({k.split("::")[1]: v for k, v in consts.items() if stack and k.startswith(stack[-1] + "::")})
-        try:
-            value = eval(expr, {"__builtins__": {}}, env)  # literals and +,*,<< over known names only
-        except Exception:
-            continue
-        if isinstance(value, int):
-            consts[("::".join(stack) + "::" if stack else "") + m.group(1)] = value
-    return consts
+            values[field] = int(m.group(1), base)
+        else:
+            missing[field] = f"{rel}: /{pattern}/ not found"
+    for field, (rel, pattern, expr) in PROFILE_SOURCE_EXPR.items():
+        path = root / rel
+        if path.is_file() and re.search(pattern, path.read_text()):
+            values[field] = eval(expr, {"__builtins__": {}}, facts)  # names of header facts only
+        else:
+            missing[field] = f"{rel}: /{pattern}/ not found (the expression changed)"
+    return values, missing
+
+
+def identity(root: Path) -> dict:
+    """The build identity of the release (`nvBldVer.h`, `version.mk`) as the open-kernel RM reports it: a
+    non-buildmeister build, so `NV_BUILD_CHANGELIST_NUM` is `NV_BUILD_CL` (0)."""
+    probe = "\n".join([
+        "#include <stdio.h>", '#include "nvBldVer.h"', "int main(void) {",
+        'printf("%s\\n%s\\n%s\\n%u\\n%u\\n", NV_BUILD_BRANCH_VERSION, STRINGIZE(NV_BUILD_BRANCH), '
+        "NV_DISPLAY_DRIVER_TITLE, (unsigned)NV_BUILD_CHANGELIST_NUM, (unsigned)NV_LAST_OFFICIAL_CHANGELIST_NUM);",
+        "return 0; }", ""])
+    with tempfile.TemporaryDirectory() as tmp:
+        src, exe = Path(tmp) / "bld.c", Path(tmp) / "bld"
+        src.write_text(probe)
+        r = subprocess.run(["gcc", "-w", "-DNV_LINUX", "-I", str(root / "src/common/inc"), str(src), "-o", str(exe)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.stderr.write(r.stderr[-3000:])
+            raise SystemExit("identity probe failed")
+        out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.splitlines()
+    return {"version": tree_version(root), "build_version": out[0], "branch": out[1], "title": out[2],
+            "changelist": int(out[3]), "official_changelist": int(out[4])}
+
+
+def check_invariants(facts: dict) -> dict:
+    """INVARIANTS entries whose value differs (a `None` entry is only recorded)."""
+    return {k: {"nvdriver": v, "release": facts.get(k)} for k, v in INVARIANTS.items()
+            if v is not None and facts.get(k) != v}
+
+
 DEFINES = ("-DNVCPU_X86_64", "-DNV_LINUX", "-DNVOS_IS_UNIX")
 
 
@@ -405,8 +452,8 @@ def probe_source(rm: Path) -> str:
 def collect(root: Path) -> dict:
     rm = root / "src" / "nvidia"
     with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / "probe615.c"
-        exe = Path(tmp) / "probe615"
+        src = Path(tmp) / "probe.c"
+        exe = Path(tmp) / "probe"
         src.write_text(probe_source(rm))
         cmd = ["gcc", "-std=gnu11", "-w", *DEFINES, *makefile_flags(rm), str(src), "-o", str(exe)]
         r = subprocess.run(cmd, cwd=rm, capture_output=True, text=True)
@@ -419,43 +466,22 @@ def collect(root: Path) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root", default=os.environ.get("OPEN_GPU_ROOT_615", ""),
-                    help="open-gpu-kernel-modules checkout at tag 615.71.09 (env OPEN_GPU_ROOT_615)")
-    ap.add_argument("--emit", action="store_true", help="print the facts as JSON and do not compare")
+    ap.add_argument("--root", default=os.environ.get("OPEN_GPU_ROOT", ""),
+                    help="open-gpu-kernel-modules checkout at the release's tag (env OPEN_GPU_ROOT)")
+    ap.add_argument("--emit", action="store_true", help="print facts, profile values and identity as JSON")
     args = ap.parse_args()
     root = Path(args.root) if args.root else None
     if root is None or not (root / "version.mk").is_file():
-        print(json.dumps({"passed": False, "error": "set --root or OPEN_GPU_ROOT_615 to a 615.71.09 checkout"}))
-        return 2
-    version = tree_version(root)
-    if version != EXPECTED_SOURCE_VERSION:
-        print(json.dumps({"passed": False, "error": f"tree is {version}, need {EXPECTED_SOURCE_VERSION}"}))
+        print(json.dumps({"passed": False, "error": "set --root or OPEN_GPU_ROOT to an open-gpu-kernel-modules tree"}))
         return 2
     facts = collect(root)
     if args.emit:
-        print(json.dumps(facts, indent=2, sort_keys=True))
+        values, missing = profile_values(root, facts)
+        print(json.dumps({"facts": facts, "profile": values, "missing": missing, "identity": identity(root)},
+                         indent=2, sort_keys=True))
         return 0
-    diffs = {k: {"expected": v, "header": facts.get(k)} for k, v in EXPECTED.items() if facts.get(k) != v}
-    rust = rust_constants(RUST_FILE)
-    checked = len(EXPECTED)
-    for name, fact in RUST_FACTS.items():
-        checked += 1
-        if rust.get(name) != facts.get(fact):
-            diffs["gsp_615.rs " + name] = {"rust": rust.get(name), "header": facts.get(fact), "fact": fact}
-    rm = root / "src" / "nvidia"
-    for name, (rel, pattern, base) in RUST_SOURCE_FACTS.items():
-        checked += 1
-        m = re.search(pattern, (rm / rel).read_text())
-        header = int(m.group(1), base) if m else None
-        if rust.get(name) != header:
-            diffs["gsp_615.rs " + name] = {"rust": rust.get(name), "source": header, "file": rel}
-    for name, (rel, pattern, expr) in RUST_SOURCE_EXPR.items():
-        checked += 1
-        found = re.search(pattern, (rm / rel).read_text()) is not None
-        value = eval(expr, {"__builtins__": {}}, facts) if found else None
-        if rust.get(name) != value:
-            diffs["gsp_615.rs " + name] = {"rust": rust.get(name), "source": value, "file": rel}
-    result = {"passed": not diffs, "source_version": version, "checked": checked, "diffs": diffs}
+    diffs = check_invariants(facts)
+    result = {"passed": not diffs, "source_version": tree_version(root), "checked": len(INVARIANTS), "diffs": diffs}
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if not diffs else 1
 

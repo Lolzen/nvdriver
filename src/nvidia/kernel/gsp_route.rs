@@ -674,9 +674,9 @@ fn pass_through_615(
     use nv_rs_core::rmapi::abi;
     let admin = || unsafe { nv_rs_os_capable_admin() };
     let len = params.len() as u32;
-    let checked = if abi::gss_legacy(abi::Abi::R615, cmd) {
+    let checked = if abi::gss_legacy(abi::Abi::Gmc, cmd) {
         abi::gss_legacy_check(cmd, len, len != 0, admin())
-    } else if let Some(privileged) = abi::binary_api(abi::Abi::R615, class) {
+    } else if let Some(privileged) = abi::binary_api(abi::Abi::Gmc, class) {
         if cmd & 0x3fff == 0 {
             return Some(0); // RMCTRL_IS_NULL_CMD: NV_OK before anything else
         }
@@ -689,7 +689,7 @@ fn pass_through_615(
         return None;
     };
     // the largest block one 615 GSP_RM_CONTROL RPC carries: the element's RPC limit less the RPC and control headers
-    let flat = nv_rs_core::gpu::gsp_615::gmc::MAX_RPC_SIZE as usize
+    let flat = nv_rs_core::gpu::gsp_gmc::gmc::MAX_RPC_SIZE as usize
         - nv_rs_core::gpu::gsp_rpc::RPC_HEADER_BYTES
         - nv_rs_core::gpu::gsp_rpc::RM_CONTROL_HEADER_BYTES;
     let st = match checked {
@@ -714,8 +714,8 @@ fn pass_through_615(
 /// the chip's class database, the engines being those GSP-RM reported (FIFO device info, static-info engine caps).
 /// `None`: not an AD10x (the caller forwards as before).
 #[inline(never)]
-fn class_list_615(g: &Ga10xGpu, params: &mut [u8]) -> Option<u32> {
-    use nv_rs_core::gpu::class_list_615::{ad10x_db, class_list_into, Engines, CLASSLIST_MAX};
+fn class_list_gmc(g: &Ga10xGpu, params: &mut [u8]) -> Option<u32> {
+    use nv_rs_core::gpu::class_list_gmc::{ad10x_db, class_list_into, Engines, CLASSLIST_MAX};
     struct Seen<'a> {
         fifo: &'a [bool],
         caps: &'a [u32],
@@ -750,10 +750,10 @@ fn class_list_615(g: &Ga10xGpu, params: &mut [u8]) -> Option<u32> {
 }
 
 /// `NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2` (804 B) for every path that builds it (the control itself and its v1 form):
-/// under 615 the CPU-RM's own answer ([`class_list_615`]), otherwise GSP-RM's.
+/// under 615 the CPU-RM's own answer ([`class_list_gmc`]), otherwise GSP-RM's.
 fn class_list_v2(g: &mut Ga10xGpu, client: u32, object: u32, v2: &mut [u8]) -> Result<u32, i32> {
     if g.r615() {
-        if let Some(st) = class_list_615(g, v2) {
+        if let Some(st) = class_list_gmc(g, v2) {
             return Ok(st);
         }
     }
@@ -1045,9 +1045,9 @@ pub(crate) fn pre(
             return Some(0);
         }
         // NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2 under 615: CPU-RM's own answer from its class database (stock does not
-        // ask GSP-RM, whose list differs: `nv_rs_core::gpu::class_list_615`)
+        // ask GSP-RM, whose list differs: `nv_rs_core::gpu::class_list_gmc`)
         0x0080_0292 if g.r615() && m.class == 0x80 => {
-            if let Some(st) = class_list_615(g, params) {
+            if let Some(st) = class_list_gmc(g, params) {
                 wr(top, 28, st);
                 trace(
                     b"kernel-side: class list 615 (count, status)\0",
@@ -2593,7 +2593,7 @@ fn patch_fb_info_v2_heap(
         (0, 0)
     };
     // HEAP_SIZE: the stock CPU-RM's PMA total for GSP-RM's region table (CUDA's total memory) where the boot decoded
-    // one (615: `fb_heap_615::pma_total`; 0 otherwise). The kernel-side pool counts as in use, as the stock RM's own
+    // one (615: `fb_heap_gmc::pma_total`; 0 otherwise). The kernel-side pool counts as in use, as the stock RM's own
     // PMA allocations do: HEAP_FREE stays what the client allocator can still hand out.
     nv_rs_core::rmapi::gpu::patch_fb_info_v2_gsp_reply(
         params,
@@ -4369,7 +4369,7 @@ fn channel(
     if p.len() < l.user_end {
         return Ok(ST_INVALID_ARGUMENT);
     }
-    if g.r615() && !nv_rs_core::gpu::gsp_615::rm_layout::sub_device_id_valid(rd(p, l.sub_device_id))
+    if g.r615() && !nv_rs_core::gpu::gsp_gmc::rm_layout::sub_device_id_valid(rd(p, l.sub_device_id))
     {
         return Ok(ST_INVALID_ARGUMENT);
     }

@@ -1,4 +1,4 @@
-//! Replays the script of `tools/oracle_msgq_615.py` on `msgq615.rs` and compares the trace (results and register
+//! Replays the script of `tools/oracle_msgq_615.py` on `msgq_gmc.rs` and compares the trace (results and register
 //! accesses, in order) with NVIDIA's compiled 615.71.09 `msgq.c` (`msgq615_vectors.rs`).
 extern crate std;
 
@@ -39,7 +39,7 @@ pub(super) enum Step {
 
 mod vectors {
     use super::Step;
-    include!("msgq615_vectors.rs");
+    include!("../profile/v615_71_09/vectors/msgq.rs");
 }
 
 /// A register file that logs accesses as the reference harness prints them.
@@ -193,7 +193,7 @@ pub(super) enum ElemStep {
 
 mod elem_vectors {
     use super::ElemStep;
-    include!("msgq615_elem_vectors.rs");
+    include!("../profile/v615_71_09/vectors/msgq_elem.rs");
 }
 
 fn fnv(b: &[u8]) -> u64 {

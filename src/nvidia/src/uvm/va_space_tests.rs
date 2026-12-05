@@ -4208,8 +4208,8 @@ fn call_615(
     fill: &[(usize, &[u8])],
 ) -> (u32, Vec<u8>) {
     use crate::rmapi::abi::{self, Abi};
-    abi::set_thread_override(Some(Abi::R615));
-    let route = ioctl::route_in(Abi::R615, command).unwrap();
+    abi::set_thread_override(Some(Abi::Gmc));
+    let route = ioctl::route_in(Abi::Gmc, command).unwrap();
     let mut block = vec![0u8; route.size];
     put32(&mut block, route.status, 0xdead_beef);
     for (offset, bytes) in fill {
@@ -4224,13 +4224,13 @@ fn call_615(
 #[test]
 fn routes_615() {
     use crate::rmapi::abi::Abi;
-    let free = ioctl::route_in(Abi::R615, ioctl::UVM_FREE).unwrap();
+    let free = ioctl::route_in(Abi::Gmc, ioctl::UVM_FREE).unwrap();
     assert_eq!((free.size, free.status), (0x10, 0x8));
-    let unreg = ioctl::route_in(Abi::R615, ioctl::UVM_UNREGISTER_CHANNEL).unwrap();
+    let unreg = ioctl::route_in(Abi::Gmc, ioctl::UVM_UNREGISTER_CHANNEL).unwrap();
     assert_eq!((unreg.size, unreg.status), (0xc, 0x8));
     // unchanged commands keep the 580 route; the 580 interface is untouched
     assert_eq!(
-        ioctl::route_in(Abi::R615, ioctl::UVM_REGISTER_CHANNEL),
+        ioctl::route_in(Abi::Gmc, ioctl::UVM_REGISTER_CHANNEL),
         ioctl::route_of(ioctl::UVM_REGISTER_CHANNEL)
     );
     assert_eq!(
@@ -4240,7 +4240,7 @@ fn routes_615() {
     // range groups and the rest 615 dropped are unknown there
     for command in ioctl::REMOVED_615 {
         assert!(
-            ioctl::route_in(Abi::R615, command).is_none(),
+            ioctl::route_in(Abi::Gmc, command).is_none(),
             "{command:#x}"
         );
         assert!(
@@ -4249,7 +4249,7 @@ fn routes_615() {
         );
     }
     assert!(ioctl::route_in(Abi::R580, 0x51).is_none());
-    assert!(ioctl::route_in(Abi::R615, 0x51).is_some());
+    assert!(ioctl::route_in(Abi::Gmc, 0x51).is_some());
 }
 
 #[test]

@@ -1171,7 +1171,7 @@ pub fn frame_element(
 //
 // GSP-RM 580.178.04 puts a 48-byte `GSP_MSG_QUEUE_ELEMENT` header in front of the RPC and page-pads the element; the
 // queue advances by its page count. GSP-RM 615.71.09 (the 620 generation's 24-byte MCTP + NVDM header and
-// register-held queue counters) goes through `msgq615` instead.
+// register-held queue counters) goes through `msgq_gmc` instead.
 
 /// Builds one command-queue element around `payload`, zeroing the bytes it uses: element header + RPC header +
 /// payload, page padded, XOR checksummed ([`frame_element`]).
@@ -1610,7 +1610,7 @@ pub struct StaticInfo {
     /// The client heap: the largest region that is not protected, less its reserved part.
     pub heap_base: u64,
     pub heap_limit: u64,
-    /// GSP-RM 615: the heap size the stock CPU-RM reports for this region table (`fb_heap_615::pma_total`); 0 when
+    /// GSP-RM 615: the heap size the stock CPU-RM reports for this region table (`fb_heap_gmc::pma_total`); 0 when
     /// not known (580).
     pub pma_total: u64,
     /// GSP-RM 615: `BRANDING_IS_TESLA` of the static config (`bIsTesla`, `gpuIsTeslaBranded`); false when not

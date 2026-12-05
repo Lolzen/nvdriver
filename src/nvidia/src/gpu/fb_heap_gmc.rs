@@ -27,7 +27,7 @@
 //! 0x5c50000, 0x5f0000 less. `tools/probe_fb_stats.py` reads the stock reservation table (`NV2080_CTRL_CMD_FB_STATS_
 //! GET`) to settle it.
 
-use crate::gpu::gsp_615::FbRegion;
+use crate::gpu::gsp_gmc::FbRegion;
 
 const MIB: u64 = 1 << 20;
 const PAGE_64K: u64 = 0x1_0000;
@@ -94,5 +94,5 @@ pub fn pma_total(regions: &[FbRegion]) -> Option<u64> {
 }
 
 #[cfg(test)]
-#[path = "fb_heap_615_tests.rs"]
+#[path = "fb_heap_gmc_tests.rs"]
 mod tests;

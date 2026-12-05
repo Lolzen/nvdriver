@@ -971,7 +971,7 @@ impl Ga10xGpu {
     /// `0x20800a48` (`bPerSubctxHeaderSupported`) as in `kgraphicsLoadStaticInfo_KERNEL`. Then the global buffers.
     #[inline(never)]
     fn gr_buffer_info(&mut self) -> Result<(), i32> {
-        use nv_rs_core::gpu::gsp_615::rm_layout;
+        use nv_rs_core::gpu::gsp_gmc::rm_layout;
         // NV2080_CTRL_INTERNAL_STATIC_KGR_GET_INFO_PARAMS: 0xe80 bytes on 580, 4032 on 615 (infoList 58 -> 63)
         let info_len = if self.r615() {
             rm_layout::KGR_GET_INFO_BYTES
@@ -1042,7 +1042,7 @@ impl Ga10xGpu {
     /// { engineData[16] (RM_ENGINE_TYPE 2, RUNLIST 3), pbdmaIds[2], pbdmaFaultIds[2], numPbdmas, engineName[16] }.
     #[inline(never)]
     fn device_info(&mut self) -> Result<(), i32> {
-        use nv_rs_core::gpu::gsp_615::rm_layout;
+        use nv_rs_core::gpu::gsp_gmc::rm_layout;
         // NV2080_CTRL_FIFO_DEVICE_ENTRY: 100 bytes on 580, 104 on 615 (engineData 16 -> 17)
         let (len, stride) = if self.r615() {
             (

@@ -1,4 +1,4 @@
-//! Replays `tools/oracle_gmcapi_615.py` on the GMCAPI functions of `gsp_615.rs` and compares the log with NVIDIA's
+//! Replays `tools/oracle_gmcapi_615.py` on the GMCAPI functions of `gsp_gmc.rs` and compares the log with NVIDIA's
 //! compiled 615.71.09 `gmcapiDispatch`, `gpuSendGmcRpc_KERNEL` and `_kgspRpcDrainOneEvent`
 //! (`gsp_615_gmc_vectors.rs`).
 extern crate std;
@@ -37,7 +37,7 @@ pub(super) enum GmcStep {
 
 mod vectors {
     use super::GmcStep;
-    include!("gsp_615_gmc_vectors.rs");
+    include!("../profile/v615_71_09/vectors/gmcapi.rs");
 }
 
 const NV_WARN_MORE_PROCESSING_REQUIRED: u32 = 0x10005;
@@ -192,7 +192,7 @@ fn hs_binary_params_decode() {
 }
 
 mod hs_vectors {
-    include!("gsp_615_hs_vectors.rs");
+    include!("../profile/v615_71_09/vectors/hs_binary.rs");
 }
 
 /// The reference harness's register file, DMA queue pattern and composite steps.
@@ -472,7 +472,7 @@ fn static_info_for_ga10x_matches_the_580_parser() {
     let mut want = parse_static_info(&b).unwrap();
     // the 615 path adds the stock CPU-RM heap size of the region table, which the 580 parser does not know
     want.pma_total =
-        crate::gpu::fb_heap_615::pma_total(&s.fb_regions[..s.num_fb_regions as usize]).unwrap();
+        crate::gpu::fb_heap_gmc::pma_total(&s.fb_regions[..s.num_fb_regions as usize]).unwrap();
     assert_ne!(want.pma_total, 0);
     assert_eq!(static_info_for_ga10x(&s), Some(want));
     assert_eq!(want.heap_base, 0x2_0000_0000);
@@ -491,7 +491,7 @@ fn static_info_for_ga10x_matches_the_580_parser() {
 
 #[test]
 fn channel_alloc_layouts() {
-    use crate::gpu::gsp_615::rm_layout::{
+    use crate::gpu::gsp_gmc::rm_layout::{
         sub_device_id_valid, CHANNEL_ALLOC_580, CHANNEL_ALLOC_615,
     };
     // 615 inserts hHandleVASpace at +0x20: +4 up to hUserdMemory[], +8 from the 8-aligned userdOffset on

@@ -73,7 +73,7 @@ fn control_sizes_and_flags_follow_the_615_tables() {
         (CMD_REQUEST_POLL_INTERVAL, 4, false),
         (CMD_GET_SUPPORTED_FEATURES, 4, false),
     ] {
-        let m = control_info_in(Abi::R615, cmd).unwrap_or_else(|| panic!("{cmd:#010x}"));
+        let m = control_info_in(Abi::Gmc, cmd).unwrap_or_else(|| panic!("{cmd:#010x}"));
         assert_eq!(m.param_size, size, "{cmd:#010x}");
         assert_eq!(m.flags & 0x40 != 0, physical, "{cmd:#010x}");
     }

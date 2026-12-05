@@ -559,5 +559,5 @@ pub fn receive_status(
 }
 
 #[cfg(test)]
-#[path = "msgq615_tests.rs"]
+#[path = "msgq_gmc_tests.rs"]
 mod tests;

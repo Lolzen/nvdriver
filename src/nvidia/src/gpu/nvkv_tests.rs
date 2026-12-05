@@ -48,7 +48,7 @@ pub(super) enum Op {
 
 mod vectors {
     use super::Op;
-    include!("nvkv_vectors.rs");
+    include!("../profile/v615_71_09/vectors/nvkv.rs");
 }
 use vectors::*;
 

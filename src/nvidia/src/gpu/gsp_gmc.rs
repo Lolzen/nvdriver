@@ -183,7 +183,7 @@ mod tests {
     }
 
     mod sysinfo_vectors {
-        include!("gsp_615_sysinfo_vectors.rs");
+        include!("../profile/v615_71_09/vectors/sysinfo.rs");
     }
 
     /// (opcode, key, count) of every instruction in an NVKV buffer, payload words skipped.
@@ -363,7 +363,7 @@ mod tests {
     }
 
     mod static_vectors {
-        include!("gsp_615_static_vectors.rs");
+        include!("../profile/v615_71_09/vectors/static_info.rs");
     }
 
     /// The value the reference harness printed for `name`, from the Rust decoder's result.
@@ -1753,7 +1753,7 @@ pub fn check_gmc_event(command: u32, data: &[u8]) -> core::result::Result<GmcEve
 }
 
 #[cfg(test)]
-#[path = "gsp_615_gmc_tests.rs"]
+#[path = "gsp_gmc_tests.rs"]
 mod gmc_tests;
 
 // ---- the kernel-side RM on 615: control/alloc layouts that changed since 580.178.04 ----
@@ -1895,6 +1895,6 @@ pub fn static_info_for_ga10x(s: &StaticInfo) -> Option<crate::gpu::ga10x_gsp::St
         return None;
     }
     let regions = &s.fb_regions[..(s.num_fb_regions as usize).min(FB_REGION_MAX)];
-    out.pma_total = crate::gpu::fb_heap_615::pma_total(regions).unwrap_or(0);
+    out.pma_total = crate::gpu::fb_heap_gmc::pma_total(regions).unwrap_or(0);
     Some(out)
 }

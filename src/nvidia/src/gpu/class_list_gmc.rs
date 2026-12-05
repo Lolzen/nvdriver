@@ -108,19 +108,16 @@ pub fn class_list_into(
 }
 
 /// The class database of an AD10x chip by its PMC_BOOT_42 implementation (`0x190` architecture: AD102 0x2,
-/// AD103 0x3, AD104 0x4, AD106 0x6, AD107 0x7).
+/// AD103 0x3, AD104 0x4, AD106 0x6, AD107 0x7), from the active driver profile (`crate::profile`).
 pub fn ad10x_db(implementation: u32) -> Option<&'static [(u32, Eng)]> {
-    use super::class_db_615::*;
-    Some(match implementation {
-        0x2 => &AD102,
-        0x3 => &AD103,
-        0x4 => &AD104,
-        0x6 => &AD106,
-        0x7 => &AD107,
-        _ => return None,
-    })
+    let chip = 0x190 | implementation;
+    crate::profile::current()
+        .class_db
+        .iter()
+        .find(|c| c.chip_id == chip)
+        .map(|c| c.classes)
 }
 
 #[cfg(test)]
-#[path = "class_list_615_tests.rs"]
+#[path = "class_list_gmc_tests.rs"]
 mod tests;

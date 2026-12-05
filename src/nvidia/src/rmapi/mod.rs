@@ -43,7 +43,6 @@ pub mod server;
 pub mod slab;
 pub mod status;
 pub mod system;
-pub mod tables_615;
 pub mod vaspace;
 
 #[cfg(test)]

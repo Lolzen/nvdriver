@@ -44,8 +44,8 @@ fn captured_615_commands_are_each_accounted_for() {
     // BinaryApi pass-through, or in the open-flavor table with exactly the captured size
     let (mut gss, mut binapi, mut table) = (0, 0, 0);
     for (cmd, size) in CAPTURED_615 {
-        if abi::gss_legacy(Abi::R615, cmd) {
-            assert!(control_info_in(Abi::R615, cmd).is_none(), "{cmd:#010x}");
+        if abi::gss_legacy(Abi::Gmc, cmd) {
+            assert!(control_info_in(Abi::Gmc, cmd).is_none(), "{cmd:#010x}");
             assert_eq!(
                 abi::gss_legacy_check(cmd, size, true, false),
                 Ok(()),
@@ -57,14 +57,14 @@ fn captured_615_commands_are_each_accounted_for() {
         if OUTSIDE_TABLES.contains(&cmd) {
             continue;
         }
-        if abi::binary_api(Abi::R615, cmd >> 16).is_some() {
+        if abi::binary_api(Abi::Gmc, cmd >> 16).is_some() {
             // BinaryApi forwards whatever it is sent
-            assert!(control_info_in(Abi::R615, cmd).is_none(), "{cmd:#010x}");
+            assert!(control_info_in(Abi::Gmc, cmd).is_none(), "{cmd:#010x}");
             binapi += 1;
             continue;
         }
         let method =
-            control_info_in(Abi::R615, cmd).unwrap_or_else(|| panic!("{cmd:#010x} missing"));
+            control_info_in(Abi::Gmc, cmd).unwrap_or_else(|| panic!("{cmd:#010x} missing"));
         assert_eq!(method.param_size, size, "{cmd:#010x}");
         table += 1;
     }
@@ -74,9 +74,9 @@ fn captured_615_commands_are_each_accounted_for() {
 #[test]
 fn gss_legacy_rules() {
     // bit 15 only under the 615 interface; 580's proprietary RM has these commands in its tables
-    assert!(abi::gss_legacy(Abi::R615, 0x2080_852b));
+    assert!(abi::gss_legacy(Abi::Gmc, 0x2080_852b));
     assert!(!abi::gss_legacy(Abi::R580, 0x2080_852b));
-    assert!(!abi::gss_legacy(Abi::R615, 0x2080_0102));
+    assert!(!abi::gss_legacy(Abi::Gmc, 0x2080_0102));
     // bits 15 and 14: administrators only
     assert_eq!(
         abi::gss_legacy_check(0x2080_c001, 4, true, false),
@@ -111,7 +111,7 @@ fn gss_legacy_rules() {
         Err(0x1f)
     );
     // never a 580 body, whatever 580's table says (0x2080a0a4 has the same size in both)
-    assert!(!abi::native_body_applies(Abi::R615, 0x2080_a0a4, 67_396));
+    assert!(!abi::native_body_applies(Abi::Gmc, 0x2080_a0a4, 67_396));
     assert!(abi::native_body_applies(Abi::R580, 0x2080_a0a4, 67_396));
 }
 
@@ -131,22 +131,22 @@ fn resized_controls_differ_between_the_tables() {
             "{cmd:#010x}"
         );
         assert_eq!(
-            control_info_in(Abi::R615, cmd).unwrap().param_size,
+            control_info_in(Abi::Gmc, cmd).unwrap().param_size,
             s615,
             "{cmd:#010x}"
         );
     }
     // 0x3d0f is a real method in 615 (OS-Unix), synthetic in the 580 interface
     assert_eq!(
-        control_info_in(Abi::R615, 0x0000_3d0f).unwrap().param_size,
+        control_info_in(Abi::Gmc, 0x0000_3d0f).unwrap().param_size,
         4
     );
-    assert!(control_info_in(Abi::R615, 0x0000_3d0e).is_some());
+    assert!(control_info_in(Abi::Gmc, 0x0000_3d0e).is_some());
 }
 
 #[test]
 fn tables_are_sorted_for_the_binary_searches() {
-    for abi in [Abi::R580, Abi::R615] {
+    for abi in [Abi::R580, Abi::Gmc] {
         let t = abi::tables(abi);
         assert!(t
             .methods
@@ -160,26 +160,26 @@ fn tables_are_sorted_for_the_binary_searches() {
 fn resource_lists() {
     // 615 dropped the pre-Turing engine classes and grew the channel allocation parameters by hHandleVASpace
     assert!(abi::resource_in(Abi::R580, 0xc3c0).is_some());
-    assert!(abi::resource_in(Abi::R615, 0xc3c0).is_none());
+    assert!(abi::resource_in(Abi::Gmc, 0xc3c0).is_none());
     assert_eq!(
         abi::resource_in(Abi::R580, 0xc56f).unwrap().parameter_size,
         368
     );
     assert_eq!(
-        abi::resource_in(Abi::R615, 0xc56f).unwrap().parameter_size,
+        abi::resource_in(Abi::Gmc, 0xc56f).unwrap().parameter_size,
         376
     );
     assert_eq!(
-        abi::resource_in(Abi::R615, 0xa06c).unwrap().parameter_size,
+        abi::resource_in(Abi::Gmc, 0xa06c).unwrap().parameter_size,
         28
     );
     // the open-kernel flavor's resource list
-    assert_eq!(abi::tables(Abi::R615).resources.len(), 223);
+    assert_eq!(abi::tables(Abi::Gmc).resources.len(), 223);
 }
 
 #[test]
 fn identity_615() {
-    let id = abi::identity(Abi::R615);
+    let id = abi::identity(Abi::Gmc);
     assert_eq!(id.driver_version, b"615.71.09");
     for (text, z) in [
         (id.driver_version, id.driver_version_z),
@@ -207,15 +207,15 @@ fn default_is_580() {
 #[test]
 fn native_bodies_only_on_unchanged_blocks() {
     // unchanged: the 580 body runs
-    assert!(abi::native_body_applies(Abi::R615, 0x0000_0201, 128));
-    assert!(abi::native_body_applies(Abi::R615, 0x2080_1303, 1028));
+    assert!(abi::native_body_applies(Abi::Gmc, 0x0000_0201, 128));
+    assert!(abi::native_body_applies(Abi::Gmc, 0x2080_1303, 1028));
     // the deprecated v1 converters keep their 16-byte block
-    assert!(abi::native_body_applies(Abi::R615, 0x2080_1802, 16));
+    assert!(abi::native_body_applies(Abi::Gmc, 0x2080_1802, 16));
     // shrunk (132 -> 68) or grown (564 -> 580): never handed to a 580 body
-    assert!(!abi::native_body_applies(Abi::R615, 0x2080_0110, 68));
-    assert!(!abi::native_body_applies(Abi::R615, 0x2080_0102, 580));
+    assert!(!abi::native_body_applies(Abi::Gmc, 0x2080_0110, 68));
+    assert!(!abi::native_body_applies(Abi::Gmc, 0x2080_0102, 580));
     // new in 615
-    assert!(!abi::native_body_applies(Abi::R615, 0x2080_183c, 28));
+    assert!(!abi::native_body_applies(Abi::Gmc, 0x2080_183c, 28));
     // the 580 interface is not affected
     assert!(abi::native_body_applies(Abi::R580, 0x2080_0110, 132));
 }
@@ -224,25 +224,25 @@ fn native_bodies_only_on_unchanged_blocks() {
 fn open_flavor_methods_win_and_ancestor_tables_are_included() {
     // 0x2080270d: 12 bytes in the open-kernel flavor (the stock driver), 20 in the proprietary one
     assert_eq!(
-        control_info_in(Abi::R615, 0x2080_270d).unwrap().param_size,
+        control_info_in(Abi::Gmc, 0x2080_270d).unwrap().param_size,
         12
     );
     // Memory's own exported methods (an ancestor-only class): NV0041 controls on memory objects
     assert_eq!(
-        control_info_in(Abi::R615, 0x0041_0110).unwrap().param_size,
+        control_info_in(Abi::Gmc, 0x0041_0110).unwrap().param_size,
         16
     );
-    assert!(control_info_in(Abi::R615, 0x0041_0118).is_some());
+    assert!(control_info_in(Abi::Gmc, 0x0041_0118).is_some());
     // GSS-legacy commands are in no 615 table (the proprietary 580 table has them)
-    assert!(control_info_in(Abi::R615, 0x2080_852b).is_none());
+    assert!(control_info_in(Abi::Gmc, 0x2080_852b).is_none());
     assert!(control_info_in(Abi::R580, 0x2080_852b).is_some());
 }
 
 #[test]
 fn binary_api_objects_pass_everything_through() {
-    assert_eq!(abi::binary_api(Abi::R615, 0x2081), Some(false));
-    assert_eq!(abi::binary_api(Abi::R615, 0x2082), Some(true));
-    assert_eq!(abi::binary_api(Abi::R615, 0x2080), None);
+    assert_eq!(abi::binary_api(Abi::Gmc, 0x2081), Some(false));
+    assert_eq!(abi::binary_api(Abi::Gmc, 0x2082), Some(true));
+    assert_eq!(abi::binary_api(Abi::Gmc, 0x2080), None);
     assert_eq!(abi::binary_api(Abi::R580, 0x2081), None);
 }
 
@@ -250,33 +250,33 @@ fn binary_api_objects_pass_everything_through() {
 fn allocation_parameter_sizes() {
     // the two classes of a CUDA context whose blocks grew in 615
     assert_eq!(abi::parameter_size_in(Abi::R580, 0xc56f, true), Ok(368));
-    assert_eq!(abi::parameter_size_in(Abi::R615, 0xc56f, true), Ok(376));
+    assert_eq!(abi::parameter_size_in(Abi::Gmc, 0xc56f, true), Ok(376));
     assert_eq!(abi::parameter_size_in(Abi::R580, 0xa06c, true), Ok(20));
-    assert_eq!(abi::parameter_size_in(Abi::R615, 0xa06c, true), Ok(28));
+    assert_eq!(abi::parameter_size_in(Abi::Gmc, 0xa06c, true), Ok(28));
     // unchanged ones, and the optional-pointer rule
     for class in [
         0x80, 0x2080, 0x90f1, 0x40, 0x3e, 0x9067, 0xc9c0, 0xc7b5, 0x79, 0xde,
     ] {
         assert_eq!(
             abi::parameter_size_in(Abi::R580, class, true),
-            abi::parameter_size_in(Abi::R615, class, true),
+            abi::parameter_size_in(Abi::Gmc, class, true),
             "{class:#x}"
         );
         assert_eq!(
             abi::parameter_size_in(Abi::R580, class, false),
-            abi::parameter_size_in(Abi::R615, class, false),
+            abi::parameter_size_in(Abi::Gmc, class, false),
             "{class:#x}"
         );
     }
     // a class 615 dropped
     assert!(abi::parameter_size_in(Abi::R580, 0xc3c0, true).is_ok());
-    assert!(abi::parameter_size_in(Abi::R615, 0xc3c0, true).is_err());
+    assert!(abi::parameter_size_in(Abi::Gmc, 0xc3c0, true).is_err());
 }
 
 #[test]
 fn gr_get_info_takes_63_entries_under_615() {
     assert_eq!(abi::gr_info_max_size_in(Abi::R580), 0x3a);
-    assert_eq!(abi::gr_info_max_size_in(Abi::R615), 0x3f);
+    assert_eq!(abi::gr_info_max_size_in(Abi::Gmc), 0x3f);
     // trial 615-5: libcuda 615 asks GR_GET_INFO for NV2080_CTRL_GR_INFO_MAX_SIZE = 0x3f entries; the nested list
     // has to be planned for all of them. Under the 580 interface 0x3f is planned too (R620 userspace, whose
     // extra indices gsp_route answers); the native 580 handler keeps 0x3a (`abi::gr_info_max_size`).
@@ -289,8 +289,8 @@ fn gr_get_info_takes_63_entries_under_615() {
         (Abi::R580, 0x3a, true),
         (Abi::R580, 0x3f, true),
         (Abi::R580, 0x40, false),
-        (Abi::R615, 0x3f, true),
-        (Abi::R615, 0x40, false),
+        (Abi::Gmc, 0x3f, true),
+        (Abi::Gmc, 0x40, false),
     ] {
         params[0..4].copy_from_slice(&(count as u32).to_le_bytes());
         abi::set_thread_override(Some(abi));
@@ -307,7 +307,7 @@ fn gr_get_info_takes_63_entries_under_615() {
 /// (`gsp_route::gsp_param_size`, `gr_info_v2_layout`): those entries are the booted GSP-RM's layouts.
 #[test]
 fn gsp_side_info_v2_layouts_follow_the_table() {
-    use crate::gpu::gsp_615::rm_layout;
+    use crate::gpu::gsp_gmc::rm_layout;
     let size = |abi, cmd| control_info_in(abi, cmd).map_or(0, |m| m.param_size as usize);
     // GR_GET_INFO_V2 on Subdevice and Device: (entries, grRouteInfo, bytes) as gr_info_v2_layout derives them
     for cmd in [0x2080_1228, 0x0080_1110] {
@@ -317,7 +317,7 @@ fn gsp_side_info_v2_layouts_follow_the_table() {
         };
         assert_eq!(layout(Abi::R580), (58, 472, 488), "{cmd:#x}");
         assert_eq!(
-            layout(Abi::R615),
+            layout(Abi::Gmc),
             (
                 rm_layout::GR_INFO_MAX_SIZE,
                 rm_layout::GR_GET_INFO_V2_ROUTE,
@@ -328,9 +328,9 @@ fn gsp_side_info_v2_layouts_follow_the_table() {
     }
     // GPU_GET_INFO_V2: NV2080_CTRL_GPU_INFO_MAX_LIST_SIZE 0x46 (580) and 0x48 (615) entries
     assert_eq!((size(Abi::R580, 0x2080_0102) - 4) / 8, 0x46);
-    assert_eq!((size(Abi::R615, 0x2080_0102) - 4) / 8, 0x48);
+    assert_eq!((size(Abi::Gmc, 0x2080_0102) - 4) / 8, 0x48);
     // BUS_GET_INFO_V2 and GET_CLASSLIST_V2 kept their layouts
-    for abi in [Abi::R580, Abi::R615] {
+    for abi in [Abi::R580, Abi::Gmc] {
         assert_eq!(size(abi, 0x2080_1823), 420);
         assert_eq!(size(abi, 0x0080_0292), 804);
     }
