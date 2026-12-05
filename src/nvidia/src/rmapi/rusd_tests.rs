@@ -135,13 +135,16 @@ fn allocation_masks_are_united_per_gpu() {
     assert_eq!(t.object_gpu(3, 0x10), Some(OTHER));
 }
 
+/// A status GSP-RM returned (`NV_ERR_INVALID_ARGUMENT`): a rejection, unlike the transport's [`UNCONFIRMED`].
+const REFUSED: NvStatus = status::INVALID_ARGUMENT;
+
 #[test]
 fn a_refused_allocation_poll_drops_the_object_without_an_update() {
     let mut t = table();
     let mut gsp = Gsp::new();
-    gsp.reply = NvStatus(0x65);
+    gsp.reply = REFUSED;
     assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
-    assert_eq!(t.alloc_poll(1, 0x10, 0x3, gsp.send()), NvStatus(0x65));
+    assert_eq!(t.alloc_poll(1, 0x10, 0x3, gsp.send()), REFUSED);
     assert_eq!(t.object_gpu(1, 0x10), None);
     assert_eq!(t.buffer(GPU).unwrap().last_mask, 0);
     // the destructor of the failed object finds nothing to update
@@ -157,11 +160,8 @@ fn request_data_poll_restores_the_mask_on_failure() {
     assert_eq!(t.request_data_poll(1, 0x10, 0x3, gsp.send()), status::OK);
     // unchanged mask: nothing
     assert_eq!(t.request_data_poll(1, 0x10, 0x3, gsp.send()), status::OK);
-    gsp.reply = NvStatus(0x65);
-    assert_eq!(
-        t.request_data_poll(1, 0x10, 0xf, gsp.send()),
-        NvStatus(0x65)
-    );
+    gsp.reply = REFUSED;
+    assert_eq!(t.request_data_poll(1, 0x10, 0xf, gsp.send()), REFUSED);
     gsp.reply = status::OK;
     // the failed 0xf is not the object's mask: asking for 0x3 again sends nothing
     assert_eq!(t.request_data_poll(1, 0x10, 0x3, gsp.send()), status::OK);
@@ -256,11 +256,8 @@ fn poll_interval_requests_follow_the_stock_cases() {
         ]
     );
     // a refused shorter interval leaves the object's interval as it was
-    gsp.reply = NvStatus(0x65);
-    assert_eq!(
-        t.request_poll_interval(1, 0x10, 150, gsp.send()),
-        NvStatus(0x65)
-    );
+    gsp.reply = REFUSED;
+    assert_eq!(t.request_poll_interval(1, 0x10, 150, gsp.send()), REFUSED);
     gsp.reply = status::OK;
     assert_eq!(
         t.request_poll_interval(1, 0x11, 150, gsp.send()),
