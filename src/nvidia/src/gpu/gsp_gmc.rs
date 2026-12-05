@@ -294,16 +294,16 @@ mod tests {
         let mut version = None;
         let mut flags = [0u64; 4];
         crate::gpu::nvkv::decode(&buf, n, |it| {
-            use crate::gpu::nvgmc_keys::si;
+            let si = &crate::profile::keys().si;
             use crate::gpu::nvkv::Value;
             match (it.key, it.value) {
-                (k, Value::Array8(b)) if k == si::KERNEL_DRIVER_VERSION_STRING => {
+                (k, Value::Array8(b)) if k == si.kernel_driver_version_string => {
                     version = Some(b.to_vec())
                 }
-                (k, Value::U64(v)) if (si::PCIE_FLAGS..=si::VF_FLAGS).contains(&k) => {
-                    flags[(k - si::PCIE_FLAGS) as usize] = v
+                (k, Value::U64(v)) if (si.pcie_flags..=si.vf_flags).contains(&k) => {
+                    flags[(k - si.pcie_flags) as usize] = v
                 }
-                (k, Value::U32(v)) if k == si::UNSTABLE_INTERFACE_SUPPORT => assert_eq!(v, 3),
+                (k, Value::U32(v)) if k == si.unstable_interface_support => assert_eq!(v, 3),
                 _ => {}
             }
             true
@@ -505,12 +505,12 @@ pub struct BusInfo {
 
 impl BusInfo {
     /// `NVKV_NUM64(BUSINFO_DEVICE_ID, ...) | VENDOR_ID | SUBDEVICE_ID | SUBVENDOR_ID`
-    pub const fn packed(&self) -> u64 {
-        use crate::gpu::nvgmc_keys::si;
-        si::BUSINFO_DEVICE_ID.num64(self.device_id as u64)
-            | si::BUSINFO_VENDOR_ID.num64(self.vendor_id as u64)
-            | si::BUSINFO_SUBDEVICE_ID.num64(self.subdevice_id as u64)
-            | si::BUSINFO_SUBVENDOR_ID.num64(self.subvendor_id as u64)
+    pub fn packed(&self) -> u64 {
+        let si = &crate::profile::keys().si;
+        si.businfo_device_id.num64(self.device_id as u64)
+            | si.businfo_vendor_id.num64(self.vendor_id as u64)
+            | si.businfo_subdevice_id.num64(self.subdevice_id as u64)
+            | si.businfo_subvendor_id.num64(self.subvendor_id as u64)
     }
 }
 
@@ -659,7 +659,7 @@ pub enum SystemInfoError {
     BufferTooSmall { needed_words: u64 },
 }
 
-fn flag(field: crate::gpu::nvgmc_keys::Field, on: bool) -> u64 {
+fn flag(field: crate::profile::gmc_keys::Field, on: bool) -> u64 {
     field.num64(u64::from(on))
 }
 
@@ -670,18 +670,18 @@ pub fn encode_system_info(
     out: &mut [u8],
     s: &SystemInfo<'_>,
 ) -> core::result::Result<u64, SystemInfoError> {
-    use crate::gpu::nvgmc_keys::si;
+    let si = &crate::profile::keys().si;
     use crate::gpu::nvkv::Encoder;
     let mut e = Encoder::new(out, 0);
 
     e.seq32(
         0,
-        si::PCI_DEVICE_ID,
+        si.pci_device_id,
         &[s.pci_device_id, s.pci_sub_device_id, s.pci_revision_id],
     );
     e.seq64(
         0,
-        si::GPU_PHYS_ADDR,
+        si.gpu_phys_addr,
         &[
             s.gpu_phys_addr,
             s.gpu_phys_fb_addr,
@@ -691,181 +691,177 @@ pub fn encode_system_info(
     );
     e.seq64(
         0,
-        si::NV_DOMAIN_BUS_DEVICE_FUNC,
+        si.nv_domain_bus_device_func,
         &[s.nv_domain_bus_device_func],
     );
-    e.imm32(0, si::HOST_ARCH, s.host_arch);
-    e.imm32(0, si::HOST_OS_TYPE, s.host_os_type);
+    e.imm32(0, si.host_arch, s.host_arch);
+    e.imm32(0, si.host_os_type, s.host_os_type);
 
     let mut pcie_flags = 0u64;
     if let Some(b) = &s.bif {
         e.seq32(
             0,
-            si::PCI_CONFIG_MIRROR_BASE,
+            si.pci_config_mirror_base,
             &[b.pci_config_mirror_base, b.pci_config_mirror_size],
         );
-        pcie_flags |= flag(si::PCIE_FLAGS_MNOC_AVAILABLE, b.mnoc_available)
-            | flag(si::PCIE_FLAGS_FLR_SUPPORTED, b.flr_supported)
+        pcie_flags |= flag(si.pcie_flags_mnoc_available, b.mnoc_available)
+            | flag(si.pcie_flags_flr_supported, b.flr_supported)
             | flag(
-                si::PCIE_FLAGS_PCIE_POWER_CONTROL_PRESENT,
+                si.pcie_flags_pcie_power_control_present,
                 b.pcie_power_control_present,
             )
-            | flag(si::PCIE_FLAGS_64B_BAR0_SUPPORTED, b.bar0_64b_supported);
-        e.imm32(0, si::CHIPSET_L1SS_ENABLE, b.chipset_l1ss_enable);
+            | flag(si.pcie_flags_64b_bar0_supported, b.bar0_64b_supported);
+        e.imm32(0, si.chipset_l1ss_enable, b.chipset_l1ss_enable);
         e.seq32(
             0,
-            si::PCIE_POWER_CONTROL_VALUE,
+            si.pcie_power_control_value,
             &[
                 b.pcie_power_control_value,
                 b.pf0_device_control2,
                 b.link_cap,
             ],
         );
-        e.seq64(0, si::PCIE_ATOMICS_OP_MASK, &[b.pcie_atomics_op_mask]);
+        e.seq64(0, si.pcie_atomics_op_mask, &[b.pcie_atomics_op_mask]);
         e.imm32(
             0,
-            si::PCIE_ATOMICS_CPL_DEV_CAP_MASK,
+            si.pcie_atomics_cpl_dev_cap_mask,
             b.pcie_atomics_cpl_dev_cap_mask,
         );
     }
     if let Some(pa) = s.sim_access_buf_phys_addr {
-        e.seq64(0, si::SIM_ACCESS_BUF_PHYS_ADDR, &[pa]);
+        e.seq64(0, si.sim_access_buf_phys_addr, &[pa]);
     }
     if let Some(pa) = s.notify_op_shared_surf_phys_addr {
-        e.seq64(0, si::NOTIFY_OP_SHARED_SURF_PHYS_ADDR, &[pa]);
+        e.seq64(0, si.notify_op_shared_surf_phys_addr, &[pa]);
     }
-    e.seq64(
-        0,
-        si::CONSOLE_MEM_SIZE,
-        &[s.console_mem_size, s.max_user_va],
-    );
+    e.seq64(0, si.console_mem_size, &[s.console_mem_size, s.max_user_va]);
     if let Some(cl) = &s.core_logic {
-        e.seq64(0, si::CL_FLAGS, &[cl.flags]);
-        e.seq64(0, si::FHB_BUSINFO, &[cl.fhb.packed(), cl.chipset.packed()]);
+        e.seq64(0, si.cl_flags, &[cl.flags]);
+        e.seq64(0, si.fhb_businfo, &[cl.fhb.packed(), cl.chipset.packed()]);
         e.seq32(
             0,
-            si::FHB_BUSINFO_REVISION_ID,
+            si.fhb_businfo_revision_id,
             &[
                 u32::from(cl.fhb.revision_id),
                 u32::from(cl.chipset.revision_id),
             ],
         );
-        e.imm32(0, si::CHIPSET, cl.chipset_id);
+        e.imm32(0, si.chipset, cl.chipset_id);
     }
-    e.imm32(0, si::HOST_PAGE_SIZE, s.host_page_size);
+    e.imm32(0, si.host_page_size, s.host_page_size);
     if let Some(a) = &s.acpi {
-        e.imm32(0, si::ACPI_DOD_STATUS, a.dod_status);
-        e.array32(0, si::ACPI_DOD_ACPI_IDS, a.dod_acpi_ids);
+        e.imm32(0, si.acpi_dod_status, a.dod_status);
+        e.array32(0, si.acpi_dod_acpi_ids, a.dod_acpi_ids);
         e.seq32(
             0,
-            si::ACPI_JT_STATUS,
+            si.acpi_jt_status,
             &[a.jt_status, a.jt_caps, a.jt_rev_id, a.jt_sbios_caps],
         );
-        e.imm32(0, si::ACPI_MUX_TABLE_LEN, a.mux.len() as u32);
+        e.imm32(0, si.acpi_mux_table_len, a.mux.len() as u32);
         for (i, (mode, part, state)) in a.mux.iter().enumerate() {
             let i = i as u64;
             e.seq32(
                 i,
-                si::ACPI_MUX_MODE_ACPI_ID,
+                si.acpi_mux_mode_acpi_id,
                 &[mode.acpi_id, mode.mode, mode.status],
             );
             e.seq32(
                 i,
-                si::ACPI_MUX_PART_ACPI_ID,
+                si.acpi_mux_part_acpi_id,
                 &[part.acpi_id, part.mode, part.status],
             );
             e.seq32(
                 i,
-                si::ACPI_MUX_STATE_ACPI_ID,
+                si.acpi_mux_state_acpi_id,
                 &[state.acpi_id, state.mode, state.status],
             );
         }
-        e.seq32(0, si::ACPI_CAPS_STATUS, &[a.caps_status, a.optimus_caps]);
+        e.seq32(0, si.acpi_caps_status, &[a.caps_status, a.optimus_caps]);
     }
     e.seq32(
         0,
-        si::HYPERVISOR_TYPE,
+        si.hypervisor_type,
         &[s.hypervisor_type, s.virtual_config_bits],
     );
-    e.seq32(0, si::VF_TOTAL_VFS, &[s.vf_total_vfs, s.vf_first_vf_offset]);
-    e.seq64(0, si::VF_FIRST_BAR0_ADDRESS, &s.vf_first_bar_address);
-    e.seq64(0, si::SYS_TIMER_OFFSET_NS, &[s.sys_timer_offset_ns]);
-    e.imm32(0, si::GRID_BUILD_CSP, s.grid_build_csp);
+    e.seq32(0, si.vf_total_vfs, &[s.vf_total_vfs, s.vf_first_vf_offset]);
+    e.seq64(0, si.vf_first_bar0_address, &s.vf_first_bar_address);
+    e.seq64(0, si.sys_timer_offset_ns, &[s.sys_timer_offset_ns]);
+    e.imm32(0, si.grid_build_csp, s.grid_build_csp);
 
-    pcie_flags |= flag(si::PCIE_FLAGS_GPU_BEHIND_BRIDGE, s.gpu_behind_bridge)
+    pcie_flags |= flag(si.pcie_flags_gpu_behind_bridge, s.gpu_behind_bridge)
         | flag(
-            si::PCIE_FLAGS_UPSTREAM_L0S_UNSUPPORTED,
+            si.pcie_flags_upstream_l0s_unsupported,
             s.upstream_l0s_unsupported,
         )
         | flag(
-            si::PCIE_FLAGS_UPSTREAM_L1_UNSUPPORTED,
+            si.pcie_flags_upstream_l1_unsupported,
             s.upstream_l1_unsupported,
         )
         | flag(
-            si::PCIE_FLAGS_UPSTREAM_L1_POR_SUPPORTED,
+            si.pcie_flags_upstream_l1_por_supported,
             s.upstream_l1_por_supported,
         )
         | flag(
-            si::PCIE_FLAGS_UPSTREAM_L1_POR_MOBILE_ONLY,
+            si.pcie_flags_upstream_l1_por_mobile_only,
             s.upstream_l1_por_mobile_only,
         )
-        | flag(si::PCIE_FLAGS_IS_CXL_DEVICE, s.is_cxl_device)
+        | flag(si.pcie_flags_is_cxl_device, s.is_cxl_device)
         | flag(
-            si::PCIE_FLAGS_UPSTREAM_ADDRESS_VALID,
+            si.pcie_flags_upstream_address_valid,
             s.upstream_address_valid,
         );
-    let platform_flags = flag(si::PLATFORM_FLAGS_SYSTEM_HAS_MUX, s.system_has_mux)
-        | flag(si::PLATFORM_FLAGS_IS_PASSTHRU, s.is_passthru)
-        | flag(si::PLATFORM_FLAGS_IS_PRIMARY, s.is_primary)
-        | flag(si::PLATFORM_FLAGS_S0IX_SUPPORT, s.s0ix_support)
-        | flag(si::PLATFORM_FLAGS_GSP_NOCAT_ENABLED, s.gsp_nocat_enabled)
+    let platform_flags = flag(si.platform_flags_system_has_mux, s.system_has_mux)
+        | flag(si.platform_flags_is_passthru, s.is_passthru)
+        | flag(si.platform_flags_is_primary, s.is_primary)
+        | flag(si.platform_flags_s0ix_support, s.s0ix_support)
+        | flag(si.platform_flags_gsp_nocat_enabled, s.gsp_nocat_enabled)
         | flag(
-            si::PLATFORM_FLAGS_ENABLE_DYN_GRAN_PAGE_ARRAYS,
+            si.platform_flags_enable_dyn_gran_page_arrays,
             s.enable_dyn_gran_page_arrays,
         )
-        | flag(si::PLATFORM_FLAGS_IS_GRID_BUILD, s.is_grid_build)
+        | flag(si.platform_flags_is_grid_build, s.is_grid_build)
         | flag(
-            si::PLATFORM_FLAGS_RESERVE_ZERO_FB_ADDR_AS_REGION,
+            si.platform_flags_reserve_zero_fb_addr_as_region,
             s.reserve_zero_fb_addr_as_region,
         );
     let mut feature_flags = flag(
-        si::FEATURE_FLAGS_UNIX_HDMI_FRL_COMPLIANCE,
+        si.feature_flags_unix_hdmi_frl_compliance,
         s.unix_hdmi_frl_compliance,
     ) | flag(
-        si::FEATURE_FLAGS_PRESERVE_VIDEO_MEM_ALLOCS,
+        si.feature_flags_preserve_video_mem_allocs,
         s.preserve_video_mem_allocs,
-    ) | flag(si::FEATURE_FLAGS_TDR_EVENT_SUPPORTED, s.tdr_event_supported);
+    ) | flag(si.feature_flags_tdr_event_supported, s.tdr_event_supported);
     if let Some((stretch_vblank, window_channel_always_mapped)) = s.display {
-        feature_flags |= flag(si::FEATURE_FLAGS_STRETCH_VBLANK_CAPABLE, stretch_vblank)
+        feature_flags |= flag(si.feature_flags_stretch_vblank_capable, stretch_vblank)
             | flag(
-                si::FEATURE_FLAGS_WINDOW_CHANNEL_ALWAYS_MAPPED,
+                si.feature_flags_window_channel_always_mapped,
                 window_channel_always_mapped,
             );
     }
     if let Some(clock_boost) = s.fsp_clock_boost {
-        feature_flags |= flag(si::FEATURE_FLAGS_CLOCK_BOOST_SUPPORTED, clock_boost);
+        feature_flags |= flag(si.feature_flags_clock_boost_supported, clock_boost);
     }
-    let vf_flags = flag(si::VF_FLAGS_64BIT_BAR0, s.vf_64bit_bar[0])
-        | flag(si::VF_FLAGS_64BIT_BAR1, s.vf_64bit_bar[1])
-        | flag(si::VF_FLAGS_64BIT_BAR2, s.vf_64bit_bar[2]);
+    let vf_flags = flag(si.vf_flags_64bit_bar0, s.vf_64bit_bar[0])
+        | flag(si.vf_flags_64bit_bar1, s.vf_64bit_bar[1])
+        | flag(si.vf_flags_64bit_bar2, s.vf_64bit_bar[2]);
     e.seq64(
         0,
-        si::PCIE_FLAGS,
+        si.pcie_flags,
         &[pcie_flags, platform_flags, feature_flags, vf_flags],
     );
 
     // NVKV_SET_STRING8 bounds by sizeof(the literal), i.e. the string plus its NUL
-    e.string8(0, si::KERNEL_DRIVER_NAME, b"NVRM\0", 5);
+    e.string8(0, si.kernel_driver_name, b"NVRM\0", 5);
     e.string8(
         0,
-        si::KERNEL_DRIVER_VERSION_STRING,
+        si.kernel_driver_version_string,
         s.driver_version,
         s.driver_version.len(),
     );
-    e.imm32(0, si::KERNEL_DRIVER_CHANGELIST, s.driver_changelist);
-    let unstable = si::UNSTABLE_INTERFACE_SUPPORT_RPC.num64(1)
-        | si::UNSTABLE_INTERFACE_SUPPORT_EVENTS.num64(1);
-    e.imm32(0, si::UNSTABLE_INTERFACE_SUPPORT, unstable as u32);
+    e.imm32(0, si.kernel_driver_changelist, s.driver_changelist);
+    let unstable =
+        si.unstable_interface_support_rpc.num64(1) | si.unstable_interface_support_events.num64(1);
+    e.imm32(0, si.unstable_interface_support, unstable as u32);
 
     for r in s.registry {
         // `pEntry->length == 0` entries are skipped before anything else (a DWORD's length is 4)
@@ -878,18 +874,18 @@ pub fn encode_system_info(
         }
         match r.value {
             RegValue::Dword(v) => {
-                e.string8(0, si::REGKEY_NAME, r.name, name_len);
-                e.imm32(0, si::REGKEY_VALUE_U32, v);
+                e.string8(0, si.regkey_name, r.name, name_len);
+                e.imm32(0, si.regkey_value_u32, v);
             }
             RegValue::Binary(b) => {
                 if b.len() <= 4096 {
-                    e.string8(0, si::REGKEY_NAME, r.name, name_len);
-                    e.array8(0, si::REGKEY_VALUE_BINARY, b);
+                    e.string8(0, si.regkey_name, r.name, name_len);
+                    e.array8(0, si.regkey_value_binary, b);
                 }
             }
             RegValue::String(v) => {
-                e.string8(0, si::REGKEY_NAME, r.name, name_len);
-                e.string8(0, si::REGKEY_VALUE_STRING, v, v.len());
+                e.string8(0, si.regkey_name, r.name, name_len);
+                e.string8(0, si.regkey_value_string, v, v.len());
             }
         }
     }
@@ -1134,7 +1130,7 @@ fn string_copy(dest: &mut [u8], src: &[u8]) {
 /// `gpuGetRmEngineTypeCapsFromGMCEngineIdMasks_IMPL`: mask `i` covers NVGMC engine type `start + i`, bit `j` its
 /// instance `j`; mapped RM engine types other than NULL set their caps bit.
 fn engine_caps_from_gmc_masks(caps: &mut [u32; 3], masks: &[u8], start: u64) {
-    use crate::gpu::nvgmc_keys::engine::GMC_TO_RM;
+    let gmc_to_rm = crate::profile::keys().gmc_to_rm;
     for (i, chunk) in masks.as_chunks::<8>().0.iter().enumerate() {
         let mask = u64::from_le_bytes(*chunk);
         let engine_type = (start + i as u64) as u32;
@@ -1143,7 +1139,7 @@ fn engine_caps_from_gmc_masks(caps: &mut [u32; 3], masks: &[u8], start: u64) {
                 continue;
             }
             let id = (engine_type & 0xffff) | ((j & 0xffff) << 16);
-            if let Some(&(_, rm)) = GMC_TO_RM.iter().find(|&&(gmc, _)| gmc == id) {
+            if let Some(&(_, rm)) = gmc_to_rm.iter().find(|&&(gmc, _)| gmc == id) {
                 if rm != 0 {
                     caps[(rm / 32) as usize] |= 1 << (rm % 32);
                 }
@@ -1159,7 +1155,7 @@ pub fn decode_static_info(
     words: u64,
     out: &mut StaticInfo,
 ) -> core::result::Result<(), StaticInfoError> {
-    use crate::gpu::nvgmc_keys::sc;
+    let sc = &crate::profile::keys().sc;
     use crate::gpu::nvkv::{decode, Item, Value};
     out.clear();
     let mut failure = None;
@@ -1188,9 +1184,9 @@ pub fn decode_static_info(
     let r = decode(kv, words, |it| {
         let o = &mut *out;
         let ok = match it.key {
-            k if k == sc::GPU_NAME_STRING || k == sc::GPU_SHORT_NAME_STRING => match it.value {
+            k if k == sc.gpu_name_string || k == sc.gpu_short_name_string => match it.value {
                 Value::Array8(b) if it.index == 0 && !b.is_empty() => {
-                    let dest = if k == sc::GPU_NAME_STRING {
+                    let dest = if k == sc.gpu_name_string {
                         &mut o.gpu_name
                     } else {
                         &mut o.gpu_short_name
@@ -1200,28 +1196,28 @@ pub fn decode_static_info(
                 }
                 _ => false,
             },
-            k if k == sc::GPU_GID_SHA1 => array8(&it, 256)
+            k if k == sc.gpu_gid_sha1 => array8(&it, 256)
                 .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.gid[..b.len()], b))
                 .is_some(),
-            k if k == sc::CHIP_SKU => array8(&it, 9)
+            k if k == sc.chip_sku => array8(&it, 9)
                 .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.chip_sku[..b.len()], b))
                 .is_some(),
-            k if k == sc::CHIP_SKU_MODIFIER => array8(&it, 5)
+            k if k == sc.chip_sku_modifier => array8(&it, 5)
                 .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.chip_sku_mod[..b.len()], b))
                 .is_some(),
-            k if k == sc::PROJECT => array8(&it, 5)
+            k if k == sc.project => array8(&it, 5)
                 .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.project[..b.len()], b))
                 .is_some(),
-            k if k == sc::PROJECT_SKU => array8(&it, 5)
+            k if k == sc.project_sku => array8(&it, 5)
                 .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.project_sku[..b.len()], b))
                 .is_some(),
-            k if k == sc::PROJECT_SKU_MODIFIER => array8(&it, 2)
+            k if k == sc.project_sku_modifier => array8(&it, 2)
                 .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.project_sku_mod[..b.len()], b))
                 .is_some(),
-            k if k == sc::CDP => array8(&it, 6)
+            k if k == sc.cdp => array8(&it, 6)
                 .map(|b| crate::gpu::ga10x_gsp::copy(&mut o.cdp[..b.len()], b))
                 .is_some(),
-            k if k == sc::ECID_INFO => match it.value {
+            k if k == sc.ecid_info => match it.value {
                 Value::Array64(b) if it.index == 0 && b.len() <= 16 => {
                     for (i, c) in b.as_chunks::<8>().0.iter().enumerate() {
                         o.ecid[i] = u64::from_le_bytes(*c);
@@ -1230,18 +1226,18 @@ pub fn decode_static_info(
                 }
                 _ => false,
             },
-            k if k == sc::FB_REGION_COUNT => match single(&it, false, 1) {
+            k if k == sc.fb_region_count => match single(&it, false, 1) {
                 Some(v) if v <= FB_REGION_MAX as u64 => {
                     o.num_fb_regions = v as u32;
                     true
                 }
                 _ => false,
             },
-            k if (sc::FB_REGION_BASE..=sc::FB_REGION_RESERVED).contains(&k) => {
+            k if (sc.fb_region_base..=sc.fb_region_reserved).contains(&k) => {
                 match single(&it, true, u64::from(o.num_fb_regions)) {
                     Some(v) => {
                         let r = &mut o.fb_regions[it.index as usize];
-                        match k - sc::FB_REGION_BASE {
+                        match k - sc.fb_region_base {
                             0 => r.base = v,
                             1 => r.limit = v,
                             _ => r.reserved = v,
@@ -1251,29 +1247,29 @@ pub fn decode_static_info(
                     None => false,
                 }
             }
-            k if k == sc::FB_REGION_PERFORMANCE
-                || k == sc::FB_REGION_TAG
-                || k == sc::FB_REGION_FLAGS =>
+            k if k == sc.fb_region_performance
+                || k == sc.fb_region_tag
+                || k == sc.fb_region_flags =>
             {
                 match single(&it, false, u64::from(o.num_fb_regions)) {
                     Some(v) => {
                         let r = &mut o.fb_regions[it.index as usize];
-                        if k == sc::FB_REGION_PERFORMANCE {
+                        if k == sc.fb_region_performance {
                             r.performance = v as u32;
-                        } else if k == sc::FB_REGION_TAG {
+                        } else if k == sc.fb_region_tag {
                             r.tag = v as u32;
                         } else {
                             r.support_compressed =
-                                sc::FB_REGION_FLAGS_IS_COMPRESSION_SUPPORTED.val64(v) != 0;
-                            r.support_iso = sc::FB_REGION_FLAGS_IS_ISO_SUPPORTED.val64(v) != 0;
-                            r.protected = sc::FB_REGION_FLAGS_IS_PROTECTED.val64(v) != 0;
+                                sc.fb_region_flags_is_compression_supported.val64(v) != 0;
+                            r.support_iso = sc.fb_region_flags_is_iso_supported.val64(v) != 0;
+                            r.protected = sc.fb_region_flags_is_protected.val64(v) != 0;
                         }
                         true
                     }
                     None => false,
                 }
             }
-            k if k == sc::ENGINE_MASK => match it.value {
+            k if k == sc.engine_mask => match it.value {
                 Value::U64(v) => {
                     engine_caps_from_gmc_masks(&mut o.engine_caps, &v.to_le_bytes(), it.index);
                     true
@@ -1287,67 +1283,67 @@ pub fn decode_static_info(
             k => {
                 // the single-value keys: u32 ones, then u64 ones; anything else is ignored
                 let u32_keys = [
-                    sc::SKU_BOARD_ID,
-                    sc::SKU_CONFIG_VERSION,
-                    sc::SKU_BUSINESS_CYCLE,
-                    sc::CHIP_SUB_REV,
-                    sc::EMULATION_REV1,
-                    sc::INTERNAL_CLIENT_HANDLE,
-                    sc::INTERNAL_DEVICE_HANDLE,
-                    sc::INTERNAL_SUBDEVICE_HANDLE,
-                    sc::GC6_RTD3_TOTAL_BOARD_POWER,
-                    sc::GC6_RTD3_PERST_DELAY,
-                    sc::SRIOV_MAX_GFID,
-                    sc::VBIOS_SUB_VENDOR,
-                    sc::VBIOS_SUB_DEVICE,
-                    sc::VBIOS_REVISION,
-                    sc::VBIOS_OEM_REVISION,
-                    sc::VGX_VERSION,
+                    sc.sku_board_id,
+                    sc.sku_config_version,
+                    sc.sku_business_cycle,
+                    sc.chip_sub_rev,
+                    sc.emulation_rev1,
+                    sc.internal_client_handle,
+                    sc.internal_device_handle,
+                    sc.internal_subdevice_handle,
+                    sc.gc6_rtd3_total_board_power,
+                    sc.gc6_rtd3_perst_delay,
+                    sc.sriov_max_gfid,
+                    sc.vbios_sub_vendor,
+                    sc.vbios_sub_device,
+                    sc.vbios_revision,
+                    sc.vbios_oem_revision,
+                    sc.vgx_version,
                 ];
                 let u64_keys = [
-                    sc::FB_LENGTH,
-                    sc::SRIOV_BAR0_SIZE,
-                    sc::SRIOV_BAR1_SIZE,
-                    sc::SRIOV_BAR2_SIZE,
-                    sc::BAR1_PDE_BASE,
-                    sc::BAR2_PDE_BASE,
-                    sc::VMMU_SEGMENT_SIZE,
-                    sc::PDI,
-                    sc::WPR_LAYOUT_NON_WPR_HEAP_OFFSET,
-                    sc::WPR_LAYOUT_FRTS_OFFSET,
-                    sc::BRANDING,
-                    sc::POWER_FEATURES,
-                    sc::MISC_FEATURES,
+                    sc.fb_length,
+                    sc.sriov_bar0_size,
+                    sc.sriov_bar1_size,
+                    sc.sriov_bar2_size,
+                    sc.bar1_pde_base,
+                    sc.bar2_pde_base,
+                    sc.vmmu_segment_size,
+                    sc.pdi,
+                    sc.wpr_layout_non_wpr_heap_offset,
+                    sc.wpr_layout_frts_offset,
+                    sc.branding,
+                    sc.power_features,
+                    sc.misc_features,
                 ];
                 if u32_keys.contains(&k) {
                     match single(&it, false, 1) {
                         Some(v) => {
                             let v32 = v as u32;
                             match k {
-                                _ if k == sc::SKU_BOARD_ID => o.sku_board_id = v32,
-                                _ if k == sc::SKU_CONFIG_VERSION => o.sku_config_version = v32,
-                                _ if k == sc::SKU_BUSINESS_CYCLE => o.sku_business_cycle = v32,
-                                _ if k == sc::CHIP_SUB_REV => o.chip_sub_rev = v as u8,
-                                _ if k == sc::EMULATION_REV1 => o.emulation_rev1 = v32,
-                                _ if k == sc::INTERNAL_CLIENT_HANDLE => o.internal_client = v32,
-                                _ if k == sc::INTERNAL_DEVICE_HANDLE => o.internal_device = v32,
-                                _ if k == sc::INTERNAL_SUBDEVICE_HANDLE => {
+                                _ if k == sc.sku_board_id => o.sku_board_id = v32,
+                                _ if k == sc.sku_config_version => o.sku_config_version = v32,
+                                _ if k == sc.sku_business_cycle => o.sku_business_cycle = v32,
+                                _ if k == sc.chip_sub_rev => o.chip_sub_rev = v as u8,
+                                _ if k == sc.emulation_rev1 => o.emulation_rev1 = v32,
+                                _ if k == sc.internal_client_handle => o.internal_client = v32,
+                                _ if k == sc.internal_device_handle => o.internal_device = v32,
+                                _ if k == sc.internal_subdevice_handle => {
                                     o.internal_subdevice = v32
                                 }
-                                _ if k == sc::GC6_RTD3_TOTAL_BOARD_POWER => {
+                                _ if k == sc.gc6_rtd3_total_board_power => {
                                     o.rtd3_gc6_total_board_power = v as u16
                                 }
-                                _ if k == sc::GC6_RTD3_PERST_DELAY => {
+                                _ if k == sc.gc6_rtd3_perst_delay => {
                                     o.rtd3_gc6_perst_delay = v as u16
                                 }
-                                _ if k == sc::SRIOV_MAX_GFID => o.sriov_max_gfid = v32,
-                                _ if k == sc::VBIOS_SUB_VENDOR => o.vbios_sub_vendor = v32,
-                                _ if k == sc::VBIOS_SUB_DEVICE => o.vbios_sub_device = v32,
-                                _ if k == sc::VBIOS_REVISION => o.vbios_revision = v32,
-                                _ if k == sc::VBIOS_OEM_REVISION => o.vbios_oem_revision = v32,
+                                _ if k == sc.sriov_max_gfid => o.sriov_max_gfid = v32,
+                                _ if k == sc.vbios_sub_vendor => o.vbios_sub_vendor = v32,
+                                _ if k == sc.vbios_sub_device => o.vbios_sub_device = v32,
+                                _ if k == sc.vbios_revision => o.vbios_revision = v32,
+                                _ if k == sc.vbios_oem_revision => o.vbios_oem_revision = v32,
                                 _ => o.vgx_version = Some(v32),
                             }
-                            if (sc::VBIOS_SUB_VENDOR..=sc::VBIOS_OEM_REVISION).contains(&k) {
+                            if (sc.vbios_sub_vendor..=sc.vbios_oem_revision).contains(&k) {
                                 o.vbios_valid = true;
                             }
                             true
@@ -1358,27 +1354,27 @@ pub fn decode_static_info(
                     match single(&it, true, 1) {
                         Some(v) => {
                             match k {
-                                _ if k == sc::FB_LENGTH => o.fb_length = v,
-                                _ if k == sc::SRIOV_BAR0_SIZE => o.sriov_bar_size[0] = v,
-                                _ if k == sc::SRIOV_BAR1_SIZE => o.sriov_bar_size[1] = v,
-                                _ if k == sc::SRIOV_BAR2_SIZE => o.sriov_bar_size[2] = v,
-                                _ if k == sc::BAR1_PDE_BASE => o.bar1_pde_base = v,
-                                _ if k == sc::BAR2_PDE_BASE => o.bar2_pde_base = v,
-                                _ if k == sc::VMMU_SEGMENT_SIZE => o.vmmu_segment_size = v,
-                                _ if k == sc::PDI => {
+                                _ if k == sc.fb_length => o.fb_length = v,
+                                _ if k == sc.sriov_bar0_size => o.sriov_bar_size[0] = v,
+                                _ if k == sc.sriov_bar1_size => o.sriov_bar_size[1] = v,
+                                _ if k == sc.sriov_bar2_size => o.sriov_bar_size[2] = v,
+                                _ if k == sc.bar1_pde_base => o.bar1_pde_base = v,
+                                _ if k == sc.bar2_pde_base => o.bar2_pde_base = v,
+                                _ if k == sc.vmmu_segment_size => o.vmmu_segment_size = v,
+                                _ if k == sc.pdi => {
                                     o.pdi = v;
                                     o.pdi_valid = true;
                                 }
-                                _ if k == sc::WPR_LAYOUT_NON_WPR_HEAP_OFFSET => {
+                                _ if k == sc.wpr_layout_non_wpr_heap_offset => {
                                     o.non_wpr_heap_offset = v
                                 }
-                                _ if k == sc::WPR_LAYOUT_FRTS_OFFSET => o.frts_offset = v,
-                                _ if k == sc::BRANDING => {
+                                _ if k == sc.wpr_layout_frts_offset => o.frts_offset = v,
+                                _ if k == sc.branding => {
                                     for (i, b) in o.branding.iter_mut().enumerate() {
                                         *b = (v >> i) & 1 != 0;
                                     }
                                 }
-                                _ if k == sc::POWER_FEATURES => {
+                                _ if k == sc.power_features => {
                                     for (i, b) in o.power.iter_mut().enumerate() {
                                         *b = (v >> i) & 1 != 0;
                                     }
@@ -1718,20 +1714,21 @@ pub enum GmcEvent {
     /// `gmcapiLoadAndExecHsBinary` -> `kgspLoadAndExecuteHsBinary_GA102`.
     ExecHsBinary(HsBinaryParams),
     /// Another `GMCAPI_KERNEL` command (generic bootloader, resume done, vGPU, MMU fault queued).
-    Kernel(&'static crate::gpu::nvgmc_keys::gmcapi::Entry),
+    Kernel(&'static crate::profile::gmc_keys::gmcapi::Entry),
     /// A `GMCAPI_PHYSICAL` command: the reference would forward it to GSP-RM again.
-    Physical(&'static crate::gpu::nvgmc_keys::gmcapi::Entry),
+    Physical(&'static crate::profile::gmc_keys::gmcapi::Entry),
 }
 
 /// `gmcapiDispatch` for an event (`gmcapiCommand(pGpu, cmd, data, size, NULL, NULL)`): unknown ID, request too
 /// small for a fixed-size type and an output type that does not fit the zero-byte output are refused with the
 /// reference's status, in its order.
 pub fn check_gmc_event(command: u32, data: &[u8]) -> core::result::Result<GmcEvent, u32> {
-    use crate::gpu::nvgmc_keys::gmcapi::{DYNAMIC, TABLE};
+    use crate::profile::gmc_keys::gmcapi::DYNAMIC;
+    let table = crate::profile::keys().gmcapi;
     if command == 0 {
         return Err(gmc::ERR_INTERNAL_RM_ERROR); // NV_ASSERT_OR_RETURN(pCtx->command != 0, ...)
     }
-    let Some(e) = TABLE.iter().find(|e| e.id == command) else {
+    let Some(e) = table.iter().find(|e| e.id == command) else {
         return Err(gmc::ERR_INVALID_COMMAND_ID);
     };
     if e.request_size != DYNAMIC && (data.len() as u64) < u64::from(e.request_size) {

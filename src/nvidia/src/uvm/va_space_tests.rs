@@ -4237,12 +4237,14 @@ fn routes_615() {
         ioctl::route_in(Abi::R580, ioctl::UVM_FREE),
         ioctl::route_of(ioctl::UVM_FREE)
     );
-    // range groups and the rest 615 dropped are unknown there
-    for command in ioctl::REMOVED_615 {
-        assert!(
-            ioctl::route_in(Abi::Gmc, command).is_none(),
-            "{command:#x}"
-        );
+    // range groups and the rest 615 dropped are unknown there (the hand-checked list of the 615 port; the
+    // generated profile must carry exactly these)
+    const REMOVED_615: [u32; 12] = [
+        0x09, 0x0b, 0x12, 0x13, 0x17, 0x18, 0x1f, 0x28, 0x29, 0x35, 0x36, 0x37,
+    ];
+    assert_eq!(crate::profile::current().uvm.removed, &REMOVED_615[..]);
+    for command in REMOVED_615 {
+        assert!(ioctl::route_in(Abi::Gmc, command).is_none(), "{command:#x}");
         assert!(
             ioctl::route_in(Abi::R580, command).is_some(),
             "{command:#x}"

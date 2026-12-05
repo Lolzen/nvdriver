@@ -7,7 +7,7 @@ use super::*;
 use crate::gpu::gsp_rpc::{
     GmcApiHeader, GMCAPI_HEADER_BYTES, GMCAPI_HEADER_COMMAND_FLAGS_RESPONSE,
 };
-use crate::gpu::nvgmc_keys::gmcapi::FLAGS_FIRE_AND_FORGET;
+use crate::profile::gmc_keys::gmcapi::FLAGS_FIRE_AND_FORGET;
 use std::format;
 use std::string::String;
 use std::vec::Vec;

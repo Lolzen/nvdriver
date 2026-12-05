@@ -372,8 +372,14 @@ def render_keys_type(union: dict) -> str:
 
 
 def render_keys(version: str, keys: dict, union: dict) -> str:
+    # the sentinels only when the release lacks a key of the union (an unused import fails clippy)
+    lacking = {kind for group in ("si", "sc") for name, kind in union[group].items()
+               if name not in {k[0] for k in keys[group]}}
+    names = ["gmcapi::Entry", "Field", "Keys", "ScKeys", "SiKeys"]
+    names += ["NO_FIELD"] if "field" in lacking else []
+    names += ["NO_KEY"] if "value" in lacking else []
     lines = [GENERATED.format(version) + " (keys.json)", "",
-             "use crate::profile::gmc_keys::{gmcapi::Entry, Field, Keys, ScKeys, SiKeys, NO_FIELD, NO_KEY};", "",
+             f"use crate::profile::gmc_keys::{{{', '.join(names)}}};", "",
              "#[rustfmt::skip]", "pub static KEYS: Keys = Keys {"]
     for group, title in (("si", "SiKeys"), ("sc", "ScKeys")):
         have = {name: (kind, a, b, header) for name, kind, a, b, header in keys[group]}
