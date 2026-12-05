@@ -197,13 +197,18 @@ fn freed_objects_drop_out_of_the_union_once_reconciled() {
             (GPU, req(0x0, 500))
         ]
     );
-    // reconcile errors are only logged: the state stays at what GSP-RM accepted
+    // a failed reconcile update leaves the state at what GSP-RM accepted and stays pending; the next one that
+    // goes through brings GSP-RM to the union (retry exhaustion: a_failed_reconcile_stays_pending_for_a_few_tries)
     assert_eq!(t.add_object(GPU, 1, 0x12), status::OK);
     assert_eq!(t.alloc_poll(1, 0x12, 0x4, gsp.send()), status::OK);
     gsp.reply = NvStatus(0x65);
     t.remove_object(1, 0x12);
     t.reconcile(gsp.send());
     assert_eq!(t.buffer(GPU).unwrap().last_mask, 0x4);
+    assert!(t.needs_reconcile());
+    gsp.reply = status::OK;
+    t.reconcile(gsp.send());
+    assert_eq!(t.buffer(GPU).unwrap().last_mask, 0x0);
     assert!(!t.needs_reconcile());
 }
 
