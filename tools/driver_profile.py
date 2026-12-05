@@ -205,11 +205,16 @@ def cmd_add(args) -> int:
     if not (tree / "version.mk").is_file():
         die(f"{tree} is not an open-gpu-kernel-modules checkout")
     version = gmc_facts.tree_version(tree)
-    out = DATA / version
-    out.mkdir(parents=True, exist_ok=True)
-    print(f"release {version}: {out.relative_to(ROOT)}")
+    final = DATA / version
+    print(f"release {version}: {final.relative_to(ROOT)}")
     with tempfile.TemporaryDirectory() as tmpd:
         tmp = Path(tmpd)
+        # everything is extracted into a staging directory and published only when all of it succeeded, so a
+        # failed (re)run leaves no partial release that `releases()` or `generate` would pick up
+        out = tmp / "data"
+        out.mkdir()
+        if (final / "rmapi-tables-open.json").is_file():
+            shutil.copy2(final / "rmapi-tables-open.json", out / "rmapi-tables-open.json")
         sources = {"version": version, "ogkm": f"open-gpu-kernel-modules@{version}"}
         firmware_dir = Path(args.firmware_dir) if args.firmware_dir else None
         if args.run:
@@ -228,8 +233,7 @@ def cmd_add(args) -> int:
             sources["nv_kernel_sha256"] = sha256(obj)
             decode_tables(obj, tree, out / "rmapi-tables-open.json")
         elif args.rmapi_tables:
-            if Path(args.rmapi_tables).resolve() != (out / "rmapi-tables-open.json").resolve():
-                shutil.copy(args.rmapi_tables, out / "rmapi-tables-open.json")
+            shutil.copy(args.rmapi_tables, out / "rmapi-tables-open.json")
         elif not (out / "rmapi-tables-open.json").is_file():
             die("need --run, --nv-kernel or --rmapi-tables for the RM API tables")
         tables = json.loads((out / "rmapi-tables-open.json").read_text())
@@ -260,21 +264,31 @@ def cmd_add(args) -> int:
         (out / "references.json").write_text(json.dumps(
             {name: {"file": f, "sha256": h} for name, (f, h, _) in sorted(bodies.items())}, indent=1) + "\n")
         (out / "sources.json").write_text(json.dumps(sources, indent=1, sort_keys=True) + "\n")
-    vectors = PROFILE_DIR / module(version) / "vectors"
-    vectors.mkdir(parents=True, exist_ok=True)
-    for tool, name in ORACLES.items():
-        print(f"  oracle vectors: {name}")
-        r = subprocess.run([sys.executable, str(TOOLS / f"oracle_gmc_{tool}.py"), "--root", str(tree),
-                            "--out", str(vectors / name)], capture_output=True, text=True)
-        if r.returncode != 0:
-            print(r.stdout[-3000:] + r.stderr[-3000:])
-            die(f"oracle_gmc_{tool}.py failed on {version}: the reference code changed shape; port it first")
+        staged_vectors = tmp / "vectors"
+        staged_vectors.mkdir()
+        for tool, name in ORACLES.items():
+            print(f"  oracle vectors: {name}")
+            r = subprocess.run([sys.executable, str(TOOLS / f"oracle_gmc_{tool}.py"), "--root", str(tree),
+                                "--out", str(staged_vectors / name)], capture_output=True, text=True)
+            if r.returncode != 0:
+                print(r.stdout[-3000:] + r.stderr[-3000:])
+                die(f"oracle_gmc_{tool}.py failed on {version}: the reference code changed shape; port it first")
+        # publish: the extracted files replace their earlier copies (reviewed.json and other files stay)
+        final.mkdir(parents=True, exist_ok=True)
+        for f in sorted(out.iterdir()):
+            shutil.copy2(f, final / f.name)
+        vectors = PROFILE_DIR / module(version) / "vectors"
+        vectors.mkdir(parents=True, exist_ok=True)
+        for f in sorted(staged_vectors.iterdir()):
+            shutil.copy2(f, vectors / f.name)
     generate(check=False)
     base = args.base or previous(version)
     if base:
         write_report(version, base)
     else:
         print("  first profile: no report")
+        for i in open_items(version):
+            print(f"  OPEN {i['text']}")
     return 0
 
 
@@ -521,13 +535,23 @@ def render_struct(prefix: str, node: dict, indent: int) -> list:
     return out
 
 
+def invariant_items(facts: dict) -> list:
+    """The fixed invariants the release breaks: they need no earlier profile to compare with."""
+    return [item("invariant", f"invariant:{k}",
+                 f"`{k}` is {d['release']} (nvdriver's GMCAPI code is written for {d['nvdriver']})", True)
+            for k, d in facts.get("invariant_diffs", {}).items()]
+
+
 def open_items(version: str) -> list:
+    """The blocking report items not yet reviewed; without a report (the first profile) the fixed invariants."""
     path = REPORTS / f"{version}.json"
-    if not path.is_file():
-        return []
+    if path.is_file():
+        items = json.loads(path.read_text())["items"]
+    else:
+        items = invariant_items(load(version, "facts.json"))
     reviewed = DATA / version / "reviewed.json"
     done = json.loads(reviewed.read_text()) if reviewed.is_file() else {}
-    return [i for i in json.loads(path.read_text())["items"] if i["blocking"] and i["id"] not in done]
+    return [i for i in items if i["blocking"] and i["id"] not in done]
 
 
 def render_profile(version: str) -> str:
@@ -690,9 +714,7 @@ def report_items(version: str, base: str) -> list:
         if a != b:
             items.append(item("data", f"identity:{k}", f"identity `{k}`: {a!r} -> {b!r}", False))
     # 2. invariants
-    for k, d in new_f.get("invariant_diffs", {}).items():
-        items.append(item("invariant", f"invariant:{k}",
-                          f"`{k}` is {d['release']} (nvdriver's GMCAPI code is written for {d['nvdriver']})", True))
+    items += invariant_items(new_f)
     for k in sorted(set(new_f["facts"]) | set(old_f["facts"])):
         if k in gmc_facts.INVARIANTS and gmc_facts.INVARIANTS[k] is None:
             a, b = old_f["facts"].get(k), new_f["facts"].get(k)

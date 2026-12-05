@@ -117,6 +117,7 @@ def probe(rm: Path) -> str:
 
 
 def collect(root: Path, tmp: Path, tag: str):
+    root = root.resolve()  # the compiler runs in rm: every path handed to it is absolute
     rm = root / "src/nvidia"
     src, exe = tmp / f"probe-{tag}.c", tmp / f"probe-{tag}"
     src.write_text(probe(rm))
@@ -132,7 +133,11 @@ def collect(root: Path, tmp: Path, tag: str):
     cmd = ["gdb", "-batch", "-nx"]
     for _, t in TYPES:
         cmd += ["-ex", f"echo @@{t}\\n", "-ex", f"ptype /o {t}"]
-    out = subprocess.run(cmd + [str(exe)], capture_output=True, text=True).stdout
+    r = subprocess.run(cmd + [str(exe)], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stderr.write(r.stderr[-2000:])
+        raise SystemExit(f"gdb failed for {tag} (rc {r.returncode})")
+    out = r.stdout
     layouts = {}
     for chunk in out.split("@@")[1:]:
         name, _, body = chunk.partition("\n")
@@ -157,16 +162,22 @@ def main() -> int:
         n580, l580 = collect(Path(args.root580), Path(d), "580")
         n615, l615 = collect(Path(args.root615), Path(d), "615")
     diffs = 0
+    # a value or layout that was not measured on both sides is not "same": it counts as a difference
     for n in NUMBERS:
-        same = n580.get(n) == n615.get(n)
+        a, b = n580.get(n), n615.get(n)
+        measured = a not in (None, "undefined") and b not in (None, "undefined")
+        same = measured and a == b
         diffs += not same
-        print(f"{'same' if same else 'DIFF'}  {n}: {n580.get(n)} / {n615.get(n)}")
+        label = "same" if same else ("DIFF" if measured else "MISSING")
+        print(f"{label}  {n}: {a} / {b}")
     for use, t in TYPES:
         a, b = l580.get(t, "missing"), l615.get(t, "missing")
         size = re.search(r"total size \(bytes\):\s*(\d+)", b)
-        same = a == b and "No symbol" not in a
+        measured = "total size (bytes)" in a and "total size (bytes)" in b
+        same = measured and a == b
         diffs += not same
-        print(f"{'same' if same else 'DIFF'}  {use}: {t} ({size.group(1) if size else '?'} bytes)")
+        label = "same" if same else ("DIFF" if measured else "MISSING")
+        print(f"{label}  {use}: {t} ({size.group(1) if size else '?'} bytes)")
         if not same:
             import difflib
             for line in difflib.unified_diff(a.splitlines(), b.splitlines(), "580", "615", lineterm="", n=1):

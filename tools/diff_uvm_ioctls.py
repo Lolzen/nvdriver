@@ -6,8 +6,9 @@ from each tree's own headers.
     OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_uvm_ioctls.py [--show NAME ...]
     OPEN_GPU_ROOT_580=... OPEN_GPU_ROOT_615=... python3 tools/diff_uvm_ioctls.py --check-rust
 
-`--check-rust` checks the routes nvdriver uses under the 615 interface (`src/nvidia/src/uvm/ioctl.rs`:
-`ROUTES_615` first, then the 580 `ROUTES`/`EXT_ROUTES`, minus `REMOVED_615`) against the 615 headers: every
+`--check-rust` checks the routes nvdriver uses under a driver profile's interface (`--profile`, default 615.71.09:
+the profile's generated `UVM_ROUTES` first, then the 580 `ROUTES`/`EXT_ROUTES` of `src/nvidia/src/uvm/ioctl.rs`, minus
+the profile's `uvm.removed`) against that release's headers: every
 615 ioctl nvdriver routes has the 615 size and `rmStatus` offset, `REMOVED_615` is exactly the set 615 dropped,
 and no route survives for a command 615 does not have.
 
@@ -24,7 +25,7 @@ import sys
 import tempfile
 
 HEADERS = ["uvm_linux_ioctl.h", "uvm_ioctl.h"]
-DEF = re.compile(r"^#define\s+(UVM_\w+)\s+(UVM_IOCTL_BASE\(\s*\d+\s*\)|0x[0-9a-fA-F]+)", re.M)
+DEF = re.compile(r"^#define\s+(UVM_\w+)\s+(UVM_IOCTL_BASE\(\s*\d+\s*\)|0x[0-9a-fA-F]+|\d+)(?=\s|$)", re.M)
 TYPEDEF = re.compile(r"\}\s*(UVM_\w+_PARAMS)\s*;")
 
 
@@ -40,8 +41,11 @@ def collect(root: Path, tmp: Path, tag: str):
     pre = subprocess.run(["gcc", *flags, "-E", "-P", str(hdr)], capture_output=True, text=True, check=True).stdout
     declared = {m.group(1) for m in re.finditer(r"^#define\s+(UVM_\w+)\s", macros, re.M)}
     text = "\n".join((uvm / h).read_text() for h in HEADERS)
-    ioctls = {n: v for n, v in DEF.findall(text) if n in declared}
     types = sorted(set(TYPEDEF.findall(pre)))
+    # a command written as UVM_IOCTL_BASE(n) or hex, or as a plain decimal when it has a parameter struct (other
+    # decimal UVM_ macros are limits, not commands); its value is the compiled one either way
+    ioctls = {n: v for n, v in DEF.findall(text)
+              if n in declared and (not v.isdigit() or f"{n}_PARAMS" in types)}
     src, exe = tmp / f"uvm-{tag}.c", tmp / f"uvm-{tag}"
     lines = list(head)
     lines += [f"{t} *probe_{i};" for i, t in enumerate(types)]
@@ -59,11 +63,17 @@ def collect(root: Path, tmp: Path, tag: str):
     cmd = ["gdb", "-batch", "-nx"]
     for t in types:
         cmd += ["-ex", f"echo @@{t}\\n", "-ex", f"ptype /o {t}"]
-    out = subprocess.run(cmd + [str(exe)], capture_output=True, text=True).stdout
+    r = subprocess.run(cmd + [str(exe)], capture_output=True, text=True)
     layouts = {}
-    for chunk in out.split("@@")[1:]:
+    for chunk in r.stdout.split("@@")[1:]:
         name, _, body = chunk.partition("\n")
         layouts[name.strip()] = "\n".join(" ".join(line.split()) for line in body.splitlines() if line.strip())
+    # every struct must have come back with its size: a partial gdb run would make missing layouts look like
+    # parameterless commands
+    partial = [t for t in types if "total size (bytes)" not in layouts.get(t, "")]
+    if r.returncode != 0 or partial:
+        sys.stderr.write(r.stderr[-2000:])
+        raise SystemExit(f"gdb layouts incomplete for {tag} (rc {r.returncode}): {partial[:5]}")
     return numbers, layouts
 
 
@@ -71,18 +81,28 @@ ROUTE = re.compile(r'route\(\s*(0x[0-9a-fA-F]+),\s*"(\w+)",\s*(0x[0-9a-fA-F]+|\d
 
 
 def table(text, name):
-    start = text.index(f"pub const {name}:")
-    return text[start:text.index("];", start)]
+    m = re.search(rf"(?:pub const|static) {name}:", text)
+    if not m:
+        raise SystemExit(f"table {name} not found")
+    return text[m.start():text.index("];", m.start())]
 
 
-def check_rust(n5, n6, l6) -> int:
-    rs = (Path(__file__).resolve().parents[1] / "src/nvidia/src/uvm/ioctl.rs").read_text()
-    r615 = {int(c, 16): (nm, int(a, 0), int(b, 0)) for c, nm, a, b in ROUTE.findall(table(rs, "ROUTES_615"))}
+def check_rust(n5, n6, l6, profile: str) -> int:
+    src = Path(__file__).resolve().parents[1] / "src/nvidia/src"
+    rs = (src / "uvm/ioctl.rs").read_text()
+    prof_path = src / "profile" / f"v{profile.replace('.', '_')}.rs"
+    if not prof_path.is_file():
+        raise SystemExit(f"{prof_path}: no driver profile {profile}")
+    prof = prof_path.read_text()
+    r615 = {int(c, 16): (nm, int(a, 0), int(b, 0)) for c, nm, a, b in ROUTE.findall(table(prof, "UVM_ROUTES"))}
     r580 = {}
     for t in ("ROUTES", "EXT_ROUTES"):
         for c, nm, a, b in ROUTE.findall(table(rs, t)):
             r580[int(c, 16)] = (nm, int(a, 0), int(b, 0))
-    removed = {int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", table(rs, "REMOVED_615").split("=", 1)[1])}
+    m = re.search(r"removed:\s*&\[([^\]]*)\]", prof)
+    if not m:
+        raise SystemExit(f"{prof_path}: uvm.removed not found")
+    removed = {int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", m.group(1))}
     want_removed = {int(n5[k]) for k in set(n5) - set(n6)}
     errors = []
     if removed != want_removed:
@@ -100,11 +120,14 @@ def check_rust(n5, n6, l6) -> int:
                 continue  # an nvdriver extension route (not a 615 command): left as it is under 580
             errors.append(f"{nm} {cmd:#x}: not a 615 command")
             continue
-        body = l6.get(params_of(name), "")
+        if params_of(name) not in l6:
+            continue  # no params struct (collect has every struct the headers declare)
+        body = l6[params_of(name)]
         size6 = re.search(r"total size \(bytes\):\s*(\d+)", body)
         st6 = re.search(r"/\* *(\d+) *\| *4 \*/ NV_STATUS rmStatus", body)
         if not size6 or not st6:
-            continue  # no params struct (INITIALIZE-style)
+            errors.append(f"{nm} {cmd:#x}: {params_of(name)} has no size or rmStatus in its 615 layout")
+            continue
         checked += 1
         if (size, st) != (int(size6.group(1)), int(st6.group(1))):
             errors.append(f"{nm} {cmd:#x}: route ({size:#x}, {st:#x}) != 615 ({int(size6.group(1)):#x}, "
@@ -129,6 +152,7 @@ def main() -> int:
     ap.add_argument("--root615", default=os.environ.get("OPEN_GPU_ROOT_615", ""))
     ap.add_argument("--show", nargs="*", default=[], help="print these ioctls' 615 layouts")
     ap.add_argument("--check-rust", action="store_true")
+    ap.add_argument("--profile", default="615.71.09", help="driver profile whose UVM routes --check-rust checks")
     args = ap.parse_args()
     if not args.root580 or not args.root615:
         print("need OPEN_GPU_ROOT_580 and OPEN_GPU_ROOT_615")
@@ -137,7 +161,7 @@ def main() -> int:
         n5, l5 = collect(Path(args.root580), Path(d), "580")
         n6, l6 = collect(Path(args.root615), Path(d), "615")
     if args.check_rust:
-        return check_rust(n5, n6, l6)
+        return check_rust(n5, n6, l6, args.profile)
     diffs = 0
     names = sorted(set(n5) | set(n6), key=lambda n: int(n6.get(n, n5.get(n))))
     for name in names:

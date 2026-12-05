@@ -343,8 +343,14 @@ PROFILE_SOURCE_EXPR = {
 }
 
 
+def _live_source(path: Path) -> str:
+    """The file without its C comments, so a commented-out assignment is not taken for the live one."""
+    return re.sub(r"/\*.*?\*/|//[^\n]*", " ", path.read_text(), flags=re.S)
+
+
 def profile_values(root: Path, facts: dict) -> tuple:
-    """Profile field -> value, and the fields that could not be determined (field -> reason)."""
+    """Profile field -> value, and the fields that could not be determined (field -> reason). A source pattern
+    must match exactly once in the file's code (comments removed); several matches are ambiguous."""
     values, missing = {}, {}
     for field, fact in PROFILE_FACTS.items():
         if fact in facts:
@@ -353,17 +359,21 @@ def profile_values(root: Path, facts: dict) -> tuple:
             missing[field] = f"fact {fact} not produced"
     for field, (rel, pattern, base) in PROFILE_SOURCE_FACTS.items():
         path = root / rel
-        m = re.search(pattern, path.read_text()) if path.is_file() else None
-        if m:
-            values[field] = int(m.group(1), base)
+        found = {m.group(1) for m in re.finditer(pattern, _live_source(path))} if path.is_file() else set()
+        if len(found) == 1:
+            values[field] = int(found.pop(), base)
+        elif found:
+            missing[field] = f"{rel}: /{pattern}/ matches with different values {sorted(found)}"
         else:
             missing[field] = f"{rel}: /{pattern}/ not found"
     for field, (rel, pattern, expr) in PROFILE_SOURCE_EXPR.items():
         path = root / rel
-        if path.is_file() and re.search(pattern, path.read_text()):
+        n = len(re.findall(pattern, _live_source(path))) if path.is_file() else 0
+        if n == 1:
             values[field] = eval(expr, {"__builtins__": {}}, facts)  # names of header facts only
         else:
-            missing[field] = f"{rel}: /{pattern}/ not found (the expression changed)"
+            missing[field] = (f"{rel}: /{pattern}/ matches {n} times" if n
+                              else f"{rel}: /{pattern}/ not found (the expression changed)")
     return values, missing
 
 

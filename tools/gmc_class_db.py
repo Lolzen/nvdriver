@@ -36,15 +36,44 @@ def extract(tree: Path):
     rm = tree / "src/nvidia"
     text = (rm / "generated/g_gpu_class_list.c").read_text()
 
-    def body(name):
+    def items(name):
+        """The initializer of the array after `name`, split at its top-level commas: every entry, whatever the
+        layout, so an entry the patterns below do not take is reported instead of dropped."""
         a = text.index(name)
-        return text[a:text.index("};", a)]
+        a = text.index("= {", a) + 3
+        inner = re.sub(r"/\*.*?\*/|//[^\n]*", "", text[a:text.index("};", a)], flags=re.S)
+        out, depth, cur = [], 0, ""
+        for ch in inner:
+            depth += (ch == "{") - (ch == "}")
+            if ch == "," and depth == 0:
+                out.append(cur.strip())
+                cur = ""
+            else:
+                cur += ch
+        out.append(cur.strip())
+        return [i for i in out if i]
 
-    generic = re.findall(r"^\s+([A-Z0-9_]+),\s*$", body("genericClassDescriptorList[]"), re.M)
+    def names(name):
+        got = items(name)
+        bad = [i for i in got if not re.fullmatch(r"[A-Z0-9_]+", i)]
+        if bad:
+            sys.exit(f"{name}: entries not understood: {bad[:5]}")
+        return got
+
+    def descriptors(name):
+        rows = []
+        for i in items(name):
+            m = re.fullmatch(r"\{\s*([A-Z0-9_]+)\s*,\s*([A-Z_]+)\s*(?:\(\s*(\d+)\s*\))?\s*\}", i)
+            if not m:
+                sys.exit(f"{name}: entry not understood: {i}")
+            rows.append(m.groups())
+        return rows
+
+    generic = names("genericClassDescriptorList[]")
     chips = {}
     for chip in CHIPS:
-        noeng = re.findall(r"^\s+([A-Z0-9_]+),\s*$", body(f"gpuGetNoEngClassList_{chip}("), re.M)
-        eng = re.findall(r"\{ ([A-Z0-9_]+), ([A-Z_]+)(?:\((\d+)\))? \}", body(f"gpuGetEngClassDescriptorList_{chip}("))
+        noeng = names(f"gpuGetNoEngClassList_{chip}(")
+        eng = descriptors(f"gpuGetEngClassDescriptorList_{chip}(")
         rows = [(c, "ENG_GPU", None) for c in generic + noeng] + [(c, k, i) for c, k, i in eng]
         chips[chip] = rows
     names = sorted({c for rows in chips.values() for c, _, _ in rows})

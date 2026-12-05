@@ -28,7 +28,7 @@ ARRAY = re.compile(r"static const struct NVOC_EXPORTED_METHOD_DEF (__nvoc_export
 
 
 def extract(root: Path, jobs_dir: Path):
-    rm = root / "src/nvidia"
+    rm = root.resolve() / "src/nvidia"  # the compiler runs in rm: every path handed to it is absolute
     methods, failed = [], []
     for f in sorted((rm / "generated").glob("g_*_nvoc.c")):
         arrays = ARRAY.findall(f.read_text(errors="replace"))
@@ -51,7 +51,11 @@ def extract(root: Path, jobs_dir: Path):
         if r.returncode != 0:
             failed.append((f.name, r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "?"))
             continue
-        out = subprocess.run([str(exe)], capture_output=True, text=True).stdout
+        run = subprocess.run([str(exe)], capture_output=True, text=True)
+        if run.returncode != 0:
+            failed.append((f.name, f"probe exited with {run.returncode}"))
+            continue
+        out = run.stdout
         for line in out.splitlines():
             cls, mid, size, flags, access = line.split()
             methods.append({"class": cls, "id": int(mid), "size": int(size), "flags": int(flags),
@@ -78,6 +82,10 @@ def main() -> int:
         for name, err in failed:
             print(f"compile failed: {name}: {err}")
         print(f"{len(methods)} methods from {args.root}")
+        if failed:
+            # a partial method list would read as methods the release removed
+            print(f"FAILED: {len(failed)} NVOC file(s) not extracted; nothing written or compared")
+            return 1
         if args.out:
             Path(args.out).write_text(json.dumps(methods, indent=0))
         rc = 0
@@ -97,6 +105,9 @@ def main() -> int:
             other, failed2 = extract(Path(args.diff), Path(d))
             for name, err in failed2:
                 print(f"compile failed (second tree): {name}: {err}")
+            if failed2:
+                print(f"FAILED: {len(failed2)} NVOC file(s) of the second tree not extracted; no diff")
+                return 1
             a, b = by_id(methods), by_id(other)
             added = sorted(set(b) - set(a))
             removed = sorted(set(a) - set(b))
