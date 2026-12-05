@@ -560,3 +560,27 @@ fn channel_alloc_layouts() {
     assert!(!sub_device_id_valid(0x30));
     assert!(!sub_device_id_valid(0x1_0000));
 }
+
+#[test]
+fn rm_rpc_record_too_short_for_its_header_is_ignored() {
+    use crate::gpu::gsp_rpc::NVDM_TYPE_RM_RPC;
+    // function at 12, sequence at 24: a 27-byte record cannot hold them and is dropped, never read past its end
+    let mut rec = std::vec![0u8; 28];
+    rec[12..16].copy_from_slice(&0x1001u32.to_le_bytes());
+    rec[24..28].copy_from_slice(&5u32.to_le_bytes());
+    assert_eq!(
+        classify_status_record(NVDM_TYPE_RM_RPC, &rec[..27], 0x1001, 5),
+        StatusRecord::Ignored
+    );
+    assert_eq!(
+        classify_status_record(NVDM_TYPE_RM_RPC, &rec, 0x1001, 5),
+        StatusRecord::Awaited
+    );
+    assert_eq!(
+        classify_status_record(NVDM_TYPE_RM_RPC, &rec, 0x1001, 6),
+        StatusRecord::RpcEvent {
+            function: 0x1001,
+            sequence: 5
+        }
+    );
+}
