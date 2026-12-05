@@ -64,6 +64,8 @@ check:
 	cd $(ROOT) && $(CARGO) clippy --workspace --all-targets -- -D warnings
 	cd $(ROOT) && $(CARGO) test --workspace --lib
 	cd $(ROOT) && python3 tools/generate_hardware.py --check
+	# the driver profiles render from the checked-in analysis JSON alone (no closed-driver analysis root needed)
+	cd $(ROOT) && python3 tools/driver_profile.py generate --check
 	cd $(ROOT) && python3 tests/kernel-module-gate/test_gate_cases.py
 	cd $(ROOT) && python3 tests/kernel-module-gate/test_symbol_conformance.py
 	@if [ -d "$(NV_RS_ANALYSIS_ROOT)/extracted/kernel" ]; then \
@@ -187,7 +189,6 @@ check-maintainer:
 	cd $(ROOT) && $(REA_PYTHON) tools/check_fault_default_size_binary.py --check
 	cd $(ROOT) && $(REA_PYTHON) tools/check_channel_bindings_binary.py
 	cd $(ROOT) && python3 tools/generate_rmapi_tables.py --check
-	cd $(ROOT) && python3 tools/driver_profile.py generate --check
 	cd $(ROOT) && $(REA_PYTHON) tools/check_rmapi_binary.py
 	cd $(ROOT) && python3 tools/generate_rmapi_class_db.py --check
 	cd $(ROOT) && NV_RS_RMAPI_ORACLE=$(ROOT)/target/rmapi/original-rmapi.txt $(CARGO) test -p nv-rs-core --lib rmapi::oracle_tests -- --include-ignored

@@ -6494,6 +6494,14 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 };
                 (Some(m), false)
             };
+            // semsurfConstruct_IMPL takes only memory whose NVOS32_ATTR_LOCATION is PCI; the RUSD object is built
+            // with attr 0 (gpushareddataConstruct_IMPL -> memConstructCommon), so a semaphore surface is never made
+            // on the GPU's RUSD buffer (GSP-RM writes it; the kernel side would write semaphore values into it)
+            if let memory::Backing::System { pages, .. } = sem_mem.backing {
+                if self.classes.rusd.is_buffer(sem_mem.gpu, pages) {
+                    return status::INVALID_PARAMETER;
+                }
+            }
             let caps = self.gpus.facts_mut(gpu_id).map_or(0, |g| g.semsurf_caps());
             let monitored_fence = (caps & 1) != 0;
             let is_64bit = (caps & 2) != 0;

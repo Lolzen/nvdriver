@@ -33,8 +33,11 @@ the CUDA parity suite with every digest equal to the stock 615 reference (differ
 mode). RUSD (`0xde`: one per-GPU buffer GSP-RM writes, poll mask union, `rmapi::rusd`) and HOST_GET_CAPS_V2 from the
 CPU-RM side are implemented after trial 615-9, offline only (in 615 mode; 580 mode keeps the zeroed per-object
 `0xde` buffer). The form merged with master (`nv615-renew`:
-one ABI selector, one CPU-RM info rule for both releases, the R620 translations limited to 580 GSP-RM) is checked
-offline only; it has not run on silicon yet.
+one ABI selector, one CPU-RM info rule for both releases, the R620 translations limited to 580 GSP-RM, the 615
+values from the 615.71.09 driver profile) ran on the RTX 4090 in trial 615-12 (`b65014b5`: `cuda_basic` round trip,
+CUDA parity suite with every digest equal to stock apart from the two known differences above, perf) and in a
+580-mode regression run (`f0b61a1d`: all steps passed). The PR 619 review fixes after that (615 event drain,
+RUSD lifetime and copies, per-GPU boot guard) are checked offline only.
 
 ---
 
