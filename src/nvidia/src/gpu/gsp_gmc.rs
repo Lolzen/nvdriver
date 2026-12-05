@@ -1753,8 +1753,12 @@ pub trait HsFalconIo {
     fn core_resume(&mut self) -> core::result::Result<(), u32>;
 }
 
-/// `s_dmaTransfer_GA102`. A transfer larger than 16 MiB is refused (`NV_ERR_INVALID_ARGUMENT`) instead of being
-/// looped over: falcon memories are far smaller, and the request comes from GSP-RM.
+/// The largest IMEM or DMEM transfer `exec_hs_binary` accepts. Not in the reference: falcon memories are far
+/// smaller, the sizes come from GSP-RM, and a larger one would loop for minutes (or wrap `bytesXfered`).
+const HS_DMA_MAX: u32 = 16 << 20;
+
+/// `s_dmaTransfer_GA102`. A transfer larger than [`HS_DMA_MAX`] is refused (`NV_ERR_INVALID_ARGUMENT`) instead of
+/// being looped over; `exec_hs_binary` already refused it before touching the falcon, this keeps the helper safe.
 fn hs_dma_transfer(
     io: &mut impl HsFalconIo,
     mut dest: u32,
@@ -1764,7 +1768,7 @@ fn hs_dma_transfer(
     cmd: u32,
 ) -> core::result::Result<(), u32> {
     use hs_regs::*;
-    if size > 16 << 20 {
+    if size > HS_DMA_MAX {
         return Err(0x1f);
     }
     io.poll(DMATRFCMD, DMATRFCMD_FULL, 0)?;
@@ -1786,12 +1790,16 @@ fn hs_dma_transfer(
 /// `kgspLoadAndExecuteHsBinary_GA102` (`kernel_gsp_falcon_ga102.c`), the CPU side of GMCAPI `EXEC_HS_BINARY`:
 /// wait for the GSP core to suspend, reset the falcon, DMA IMEM and DMEM from the given FB addresses, program
 /// the PKC boot ROM registers, `MAILBOX0 = FLCN_ERR_BINARY_NOT_STARTED`, `BOOTVEC`, start, wait for halt, then
-/// resume the GSP core. Returns the reference's `NV_STATUS` on failure.
+/// resume the GSP core. Returns the reference's `NV_STATUS` on failure. An IMEM or DMEM size above [`HS_DMA_MAX`]
+/// is refused with `NV_ERR_INVALID_ARGUMENT` before anything else, so the falcon's state is left as it was.
 pub fn exec_hs_binary(
     io: &mut impl HsFalconIo,
     p: &HsBinaryParams,
 ) -> core::result::Result<(), u32> {
     use hs_regs::*;
+    if p.ucode_imem_size > HS_DMA_MAX || p.ucode_dmem_size > HS_DMA_MAX {
+        return Err(0x1f);
+    }
     if let Err(s) = io.wait_processor_suspend() {
         let _ = io.rd(MAILBOX0); // printed by the reference
         return Err(s);

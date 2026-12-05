@@ -299,6 +299,56 @@ fn exec_hs_binary_matches_reference_trace() {
 }
 
 #[test]
+fn exec_hs_binary_refuses_oversized_transfers_before_touching_the_falcon() {
+    let base = HsBinaryParams {
+        imem_phys_addr: 0x1_2345_6700,
+        dmem_phys_addr: 0x1_2345_9a00,
+        ucode_imem_va: 0x100,
+        ucode_imem_pa: 0,
+        ucode_imem_size: 0x400,
+        ucode_dmem_va: 0,
+        ucode_dmem_pa: 0,
+        ucode_dmem_size: 0x200,
+        hs_sig_dmem_addr: 0x10,
+        engine_id_mask: 0x4,
+        ucode_id: 0x9,
+    };
+    let limit = 16u32 << 20;
+    for (imem, dmem, refused) in [
+        (limit + 1, 0x200, true),
+        (0x400, limit + 1, true),
+        (u32::MAX, u32::MAX, true),
+        (limit, limit, false),
+    ] {
+        let mut io = HsLog {
+            regs: std::vec![0; 0x4000],
+            mode: "idle",
+            dma_reads: 0,
+            fail: "",
+            log: Vec::new(),
+        };
+        io.regs[0x600 / 4] = 0xffff_ffff;
+        let p = HsBinaryParams {
+            ucode_imem_size: imem,
+            ucode_dmem_size: dmem,
+            ..base
+        };
+        let r = exec_hs_binary(&mut io, &p);
+        if refused {
+            assert_eq!(r, Err(0x1f), "imem {imem:#x} dmem {dmem:#x}");
+            // no suspend wait, no reset, no register access at all
+            assert!(
+                io.log.is_empty(),
+                "imem {imem:#x} dmem {dmem:#x}: {:?}",
+                io.log
+            );
+        } else {
+            assert_eq!(io.log.first().map(String::as_str), Some("SUSPEND"));
+        }
+    }
+}
+
+#[test]
 fn static_info_clear_is_zero() {
     // every field set to a non-zero value, then cleared: must equal the all-zero value field for field. One struct
     // literal without `..`: a field added to StaticInfo breaks this test until it is given a non-zero value here.
