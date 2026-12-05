@@ -121,6 +121,12 @@ CONF=$PREP/config
 
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { printf 'ABORT: %s\n' "$*" >&2; exit 1; }
+# die once the watchdog runs but before anything touched the GPU: disarm it first, or it restarts the machine
+die_disarmed() {
+    touch "$RUN/disarm"; kill "${KMSG_PID:-0}" 2>/dev/null
+    echo "stopped: $*" >> "$RUN/summary.txt"
+    die "$*"
+}
 sha_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 # The release of the installed (reference) kernel driver, e.g. 615.71.09; empty when none is loaded.
 ref_release() { head -n 1 /proc/driver/nvidia/version 2>/dev/null | grep -oE '[[:space:]][0-9]+\.[0-9]+(\.[0-9]+)?([[:space:]]|$)' | head -n 1 | tr -d '[:space:]'; }
@@ -590,9 +596,6 @@ watchdog() { # watchdog RUNDIR
     done
 }
 
-# Runs inside `unshare --mount --propagation private`: presents nvidia_rs's nodes under the names
-# the unmodified libraries open (same layout as tools/vm/run_vfio_guest.py), then execs the command.
-# Setup failures exit with 230..237 (no tested program uses those codes).
 # A /dev private to this mount namespace: a tmpfs holding a bind mount of every host /dev entry (symlinks
 # copied, /dev/char rebuilt), so the mount points and links made for the nvidia nodes below exist only here and
 # nothing is left in the host's /dev when the namespace ends.
@@ -616,6 +619,9 @@ private_dev() { # private_dev STAGEDIR
     done
 }
 
+# Runs inside `unshare --mount --propagation private`: presents nvidia_rs's nodes under the names
+# the unmodified libraries open (same layout as tools/vm/run_vfio_guest.py), then execs the command.
+# Setup failures exit with 230..238 (no tested program uses those codes).
 ns_child() { # ns_child RUNDIR BDF CMD...
     local run=$1 bdf=$2 st node idx p
     shift 2
@@ -815,9 +821,9 @@ EOF
         [ -z "$unlock_note" ] || echo "note: $unlock_note"
     } > "$RUN/info.txt"
     # the run keeps the config and the references it is compared with: a later prepare replaces those in $PREP
-    mkdir -p "$RUN/reference" && cp -p "$CONF" "$RUN/config" || die "cannot snapshot $CONF into $RUN"
+    mkdir -p "$RUN/reference" && cp -p "$CONF" "$RUN/config" || die_disarmed "cannot snapshot $CONF into $RUN"
     for f in $REF_FILES; do
-        [ ! -f "$PREP/$f" ] || cp -p "$PREP/$f" "$RUN/reference/" || die "cannot snapshot $PREP/$f into $RUN"
+        [ ! -f "$PREP/$f" ] || cp -p "$PREP/$f" "$RUN/reference/" || die_disarmed "cannot snapshot $PREP/$f into $RUN"
     done
     command -v lspci > /dev/null && timeout -k 10 30 lspci -vv -s "$BDF" > "$RUN/lspci-before.txt" 2>&1
     dmesg > "$RUN/dmesg-before.txt" 2>&1
@@ -831,9 +837,7 @@ EOF
             echo "unbound console: $(cat "$f/name")" >> "$RUN/info.txt"
         else
             # nothing has touched the GPU yet: no restart needed, but the driver must not share BAR1 with it
-            touch "$RUN/disarm"; kill "${KMSG_PID:-0}" 2>/dev/null
-            echo "stopped: could not unbind $(cat "$f/name" 2>/dev/null)" >> "$RUN/summary.txt"
-            die "could not unbind the framebuffer console $(cat "$f/name" 2>/dev/null); not loading nvidia_rs"
+            die_disarmed "could not unbind the framebuffer console $(cat "$f/name" 2>/dev/null); not loading nvidia_rs"
         fi
     done
     dmesg -n 1
