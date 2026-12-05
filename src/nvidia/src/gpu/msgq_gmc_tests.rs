@@ -462,3 +462,51 @@ fn element_header_is_mctp_nvdm() {
         Err(QueueError::InvalidParamStruct)
     );
 }
+
+#[test]
+fn rx_link_refuses_entries_inside_the_peer_header() {
+    let mut regs = LogRegs {
+        values: [0; 0x100],
+        log: Vec::new(),
+    };
+    let (size, msg) = (112u32, 16u32);
+    for (entry_off, want) in [(0u32, -12), (31, -12), (32, 0)] {
+        let mut q = Msgq::new();
+        assert_eq!(
+            q.tx_create(
+                &mut regs,
+                size,
+                msg,
+                4,
+                3,
+                gsp_queue_head(0),
+                gsp_queue_tail(0)
+            ),
+            0
+        );
+        // a header that passes every check of msgqRxLink, msg_count included
+        let their = TxHeader {
+            version_major: VERSION_MAJOR,
+            version_minor: VERSION_MINOR,
+            size,
+            msg_size: msg,
+            msg_count: (size - entry_off) / msg,
+            entry_off,
+        };
+        regs.log.clear();
+        let r = q.rx_link(
+            &mut regs,
+            &their,
+            size,
+            msg,
+            gsp_msgq_head(0),
+            gsp_msgq_tail(0),
+        );
+        assert_eq!(r, want, "entry_off {entry_off}");
+        assert_eq!(q.rx_linked(), want == 0, "entry_off {entry_off}");
+        if want != 0 {
+            // refused before linking: the tail register is not reset
+            assert!(regs.log.is_empty(), "entry_off {entry_off}: {:?}", regs.log);
+        }
+    }
+}

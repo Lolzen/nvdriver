@@ -192,7 +192,9 @@ impl Msgq {
     }
 
     /// `msgqRxLink` with the peer's header already read from its backing store (`their`); 0 or the reference's
-    /// negative code.
+    /// negative code. After all of the reference's checks, an `entry_off` inside the peer's 32-byte header is
+    /// refused with -12 (not in the reference, whose peer never sends one; -11 is its failed backend read): entries
+    /// there would overlap the header the peer keeps at the start of its store.
     pub fn rx_link(
         &mut self,
         regs: &mut impl Regs,
@@ -230,6 +232,9 @@ impl Msgq {
         // C computes this in unsigned 32-bit arithmetic: a garbage header must not panic here
         if self.rx.msg_count != size.wrapping_sub(self.rx.entry_off) / msg_size {
             return -10;
+        }
+        if self.rx.entry_off < TX_HEADER_BYTES as u32 {
+            return -12;
         }
         self.rx_linked = true;
         self.reg_rx_head = reg_head;
