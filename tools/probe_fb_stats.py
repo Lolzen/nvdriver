@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Read-only FB accounting probe for the stock driver and nvidia_rs: how the CPU-RM splits video memory.
 
-    python3 tools/probe_fb_stats.py [GPU_INDEX] > fb-stats.json
+    timeout -k 10 60 python3 tools/probe_fb_stats.py [GPU_INDEX] > fb-stats.json
+
+It opens `/dev/nvidia*`, so it always runs under its own `timeout` with a kill-after interval (AGENTS.md section 2;
+the trial script uses the same 60 s / 10 s), after the health checks there. The timeout ends a probe that waits
+too long; it does not recover a task stuck in uninterruptible sleep (state D): a probe that times out is a stop
+signal, not something to retry.
 
 One RM client, a device and a subdevice on GPU `GPU_INDEX` (probe order, default 0), then three non-privileged
 controls, then the client is freed. The GPU's device and subdevice instance come from
