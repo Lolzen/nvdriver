@@ -68,7 +68,7 @@ static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
 /// A driver profile's GSP-RM boot of a GPU is tried once until it is confirmed over: after a failed boot later opens of
 /// that GPU are refused instead of booting GSP-RM again on it; a GPU whose GSP-RM was stopped cleanly (`end`: falcons
 /// and DMA confirmed stopped, nothing left to restore, e.g. for suspend or RTD3) is re-armed, so the open after resume
-/// boots it again. Other GPUs keep their own attempt. Each entry is `gpu_id + 1` of a GPU that was tried (0: free).
+/// boots it again, and so is one whose open failed before GSP-RM's boot started (an allocation in `boot`). Other GPUs keep their own attempt. Each entry is `gpu_id + 1` of a GPU that was tried (0: free).
 static GMC_TRIED: [AtomicU32; MAX_GPUS] = [const { AtomicU32::new(0) }; MAX_GPUS];
 
 /// Records the first GMCAPI boot of `gpu_id`; `true` when it was tried already (or no entry is left to record it).
@@ -1663,6 +1663,8 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
         );
         return Err(ga10x_gsp::EOPNOTSUPP);
     }
+    // set once GSP-RM's boot starts: a failure before that (the allocations below) leaves no firmware or DMA state
+    let mut firmware_started = false;
     let r = (|| -> Result<*mut Ga10xGpu, (i32, bool, u32)> {
         // Safety: Ga10xGpu is valid all-zero (integers, bools, raw pointers, and the all-zero parts below).
         let mut h = unsafe { Heap::<Ga10xGpu>::zeroed() }.ok_or((ENOMEM, false, 0))?;
@@ -1673,6 +1675,7 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
         if g.scratch.is_null() {
             return Err((ENOMEM, false, 0));
         }
+        firmware_started = true;
         g.gsp = ga10x_gsp::boot(pci)
             .inspect_err(|_| ga10x_gsp::free(g.scratch))?
             .into_raw();
@@ -1713,6 +1716,10 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
             Ok(())
         }
         Err((e, dma_leaked, pending_hbm)) => {
+            if !firmware_started {
+                // out of memory before GSP-RM was touched: not an attempt, the next open may boot it
+                gmc_rearm(gpu_id);
+            }
             let quarantine = dma_leaked || pending_hbm != 0;
             slot.pci_token
                 .store(if quarantine { pci as usize } else { 0 }, Ordering::Relaxed);
