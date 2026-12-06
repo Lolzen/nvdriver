@@ -85,8 +85,34 @@ Run it with `sudo STAGE=2 bash tools/ada_desktop_trial.sh run`.
 
 (none yet)
 
-## A2, A4
+## A2: 3D and gaming
 
-Not started. A2 (OpenGL Xonotic, Vulkan + sparse CS2, Steam/Proton) needs A1 or A3 first. A4 (suspend/resume with a
-desktop, several monitors, console hand-over, DKMS, MOK) comes last. `./install.sh` as the normal boot only on the
-user's decision.
+Runs on the desktop of A1 or A3: `sudo [STAGE=2] MODE=session bash tools/ada_desktop_trial.sh run`.
+
+- After the KMS checks, the private X server comes up and an xterm asks for `JA`.
+- Then the user's own X session starts, as the user (`SESSION_CMD`, default `~/.xinitrc`, else an xterm; with
+  `dbus-run-session` when installed). Its environment points GL, EGL, GBM and Vulkan at the staged 580 libraries,
+  64-bit and 32-bit, for the Steam client and 32-bit games.
+- The Vulkan and EGL vendor files carry absolute library paths, so the Steam runtime container imports the 580
+  driver, never the system's own release. `x580.env` holds the same assignments for a shell.
+- The session lasts at most `SESSION_MINUTES` (default 120, cap 150 under the watchdog's 3 h). Logging out ends
+  the run, and the machine restarts.
+
+In the session:
+- OpenGL with Xonotic, Vulkan with sparse resources in CS2, Steam/Proton (DXVK, VKD3D). The checks cover ADA_A, GR
+  context and context switches, TSG and semaphores, sparse memory and VMM, PRIME/dma-buf and flip timing.
+- `tools/gpu_fault_probe.py`: a deliberate MMU fault and the recovery of a fresh context (the acceptance's "GPU
+  error caught, system recovers"), under its own `timeout`.
+
+**Acceptance:** FPS and frame times against the stock driver; one hour of sustained load without an Xid; the
+deliberate fault is caught and the system recovers. The machine's stock driver is 615.71.09, not 580: the stock
+reference is recorded on it and noted as such.
+
+### Runs
+
+(none yet)
+
+## A4
+
+Not started: suspend/resume with a desktop, several monitors, console hand-over, DKMS, MOK. `./install.sh` as the
+normal boot only on the user's decision.

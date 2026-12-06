@@ -43,6 +43,11 @@
 #   glxinfo, glxgears, vulkaninfo, vkcube and xrandr run on the screen, a hotplug check (unplug and replug a
 #   monitor) and a last question whether everything looked right. Without the JA the X server is stopped and the
 #   run ends: you need no second machine; if the screen stays dark, wait for the restart.
+#   MODE=session (A2): after the KMS checks the X server comes up, an xterm asks for JA, then YOUR X session runs
+#   as your user with the 580 libraries in its environment (SESSION_CMD, default ~/.xinitrc, else an xterm),
+#   SESSION_MINUTES long at most (default 120, cap 150). Use it for games, Steam/Proton, tools/ada_gaming_bench.sh
+#   and tools/gpu_fault_probe.py; log out to end the run (the machine then restarts). The on-screen checks of the
+#   default mode are skipped.
 #   UNLOAD=1: rmmod the drm and modeset modules (and the bridge) and nvidia_rs before the restart (the clean-unload
 #   check; off by default, as the compute trial never unloads nvidia_rs)
 # There is no SSH rescue path in this design: every result is on disk before the restart.
@@ -51,6 +56,12 @@ set -u
 GSP_RM=580   # track A runs in 580 mode
 STAGE=${STAGE:-1}
 case "$STAGE" in 1|2) ;; *) echo "ABORT: STAGE must be 1 (stock modeset/drm over the bridge) or 2 (nvidia_rs's own)" >&2; exit 1 ;; esac
+MODE=${MODE:-checks}
+case "$MODE" in checks|session) ;; *) echo "ABORT: MODE must be checks (default) or session" >&2; exit 1 ;; esac
+SESSION_MINUTES=${SESSION_MINUTES:-120}
+case "$SESSION_MINUTES" in ''|*[!0-9]*) echo "ABORT: SESSION_MINUTES must be a number of minutes" >&2; exit 1 ;; esac
+# the trial watchdog ends every run after 3 h; the steps before the session need about 20 min
+[ "$SESSION_MINUTES" -le 150 ] || { echo "ABORT: SESSION_MINUTES is at most 150 (the watchdog's 3 h cap)" >&2; exit 1; }
 export GSP_RM
 # the stock modules and the 580 libraries open the real /dev/nvidia* nodes (no private namespace here)
 EXTRA_INSMOD="compat_chardev_major=1${EXTRA_INSMOD:+ $EXTRA_INSMOD}"
@@ -71,6 +82,7 @@ XDISPLAY=:8
 XVT=vt8
 # Step budgets in seconds (the watchdog adds 60 s of grace to each).
 B_MOD=60 B_SMOKE=120 B_XSESSION=1500 B_UNLOAD=120
+[ "$MODE" = checks ] || B_XSESSION=$(( SESSION_MINUTES * 60 + 300 ))
 TRIAL_MINUTES=$(( (300 + B_INSMOD + B_NODES + B_FIRST_OPEN + 3 * B_MOD + B_SMOKE + 60 + B_XSESSION + 4 * 70
                    + B_UNLOAD + 240 + 59) / 60 ))
 
@@ -102,15 +114,36 @@ stage_x580() { # stage_x580 PKG
     [ -z "$missing" ] || { log "staged libraries lack:$missing"; return 1; }
     # GBM backend (the installer links nvidia-drm_gbm.so to the allocator library)
     [ ! -e "$X/lib/libnvidia-allocator.so.1" ] || ln -sf "$X/lib/libnvidia-allocator.so.1" "$X/gbm/nvidia-drm_gbm.so"
-    # vendor files: EGL as shipped, Vulkan from the template the installer fills in
-    [ ! -s "$pkg/10_nvidia.json" ] || cp -f "$pkg/10_nvidia.json" "$X/10_nvidia.json"
-    if [ -s "$pkg/nvidia_icd.json" ]; then
-        cp -f "$pkg/nvidia_icd.json" "$X/nvidia_icd.json"
-    elif [ -s "$pkg/nvidia_icd.json.template" ]; then
-        sed 's/__NV_VK_ICD__/libGLX_nvidia.so.0/' "$pkg/nvidia_icd.json.template" > "$X/nvidia_icd.json"
+    # 32-bit libraries (the Steam client and 32-bit games), when the package has them
+    if [ -d "$pkg/32" ]; then
+        mkdir -p "$X/lib32" || return 1
+        for f in "$pkg"/32/lib*.so."$NV_VER"; do
+            [ -e "$f" ] && cp -f "$f" "$X/lib32/"
+        done
+        ldconfig -n "$X/lib32" || return 1
     fi
+    # vendor files with ABSOLUTE library paths: the Steam runtime container (pressure-vessel) imports the host's
+    # driver by the files these name, and the system's own release must never be picked up. EGL as shipped,
+    # Vulkan from the file or the template the installer fills in; one Vulkan file per word size (the loader skips
+    # a library of the other one).
+    local icd=""
+    if [ -s "$pkg/nvidia_icd.json" ]; then
+        icd=$pkg/nvidia_icd.json
+    elif [ -s "$pkg/nvidia_icd.json.template" ]; then
+        icd=$pkg/nvidia_icd.json.template
+    fi
+    if [ -n "$icd" ]; then
+        sed -e "s|__NV_VK_ICD__|$X/lib/libGLX_nvidia.so.0|" -e "s|\"libGLX_nvidia.so.0\"|\"$X/lib/libGLX_nvidia.so.0\"|" \
+            "$icd" > "$X/nvidia_icd.json"
+        [ ! -e "$X/lib32/libGLX_nvidia.so.0" ] || sed -e "s|__NV_VK_ICD__|$X/lib32/libGLX_nvidia.so.0|" \
+            -e "s|\"libGLX_nvidia.so.0\"|\"$X/lib32/libGLX_nvidia.so.0\"|" "$icd" > "$X/nvidia_icd.i686.json"
+    fi
+    [ ! -s "$pkg/10_nvidia.json" ] \
+        || sed "s|\"libEGL_nvidia.so.0\"|\"$X/lib/libEGL_nvidia.so.0\"|" "$pkg/10_nvidia.json" > "$X/10_nvidia.json"
     [ -s "$X/10_nvidia.json" ] || log "WARN: no 10_nvidia.json in the package: EGL clients use the system's vendor files"
     [ -s "$X/nvidia_icd.json" ] || log "WARN: no Vulkan ICD file in the package: the Vulkan checks are skipped"
+    [ -d "$X/lib32" ] || log "WARN: no 32-bit libraries in the package: the Steam client and 32-bit games will not run"
+    x580_env_file > "$X/x580.env" || return 1
     return 0
 }
 
@@ -281,40 +314,94 @@ xterm_flow() { # xterm_flow RUNDIR
     exit 2
 }
 
-# The private X server and its xterm; the step's own timeout ends a hang. Exit status: the xterm flow's verdict,
-# 3 when the X server did not come up.
-xsession() { # xsession RUNDIR BDF
-    local run=$1 bdf=$2 xpid i rc
-    write_xorg_conf "$run/xorg.conf" "$bdf"
-    export LD_LIBRARY_PATH=$X/lib
-    export __GLX_VENDOR_LIBRARY_NAME=nvidia
-    [ ! -s "$X/10_nvidia.json" ] || export __EGL_VENDOR_LIBRARY_FILENAMES=$X/10_nvidia.json
-    [ ! -s "$X/nvidia_icd.json" ] || export VK_ICD_FILENAMES=$X/nvidia_icd.json
-    export GBM_BACKENDS_PATH=$X/gbm
+# The environment that points GL, EGL, GBM and Vulkan at the staged 580 libraries, as sh assignments (also written
+# to $X/x580.env, for a shell of the session: `. ~/nvdriver-baseline/nvrs-ada/desktop/x580/x580.env`).
+x580_env_file() {
+    local ld=$X/lib vk=""
+    [ ! -d "$X/lib32" ] || ld=$ld:$X/lib32
+    [ ! -s "$X/nvidia_icd.json" ] || vk=$X/nvidia_icd.json
+    [ ! -s "$X/nvidia_icd.i686.json" ] || vk=${vk:+$vk:}$X/nvidia_icd.i686.json
+    echo "export LD_LIBRARY_PATH='$ld'"
+    echo "export __GLX_VENDOR_LIBRARY_NAME=nvidia"
+    echo "export GBM_BACKENDS_PATH='$X/gbm'"
+    [ ! -s "$X/10_nvidia.json" ] || echo "export __EGL_VENDOR_LIBRARY_FILENAMES='$X/10_nvidia.json'"
+    [ -z "$vk" ] || echo "export VK_ICD_FILENAMES='$vk'"
+}
+
+XPID=""
+# The private X server (root, the staged 580 modules first). 0 when its socket is up; 3 otherwise.
+start_xorg() { # start_xorg RUNDIR BDF
+    local run=$1 i
+    write_xorg_conf "$run/xorg.conf" "$2"
+    # shellcheck disable=SC1090
+    . "$X/x580.env"
     Xorg "$XDISPLAY" "$XVT" -config "$run/xorg.conf" -logfile "$run/Xorg.log" -nolisten tcp -noreset \
         > "$run/Xorg.out" 2>&1 &
-    xpid=$!
+    XPID=$!
     for i in $(seq 60); do
         [ -S "/tmp/.X11-unix/X${XDISPLAY#:}" ] && break
-        kill -0 "$xpid" 2>/dev/null || break
+        kill -0 "$XPID" 2>/dev/null || break
         sleep 1
     done
-    if ! [ -S "/tmp/.X11-unix/X${XDISPLAY#:}" ] || ! kill -0 "$xpid" 2>/dev/null; then
+    if ! [ -S "/tmp/.X11-unix/X${XDISPLAY#:}" ] || ! kill -0 "$XPID" 2>/dev/null; then
         echo "X server did not come up" >> "$run/x_verdict.txt"
-        kill "$xpid" 2>/dev/null
+        stop_xorg
         return 3
     fi
     sleep 2
+    return 0
+}
+
+stop_xorg() {
+    local i
+    [ -n "$XPID" ] || return 0
+    kill "$XPID" 2>/dev/null
+    for i in $(seq 15); do kill -0 "$XPID" 2>/dev/null || break; sleep 1; done
+    kill -9 "$XPID" 2>/dev/null
+    XPID=""
+}
+
+# The private X server and its xterm; the step's own timeout ends a hang. Exit status: the xterm flow's verdict,
+# 3 when the X server did not come up.
+xsession() { # xsession RUNDIR BDF
+    local run=$1 rc
+    start_xorg "$run" "$2" || return 3
     DISPLAY=$XDISPLAY xterm -fa Monospace -fs 16 -geometry 90x24+40+40 -e bash "$SELF" __xflow "$run" \
         > "$run/xterm.out" 2>&1
     rc=$?
     # xterm passes the flow's status through only on some builds: the verdict file is the record
     grep -q '^looked right: j$' "$run/x_verdict.txt" 2>/dev/null && rc=0
     [ -e "$run/x_confirmed" ] || rc=1
-    kill "$xpid" 2>/dev/null
-    for i in $(seq 15); do kill -0 "$xpid" 2>/dev/null || break; sleep 1; done
-    kill -9 "$xpid" 2>/dev/null
+    stop_xorg
     return "$rc"
+}
+
+# A2: the user's own X session on the private X server, as the user, after an on-screen JA. Exit status: 0 when the
+# session ran and ended, 1 without the JA, 3 when the X server did not come up.
+user_session() { # user_session RUNDIR BDF
+    local run=$1 a cmd
+    start_xorg "$run" "$2" || return 3
+    DISPLAY=$XDISPLAY xterm -fa Monospace -fs 16 -geometry 90x12+40+40 -e bash -c '
+        echo "nvidia_rs Desktop-Session (Stage '"$STAGE"', 580). Wenn du das lesen kannst: JA und Enter (3 Minuten)."
+        echo "Danach startet deine Session; Abmelden beendet den Lauf (der Rechner startet dann neu)."
+        read -r -t 180 a && [ "$a" = JA ] && date -Iseconds > "$1/x_confirmed"' _ "$run" > "$run/xterm.out" 2>&1
+    if [ ! -e "$run/x_confirmed" ]; then
+        echo "no confirmation" > "$run/x_verdict.txt"
+        stop_xorg
+        return 1
+    fi
+    cmd=${SESSION_CMD:-}
+    if [ -z "$cmd" ]; then
+        if [ -f "$OWNER_HOME/.xinitrc" ]; then cmd="sh $OWNER_HOME/.xinitrc"; else cmd=xterm; fi
+    fi
+    command -v dbus-run-session >/dev/null 2>&1 && cmd="dbus-run-session -- $cmd"
+    echo "session: $cmd (user $OWNER, at most $SESSION_MINUTES min)" >> "$run/x_verdict.txt"
+    # the user's session with the 580 environment; its output in the run directory
+    su -s /bin/sh "$OWNER" -c ". '$X/x580.env'; export DISPLAY=$XDISPLAY; cd; exec $cmd" \
+        > "$run/session.out" 2>&1
+    echo "session ended: rc $? at $(date -Iseconds)" >> "$run/x_verdict.txt"
+    stop_xorg
+    return 0
 }
 
 desktop_run() {
@@ -330,6 +417,7 @@ desktop_run() {
         sha_ok "$DESK/rs/nvidia_rs_drm.ko" "$(dcfg RS_DRM_SHA256)" || die "nvidia_rs_drm.ko changed since prepare"
     fi
     sha_ok "$X/modules/drivers/nvidia_drv.so" "$(dcfg X_DRIVER_SHA256)" || die "the staged X driver changed since prepare"
+    [ -s "$X/x580.env" ] || die "$X/x580.env missing (prepared by an older version of this script): rerun 'bash $SELF prepare'"
     command -v Xorg >/dev/null && command -v xterm >/dev/null || die "Xorg and xterm are needed"
     local f card c m tok kernel_list="" modprobe_list="" failed=""
     for tok in $(cat /proc/cmdline); do
@@ -349,6 +437,7 @@ desktop_run() {
     # Stage 2 runs under either command line: the kernel refuses only names on module_blacklist=
     [ "$STAGE" = 1 ] || BLACKLIST_REQUIRED="nvidia nvidia_uvm nouveau"
     run_setup
+    echo "mode: $MODE${SESSION_CMD:+ (SESSION_CMD=$SESSION_CMD)}" >> "$RUN/info.txt"
     if [ "$STAGE" = 1 ]; then
         echo "kind: desktop A1 (Stage 1, stock 580 nvidia-modeset/nvidia-drm over the bridge, X11)" >> "$RUN/info.txt"
     else
@@ -415,7 +504,11 @@ desktop_run() {
         required "modetest"
     fi
 
-    step xsession "$B_XSESSION" bash "$SELF" __xsession "$RUN" "$BDF"
+    if [ "$MODE" = session ]; then
+        step session "$B_XSESSION" bash "$SELF" __session "$RUN" "$BDF"
+    else
+        step xsession "$B_XSESSION" bash "$SELF" __xsession "$RUN" "$BDF"
+    fi
     gate "the X session"
     case "$STEP_RC" in
         0) ;;
@@ -446,6 +539,7 @@ case "${1:-}" in
     report) report ;;
     __watchdog) watchdog "$2" ;;
     __xsession) xsession "$2" "$3" ;;
+    __session) user_session "$2" "$3" ;;
     __xflow) xterm_flow "$2" ;;
     __lib) return 0 2>/dev/null || exit 0 ;;   # sourced for its functions (tests)
     *) sed -n '2,35p' "$SELF"; exit 2 ;;
