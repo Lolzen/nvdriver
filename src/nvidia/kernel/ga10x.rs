@@ -1733,7 +1733,8 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
         }
         Err((e, dma_leaked, pending_hbm)) => {
             if !firmware_started {
-                // out of memory before GSP-RM was touched: not an attempt, the next open may boot it
+                // out of memory or a firmware file missing or refused, before anything ran on the falcons and with
+                // the cleanup confirmed (no DMA or HBM state kept): not an attempt, the next open may boot it
                 gmc_rearm(gpu_id);
             }
             let quarantine = dma_leaked || pending_hbm != 0;
