@@ -83,6 +83,8 @@ configuration, e.g. debug-only classes) and are not compared with the tree.
 `facts.json` carries a generation record: the sha256 of every data file and oracle vector one `add` wrote. It is
 written last, and `releases()` (so `generate` and `report`) refuses a release whose files do not match it, as an
 interrupted or overlapping `add` leaves them; run `add` for that release again.
+In a checkout without the Rust profile module the vectors may be absent; the report then lists each one as
+not compared, and a key or control change whose use in nvdriver's code cannot be looked up there as blocking.
 
 The report lists, per section, what changed:
 

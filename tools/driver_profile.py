@@ -99,9 +99,9 @@ def generation_files(version: str) -> dict:
 
 
 def check_generation(version: str):
-    """A release is the files of one `add`: each has the digest `facts.json` records for it. Its vectors are left
-    out only in a checkout without the Rust profile module (`profile.rs`), which has no vectors tree; with it, a
-    missing vectors directory or file is a mismatch."""
+    """A release is the files of one `add`: each has the digest `facts.json` records for it. A vectors file that is
+    there is always checked; one that is not is a mismatch, except in a checkout without the Rust profile module
+    (`profile.rs`), where the release's vectors may be absent (the report then says they were not compared)."""
     if not (DATA / version / "facts.json").is_file():
         die(f"{version}: no driver profile under {DATA.relative_to(ROOT)}")
     record = load(version, "facts.json").get("generation")
@@ -109,7 +109,7 @@ def check_generation(version: str):
         die(f"{version}: facts.json has no generation record; run `add` for it again")
     bad = []
     for name, path in generation_files(version).items():
-        if name.startswith("vectors/") and not PROFILE_RS.is_file():
+        if name.startswith("vectors/") and not PROFILE_RS.is_file() and not path.exists():
             continue
         if name not in record or not path.is_file() or sha256(path) != record[name]:
             bad.append(name)
@@ -801,9 +801,15 @@ def rustfmt(files: list):
         path.write_text(r.stdout)
 
 
-def used_keys() -> dict:
-    """NVKV keys nvdriver's code reads or writes (`si.<name>` / `sc.<name>` in gsp_gmc.rs)."""
-    text = (ROOT / "src/nvidia/src/gpu/gsp_gmc.rs").read_text()
+GSP_GMC_RS = ROOT / "src/nvidia/src/gpu/gsp_gmc.rs"
+
+
+def used_keys():
+    """NVKV keys nvdriver's code reads or writes (`si.<name>` / `sc.<name>` in gsp_gmc.rs); None in a checkout
+    without that code, where which keys it uses is not known."""
+    if not GSP_GMC_RS.is_file():
+        return None
+    text = GSP_GMC_RS.read_text()
     return {g: sorted(set(re.findall(rf"\b{g}\.([a-z0-9_]+)\b", text))) for g in ("si", "sc")}
 
 
@@ -838,6 +844,8 @@ def generate(check: bool) -> int:
     all_keys = {v: load(v, "keys.json") for v in versions}
     union = keys_union(all_keys)
     used = used_keys()
+    if used is None:
+        die(f"{GSP_GMC_RS.relative_to(ROOT)} is not in this checkout: the keys nvdriver uses are not known")
     for v, keys in all_keys.items():
         for g in ("si", "sc"):
             have = {snake(k[0]) for k in keys[g]}
@@ -942,7 +950,15 @@ def report_items(version: str, base: str) -> list:
     for name in ORACLES.values():
         a = PROFILE_DIR / module(base) / "vectors" / name
         b = PROFILE_DIR / module(version) / "vectors" / name
-        body = lambda p: p.read_text().split("\n", 1)[1] if p.is_file() else None  # noqa: E731
+        missing = [r for r, p in ((base, a), (version, b)) if not p.is_file()]
+        if missing:
+            # only a checkout without profile.rs gets here (check_generation refuses it otherwise): a vector that is
+            # not there was not compared, which is not the same as unchanged
+            items.append(item("vectors", f"vectors:{name}",
+                              f"`vectors/{name}` of {' and '.join(missing)} is not in this checkout: not compared",
+                              True, evidence={"base": base, "missing": missing}))
+            continue
+        body = lambda p: p.read_text().split("\n", 1)[1]  # noqa: E731
         if body(a) != body(b):
             items.append(item("vectors", f"vectors:{name}",
                               f"`vectors/{name}` differs from {base}: the reference procedure behaves differently",
@@ -958,7 +974,8 @@ def report_items(version: str, base: str) -> list:
         for name in sorted(set(a) | set(b)):
             if a.get(name) == b.get(name):
                 continue
-            uses = snake(name) in used[g]
+            # without nvdriver's GMCAPI code its use is not known: counted as used, not as unused
+            uses = True if used is None else snake(name) in used[g]
             if name not in b:
                 what = "removed"
             elif name not in a:
@@ -966,7 +983,8 @@ def report_items(version: str, base: str) -> list:
             else:
                 what = f"changed {a[name]} -> {b[name]}"
             blocking = uses or (g == "si" and what == "new")
-            note = " (nvdriver uses it)" if uses else (" (new system-info key: does stock send it?)" if blocking else "")
+            note = (" (nvdriver's use not known: gsp_gmc.rs is not in this checkout)" if used is None else
+                    " (nvdriver uses it)") if uses else (" (new system-info key: does stock send it?)" if blocking else "")
             # bound to both records: a decision on a new or removed key stops closing it when its value changes
             items.append(item("keys", f"key:{g}:{name}", f"`NVGMC_{g.upper()}_{name}` {what}{note}", blocking,
                               evidence={"base": [base, a.get(name)], "release": b.get(name), "uses": uses}))
@@ -982,7 +1000,7 @@ def report_items(version: str, base: str) -> list:
     # 5. controls nvdriver answers itself
     nt = {(m["class"], m["id"]): m for m in (lambda t: t["methods"] + t["ancestor_methods"])(load(version, "rmapi-tables-open.json"))}
     ot = {(m["class"], m["id"]): m for m in (lambda t: t["methods"] + t["ancestor_methods"])(load(base, "rmapi-tables-open.json"))}
-    referenced = referenced_controls()
+    referenced, absent = referenced_controls()
     changed_methods = 0
     for key in sorted(set(nt) | set(ot)):
         a, b = ot.get(key), nt.get(key)
@@ -995,6 +1013,12 @@ def report_items(version: str, base: str) -> list:
             items.append(item("controls", f"control:{key[0]:#x}:{cmd:#x}",
                               f"control {cmd:#010x} (class {key[0]:#x}) (flags, access, size) {sig(a)} -> {sig(b)}; "
                               f"nvdriver names it in {', '.join(referenced[cmd][:4])}", True))
+    if changed_methods and absent:
+        # a handler file that is not in this checkout names controls nobody matched: not the same as none
+        items.append(item("controls", "controls:unmatched", f"{changed_methods} exported method(s) changed and "
+                          f"{', '.join(absent)} {'is' if len(absent) == 1 else 'are'} not in this checkout: the "
+                          "changes were not matched against the controls nvdriver answers itself", True,
+                          evidence={"base": base, "changed": changed_methods, "absent": absent}))
     if changed_methods:
         items.append(item("controls", "controls:table", f"{changed_methods} exported method(s) changed in the RM API "
                           "tables (carried by the profile; only the ones nvdriver names are listed above)", False))
@@ -1026,21 +1050,22 @@ def report_items(version: str, base: str) -> list:
 CONTROL_HEX = re.compile(r"\b0x([0-9a-fA-F]{4})_?([0-9a-fA-F]{4})\b")
 
 
-def referenced_controls() -> dict:
+def referenced_controls():
     """Control commands nvdriver's GMCAPI-path code and its native control handlers name (hex literals of the form
-    0xCCCC_MMMM)."""
-    out = {}
+    0xCCCC_MMMM), and the handler files this checkout does not have."""
+    out, absent = {}, []
     for path in [ROOT / "src/nvidia/kernel/gsp_route.rs", ROOT / "src/nvidia/kernel/ga10x.rs",
                  ROOT / "src/nvidia/kernel/ga10x_objects.rs", ROOT / "src/nvidia/src/rmapi/rusd.rs",
                  ROOT / "src/nvidia/src/rmapi/abi.rs", ROOT / "src/nvidia/src/gpu/cpu_rm_info.rs",
                  ROOT / "src/nvidia/src/rmapi/gpu.rs"]:  # the controls CPU-RM answers natively
         if not path.is_file():
+            absent.append(str(path.relative_to(ROOT)))
             continue
         for a, b in CONTROL_HEX.findall(path.read_text()):
             cmd = int(a + b, 16)
             if cmd >> 16:
                 out.setdefault(cmd, set()).add(str(path.relative_to(ROOT)))
-    return {k: sorted(v) for k, v in out.items()}
+    return {k: sorted(v) for k, v in out.items()}, absent
 
 
 SECTIONS = [
