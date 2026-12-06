@@ -192,11 +192,24 @@ def unpack_run(run: Path, tmp: Path, expected_sha256: str) -> "tuple[Path, str]"
     return target, digest
 
 
-def decode_tables(obj: Path, tree: Path, out: Path):
+def decode_tables(obj: Path, tree: Path, out: Path, label: str):
     r = subprocess.run([sys.executable, str(TOOLS / "decode_rmapi_tables.py"), str(obj), "--out", str(out),
                         "--names", str(tree)], capture_output=True, text=True)
     if r.returncode != 0:
         die(f"decode_rmapi_tables.py failed: {r.stdout[-2000:]}{r.stderr[-2000:]}")
+    # the decoder records the object's path, here a temporary directory (`--run`) or a local file: the published
+    # tables name it by `label` instead, so the same RM object always gives the same file (its sha256 identifies it)
+    set_object_label(out, label)
+
+
+def set_object_label(path: Path, label: str):
+    """Replaces the `object` value of decoded RM API tables in place, the rest of the file byte for byte."""
+    text = path.read_text()
+    old = json.dumps(json.loads(text)["object"])
+    key = f'"object": {old}'
+    if text.count(key) != 1:
+        die(f"{path}: `object` not found once")
+    path.write_text(text.replace(key, f'"object": {json.dumps(label)}'))
 
 
 ROUTE = re.compile(r'route\(\s*(0x[0-9a-fA-F]+),\s*"(\w+)",\s*(0x[0-9a-fA-F]+|\d+),\s*(0x[0-9a-fA-F]+|\d+),'
@@ -428,7 +441,8 @@ def cmd_add(args) -> int:
             if not obj.is_file():
                 die(f"{obj}: no open-kernel RM object")
             sources["nv_kernel_sha256"] = sha256(obj)
-            decode_tables(obj, tree, out / "rmapi-tables-open.json")
+            label = f"{Path(args.run).name}:kernel-open/nvidia/nv-kernel.o_binary" if args.run else obj.name
+            decode_tables(obj, tree, out / "rmapi-tables-open.json", label)
         elif args.rmapi_tables:
             shutil.copy(args.rmapi_tables, out / "rmapi-tables-open.json")
         elif not (out / "rmapi-tables-open.json").is_file():

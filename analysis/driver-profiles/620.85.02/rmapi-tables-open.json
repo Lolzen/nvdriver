@@ -1,5 +1,5 @@
 {
-"object": "/tmp/tmp0umnwcj8/run/kernel-open/nvidia/nv-kernel.o_binary",
+"object": "NVIDIA-Linux-x86_64-620.85.02.run:kernel-open/nvidia/nv-kernel.o_binary",
 "sha256": "4c9883c8e9939fcbabcc4d6a3489dc79318584284011e5472477adffd01432e4",
 "class_def_name_field": true,
 "resource_list": {
