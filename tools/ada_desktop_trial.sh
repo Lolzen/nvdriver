@@ -48,6 +48,10 @@
 #   SESSION_MINUTES long at most (default 120, cap 150). Use it for games, Steam/Proton, tools/ada_gaming_bench.sh
 #   and tools/gpu_fault_probe.py; log out to end the run (the machine then restarts). The on-screen checks of the
 #   default mode are skipped.
+#   SUSPEND=1 (A4, default mode): after the on-screen checks, a suspend to RAM of 20 s with the picture up (rtcwake
+#   wakes it), then the checks again and a question whether the picture came back.
+#   FBDEV=1 (A4): the drm module with fbdev=1, the text console handed over to DRM (after the X session the
+#   console should come back on screen).
 #   UNLOAD=1: rmmod the drm and modeset modules (and the bridge) and nvidia_rs before the restart (the clean-unload
 #   check; off by default, as the compute trial never unloads nvidia_rs)
 # There is no SSH rescue path in this design: every result is on disk before the restart.
@@ -295,6 +299,25 @@ xterm_flow() { # xterm_flow RUNDIR
         echo "vkcube (15 s) ..."
         timeout -k 5 15 vkcube > "$run/x_vkcube.txt" 2>&1
     fi
+    if [ "${SUSPEND:-0}" = 1 ]; then
+        echo
+        echo "Suspend-Test: der Rechner schlaeft 20 s und wacht von selbst wieder auf."
+        echo "Enter zum Start (s + Enter: ueberspringen; 2 Minuten Zeit)."
+        read -r -t 120 a || a=s
+        if [ "$a" != s ] && command -v rtcwake >/dev/null 2>&1; then
+            sync
+            timeout -k 10 180 rtcwake -m mem -s 20 > "$run/x_suspend.txt" 2>&1
+            echo "rtcwake rc=$?" >> "$run/x_suspend.txt"
+            sleep 3
+            timeout -k 5 30 glxinfo -B >> "$run/x_suspend.txt" 2>&1
+            timeout -k 5 30 xrandr --verbose > "$run/x_xrandr_after_resume.txt" 2>&1
+            echo "Wieder wach. Ist das Bild auf allen Monitoren zurueck und reagiert dieses Fenster? j/n und Enter"
+            read -r -t 120 a || a=""
+            echo "after resume: ${a:-no answer}" >> "$run/x_verdict.txt"
+        else
+            echo "suspend: skipped${a:+ ($a)}" >> "$run/x_verdict.txt"
+        fi
+    fi
     echo
     echo "Hotplug: zieh jetzt ein Monitorkabel ab, warte 5 s, steck es wieder ein,"
     echo "warte bis das Bild zurueck ist und druecke dann Enter (s + Enter: ueberspringen; 5 Minuten Zeit)."
@@ -306,7 +329,8 @@ xterm_flow() { # xterm_flow RUNDIR
         echo "hotplug: skipped" >> "$run/x_verdict.txt"
     fi
     echo
-    echo "Sah alles richtig aus (Bild, Zahnraeder, Wuerfel, nach dem Hotplug)? j/n und Enter (2 Minuten Zeit)."
+    echo "Sah alles richtig aus (Bild auf ALLEN angeschlossenen Monitoren, Zahnraeder, Wuerfel, nach dem Hotplug)?"
+    echo "j/n und Enter (2 Minuten Zeit)."
     read -r -t 120 a || a=""
     echo "looked right: ${a:-no answer}" >> "$run/x_verdict.txt"
     sync
@@ -371,6 +395,10 @@ xsession() { # xsession RUNDIR BDF
     rc=$?
     # xterm passes the flow's status through only on some builds: the verdict file is the record
     grep -q '^looked right: j$' "$run/x_verdict.txt" 2>/dev/null && rc=0
+    # a suspend that ran needs its own yes
+    if grep -q '^after resume: ' "$run/x_verdict.txt" 2>/dev/null && ! grep -q '^after resume: j$' "$run/x_verdict.txt"; then
+        rc=2
+    fi
     [ -e "$run/x_confirmed" ] || rc=1
     stop_xorg
     return "$rc"
@@ -437,7 +465,7 @@ desktop_run() {
     # Stage 2 runs under either command line: the kernel refuses only names on module_blacklist=
     [ "$STAGE" = 1 ] || BLACKLIST_REQUIRED="nvidia nvidia_uvm nouveau"
     run_setup
-    echo "mode: $MODE${SESSION_CMD:+ (SESSION_CMD=$SESSION_CMD)}" >> "$RUN/info.txt"
+    echo "mode: $MODE${SESSION_CMD:+ (SESSION_CMD=$SESSION_CMD)} suspend=${SUSPEND:-0} fbdev=${FBDEV:-0} unload=${UNLOAD:-0}" >> "$RUN/info.txt"
     if [ "$STAGE" = 1 ]; then
         echo "kind: desktop A1 (Stage 1, stock 580 nvidia-modeset/nvidia-drm over the bridge, X11)" >> "$RUN/info.txt"
     else
@@ -467,7 +495,7 @@ desktop_run() {
         gate "stock nvidia-modeset"
         [ "$STEP_RC" -eq 0 ] || finish "stock nvidia-modeset.ko did not load (rc $STEP_RC)"
         [ -e /dev/nvidia-modeset ] || mknod -m 0666 /dev/nvidia-modeset c 195 254
-        step stock_drm "$B_MOD" insmod "$DESK/stock/nvidia-drm.ko" modeset=1 fbdev=0
+        step stock_drm "$B_MOD" insmod "$DESK/stock/nvidia-drm.ko" modeset=1 "fbdev=${FBDEV:-0}"
         gate "stock nvidia-drm"
         [ "$STEP_RC" -eq 0 ] || finish "stock nvidia-drm.ko did not load (rc $STEP_RC)"
     else
@@ -475,7 +503,7 @@ desktop_run() {
         gate "nvidia_rs_modeset"
         [ "$STEP_RC" -eq 0 ] || finish "nvidia_rs_modeset.ko did not load (rc $STEP_RC)"
         [ -e /dev/nvidia-modeset ] || finish "nvidia_rs_modeset registered no /dev/nvidia-modeset"
-        step rs_drm "$B_MOD" insmod "$DESK/rs/nvidia_rs_drm.ko" modeset=1 fbdev=0 compat_drm_name=1
+        step rs_drm "$B_MOD" insmod "$DESK/rs/nvidia_rs_drm.ko" modeset=1 "fbdev=${FBDEV:-0}" compat_drm_name=1
         gate "nvidia_rs_drm"
         [ "$STEP_RC" -eq 0 ] || finish "nvidia_rs_drm.ko did not load (rc $STEP_RC)"
     fi

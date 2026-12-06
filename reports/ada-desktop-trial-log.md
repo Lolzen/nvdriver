@@ -122,5 +122,13 @@ reference is recorded on it and noted as such.
 
 ## A4
 
-Not started: suspend/resume with a desktop, several monitors, console hand-over, DKMS, MOK. `./install.sh` as the
-normal boot only on the user's decision.
+Parts in the desktop trial's default mode:
+- `SUSPEND=1`: after the on-screen checks, a 20 s suspend to RAM with the picture up (`rtcwake -m mem -s 20`).
+  Then `glxinfo` and `xrandr` again, and an on-screen question whether every monitor came back. A "no" fails the
+  run.
+- `FBDEV=1`: the drm module with `fbdev=1`, so the text console is handed over to DRM and should come back on
+  screen after the X session.
+- The last question asks for a picture on **all** connected monitors.
+
+Still open: DKMS across kernel updates (`dkms.conf` exists; not tried on Void) and MOK signing (Secure Boot is off
+on this machine). `./install.sh` as the normal boot only on the user's decision.
