@@ -159,15 +159,36 @@ class ArchiveBuildTests(unittest.TestCase):
         self.assertFalse((guest_root / "usr/lib64").is_symlink())
         self.assertEqual(os.readlink(guest_root / "lib64"), "usr/lib")
 
+    def lock_held_by(self, pid):
+        lock = self.root / "target/vm/.build-lock"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text(f"{pid}\n", encoding="utf-8")
+        return lock
+
     def test_a_build_that_cannot_take_the_lock_changes_nothing(self):
-        # another build holds the output directory: nothing is staged or published
-        self.stub("flock", "exit 1")
+        # a live build holds the output directory: nothing is staged or published, and its lock stays
+        lock = self.lock_held_by(os.getpid())
         self.stub("cpio", 'cat >/dev/null\nprintf "unexpected archive"')
-        result = self.build()
+        env = dict(os.environ, BUSYBOX=str(self.root / "busybox"), NV_RS_VMLINUZ=str(self.root / "kernel"),
+                   NV_RS_INITRAMFS_LOCK_WAIT="1", PATH=f"{self.bin_dir}:/usr/bin:/bin")
+        result = subprocess.run(["/bin/sh", str(self.script)], env=env, capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("another build_initramfs.sh", result.stderr)
         self.assertFalse(self.output.exists())
         self.assertFalse((self.root / "target/vm/root/init").exists())
+        self.assertEqual((lock / "pid").read_text(encoding="utf-8"), f"{os.getpid()}\n")
+
+    def test_a_killed_builds_lock_is_taken_over(self):
+        # the builder that left the lock is gone: the next build takes it over, publishes, and releases it
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        lock = self.lock_held_by(gone.pid)
+        self.stub("cpio", 'cat >/dev/null\nprintf "after a killed build"')
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(gzip.decompress(self.output.read_bytes()), b"after a killed build")
+        self.assertFalse(lock.exists())
+        self.assertFalse(list(lock.parent.glob(".build-lock.stale.*")))
 
     def test_static_busybox_is_preferred_when_installed(self):
         self.stub("busybox.static", "echo static-busybox")

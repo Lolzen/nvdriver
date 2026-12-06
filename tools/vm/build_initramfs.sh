@@ -6,22 +6,59 @@ FS="$OUT/root"
 mkdir -p "$OUT"
 # One build per output directory at a time, from the first change to the staging tree until the archive is
 # published: the tree is shared between builds (and links in it are replaced), so an overlapping build could archive
-# it half-updated. flock's lock ends with the process; without flock a lock directory is used, removed on exit.
-lock_dir=
-trap '[ -z "$lock_dir" ] || rmdir "$lock_dir"' 0
+# it half-updated. Every build uses the same lock, a directory made with mkdir (atomic) holding its builder's PID;
+# a lock whose builder is gone (killed before its exit trap) is taken over, so a killed build does not refuse every
+# later one. A build waits for a live holder up to NV_RS_INITRAMFS_LOCK_WAIT seconds (default 600; tests shorten
+# it) and, if it gets no lock, stages and publishes nothing.
+lock="$OUT/.build-lock"
+lock_held=
+release_lock() {
+    if [ -n "$lock_held" ] && [ "$(cat "$lock/pid" 2>/dev/null || :)" = "$$" ]; then
+        rm -f "$lock/pid"
+        rmdir "$lock" 2>/dev/null || :
+    fi
+}
+trap 'release_lock' 0
 trap 'exit 1' HUP INT TERM
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$OUT/.build.lock"
-    if ! flock -w 600 9; then
-        echo "error: another build_initramfs.sh still holds $OUT/.build.lock after 600 s" >&2
+lock_wait=${NV_RS_INITRAMFS_LOCK_WAIT:-600}
+lock_waited=0
+lock_no_pid=0
+while :; do
+    if mkdir "$lock" 2>/dev/null; then
+        echo "$$" > "$lock/pid"
+        lock_held=1
+        break
+    fi
+    holder=$(cat "$lock/pid" 2>/dev/null || :)
+    if [ -n "$holder" ] && [ ! -d "/proc/$holder" ]; then
+        # its builder is gone: move the lock away under a name of this build's own (rename is atomic, so only one
+        # waiter gets it), drop it if it is still the one read, put it back if a live builder had taken it over
+        if mv "$lock" "$lock.stale.$$" 2>/dev/null; then
+            if [ "$(cat "$lock.stale.$$/pid" 2>/dev/null || :)" = "$holder" ]; then
+                rm -rf "$lock.stale.$$"
+            elif [ ! -e "$lock" ]; then
+                mv "$lock.stale.$$" "$lock"
+            fi
+        fi
+        continue
+    fi
+    if [ -z "$holder" ]; then
+        # the PID follows mkdir at once: a lock still without one after 10 s lost its builder in between
+        lock_no_pid=$((lock_no_pid + 1))
+        if [ "$lock_no_pid" -ge 10 ] && rmdir "$lock" 2>/dev/null; then
+            lock_no_pid=0
+            continue
+        fi
+    else
+        lock_no_pid=0
+    fi
+    if [ "$lock_waited" -ge "$lock_wait" ]; then
+        echo "error: another build_initramfs.sh (PID ${holder:-unknown}) still holds $lock after $lock_waited s" >&2
         exit 1
     fi
-elif mkdir "$OUT/.build.lock.d" 2>/dev/null; then
-    lock_dir="$OUT/.build.lock.d"
-else
-    echo "error: another build_initramfs.sh is running on $OUT (or a killed one left $OUT/.build.lock.d)" >&2
-    exit 1
-fi
+    sleep 1
+    lock_waited=$((lock_waited + 1))
+done
 mkdir -p "$FS/bin" "$FS/dev" "$FS/proc" "$FS/sys" "$FS/tmp"
 
 # A static busybox needs nothing else in the initramfs: prefer it when installed (Void: busybox-static installs
@@ -182,7 +219,7 @@ chmod +x "$FS/init"
 # Check each writer before publishing the archive. A POSIX pipeline only
 # returns the last command's status, so gzip can hide a failed archive build.
 stage=$(mktemp -d "$OUT/.initramfs.XXXXXXXX")
-trap '[ -z "$lock_dir" ] || rmdir "$lock_dir"; rm -f "$stage/files" "$stage/archive" "$stage/archive.gz"; rmdir "$stage"' 0
+trap 'release_lock; rm -f "$stage/files" "$stage/archive" "$stage/archive.gz"; rmdir "$stage"' 0
 (
     cd "$FS"
     find . -print0 > "$stage/files"
