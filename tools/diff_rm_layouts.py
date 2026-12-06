@@ -95,6 +95,9 @@ NUMBERS = [
     "NV2080_CTRL_INTERNAL_KGR_MAX_SUBCTX_COUNT",
     "NV_VGPU_MSG_FUNCTION_GSP_RM_ALLOC", "NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL", "NV_VGPU_MSG_FUNCTION_FREE",
 ]
+# enum constants (rpc_global_enums.h), not macros: #ifdef cannot see them, so they are printed directly (a tree that
+# lacks one fails the probe build instead of reporting it undefined)
+ENUM_NUMBERS = {"NV_VGPU_MSG_FUNCTION_GSP_RM_ALLOC", "NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL", "NV_VGPU_MSG_FUNCTION_FREE"}
 
 
 def probe(rm: Path) -> str:
@@ -109,7 +112,10 @@ def probe(rm: Path) -> str:
     # no stand-in value for a number a tree lacks: it prints "undefined" and counts as MISSING, never as "same"
     lines.append("int main(void) {")
     for n in NUMBERS:
-        lines.append(f'#ifdef {n}\n    printf("{n} %lld\\n", (long long)({n}));\n#else\n    printf("{n} undefined\\n");\n#endif')
+        if n in ENUM_NUMBERS:
+            lines.append(f'    printf("{n} %lld\\n", (long long)({n}));')
+        else:
+            lines.append(f'#ifdef {n}\n    printf("{n} %lld\\n", (long long)({n}));\n#else\n    printf("{n} undefined\\n");\n#endif')
     lines.append("    return 0; }")
     return "\n".join(lines) + "\n"
 

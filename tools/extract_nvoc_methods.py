@@ -24,14 +24,25 @@ from gmc_facts import DEFINES, makefile_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DOSSIER = ROOT / "analysis/closed-driver-580/rmapi-userspace.json"
-ARRAY = re.compile(r"static const struct NVOC_EXPORTED_METHOD_DEF (__nvoc_exported_method_def_(\w+))\[\]")
+ARRAY = re.compile(r"static\s+const\s+struct\s+NVOC_EXPORTED_METHOD_DEF\s+(__nvoc_exported_method_def_(\w+))\s*\[\s*\]")
+# any declaration of an exported-method array, parsed or not: one ARRAY misses is reported, not skipped
+DECLARED = re.compile(r"\bNVOC_EXPORTED_METHOD_DEF\s+(__nvoc_exported_method_def_\w+)\s*\[")
 
 
 def extract(root: Path, jobs_dir: Path):
     rm = root.resolve() / "src/nvidia"  # the compiler runs in rm: every path handed to it is absolute
     methods, failed = [], []
-    for f in sorted((rm / "generated").glob("g_*_nvoc.c")):
-        arrays = ARRAY.findall(f.read_text(errors="replace"))
+    sources = sorted((rm / "generated").glob("g_*_nvoc.c"))
+    if not sources:
+        # no generated tree is no inventory, not an empty one
+        return methods, [(str(rm / "generated"), "no generated NVOC sources")]
+    for f in sources:
+        text = f.read_text(errors="replace")
+        arrays = ARRAY.findall(text)
+        unparsed = sorted(set(DECLARED.findall(text)) - {a for a, _ in arrays})
+        if unparsed:
+            failed.append((f.name, f"exported-method array declaration(s) not parsed: {', '.join(unparsed)}"))
+            continue
         if not arrays:
             continue
         body = [f'#include "generated/{f.name}"', "#include <stdio.h>", "int main(void) {", "    unsigned i;"]
@@ -60,6 +71,8 @@ def extract(root: Path, jobs_dir: Path):
             cls, mid, size, flags, access = line.split()
             methods.append({"class": cls, "id": int(mid), "size": int(size), "flags": int(flags),
                             "access": int(access), "file": f.name})
+    if not methods and not failed:
+        failed.append((str(rm / "generated"), "no exported-method declarations found"))
     return methods, failed
 
 

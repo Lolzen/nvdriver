@@ -27,10 +27,14 @@ Profiles live side by side: `src/nvidia/src/profile/v<release>.rs` with `v<relea
 `v<release>/vectors/*.rs`, all generated; `profile/gmc_keys.rs` (the key struct, the union of every profile's keys;
 a key a release lacks is a never-matching sentinel) and the `PROFILES` registry in `profile.rs` are generated too.
 The extracted facts are kept in `analysis/driver-profiles/<release>/` (JSON), so `generate` needs no source tree.
+Where the checkout has no `src/nvidia/src/profile.rs` yet, `add` publishes the extracted facts and leaves the
+Rust step out (it says so); `generate` refuses to run there.
 
-## Selecting a profile
+## Selecting a profile (planned)
 
-Module parameter `ga10x_gsp_rm` (string):
+Not available yet: the runtime selection below comes with the profile framework in the driver, which is
+not part of this pipeline. Until then the module runs the 580.178.04 path only. Planned module parameter
+`ga10x_gsp_rm` (string):
 
 - `580` (default): the 580.178.04 path, no profile.
 - `<release>`, e.g. `615.71.09`: that profile.
@@ -68,6 +72,15 @@ records the digest in `sources.json`. (`--nv-kernel` and `--rmapi-tables` run no
 report `reports/driver-profiles/<release>.md` against the previous profile. It stops with `MISSING ...` when the
 release changed a structure or a function a profile value is read from: that is code to port first.
 
+The tree passed to `--ogkm` is trusted input: `add` compiles and runs probes and NVIDIA's reference functions
+from it as they are, so use a clean clone of NVIDIA's tag for the release (`git status` empty), not a working
+tree with local changes. `add` checks that the RM API tables decoded from the binary agree, class by class, with
+the NVOC exports compiled from the tree, so a tree that does not belong to the binary is refused.
+
+`facts.json` carries a generation record: the sha256 of every data file and oracle vector one `add` wrote. It is
+written last, and `releases()` (so `generate` and `report`) refuses a release whose files do not match it, as an
+interrupted or overlapping `add` leaves them; run `add` for that release again.
+
 The report lists, per section, what changed:
 
 1. **Data carried by the profile**: nothing to do.
@@ -88,14 +101,14 @@ adding its id to `analysis/driver-profiles/<release>/reviewed.json`
 or another base changes that data, the decision no longer closes the item and it is open again. Until then the profile's `open_items` is non-zero and the
 driver warns when it is selected.
 
-Then: `make check` (runs `driver_profile.py generate --check`), `cargo test --workspace`, `make modules`, and a
-trial on the card (`sudo GSP_RM=<release> bash tools/ada_single_gpu_trial.sh run` after `prepare` on the stock
-driver of that release).
+Then: `python3 tools/driver_profile.py generate --check` (a separate step: `make check` does not run it),
+`cargo test --workspace`, `make modules`. A trial on the card with the release's stock driver as the baseline is
+planned; its harness is not in the tree yet.
 
 ## Regenerating
 
 ```sh
 python3 tools/driver_profile.py generate            # re-render every profile from analysis/driver-profiles/*
-python3 tools/driver_profile.py generate --check    # fail when a rendered file is stale (make check)
+python3 tools/driver_profile.py generate --check    # fail when a rendered file is stale (not part of make check)
 python3 tools/driver_profile.py report <release> [--base <release>]
 ```

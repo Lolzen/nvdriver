@@ -49,15 +49,10 @@ RESP = 0x01000000
 
 
 def table_ids(root: Path):
-    t = (root / "src/nvidia/interface/gmcapi/gmcapi_table.h").read_text()
-    cats = {m.group(1): int(m.group(2), 0) for m in
-            re.finditer(r"#define GMCAPI_CATEGORY_(\w+)\s+(0x[0-9a-fA-F]+)u?", t)}
-    ids = []
-    for m in re.finditer(r"GMCAPI_ID\((\w+),\s*(0x[0-9a-fA-F]+)\)", t):
-        if "define" in t[t.rfind("\n", 0, m.start()):m.start()]:
-            continue
-        ids.append(((cats[m.group(1)] & 0xFF) << 16) | (int(m.group(2), 0) & 0xFFFF))
-    return ids
+    """The GMCAPI table's command IDs in table order, as the compiler evaluates them (`gmc_keys.gmcapi_table`, the
+    profile catalog's own source): decimal or hexadecimal, macros or not, every entry is in."""
+    import gmc_keys
+    return [row[0] for row in gmc_keys.gmcapi_table(root)]
 
 
 def ctx_shape(root: Path) -> bool:

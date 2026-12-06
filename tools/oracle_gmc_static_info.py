@@ -137,12 +137,20 @@ ARRAYS = ["gpuNameString", "gpuShortNameString", "gidInfo.data", "SKUInfo.chipSK
 
 
 def sc_keys(root: Path):
+    """The `NVGMC_SC_*` key numbers. The whole replacement text is read (comments removed): a plain integer is a
+    key, a `hi:lo` bit range is a field (no key) and is skipped, anything else is refused, as `gmc_keys.collect`
+    does, rather than taking the number it starts with."""
     keys = {}
     for name in ("gmcapi_gsp_config.h", "gmcapi_gsp_config_unstable.h"):
         for line in (root / "src/nvidia/interface/gmcapi" / name).read_text().splitlines():
-            m = re.match(r"#define\s+NVGMC_SC_(\w+)\s+(0x[0-9a-fA-F]+|\d+)\b", line)
-            if m:
-                keys[m.group(1)] = int(m.group(2), 0)
+            m = re.match(r"#define\s+NVGMC_SC_(\w+)\s+(.*)$", line)
+            if not m:
+                continue
+            value = re.sub(r"/\*.*?\*/|//.*$", " ", m.group(2)).strip()
+            if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", value):
+                keys[m.group(1)] = int(value, 0)
+            elif not re.fullmatch(r"\d+:\d+", value):
+                raise SystemExit(f"{name}: NVGMC_SC_{m.group(1)} is `{value}`: not a key number or a bit range")
     return keys
 
 
@@ -155,8 +163,21 @@ def extract(text: str, start_pat: str, end_pat: str) -> str:
 
 
 def function(text: str, name: str) -> str:
-    """A function definition, including a return type written on the line(s) before its name."""
-    m = re.search(r"^[^\n]*\b" + re.escape(name) + r"\s*\(", text, re.MULTILINE)
+    """The definition of `name` (its parameter list followed by `{`, not a declaration's `;`), including a return
+    type written on the line(s) before its name."""
+    for m in re.finditer(r"^[^\n]*\b" + re.escape(name) + r"\s*\(", text, re.MULTILINE):
+        # the parameter list's closing parenthesis, then the first `{` or `;` after it
+        depth, k = 0, m.end() - 1
+        while k < len(text):
+            depth += {"(": 1, ")": -1}.get(text[k], 0)
+            if depth == 0:
+                break
+            k += 1
+        after = re.search(r"[{;]", text[k:])
+        if after and after.group(0) == "{":
+            break
+    else:
+        raise SystemExit(f"{name}: no definition found")
     start = m.start()
     while start > 0:
         prev = text.rfind("\n", 0, start - 1) + 1

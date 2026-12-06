@@ -20,6 +20,7 @@ carrying the record's own internal classId, so no per-version offset is needed.
 """
 import argparse
 import hashlib
+import io
 import json
 import re
 from pathlib import Path
@@ -36,8 +37,10 @@ REC = 56
 
 class Obj:
     def __init__(self, path):
-        self.f = open(path, "rb")
-        self.elf = ELFFile(self.f)
+        # one read: the digest and the parse are of the same bytes
+        self.raw = Path(path).read_bytes()
+        self.sha256 = hashlib.sha256(self.raw).hexdigest()
+        self.elf = ELFFile(io.BytesIO(self.raw))
         self.data = {}
         self.rel = {}  # section name -> {offset: (target section name, target offset, symbol name)}
         symtab = self.elf.get_section_by_name(".symtab")
@@ -73,9 +76,22 @@ class Obj:
     def ptr(self, sec, off):
         return self.rel.get(sec, {}).get(off)
 
+    def export_entries(self, csec, coff, num, arr, size):
+        """The (section, offset) of each of `num` exported-method records of the class def at (csec, coff): a
+        positive count needs a resolved entries pointer and the bytes of every record."""
+        if num == 0:
+            return []
+        where = self.at.get((csec, coff), f"{csec}+{coff:#x}")
+        if not arr or arr[0] is None or arr[0] not in self.secs:
+            raise SystemExit(f"{where}: {num} exported methods but no resolved entries pointer")
+        if arr[1] < 0 or arr[1] + size * num > len(self.bytes(arr[0])):
+            raise SystemExit(f"{where}: {num} exported methods of {size} bytes do not fit in {arr[0]}")
+        return [(arr[0], arr[1] + size * k) for k in range(num)]
+
 
 def find_resource_list(o):
     best = (0, 0, None)
+    tied = []
     for sec in [n for n in o.secs if n.startswith(".data")]:
         rel = o.rel.get(sec, {})
         b = o.bytes(sec)
@@ -97,6 +113,13 @@ def find_resource_list(o):
                 n += 1
             if n > best[0]:
                 best = (n, base, sec)
+                tied = []
+            elif n == best[0] and n and (sec, base) != (best[2], best[1]):
+                tied.append((sec, base))
+    # the list is the longest run; two runs of that length leave it unidentified
+    if tied:
+        runs = ", ".join(f"{s}+{b:#x}" for s, b in [(best[2], best[1])] + tied)
+        raise SystemExit(f"resource list ambiguous: runs of {best[0]} records at {runs}")
     return best
 
 
@@ -138,12 +161,9 @@ def decode(path):
             continue
         num = o.u32(ex[0], ex[1])
         arr = o.ptr(ex[0], ex[1] + 8)
-        if num == 0 or not arr:
-            continue
-        for k in range(num):
-            # NVOC_EXPORTED_METHOD_DEF: 32 bytes; 40 with the debug `func` string (NV_PRINTF_STRINGS_ALLOWED,
-            # the same builds that keep NVOC_CLASS_INFO.name)
-            rsec, roff = arr[0], arr[1] + (32 + shift) * k
+        # NVOC_EXPORTED_METHOD_DEF: 32 bytes; 40 with the debug `func` string (NV_PRINTF_STRINGS_ALLOWED,
+        # the same builds that keep NVOC_CLASS_INFO.name)
+        for rsec, roff in o.export_entries(csec, coff, num, arr, 32 + shift):
             flags, access, mid, size = struct.unpack_from("<IIII", o.bytes(rsec), roff + 8)
             fn = o.ptr(rsec, roff)
             handler = None
@@ -171,8 +191,7 @@ def decode(path):
             continue
         num = o.u32(ex[0], ex[1])
         arr = o.ptr(ex[0], ex[1] + 8)
-        for k in range(num if arr else 0):
-            rsec, roff = arr[0], arr[1] + (32 + shift) * k
+        for rsec, roff in o.export_entries(csec, coff, num, arr, 32 + shift):
             flags, access, mid, size = struct.unpack_from("<IIII", o.bytes(rsec), roff + 8)
             fn = o.ptr(rsec, roff)
             ancestor_methods.append({"id": mid, "flags": flags, "access": access, "size": size, "class": cid,
@@ -198,8 +217,7 @@ def decode(path):
         defs.append({"sym": o.at.get((csec, coff), ""), "classId": cid, "object_size": o.u32(csec, coff),
                      "create": (cr[2] or o.at.get((cr[0], cr[1]))) if cr else None, "dtor": dtor,
                      "ancestors": ancestors, "num_methods": sum(1 for m in methods if m["class"] == cid)})
-    sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    return {"object": str(path), "sha256": sha, "class_def_name_field": bool(shift),
+    return {"object": str(path), "sha256": o.sha256, "class_def_name_field": bool(shift),
             "resource_list": {"section": sec, "offset": base, "count": count},
             "classes": classes, "class_defs": defs, "methods": methods, "ancestor_methods": ancestor_methods}
 

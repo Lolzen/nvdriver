@@ -157,6 +157,21 @@
   "wpr.revision": 8,
   "wpr.sizeof": 256
  },
+ "generation": {
+  "data/class-db.json": "b490dd0e37cb4885c3c6931c9068f9aaa483b5beae5ad84d6f3c5716e4fc0ed1",
+  "data/keys.json": "71677d0bfadd69f57a18c39686bacf30c74944478686c0a6f209908fad5d84f3",
+  "data/references.json": "1157f830993d593d136b4d0117ea0c7b87309b4f062ea23dfb39ec4b340a227e",
+  "data/rmapi-tables-open.json": "b272366d9d7bfdc7e75e343d060840fbcee83d77c6b72303b8b61faa548a43c5",
+  "data/sources.json": "a8d710b1bee51489c356f416e895ca3fbf8c19958e63354c9d06a300fbf5ca7c",
+  "data/uvm.json": "73ccc525826d94d874741a844cd1e57e70103da317c3552e1ddcb633a8c75c67",
+  "vectors/gmcapi.rs": "cea3ed5174ead249f45fc664598ebedae4f2e2afb440b0e220a74645e2bc41d6",
+  "vectors/hs_binary.rs": "84c53f08ef8de426d3e56dd88ff8d4c36a19ab1c1cba0d9ed3390756c2322961",
+  "vectors/msgq.rs": "e4ee1459d71ddf730235e3313b1cb4716c7a261867f55eccb7f48c6cb7f30129",
+  "vectors/msgq_elem.rs": "5613d21f2135070dd222bb1635443e33c414929c428ebdfee2e95a7a6e42e0b9",
+  "vectors/nvkv.rs": "d486a831660385b92c1a619923c29b75d0609134349f76b3244f5bfc9ff58114",
+  "vectors/static_info.rs": "7ec656472c2b7ce4aee8c228f9cf1b60ee33f5c2a39cd2c0eb6c5c9bdb5fd1a6",
+  "vectors/sysinfo.rs": "a8f2dffc993533bde74c90d7edd078516d0750ad3aab667798c0d34bf9a5f805"
+ },
  "identity": {
   "branch": "r616_69",
   "build_version": "rel/gpu_drv/r615/r616_69-202",

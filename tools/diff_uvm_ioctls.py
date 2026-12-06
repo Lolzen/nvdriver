@@ -42,10 +42,14 @@ def collect(root: Path, tmp: Path, tag: str):
     declared = {m.group(1) for m in re.finditer(r"^#define\s+(UVM_\w+)\s", macros, re.M)}
     text = "\n".join((uvm / h).read_text() for h in HEADERS)
     types = sorted(set(TYPEDEF.findall(pre)))
-    # a command written as UVM_IOCTL_BASE(n) or hex, or as a plain decimal when it has a parameter struct (other
-    # decimal UVM_ macros are limits, not commands); its value is the compiled one either way
+    # a command is written as UVM_IOCTL_BASE(n), or is a number with a parameter struct or one uvm.c's ioctl dispatch
+    # names (a route macro or a case label: UVM_DEINITIALIZE has no struct); other numeric UVM_ macros are flags or
+    # limits, whatever their spelling. Its value is the compiled one either way.
+    dispatch = (uvm / "uvm.c").read_text(errors="replace")
+    dispatched = set(re.findall(r"UVM_ROUTE_CMD_\w+\(\s*(UVM_\w+)\s*,", dispatch))
+    dispatched |= set(re.findall(r"\bcase\s+(UVM_\w+)\s*:", dispatch))
     ioctls = {n: v for n, v in DEF.findall(text)
-              if n in declared and (not v.isdigit() or f"{n}_PARAMS" in types)}
+              if n in declared and (v.startswith("UVM_IOCTL_BASE") or f"{n}_PARAMS" in types or n in dispatched)}
     src, exe = tmp / f"uvm-{tag}.c", tmp / f"uvm-{tag}"
     lines = list(head)
     lines += [f"{t} *probe_{i};" for i, t in enumerate(types)]
@@ -60,6 +64,12 @@ def collect(root: Path, tmp: Path, tag: str):
         raise SystemExit(f"probe build failed for {tag}")
     numbers = dict(line.split(" ", 1) for line in
                    subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.splitlines())
+    # one number, one command: two names on one number leave the command unidentified
+    by_number = {}
+    for name, number in numbers.items():
+        if number in by_number:
+            raise SystemExit(f"{tag}: {by_number[number]} and {name} are both ioctl {int(number):#x}")
+        by_number[number] = name
     cmd = ["gdb", "-batch", "-nx"]
     for t in types:
         cmd += ["-ex", f"echo @@{t}\\n", "-ex", f"ptype /o {t}"]
@@ -105,7 +115,8 @@ def check_rust(n5, n6, l6, profile: str) -> int:
     if not m:
         raise SystemExit(f"{prof_path}: uvm.removed not found")
     removed = {int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", m.group(1))}
-    want_removed = {int(n5[k]) for k in set(n5) - set(n6)}
+    # removed is about command numbers: a name kept or reused on another number says nothing about the number
+    want_removed = {int(v) for v in n5.values()} - {int(v) for v in n6.values()}
     errors = []
     if removed != want_removed:
         errors.append(f"REMOVED_615 {sorted(map(hex, removed))} != 615 drops {sorted(map(hex, want_removed))}")
@@ -114,8 +125,8 @@ def check_rust(n5, n6, l6, profile: str) -> int:
     active.update(r615)
     checked = 0
     for cmd, (nm, size, st) in sorted(active.items()):
-        if cmd in removed:
-            continue
+        if cmd in removed and cmd not in r615:
+            continue  # a dropped command without a replacement route
         name = by_number.get(cmd)
         if name is None:
             if cmd in ext and cmd not in r615:
