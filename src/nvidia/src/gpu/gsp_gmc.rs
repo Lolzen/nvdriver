@@ -428,6 +428,40 @@ mod tests {
             "{}: FEATURE_FLAGS",
             profile.version
         );
+        // TDISP_ENABLED follows its input where the release has the bit (620.85.02 and later: bit 7); under a release
+        // without it (NO_FIELD) the feature word does not change
+        let tdisp = SystemInfo {
+            tdisp_enabled: true,
+            ..full_system_info(dod, mux, reg)
+        };
+        let n2 = encode_system_info(&mut buf, &tdisp).unwrap();
+        let mut feature = None;
+        crate::gpu::nvkv::decode(&buf, n2, |it| {
+            if let (k, crate::gpu::nvkv::Value::U64(v)) = (it.key, it.value) {
+                if k == si.feature_flags {
+                    feature = Some(v);
+                }
+            }
+            true
+        })
+        .unwrap();
+        let tdisp_bit = si.feature_flags_tdisp_enabled.num64(1);
+        assert_eq!(
+            feature,
+            Some(flags[2] | tdisp_bit),
+            "{}: FEATURE_FLAGS with TDISP",
+            profile.version
+        );
+        if si.feature_flags_tdisp_enabled == crate::profile::gmc_keys::NO_FIELD {
+            assert_eq!(tdisp_bit, 0, "{}: no TDISP bit", profile.version);
+        } else {
+            assert_ne!(
+                flags[2] & tdisp_bit,
+                tdisp_bit,
+                "{}: TDISP off by default",
+                profile.version
+            );
+        }
         let d = &profile.defaults;
         assert_eq!(
             timeouts,
