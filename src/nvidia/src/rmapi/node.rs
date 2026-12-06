@@ -230,6 +230,13 @@ impl<A: RmAlloc> ExportFdTable<A> {
             .position(|e| e.is_some_and(|s| s.fd_owner == fd_owner && s.index == index))
     }
 
+    /// Drops the export record of control file `owner` (not its `NV_ESC_ATTACH_GPUS_TO_FD` records).
+    fn remove_fd(&mut self, owner: u64) {
+        if let Some(i) = self.find_fd(owner) {
+            self.fds[i] = None;
+        }
+    }
+
     fn purge_owner(&mut self, owner: u64) {
         for slot in self.attached_owners.iter_mut() {
             if slot.is_some_and(|a| a.owner == owner) {
@@ -3965,7 +3972,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 }
                 let st = self.export_slot(fd_owner, 0, request.client, h_object);
                 if st != status::OK {
-                    self.exports.purge_owner(fd_owner);
+                    // only this request's export record goes: a failed export_slot wrote no slot, and the file's
+                    // GPU attachments are not the export's
+                    self.exports.remove_fd(fd_owner);
                 }
                 st
             }
@@ -5360,6 +5369,35 @@ mod version_negotiation_tests {
             ControlNode::<8, 64>::prepare_alloc_stateless(true, &short),
             (0, 0)
         );
+    }
+
+    #[test]
+    fn a_failed_export_keeps_the_files_gpu_attachments() {
+        let mut table: ExportFdTable = ExportFdTable::new();
+        table
+            .attached_owners
+            .insert(AttachedFd {
+                owner: 0xfd42,
+                gpu_id: 0,
+            })
+            .unwrap();
+        table
+            .fds
+            .insert(ExportFd {
+                owner: 0xfd42,
+                device_instance: 0,
+                gpu_instance_id: u32::MAX,
+                max_objects: 1,
+                metadata: [0; 64],
+            })
+            .unwrap();
+        table.remove_fd(0xfd42);
+        assert!(table.find_fd(0xfd42).is_none());
+        assert!(table
+            .attached_owners
+            .iter()
+            .flatten()
+            .any(|a| a.owner == 0xfd42));
     }
 
     #[test]
