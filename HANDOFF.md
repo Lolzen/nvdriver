@@ -205,6 +205,12 @@ stock sends 0 to GSP-RM needs a capture.
     vGPU and CPU/GPU confidential compute, neither the INIT result nor any SET_DATA_POLL result. `gsp_route`
     answers it where the GPU has a buffer (needed to construct a 0xde object at all), which is already narrower
     than stock; it does not gate on the INIT result either.
+  - *RUSD GPU (DMA) mappings forced read-only* (`node.rs` ~1550 and `gsp_route.rs` DMA path; the page-length half
+    of that finding is `bc5da242`): stock makes the buffer with `MEMDESC_FLAGS_USER_READ_ONLY` only
+    (`gpuCreateRusdMemory_IMPL`, 615.71.09 `gpu_user_shared_data.c` ~417), and `gpushareddataConstruct_IMPL` calls
+    `memConstructCommon(..., attr2 = 0, ...)` (~142), so `MEMDESC_FLAGS_DEVICE_READ_ONLY` (`mem.c` ~421-427, only
+    from `NVOS32_ATTR2_PROTECTION_DEVICE_READ_ONLY`) is never set: GPU mappings follow the caller's DMA flags. The
+    read-only rule is the CPU mapping's, which `node.rs` ~1213 enforces.
   - *RUSD `request_data_poll` returns early when the mask is unchanged* (`rusd.rs`): stock
     `gpushareddataCtrlCmdRequestDataPoll_IMPL` has the same shortcut; a transport-ambiguous send is already covered
     by the `UNCONFIRMED` state, which forces the next reconcile. Since `b4d8d450` the shortcut also yields when
