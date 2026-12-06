@@ -185,7 +185,9 @@ stock sends 0 to GSP-RM needs a capture.
   keeps GPU IDs, not instances (`1c8581c2`, records reworked in `bc5da242` to avoid a struct-copy `memcpy`); GR/GPU
   info copy-in plans use the interface's list capacity (`7bf4577a`, new profile fact `gpu_info_max_list_size`);
   sub-page sysmem objects (the 0xc70-byte RUSD buffer) map their page and an imported 0xde object is a RUSD
-  reference like a dup (`bc5da242`); a GMCAPI boot failing before its firmware is loaded re-arms the one-boot guard
+  reference like a dup (`bc5da242`); since the review's next round an export slot holds its own RUSD reference until
+  its file closes (stock dups the object into the export client), and the import resolves through it, so a source
+  handle freed (or reused) before the import no longer loses or misdirects the alias; a GMCAPI boot failing before its firmware is loaded re-arms the one-boot guard
   (`a0022dc4`); `driver_profile add --run-sha256` checks the `.run` before `--extract-only` runs it (`d4c707c2`).
   **Not changed, by design (stock parity, please do not re-raise):**
   - *RUSD link / `FEATURES_GSP_CLIENT` only after a confirmed INIT_USER_SHARED_DATA* (`ga10x.rs` ~1758 via

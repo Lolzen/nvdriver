@@ -176,6 +176,15 @@ struct ExportedObject {
     high_priority: bool,
     entry: crate::rmapi::gpu::Entry,
     mem: Option<memory::Object>,
+    /// The export holds a reference to a `0xde` object ([`export_rusd_ref`]): stock exports by duping the object
+    /// into the RM's export client, so it lives until the export goes, whatever happens to the source handle.
+    rusd: bool,
+}
+
+/// The `rusd::Table` reference an export slot holds on a `0xde` object: client 0 is no RM client handle, so the key
+/// never meets a client's own, and a slot index is reused only after its export (and with it this reference) went.
+fn export_rusd_ref(slot_idx: usize) -> (u32, u32) {
+    (0, slot_idx as u32)
 }
 
 /// One GPU a `/dev/nvidiactl` file attached (`NV_ESC_ATTACH_GPUS_TO_FD`), by GPU ID (not by instance, which a later
@@ -3780,6 +3789,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         } else {
             None
         };
+        let rusd = self.classes.rusd.object_gpu(client, h_object).is_some();
         let slot_idx = if let Some(existing) = self.exports.find_slot(fd_owner, index) {
             existing
         } else if let Some(free) = self.exports.slots.alloc_slot() {
@@ -3805,6 +3815,21 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     self.classes.memory.release_video_scatter(old_mem.backing);
                 }
             }
+            if old_exp.rusd {
+                let (c, h) = export_rusd_ref(slot_idx);
+                self.classes.rusd.remove_object(c, h);
+            }
+        }
+        if rusd {
+            let (c, h) = export_rusd_ref(slot_idx);
+            if self.classes.rusd.add_alias(client, h_object, c, h) != status::OK {
+                if let Some(mem_obj) = mem {
+                    self.classes
+                        .memory
+                        .unpin_export(mem_obj.gpu, mem_obj.backing);
+                }
+                return status::INSUFFICIENT_RESOURCES;
+            }
         }
         self.exports.slots[slot_idx] = Some(ExportedObject {
             fd_owner,
@@ -3814,6 +3839,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             high_priority,
             entry,
             mem,
+            rusd,
         });
         status::OK
     }
@@ -3883,11 +3909,14 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             self.server.remove_resource(obj.client, obj.handle);
             return Err(status::INSUFFICIENT_RESOURCES);
         }
-        // an imported 0xde object is another reference to the exported one, as a `NV_ESC_RM_DUP_OBJECT` copy is
-        let st =
-            self.classes
-                .rusd
-                .add_alias(exp.entry.client, exp.entry.handle, obj.client, obj.handle);
+        // an imported 0xde object is another reference to the exported one, as a `NV_ESC_RM_DUP_OBJECT` copy is; it
+        // is reached through the export's own reference, which outlives the source handle
+        let st = if exp.rusd {
+            let (c, h) = export_rusd_ref(slot_idx);
+            self.classes.rusd.add_alias(c, h, obj.client, obj.handle)
+        } else {
+            status::OK
+        };
         if st != status::OK {
             let _ = self.classes.remove_entry(obj.client, obj.handle);
             if exp.mem.is_some() {
@@ -4172,12 +4201,17 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         self.classes.events.purge_file(owner);
         // Unpin any exported memory backings held by this closing FD owner; release any
         // orphaned backing whose source handle was already freed before import.
-        for slot in self.exports.slots.iter_mut() {
+        for (slot_idx, slot) in self.exports.slots.iter_mut().enumerate() {
             if slot.is_some_and(|s| s.fd_owner == owner) {
                 if let Some(exp) = slot.take() {
                     if let Some(mem) = exp.mem {
                         self.classes.memory.unpin_export(mem.gpu, mem.backing);
                         self.classes.release_unreferenced(&mem, os);
+                    }
+                    // the export's reference goes; the last one takes the object out of the poll state
+                    if exp.rusd {
+                        let (c, h) = export_rusd_ref(slot_idx);
+                        self.classes.rusd.remove_object(c, h);
                     }
                 }
             }
