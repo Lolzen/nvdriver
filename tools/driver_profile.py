@@ -417,8 +417,10 @@ def publish_all(plan: list, saved: Path, version: str):
             if dst.exists():
                 previous_copy = saved / str(i)
                 shutil.copy2(dst, previous_copy)
-            publish(src, dst)
+            # recorded first: an interrupt right after the rename still rolls this file back (before the rename,
+            # rolling back rewrites the same content or removes a file that was not there)
             done.append((dst, previous_copy))
+            publish(src, dst)
     except BaseException:
         for dst, previous_copy in reversed(done):
             if previous_copy is None:
@@ -903,6 +905,10 @@ def generate(check: bool) -> int:
             if saved["items"] != report_items(v, saved["base"]):
                 # the report no longer says what open_items counts: regenerate it with `report`
                 stale.append(path)
+            md = REPORTS / f"{v}.md"
+            if not md.is_file() or md.read_text() != render_report(v, saved["base"], saved["items"]):
+                # the reviewers' copy does not say what the JSON says (a `report` run stopped between the two)
+                stale.append(md)
     if check:
         for p in stale:
             print(f"stale: {p.relative_to(ROOT)}")
@@ -910,8 +916,9 @@ def generate(check: bool) -> int:
         return 1 if stale else 0
     for p in stale:
         if p not in rendered:
+            saved_base = json.loads((REPORTS / f"{p.stem}.json").read_text())["base"]
             print(f"  stale report {p.relative_to(ROOT)}: python3 tools/driver_profile.py report "
-                  f"{p.stem} --base {json.loads(p.read_text())['base']}")
+                  f"{p.stem} --base {saved_base}")
             continue
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(rendered[p])
@@ -929,13 +936,27 @@ def write_report(version: str, base: str) -> None:
     check_generation(version)
     items = report_items(version, base)
     REPORTS.mkdir(parents=True, exist_ok=True)
-    (REPORTS / f"{version}.json").write_text(json.dumps({"release": version, "base": base, "items": items},
+    # each file is replaced whole; the Markdown first, then the JSON open_items counts from. A run stopped between
+    # the two leaves them disagreeing, which generate (--check) reports as a stale report
+    write_whole(REPORTS / f"{version}.md", render_report(version, base, items))
+    write_whole(REPORTS / f"{version}.json", json.dumps({"release": version, "base": base, "items": items},
                                                         indent=1) + "\n")
-    (REPORTS / f"{version}.md").write_text(render_report(version, base, items))
     blocking = [i for i in items if i["blocking"]]
     print(f"  report: reports/driver-profiles/{version}.md ({len(blocking)} item(s) to port, "
           f"{len(items) - len(blocking)} informational)")
     generate_if_present()  # open_items
+
+
+def write_whole(dst: Path, text: str):
+    """`dst` becomes `text` in one step (a copy beside it, renamed over it)."""
+    fd, name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(name, dst)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 def evidence_digest(data) -> str:
@@ -971,6 +992,7 @@ def report_items(version: str, base: str) -> list:
             if a != b:
                 items.append(item("invariant", f"invariant:{k}", f"`{k}`: {a} -> {b} (recorded value changed)", True))
     # 3. oracle vectors
+    recorded = {r: load(r, "facts.json").get("generation", {}) for r in (base, version)}
     for name in ORACLES.values():
         a = PROFILE_DIR / module(base) / "vectors" / name
         b = PROFILE_DIR / module(version) / "vectors" / name
@@ -980,7 +1002,8 @@ def report_items(version: str, base: str) -> list:
             # not there was not compared, which is not the same as unchanged
             items.append(item("vectors", f"vectors:{name}",
                               f"`vectors/{name}` of {' and '.join(missing)} is not in this checkout: not compared",
-                              True, evidence={"base": base, "missing": missing}))
+                              True, evidence={r: [recorded[r].get(f"vectors/{name}"), p.is_file()]
+                                              for r, p in ((base, a), (version, b))}))
             continue
         body = lambda p: p.read_text().split("\n", 1)[1]  # noqa: E731
         if body(a) != body(b):
@@ -1025,13 +1048,14 @@ def report_items(version: str, base: str) -> list:
     nt = {(m["class"], m["id"]): m for m in (lambda t: t["methods"] + t["ancestor_methods"])(load(version, "rmapi-tables-open.json"))}
     ot = {(m["class"], m["id"]): m for m in (lambda t: t["methods"] + t["ancestor_methods"])(load(base, "rmapi-tables-open.json"))}
     referenced, absent = referenced_controls()
-    changed_methods = 0
+    changed_methods, changes = 0, []
     for key in sorted(set(nt) | set(ot)):
         a, b = ot.get(key), nt.get(key)
         sig = lambda m: (m["flags"], m["access"], m["size"]) if m else None  # noqa: E731
         if sig(a) == sig(b):
             continue
         changed_methods += 1
+        changes.append([key[0], key[1], sig(a), sig(b)])
         cmd = key[1]
         if cmd in referenced:
             items.append(item("controls", f"control:{key[0]:#x}:{cmd:#x}",
@@ -1042,7 +1066,7 @@ def report_items(version: str, base: str) -> list:
         items.append(item("controls", "controls:unmatched", f"{changed_methods} exported method(s) changed and "
                           f"{', '.join(absent)} {'is' if len(absent) == 1 else 'are'} not in this checkout: the "
                           "changes were not matched against the controls nvdriver answers itself", True,
-                          evidence={"base": base, "changed": changed_methods, "absent": absent}))
+                          evidence={"base": base, "changes": changes, "absent": absent}))
     if changed_methods:
         items.append(item("controls", "controls:table", f"{changed_methods} exported method(s) changed in the RM API "
                           "tables (carried by the profile; only the ones nvdriver names are listed above)", False))
