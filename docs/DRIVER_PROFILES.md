@@ -74,8 +74,11 @@ release changed a structure or a function a profile value is read from: that is 
 
 The tree passed to `--ogkm` is trusted input: `add` compiles and runs probes and NVIDIA's reference functions
 from it as they are, so use a clean clone of NVIDIA's tag for the release (`git status` empty), not a working
-tree with local changes. `add` checks that the RM API tables decoded from the binary agree, class by class, with
-the NVOC exports compiled from the tree, so a tree that does not belong to the binary is refused.
+tree with local changes. `add` checks the exported control methods of the RM API tables against the NVOC exports
+compiled from the tree: every class the tables carry methods for has exactly the tree's, and every class they
+name (resource list, class definitions, ancestors) that exports methods in the tree carries them. The resource
+list and the class ancestry themselves are taken from the binary as decoded (they depend on its build
+configuration, e.g. debug-only classes) and are not compared with the tree.
 
 `facts.json` carries a generation record: the sha256 of every data file and oracle vector one `add` wrote. It is
 written last, and `releases()` (so `generate` and `report`) refuses a release whose files do not match it, as an

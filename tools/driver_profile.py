@@ -99,15 +99,17 @@ def generation_files(version: str) -> dict:
 
 
 def check_generation(version: str):
-    """A release is the files of one `add`: each has the digest `facts.json` records for it. Vectors are checked
-    where the checkout has them (the Rust profile tree)."""
+    """A release is the files of one `add`: each has the digest `facts.json` records for it. Its vectors are left
+    out only in a checkout without the Rust profile module (`profile.rs`), which has no vectors tree; with it, a
+    missing vectors directory or file is a mismatch."""
+    if not (DATA / version / "facts.json").is_file():
+        die(f"{version}: no driver profile under {DATA.relative_to(ROOT)}")
     record = load(version, "facts.json").get("generation")
     if not isinstance(record, dict):
         die(f"{version}: facts.json has no generation record; run `add` for it again")
-    vectors_present = (PROFILE_DIR / module(version) / "vectors").is_dir()
     bad = []
     for name, path in generation_files(version).items():
-        if name.startswith("vectors/") and not vectors_present:
+        if name.startswith("vectors/") and not PROFILE_RS.is_file():
             continue
         if name not in record or not path.is_file() or sha256(path) != record[name]:
             bad.append(name)
@@ -282,6 +284,14 @@ def check_tables_against_tree(tables: dict, tree: Path, tmp: Path):
         got.setdefault(owner, set()).add((m["id"], m["flags"], m["access"], m["size"]))
     if not got:
         die("the RM API tables carry no exported methods; nothing published")
+    # every class the tables name (resource list, class definitions, their ancestors) that the tree exports methods
+    # for must carry them: an owner whose methods were all left out is a gap, not a class without controls
+    named = {c["internal"] for c in tables.get("classes", [])} | {d["classId"] for d in tables.get("class_defs", [])}
+    named |= {a for d in tables.get("class_defs", []) for a in d["ancestors"]}
+    lacking = sorted(o for o in {names.get(i, f"{i:#x}") for i in named} if o in tree_by and o not in got)
+    if lacking:
+        die(f"RM API tables carry no exported methods for {len(lacking)} class(es) they name whose tree exports "
+            f"some, e.g. {', '.join(lacking[:3])}; nothing published")
     bad = sorted(o for o in got if got[o] != tree_by.get(o))
     if bad:
         o = bad[0]
@@ -881,6 +891,10 @@ def generate(check: bool) -> int:
 # ------------------------------------------------------------------------------------------------ report
 
 def write_report(version: str, base: str) -> None:
+    # both releases are one generation each, whether or not the Rust step runs after (`add --base`, `report --base`
+    # name a base that releases() has not checked)
+    check_generation(base)
+    check_generation(version)
     items = report_items(version, base)
     REPORTS.mkdir(parents=True, exist_ok=True)
     (REPORTS / f"{version}.json").write_text(json.dumps({"release": version, "base": base, "items": items},
