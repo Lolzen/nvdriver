@@ -130,6 +130,7 @@ extern size_t nv_rs_rmapi_get_driver_version(char *version, size_t len);
 extern void nv_rs_rmapi_set_driver_version(const char *version, size_t len);
 #ifndef NV_RS_PCI_TEST_EDU
 extern int nv_rs_profile_select(const u8 *value, size_t len, u8 *version, size_t version_len, u32 *open_items);
+extern int nv_rs_profile_driver_version_fit(const u8 *value, size_t len);
 extern const char *nv_rs_ga10x_gsp_rm(void);
 #endif
 /* the release of the selected driver profile (ga10x_gsp_rm), empty on the 580.178.04 path */
@@ -6420,7 +6421,8 @@ int nv_rs_rmapi_node_init(void)
             if (sel == 1 || sel == 2)
                 pr_info("nvidia_rs: ga10x_gsp_rm=%s: driver profile %s\n", want, nv_rs_profile_version);
             if (sel == 2)
-                pr_warn("nvidia_rs: driver profile %s: its firmware (nvidia/%s/gsp_ga10x.bin, ucodes_ga10x.bin) is not "
+                pr_warn("nvidia_rs: driver profile %s: its firmware (nvidia/%s/gsp_ga10x.bin, ucodes_ga10x.bin and its "
+                        "AD102 boot ucode under nvidia/ad102/gsp/, see tools/driver_profile.py list) is not "
                         "installed; the first open of an AD10x GPU fails until it is\n",
                         nv_rs_profile_version, nv_rs_profile_version);
             if ((sel == 1 || sel == 2) && open_items)
@@ -6432,12 +6434,32 @@ int nv_rs_rmapi_node_init(void)
                         "--run NVIDIA-Linux-x86_64-<release>.run (docs/DRIVER_PROFILES.md)\n", want);
             else if (sel == -2)
                 pr_warn("nvidia_rs: ga10x_gsp_rm=auto: no compiled-in driver profile has its firmware installed "
-                        "(nvidia/<release>/gsp_ga10x.bin and ucodes_ga10x.bin); keeping 580.178.04\n");
+                        "(nvidia/<release>/gsp_ga10x.bin, ucodes_ga10x.bin and its AD102 boot ucode); keeping "
+                        "580.178.04\n");
         }
 #endif
         nv_rs_rmapi_set_strict_version_check(strict_version_check);
         nv_rs_rmapi_set_driver_version(driver_version ? driver_version : "",
                                        driver_version ? strlen(driver_version) : 0);
+#ifndef NV_RS_PCI_TEST_EDU
+        /* a stock driver reports the release whose interface it serves: say so when driver_version does not */
+        switch (nv_rs_profile_driver_version_fit((const u8 *)(driver_version ? driver_version : ""),
+                                                 driver_version ? strlen(driver_version) : 0)) {
+        case 1:
+            pr_warn("nvidia_rs: driver_version=%s, but the driver profile %s is selected (ga10x_gsp_rm): userspace "
+                    "of %s would be served the %s interface; use driver_version=auto or %s\n",
+                    driver_version, nv_rs_profile_version, driver_version, nv_rs_profile_version,
+                    nv_rs_profile_version);
+            break;
+        case 2:
+            pr_warn("nvidia_rs: driver_version=%s names a driver profile, but ga10x_gsp_rm selects the 580.178.04 "
+                    "interface: set ga10x_gsp_rm=%s (with ga10x_gsp=1) for that release's interface\n",
+                    driver_version, driver_version);
+            break;
+        default:
+            break;
+        }
+#endif
     }
     nv_rs_rmapi_state = state;
     result = misc_register(&nv_rs_rmapi_device);

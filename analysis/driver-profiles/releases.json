@@ -1,0 +1,69 @@
+{
+ "about": "Which stock releases nvidia_rs serves on the GA10x/AD10x path, and how. `native`: the releases served without a driver profile; `profile_status`: the verification status of each compiled-in driver profile (its data is under analysis/driver-profiles/<release>/). Maintained by hand; tools/driver_profile.py merges both with the profiles' own data (`list`, and `generate`, which renders tools/nvrs_releases.sh for the trial and desktop scripts). Every value is evidence: a digest NVIDIA publishes or the release's sources give, a module parameter value the kernel code reads, a status with its source. docs/DRIVER_PROFILES.md, section 'Which releases'.",
+ "native": {
+  "580.178.04": {
+   "path": "r580",
+   "gsp_rm": "580.178.04",
+   "interface": "580.178.04 RM API and UVM (rmapi::abi::Abi::R580), the default",
+   "ga10x_gsp_rm": "580",
+   "driver_version": "580.178.04",
+   "userspace": "package",
+   "run": "NVIDIA-Linux-x86_64-580.178.04.run",
+   "run_sha256": "5975a86ee45bffcb626f51ae33d1169b108186a2ea47ad651e72f13fa4b6d6f9",
+   "firmware": {
+    "gsp_ga10x.bin": {
+     "sha256": "3b89a63f2e7a0b496113d6e727564e902456fd81017b21d35d3eaba76b24dab2"
+    }
+   },
+   "boot_ucode": {
+    "suffix": "580",
+    "source": "open-gpu-kernel-modules@580.178.04 src/nvidia/generated/g_bindata_{kgspGetBinArchiveGspRmBoot,kgspGetBinArchiveBooterLoadUcode,kgspGetBinArchiveBooterUnloadUcode}_AD102.c, g_bindata_ksec2GetBinArchiveSecurescrubUcode_AD10X.c (tools/extract_gsp_boot_ucode.py --ogkm); the same bytes as extracted from the .run's kernel-open nv-kernel.o_binary",
+    "ad102": {
+     "bootloader": {
+      "bytes": 36972,
+      "sha256": "65ab2e6b6e0fca95365c4deac79a34582abcfeb15b6ae234138f22e7183118a8"
+     },
+     "booter_load": {
+      "bytes": 57720,
+      "sha256": "8b293e19b637c5e22c87a2428d1c71bb13e0904e8a88ac6b3c6c1f2679c6e37a"
+     },
+     "booter_unload": {
+      "bytes": 41592,
+      "sha256": "975b85a14ded8e430d30f000c3c1afdd55c15dee04f35ff9dfd876acd7e67186"
+     },
+     "scrubber": {
+      "bytes": 8312,
+      "sha256": "c397358e5c4258dab070966589c7b172eb00771fd15d0bb74b8e22f327c1909b"
+     }
+    }
+   },
+   "trial": true,
+   "status": "[O] RTX 4090: 580-mode regression run of the nv615-renew branch (built from f0b61a1d-dirty, recorded in 4d429d37: every step passed). The form on master has not run on hardware."
+  },
+  "580.196.07": {
+   "path": "r580",
+   "gsp_rm": "580.196.07",
+   "interface": "580.178.04 RM API and UVM; GSP-RM 580.196.07 chosen by driver_version=580.196.07 (ga10x_gsp.rs init, gsp_image::GspFwRelease::for_driver_version)",
+   "ga10x_gsp_rm": "580",
+   "driver_version": "580.196.07",
+   "userspace": "installed",
+   "trial": false,
+   "status": "Not for AD10x trials yet: the kernel boots GSP-RM 580.196.07 with the 580.178.04 AD102 boot ucode (nvidia/ad102/gsp/*-580.bin), and whether 580.196.07's own boot ucode is the same has not been compared (needs open-gpu-kernel-modules@580.196.07 or its .run: tools/extract_gsp_boot_ucode.py --ogkm, then compare with the 580.178.04 boot_ucode digests in this file)."
+  },
+  "620.73.04": {
+   "path": "r620",
+   "gsp_rm": "580.178.04",
+   "interface": "R620 userspace over GSP-RM 580.178.04: the 580.178.04 RM API with the 620.73.04 control sizes and NV_CHANNEL_ALLOC_PARAMS translated (rmapi::r620_translate, server::r620_resized_control)",
+   "ga10x_gsp_rm": "580",
+   "driver_version": "620.73.04",
+   "userspace": "installed",
+   "trial": true,
+   "status": "[A]/offline: 0 open gaps against the stock 620.73.04 capture (captures/golden/stock-620.73.04.json, known-gaps.tsv empty). Not run on AD10x with tools/ada_single_gpu_trial.sh."
+  }
+ },
+ "profile_status": {
+  "615.71.09": "[O] RTX 4090, nv615 / nv615-renew branch builds, trials 615-2 to 615-12: GSP-RM 615 boot and unload, nvidia-smi, CUDA round trip and parity suite equal to stock 615 apart from pageable_memory_access and total_mem (0x5f0000 short), perf. The form on master has not run on hardware.",
+  "620.85.02": "Registered from open-gpu-kernel-modules@620.85.02 and its .run; never run on hardware. Its own AD102 booters (booter_load/booter_unload differ from 580.178.04's).",
+  "621.73.03": "Registered from open-gpu-kernel-modules@621.73.03 and its .run; never run on hardware. Same AD102 boot ucode as 620.85.02; inherits 620.85.02's open report items."
+ }
+}

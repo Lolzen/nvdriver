@@ -1305,10 +1305,18 @@ impl Ga10xGsp {
             let blob = if which == 1 { unload } else { load };
             return self.booter_build_from_blob(which, blob, false);
         }
-        let (load_name, unload_name) =
-            nv_rs_core::gpu::gsp_ucode::booter_firmware_names(self.fw_family).ok_or(EOPNOTSUPP)?;
-        let path = if which == 1 { unload_name } else { load_name };
-        let (data, size, handle) = self.request_fw_path(path)?;
+        let (data, size, handle) = if self.gmc {
+            // GMCAPI (AD10x only, `init`): the profile release's own Booters, as its `kgspGetBinArchiveBooter*_AD102`
+            // (`<part>-580.bin` when they are 580.178.04's, `profile::Firmware`)
+            let fw = &nv_rs_core::profile::current().firmware;
+            let name = if which == 1 { fw.ad102_booter_unload } else { fw.ad102_booter_load };
+            self.request_fw_bytes(profile_fw(name))?
+        } else {
+            let (load_name, unload_name) =
+                nv_rs_core::gpu::gsp_ucode::booter_firmware_names(self.fw_family).ok_or(EOPNOTSUPP)?;
+            let path = if which == 1 { unload_name } else { load_name };
+            self.request_fw_path(path)?
+        };
         let blob = unsafe { core::slice::from_raw_parts(data, size) };
         let res = self.booter_build_from_blob(which, blob, true);
         unsafe { nv_rs_firmware_release(handle) };
@@ -1447,8 +1455,15 @@ impl Ga10xGsp {
             self.boot_manifest = u.manifest_offset;
             return Ok(());
         }
-        let path = nv_rs_core::gpu::gsp_ucode::bootloader_firmware_name(self.fw_family);
-        let (data, size, handle) = self.request_fw_path(path)?;
+        let (data, size, handle) = if self.gmc {
+            // the profile release's own `kgspGetBinArchiveGspRmBoot_AD102` (`profile::Firmware`)
+            self.request_fw_bytes(profile_fw(
+                nv_rs_core::profile::current().firmware.ad102_bootloader,
+            ))?
+        } else {
+            let path = nv_rs_core::gpu::gsp_ucode::bootloader_firmware_name(self.fw_family);
+            self.request_fw_path(path)?
+        };
         let bytes = unsafe { core::slice::from_raw_parts(data, size) };
         let res = (|| {
             let (img, code_off, data_off, manifest_off) =
@@ -3051,10 +3066,16 @@ impl Ga10xGsp {
         }
         let primary = nv_rs_core::gpu::gsp_ucode::scrubber_firmware_name(self.fw_family)
             .unwrap_or("nvidia/ad102/gsp/scrubber-580.bin");
-        let (data, size, handle) = match self
-            .request_fw_path(primary)
-            .or_else(|_| self.request_fw_path("nvidia/ad102/sec2/scrubber-580.bin"))
-        {
+        // GMCAPI: the profile release's own `ksec2GetBinArchiveSecurescrubUcode_AD10X`, without the 580 fallback
+        let requested = if self.gmc {
+            self.request_fw_bytes(profile_fw(
+                nv_rs_core::profile::current().firmware.ad102_scrubber,
+            ))
+        } else {
+            self.request_fw_path(primary)
+                .or_else(|_| self.request_fw_path("nvidia/ad102/sec2/scrubber-580.bin"))
+        };
+        let (data, size, handle) = match requested {
             Ok(fw) => fw,
             Err(e) => {
                 self.error(

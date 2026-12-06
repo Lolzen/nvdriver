@@ -44,6 +44,10 @@ pub static PROFILE: DriverProfile = DriverProfile {
     firmware: Firmware {
         gsp_ga10x: b"nvidia/621.73.03/gsp_ga10x.bin\0",
         ucodes_ga10x: b"nvidia/621.73.03/ucodes_ga10x.bin\0",
+        ad102_bootloader: b"nvidia/ad102/gsp/bootloader-621.73.03.bin\0",
+        ad102_booter_load: b"nvidia/ad102/gsp/booter_load-621.73.03.bin\0",
+        ad102_booter_unload: b"nvidia/ad102/gsp/booter_unload-621.73.03.bin\0",
+        ad102_scrubber: b"nvidia/ad102/gsp/scrubber-621.73.03.bin\0",
     },
     layout: Layout {
         gmc: Gmc {

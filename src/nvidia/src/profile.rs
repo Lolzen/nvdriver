@@ -57,6 +57,15 @@ pub struct DriverProfile {
 pub struct Firmware {
     pub gsp_ga10x: &'static [u8],
     pub ucodes_ga10x: &'static [u8],
+    /// The release's own AD102 boot ucode (`kgspGetBinArchiveGspRmBoot_AD102`, `...BooterLoadUcode_AD102`,
+    /// `...BooterUnloadUcode_AD102`, `ksec2GetBinArchiveSecurescrubUcode_AD10X`, as
+    /// `tools/extract_gsp_boot_ucode.py` packs them): `nvidia/ad102/gsp/<part>-580.bin` when the four files are
+    /// byte for byte 580.178.04's (615.71.09), else `<part>-<release>.bin` (620.85.02 and 621.73.03 have their
+    /// own booters). Recorded in `analysis/driver-profiles/<release>/boot-ucode.json`.
+    pub ad102_bootloader: &'static [u8],
+    pub ad102_booter_load: &'static [u8],
+    pub ad102_booter_unload: &'static [u8],
+    pub ad102_scrubber: &'static [u8],
 }
 
 /// Structure layouts and constants the GMCAPI path reads or fills (`tools/gmc_facts.py` `PROFILE_FACTS`).
@@ -382,6 +391,39 @@ fn trim(mut s: &[u8]) -> &[u8] {
         s = rest;
     }
     s
+}
+
+/// How an explicit `driver_version` module parameter fits the interface the module presents.
+///
+/// A stock driver reports exactly the release whose RM API it serves (`NV_ESC_CHECK_VERSION_STR` compares the
+/// client's string with it, `nvidia-smi` and NVML show it). nvdriver serves one interface per module load: a driver
+/// profile's (`ga10x_gsp_rm`) or 580.178.04's, the latter also to 620.73.04 userspace (`rmapi::r620_translate`), so
+/// a `driver_version` that names another compiled-in profile's release, or differs from the selected profile's,
+/// reports a release whose interface is not the one served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionFit {
+    /// `auto`, empty, or the release of the interface served (or one the 580 interface translates for).
+    Fits,
+    /// A profile is selected and `driver_version` is another release.
+    OtherThanProfile,
+    /// No profile is selected and `driver_version` is a compiled-in profile's release.
+    ProfileNotSelected,
+}
+
+/// Checks an explicit `driver_version` against the profile in effect ([`VersionFit`]).
+pub fn driver_version_fit(requested: &[u8]) -> VersionFit {
+    let v = trim(requested);
+    if v.is_empty() || bytes_eq(v, b"auto") {
+        return VersionFit::Fits;
+    }
+    match active() {
+        Some(p) if bytes_eq(v, p.version.as_bytes()) => VersionFit::Fits,
+        Some(_) => VersionFit::OtherThanProfile,
+        None if PROFILES.iter().any(|p| bytes_eq(p.version.as_bytes(), v)) => {
+            VersionFit::ProfileNotSelected
+        }
+        None => VersionFit::Fits,
+    }
 }
 
 /// Profile indices newest first, for `auto` (the caller picks the first whose firmware it finds).

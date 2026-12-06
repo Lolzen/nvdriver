@@ -33,6 +33,24 @@ fn every_profile_is_consistent() {
         assert_eq!(p.identity.driver_version, p.version.as_bytes());
         assert!(p.firmware.gsp_ga10x.ends_with(b"/gsp_ga10x.bin\0"));
         assert!(p.firmware.ucodes_ga10x.ends_with(b"/ucodes_ga10x.bin\0"));
+        // the four AD102 boot ucode files share one suffix: 580.178.04's or the release's own
+        let parts: [(&[u8], &[u8]); 4] = [
+            (p.firmware.ad102_bootloader, b"bootloader-"),
+            (p.firmware.ad102_booter_load, b"booter_load-"),
+            (p.firmware.ad102_booter_unload, b"booter_unload-"),
+            (p.firmware.ad102_scrubber, b"scrubber-"),
+        ];
+        let suffix = |name: &'static [u8], part: &[u8]| -> &'static [u8] {
+            let dir = b"nvidia/ad102/gsp/";
+            assert!(name.starts_with(dir) && name[dir.len()..].starts_with(part));
+            assert!(name.ends_with(b".bin\0") && name.len() < 96);
+            &name[dir.len() + part.len()..name.len() - 5]
+        };
+        let first = suffix(parts[0].0, parts[0].1);
+        assert!(first == b"580" || first == p.version.as_bytes());
+        for (name, part) in parts {
+            assert_eq!(suffix(name, part), first);
+        }
         // the tables are sorted by (class, id) and the resource list names each class once
         for pair in p.tables.methods.windows(2) {
             assert!((pair[0].class, pair[0].id) < (pair[1].class, pair[1].id));
@@ -213,4 +231,74 @@ fn the_615_profile_equals_the_former_constants() {
         p.firmware.ucodes_ga10x,
         b"nvidia/615.71.09/ucodes_ga10x.bin\0"
     );
+    // 615.71.09's AD102 boot ucode is 580.178.04's byte for byte (analysis/driver-profiles/615.71.09/boot-ucode.json)
+    assert_eq!(
+        p.firmware.ad102_booter_load,
+        b"nvidia/ad102/gsp/booter_load-580.bin\0"
+    );
+    assert_eq!(
+        p.firmware.ad102_bootloader,
+        nv_rs_bytes_z(crate::gpu::gsp_ucode::bootloader_firmware_name(
+            crate::gpu::gsp_boot::GspFirmwareChipFamily::Ad10x
+        ))
+        .as_slice()
+    );
+}
+
+/// `name` with a terminating NUL, for comparing a `&str` firmware name with a profile's.
+fn nv_rs_bytes_z(name: &str) -> std::vec::Vec<u8> {
+    let mut v = name.as_bytes().to_vec();
+    v.push(0);
+    v
+}
+
+/// 620.85.02 and 621.73.03 ship their own AD102 booters (`booter_load` 58,488 and `booter_unload` 42,872 bytes
+/// against 580.178.04's 57,720 and 41,592; `boot-ucode.json`): their profiles load them, not the 580 files.
+#[test]
+fn profiles_with_own_booters_name_them() {
+    for p in PROFILES.iter().filter(|p| p.version != "615.71.09") {
+        let mut want = std::vec::Vec::new();
+        want.extend_from_slice(b"nvidia/ad102/gsp/booter_load-");
+        want.extend_from_slice(p.version.as_bytes());
+        want.extend_from_slice(b".bin\0");
+        assert_eq!(
+            p.firmware.ad102_booter_load,
+            want.as_slice(),
+            "{}",
+            p.version
+        );
+    }
+}
+
+#[test]
+fn driver_version_fit_follows_the_selected_interface() {
+    set_thread_override(Some(None));
+    assert_eq!(driver_version_fit(b"auto"), VersionFit::Fits);
+    assert_eq!(driver_version_fit(b""), VersionFit::Fits);
+    assert_eq!(driver_version_fit(b"580.178.04"), VersionFit::Fits);
+    // 620.73.04 userspace is served over the 580 interface (r620_translate); 580.196.07 is a 580 release
+    assert_eq!(driver_version_fit(b"620.73.04"), VersionFit::Fits);
+    assert_eq!(driver_version_fit(b"580.196.07\n"), VersionFit::Fits);
+    for p in PROFILES {
+        assert_eq!(
+            driver_version_fit(p.version.as_bytes()),
+            VersionFit::ProfileNotSelected
+        );
+    }
+    for p in PROFILES {
+        set_thread_override(Some(Some(p)));
+        assert_eq!(driver_version_fit(p.version.as_bytes()), VersionFit::Fits);
+        assert_eq!(driver_version_fit(b" auto\n"), VersionFit::Fits);
+        assert_eq!(
+            driver_version_fit(b"580.178.04"),
+            VersionFit::OtherThanProfile
+        );
+        for q in PROFILES.iter().filter(|q| q.version != p.version) {
+            assert_eq!(
+                driver_version_fit(q.version.as_bytes()),
+                VersionFit::OtherThanProfile
+            );
+        }
+    }
+    set_thread_override(None);
 }

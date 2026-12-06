@@ -11,6 +11,8 @@ that need REA-first porting (AGENTS.md section 1).
                                         [--firmware-dir DIR] [--base RELEASE]
     python3 tools/driver_profile.py generate [--check]
     python3 tools/driver_profile.py report RELEASE [--base RELEASE]
+    python3 tools/driver_profile.py boot-ucode RELEASE --ogkm OPEN_GPU_ROOT
+    python3 tools/driver_profile.py list [--json]
 
 `add` needs the open-gpu-kernel-modules checkout at the release's tag (`git clone --branch <release>
 https://github.com/NVIDIA/open-gpu-kernel-modules`) and the release's RM object: the `.run` (unpacked here with its
@@ -23,6 +25,14 @@ NVIDIA publishes as `--run-sha256`, required, so a different file is refused bef
 any source tree (`--check`: fail when a rendered file is stale; a step of its own, not part of `make check`). In a
 checkout without the Rust profile module (`src/nvidia/src/profile.rs`) `add` publishes the extracted files and says
 that the Rust step was left out.
+
+`list` prints every release nvidia_rs serves on the GA10x/AD10x path and how (module parameters, GSP-RM booted,
+firmware and boot ucode digests, userspace source, open items, verification status): the releases served without a
+profile from `analysis/driver-profiles/releases.json`, and every compiled-in profile from its own data. `generate`
+renders the same table as `tools/nvrs_releases.sh`, which the trial and desktop scripts source (and `--check`
+compares). `boot-ucode` records a release's AD102 boot ucode digests (`boot-ucode.json`, from the bindata of its
+open-gpu-kernel-modules tree; `add` does this too): a profile whose boot ucode is the 580.178.04 one loads the
+`-580.bin` files, any other its own `-<release>.bin`.
 
 A release's extracted files and its vectors are one generation: `facts.json`, written last, lists the digest of each,
 and a release whose files do not match it (an interrupted or overlapping `add`) is refused until `add` runs again.
@@ -51,6 +61,7 @@ import tempfile
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
+import extract_gsp_boot_ucode  # noqa: E402
 import gmc_class_db  # noqa: E402
 import gmc_facts  # noqa: E402
 import gmc_keys  # noqa: E402
@@ -60,6 +71,12 @@ PROFILE_RS = ROOT / "src/nvidia/src/profile.rs"
 PROFILE_DIR = ROOT / "src/nvidia/src/profile"
 KEYS_TYPE = PROFILE_DIR / "gmc_keys.rs"
 REPORTS = ROOT / "reports/driver-profiles"
+# the releases served without a profile, and each profile's verification status (maintained by hand)
+RELEASES_JSON = DATA / "releases.json"
+# the release table rendered for the shell tools (tools/ada_single_gpu_trial.sh, tools/install_desktop_boot.sh)
+RELEASES_SH = TOOLS / "nvrs_releases.sh"
+# the AD102 boot ucode parts (`tools/extract_gsp_boot_ucode.py` file names) a release's boot-ucode.json records
+BOOT_PARTS = ("bootloader", "booter_load", "booter_unload", "scrubber")
 IOCTL_RS = ROOT / "src/nvidia/src/uvm/ioctl.rs"
 # the oracle tools and the vectors file each writes (name under v<release>/vectors/)
 ORACLES = {"msgq": "msgq.rs", "msgq_elem": "msgq_elem.rs", "nvkv": "nvkv.rs", "gmcapi": "gmcapi.rs",
@@ -519,6 +536,8 @@ def cmd_add(args) -> int:
             {name: {"file": f, "sha256": h, "body_sha256": b} for name, (f, h, b) in sorted(bodies.items())},
             indent=1) + "\n")
         (out / "sources.json").write_text(json.dumps(sources, indent=1, sort_keys=True) + "\n")
+        print("  AD102 boot ucode digests")
+        (out / "boot-ucode.json").write_text(json.dumps(boot_ucode_facts(tree, version), indent=1) + "\n")
         staged_vectors = tmp / "vectors"
         staged_vectors.mkdir()
         for tool, name in ORACLES.items():
@@ -628,6 +647,176 @@ def publish(src: Path, dst: Path):
 def previous(version: str):
     older = [r for r in releases() if version_key(r) < version_key(version)]
     return older[-1] if older else None
+
+
+# ------------------------------------------------------------------------------------------------ releases
+
+def boot_ucode_facts(tree: Path, version: str) -> dict:
+    """The AD102 boot ucode of a release (`kgspGetBinArchiveGspRmBoot_AD102`, `...BooterLoadUcode_AD102`,
+    `...BooterUnloadUcode_AD102`, `ksec2GetBinArchiveSecurescrubUcode_AD10X`), packed as
+    `tools/extract_gsp_boot_ucode.py` packs them, from the bindata of the release's open-gpu-kernel-modules tree:
+    size and sha256 of each file. The bytes are what the release's open-kernel RM object carries (the extractor
+    gives the same files from either), so the trial can check what it extracts from the release's `.run`."""
+    try:
+        parsed = extract_gsp_boot_ucode.parse_ogkm_bindata(tree, ["ad102"])
+    except (OSError, ValueError) as e:
+        die(f"{version}: AD102 boot ucode bindata: {e}")
+    with tempfile.TemporaryDirectory() as tmpd, contextlib.redirect_stdout(open(os.devnull, "w")):
+        extract_gsp_boot_ucode.extract_chip_from_parsed(*parsed, "ad102", Path(tmpd), "x")
+        gsp = Path(tmpd) / "ad102/gsp"
+        files = {part: {"bytes": (gsp / f"{part}-x.bin").stat().st_size, "sha256": sha256(gsp / f"{part}-x.bin")}
+                 for part in BOOT_PARTS}
+    return {"source": f"open-gpu-kernel-modules@{version} src/nvidia/generated/g_bindata_*_AD10[2X].c "
+                      "(tools/extract_gsp_boot_ucode.py --ogkm)", "ad102": files}
+
+
+def cmd_boot_ucode(args) -> int:
+    tree = Path(args.ogkm).resolve()
+    if not (tree / "version.mk").is_file():
+        die(f"{tree} is not an open-gpu-kernel-modules checkout")
+    version = gmc_facts.tree_version(tree)
+    if version != args.release:
+        die(f"{tree} is open-gpu-kernel-modules@{version}, not {args.release}")
+    if not (DATA / version / "facts.json").is_file():
+        die(f"{version}: no driver profile under {DATA.relative_to(ROOT)} (add it first)")
+    with tempfile.TemporaryDirectory() as tmpd:
+        staged = Path(tmpd) / "boot-ucode.json"
+        staged.write_text(json.dumps(boot_ucode_facts(tree, version), indent=1) + "\n")
+        publish_all([(staged, DATA / version / "boot-ucode.json")], Path(tmpd) / "previous", version)
+    print(f"  wrote {(DATA / version / 'boot-ucode.json').relative_to(ROOT)}")
+    generate_if_present()
+    return 0
+
+
+def releases_json() -> dict:
+    if not RELEASES_JSON.is_file():
+        die(f"{RELEASES_JSON.relative_to(ROOT)} missing")
+    return json.loads(RELEASES_JSON.read_text())
+
+
+# The release whose AD102 boot ucode carries the `-580.bin` names the kernel loads by default
+# (`gpu::gsp_ucode::booter_firmware_names` and friends): a profile with exactly these bytes loads the same files.
+BOOT_BASE = "580.178.04"
+
+
+def boot_suffix(version: str) -> str:
+    """The suffix of the AD102 boot ucode files a profile loads: `580` when its four files are byte for byte
+    580.178.04's (its digests in releases.json), else the release itself (`booter_load-<release>.bin`, ...)."""
+    path = DATA / version / "boot-ucode.json"
+    if not path.is_file():
+        die(f"{version}: no boot-ucode.json; run `python3 tools/driver_profile.py boot-ucode {version} --ogkm "
+            f"<open-gpu-kernel-modules@{version}>`")
+    own = json.loads(path.read_text())["ad102"]
+    base = releases_json()["native"][BOOT_BASE]["boot_ucode"]
+    if own == base["ad102"]:
+        return base["suffix"]
+    return version
+
+
+def release_table() -> list:
+    """Every release nvidia_rs serves on the GA10x/AD10x path, oldest first: the native ones from releases.json and
+    each compiled-in profile from its own data (module parameters, firmware, boot ucode, open items)."""
+    data = releases_json()
+    native = data["native"]
+    profiles = releases()
+    table = []
+    for version, n in native.items():
+        if version in profiles:
+            die(f"releases.json: {version} is a driver profile too")
+        boot = None
+        if n.get("gsp_rm") in native and native[n["gsp_rm"]].get("boot_ucode"):
+            boot = native[n["gsp_rm"]]["boot_ucode"]
+        table.append({
+            "release": version, "path": n["path"], "gsp_rm": n["gsp_rm"], "interface": n["interface"],
+            "ga10x_gsp_rm": n["ga10x_gsp_rm"], "driver_version": n["driver_version"], "gsp_abi": 580,
+            "userspace": n["userspace"],
+            "firmware_source": "package" if n["gsp_rm"] in native and native[n["gsp_rm"]].get("run") else "installed",
+            "firmware": native.get(n["gsp_rm"], {}).get("firmware", {}),
+            "firmware_files": ["gsp_ga10x.bin"],
+            "run": native.get(n["gsp_rm"], {}).get("run"), "run_sha256": native.get(n["gsp_rm"], {}).get("run_sha256"),
+            "boot_suffix": boot["suffix"] if boot else None, "boot_ucode": boot["ad102"] if boot else None,
+            "open_items": 0, "trial": bool(n["trial"]), "status": n["status"],
+        })
+    status = data.get("profile_status", {})
+    for version in profiles:
+        if version not in status:
+            die(f"releases.json: no profile_status for {version}")
+        src = load(version, "sources.json")
+        suffix = boot_suffix(version)
+        table.append({
+            "release": version, "path": "profile", "gsp_rm": version,
+            "interface": f"{version} RM API and UVM (driver profile, rmapi::abi::Abi::Gmc)",
+            "ga10x_gsp_rm": version, "driver_version": version, "gsp_abi": 580, "userspace": "installed",
+            "firmware_source": "installed",
+            "firmware": {k: {"sha256": v["sha256"]} for k, v in src.get("firmware", {}).items()},
+            "firmware_files": ["gsp_ga10x.bin", "ucodes_ga10x.bin"],
+            "run": src.get("run"), "run_sha256": src.get("run_sha256"),
+            "boot_suffix": suffix, "boot_ucode": json.loads((DATA / version / "boot-ucode.json").read_text())["ad102"],
+            "open_items": len(open_items(version)), "trial": True, "status": status[version],
+        })
+    for version in status:
+        if version not in profiles:
+            die(f"releases.json: profile_status names {version}, which is not a compiled-in profile")
+    return sorted(table, key=lambda r: version_key(r["release"]))
+
+
+def shell_word(s) -> str:
+    """A value for a single-quoted shell assignment (the table holds versions, digests, file names and prose)."""
+    return "'" + str(s if s is not None else "").replace("'", "'\\''") + "'"
+
+
+def render_releases_sh(table: list) -> str:
+    lines = [
+        "# Generated by tools/driver_profile.py from analysis/driver-profiles; do not edit.",
+        "# shellcheck shell=sh",
+        "# The releases nvidia_rs serves on the GA10x/AD10x path (`python3 tools/driver_profile.py list`), for",
+        "# tools/ada_single_gpu_trial.sh and tools/install_desktop_boot.sh. Source it, then `nvrs_release <release>`",
+        "# sets the R_* variables below and returns 0, or returns 1 for a release nvidia_rs has no path for.",
+        "#   R_PATH            r580 (native 580 interface), r620 (620.73.04 userspace over GSP-RM 580), profile",
+        "#   R_GSP_RM          the GSP-RM release booted; its firmware is nvidia/$R_GSP_RM/$R_FW_FILES",
+        "#   R_GA10X_GSP_RM    R_DRIVER_VERSION  R_GSP_ABI: the module parameters",
+        "#   R_USERSPACE       package (a private copy from the .run) or installed (the system's libraries)",
+        "#   R_FW_SOURCE       package (copied from $R_RUN by the trial) or installed (by the stock driver)",
+        "#   R_FW_SHA256       'file=sha256 ...' known digests of R_FW_FILES (may be empty)",
+        "#   R_RUN R_RUN_SHA256  NVIDIA's installer of R_GSP_RM's boot ucode / firmware, when recorded",
+        "#   R_BOOT_SUFFIX     the AD102 boot ucode the module loads: nvidia/ad102/gsp/<part>-$R_BOOT_SUFFIX.bin",
+        "#   R_BOOT_SHA256     'part=sha256 ...' for bootloader, booter_load, booter_unload, scrubber (may be empty)",
+        "#   R_OPEN_ITEMS      report items of the profile not yet ported (0 for native releases)",
+        "#   R_TRIAL           1: tools/ada_single_gpu_trial.sh may run it; 0: see R_STATUS",
+        "#   R_STATUS R_INTERFACE  prose",
+        f"NVRS_RELEASES={shell_word(' '.join(r['release'] for r in table))}",
+        "nvrs_release() {",
+        "    case \"$1\" in",
+    ]
+    for r in table:
+        fw = " ".join(f"{k}={v['sha256']}" for k, v in sorted(r["firmware"].items()))
+        boot = " ".join(f"{k}={r['boot_ucode'][k]['sha256']}" for k in BOOT_PARTS) if r["boot_ucode"] else ""
+        vals = [("R_RELEASE", r["release"]), ("R_PATH", r["path"]), ("R_GSP_RM", r["gsp_rm"]),
+                ("R_GA10X_GSP_RM", r["ga10x_gsp_rm"]), ("R_DRIVER_VERSION", r["driver_version"]),
+                ("R_GSP_ABI", r["gsp_abi"]), ("R_USERSPACE", r["userspace"]), ("R_FW_SOURCE", r["firmware_source"]),
+                ("R_FW_FILES", " ".join(r["firmware_files"])), ("R_FW_SHA256", fw), ("R_RUN", r["run"]),
+                ("R_RUN_SHA256", r["run_sha256"]), ("R_BOOT_SUFFIX", r["boot_suffix"]), ("R_BOOT_SHA256", boot),
+                ("R_OPEN_ITEMS", r["open_items"]), ("R_TRIAL", 1 if r["trial"] else 0),
+                ("R_INTERFACE", r["interface"]), ("R_STATUS", r["status"])]
+        lines.append(f"        {r['release']})")
+        lines += [f"            {k}={shell_word(v)}" for k, v in vals]
+        lines.append("            ;;")
+    lines += ["        *) return 1 ;;", "    esac", "    return 0", "}", ""]
+    return "\n".join(lines)
+
+
+def cmd_list(args) -> int:
+    with reading_data():
+        table = release_table()
+    if args.json:
+        print(json.dumps(table, indent=1))
+        return 0
+    print(f"{'release':<12} {'path':<8} {'GSP-RM':<11} {'ga10x_gsp_rm':<13} {'userspace':<10} {'boot':<11} "
+          f"{'open':>4}  trial")
+    for r in table:
+        print(f"{r['release']:<12} {r['path']:<8} {r['gsp_rm']:<11} {r['ga10x_gsp_rm']:<13} {r['userspace']:<10} "
+              f"{(r['boot_suffix'] or '-'):<11} {r['open_items']:>4}  {'yes' if r['trial'] else 'no'}")
+    return 0
 
 
 # ------------------------------------------------------------------------------------------------ rendering
@@ -946,6 +1135,7 @@ def render_profile(version: str) -> str:
         die(f"{version}: facts.json is for {ident['version']}")
     values = nest({k: v for k, v in facts["profile"].items() if k.split(".")[0] in ("layout", "rusd", "defaults")})
     items = open_items(version)
+    suffix = boot_suffix(version)
     lines = [
         GENERATED.format(version),
         f"//! Driver profile of NVIDIA {version} (`crate::profile`, `docs/DRIVER_PROFILES.md`).",
@@ -980,6 +1170,8 @@ def render_profile(version: str) -> str:
               "    firmware: Firmware {",
               f"        gsp_ga10x: {rust_bytes(f'nvidia/{version}/gsp_ga10x.bin', nul=True)},",
               f"        ucodes_ga10x: {rust_bytes(f'nvidia/{version}/ucodes_ga10x.bin', nul=True)},",
+              *[f"        ad102_{part}: {rust_bytes(f'nvidia/ad102/gsp/{part}-{suffix}.bin', nul=True)},"
+                for part in BOOT_PARTS],
               "    },",
               "    layout: Layout {"]
     lines += render_struct("layout", values["layout"], 8)
@@ -1102,6 +1294,7 @@ def generate_locked(check: bool) -> int:
             staged[path] = s
         rustfmt(list(staged.values()))
         rendered = {path: s.read_text() for path, s in staged.items()}
+    rendered[RELEASES_SH] = render_releases_sh(release_table())  # not Rust: not formatted
     stale = [p for p, c in rendered.items() if not p.is_file() or p.read_text() != c]
     for v in versions:
         path = REPORTS / f"{v}.json"
@@ -1421,6 +1614,11 @@ def main() -> int:
     r = sub.add_parser("report", help="write the report of a release against another")
     r.add_argument("release")
     r.add_argument("--base")
+    b = sub.add_parser("boot-ucode", help="record a profile's AD102 boot ucode digests from its open tree")
+    b.add_argument("release")
+    b.add_argument("--ogkm", required=True, help="open-gpu-kernel-modules checkout at the release's tag")
+    li = sub.add_parser("list", help="every release nvidia_rs serves on the GA10x/AD10x path, and how")
+    li.add_argument("--json", action="store_true")
     args = ap.parse_args()
     if args.cmd == "add":
         if args.run_sha256 and not args.run:
@@ -1430,6 +1628,10 @@ def main() -> int:
         return cmd_add(args)
     if args.cmd == "generate":
         return generate(args.check)
+    if args.cmd == "boot-ucode":
+        return cmd_boot_ucode(args)
+    if args.cmd == "list":
+        return cmd_list(args)
     return cmd_report(args)
 
 

@@ -4747,13 +4747,17 @@ pub unsafe extern "C" fn nv_rs_profile_select(
     } else {
         unsafe { core::slice::from_raw_parts(value, len) }
     };
-    // the whole firmware set the AD10x/GA10x boot loads (GSP-RM image and the boot ucodes): a partial install
-    // would commit the release's userspace interface and then fail at the first open
+    // the whole firmware set the AD10x boot loads (GSP-RM image, its ucode archive and the release's AD102 boot
+    // ucode): a partial install would commit the release's userspace interface and then fail at the first open
     let installed = |i: usize| {
         let fw = &PROFILES[i].firmware;
         unsafe {
             nv_rs_firmware_installed(fw.gsp_ga10x.as_ptr())
                 && nv_rs_firmware_installed(fw.ucodes_ga10x.as_ptr())
+                && nv_rs_firmware_installed(fw.ad102_bootloader.as_ptr())
+                && nv_rs_firmware_installed(fw.ad102_booter_load.as_ptr())
+                && nv_rs_firmware_installed(fw.ad102_booter_unload.as_ptr())
+                && nv_rs_firmware_installed(fw.ad102_scrubber.as_ptr())
         }
     };
     let (index, result) = match profile::request(value) {
@@ -4780,6 +4784,29 @@ pub unsafe extern "C" fn nv_rs_profile_select(
         }
     }
     result
+}
+
+/// How the `driver_version` module parameter fits the interface the module presents
+/// (`nv_rs_core::profile::driver_version_fit`): 0 fits, 1 a profile is selected and `driver_version` names another
+/// release, 2 no profile is selected and `driver_version` names a compiled-in profile's release. Called once during
+/// module init, after `nv_rs_profile_select`; the caller warns (the version is set as given either way).
+///
+/// # Safety
+/// `value` is `len` readable bytes (or null with `len` 0).
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_profile_driver_version_fit(value: *const u8, len: usize) -> i32 {
+    use nv_rs_core::profile::{driver_version_fit, VersionFit};
+    let value = if value.is_null() || len == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(value, len.min(63)) }
+    };
+    match driver_version_fit(value) {
+        VersionFit::Fits => 0,
+        VersionFit::OtherThanProfile => 1,
+        VersionFit::ProfileNotSelected => 2,
+    }
 }
 
 /// Sets an optional runtime override for the reported NVIDIA driver version string.

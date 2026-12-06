@@ -1,0 +1,21 @@
+{
+ "source": "open-gpu-kernel-modules@621.73.03 src/nvidia/generated/g_bindata_*_AD10[2X].c (tools/extract_gsp_boot_ucode.py --ogkm)",
+ "ad102": {
+  "bootloader": {
+   "bytes": 36972,
+   "sha256": "65ab2e6b6e0fca95365c4deac79a34582abcfeb15b6ae234138f22e7183118a8"
+  },
+  "booter_load": {
+   "bytes": 58488,
+   "sha256": "ec5bcd117e18166c1f5e0336b62239457d9048e68b7e8d8a93ea628394724bc5"
+  },
+  "booter_unload": {
+   "bytes": 42872,
+   "sha256": "0745087776b7548ee44c213e1266a6dd8fe4166151eb9f2ddfee14f4f4e8ecf0"
+  },
+  "scrubber": {
+   "bytes": 8312,
+   "sha256": "c397358e5c4258dab070966589c7b172eb00771fd15d0bb74b8e22f327c1909b"
+  }
+ }
+}
