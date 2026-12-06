@@ -68,8 +68,10 @@ python3 tools/driver_profile.py add --ogkm /path/to/ogkm-<release> --run NVIDIA-
 calling user: use only a `.run` downloaded from NVIDIA. `--run` therefore needs `--run-sha256`: `add` copies the
 file, hashes the copy, refuses it before execution when the digest differs, runs only the copy it hashed, and
 records the digest in `sources.json`. (`--nv-kernel` and `--rmapi-tables` run nothing from the release.)
-`add` extracts every fact, runs the oracle tools into the profile's `vectors/`, renders the Rust, and writes the
-report `reports/driver-profiles/<release>.md` against the previous profile. It stops with `MISSING ...` when the
+`add` extracts every fact, runs the oracle tools into the profile's `vectors/`, renders the Rust (where the
+checkout has `src/nvidia/src/profile.rs`; otherwise it says that this step was left out), and writes the report
+`reports/driver-profiles/<release>.md` against the previous profile. A re-`add` whose publication fails part way
+puts the release's previous files back. It stops with `MISSING ...` when the
 release changed a structure or a function a profile value is read from: that is code to port first.
 
 The tree passed to `--ogkm` is trusted input: `add` compiles and runs probes and NVIDIA's reference functions

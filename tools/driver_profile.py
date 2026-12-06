@@ -384,14 +384,15 @@ def cmd_add(args) -> int:
         # publish: the extracted files replace their earlier copies (reviewed.json and other files stay), each one
         # whole (copied beside it, then renamed over it). The vectors go first and facts.json, by which releases()
         # finds a profile and which records the generation, last: a first `add` is not seen before all of it is in
-        # place, and a re-add that stops part way (or overlaps another) leaves files releases() refuses
+        # place. A publication that fails part way puts the previous generation back (each replaced file from its
+        # saved copy, each new one removed); one that is killed, or overlaps another, leaves files that do not match
+        # the facts.json record, which releases() refuses
         vectors = PROFILE_DIR / module(version) / "vectors"
         vectors.mkdir(parents=True, exist_ok=True)
-        for f in sorted(staged_vectors.iterdir()):
-            publish(f, vectors / f.name)
         final.mkdir(parents=True, exist_ok=True)
-        for f in sorted(out.iterdir(), key=lambda f: (f.name == "facts.json", f.name)):
-            publish(f, final / f.name)
+        plan = [(f, vectors / f.name) for f in sorted(staged_vectors.iterdir())]
+        plan += [(f, final / f.name) for f in sorted(out.iterdir(), key=lambda f: (f.name == "facts.json", f.name))]
+        publish_all(plan, tmp / "previous", version)
     base = args.base or previous(version)
     if base:
         # the report first: generate() refuses a release that dropped NVKV keys nvdriver uses, and the report is
@@ -403,6 +404,29 @@ def cmd_add(args) -> int:
         for i in open_items(version):
             print(f"  OPEN {i['text']}")
     return 0
+
+
+def publish_all(plan: list, saved: Path, version: str):
+    """Publish each (staged, destination) pair in order; when one fails, the destinations already replaced get their
+    previous content back (saved in `saved` first) and the new ones are removed, then the failure is raised."""
+    saved.mkdir()
+    done = []
+    try:
+        for i, (src, dst) in enumerate(plan):
+            previous_copy = None
+            if dst.exists():
+                previous_copy = saved / str(i)
+                shutil.copy2(dst, previous_copy)
+            publish(src, dst)
+            done.append((dst, previous_copy))
+    except BaseException:
+        for dst, previous_copy in reversed(done):
+            if previous_copy is None:
+                dst.unlink(missing_ok=True)
+            else:
+                publish(previous_copy, dst)
+        print(f"  publication failed: the previous files of {version} were put back", file=sys.stderr)
+        raise
 
 
 def publish(src: Path, dst: Path):
