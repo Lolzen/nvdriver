@@ -29,8 +29,13 @@
 #include <linux/proc_fs.h>
 #include <linux/rcupdate.h>
 #include <linux/scatterlist.h>
-#ifdef NV_RS_HAVE_SCREEN_INFO
+/* the firmware's console as stock nv_get_screen_info reads it (screen_info), where this kernel exports it */
+#if defined(NV_RS_HAVE_SYSFB_PRIMARY_DISPLAY)
+#include <linux/sysfb.h>
+#define NV_RS_FIRMWARE_SCREEN (&sysfb_primary_display.screen)
+#elif defined(NV_RS_HAVE_SCREEN_INFO)
 #include <linux/screen_info.h>
+#define NV_RS_FIRMWARE_SCREEN (&screen_info)
 #endif
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
@@ -5758,7 +5763,8 @@ static bool nv_rs_rmapi_console_mapped(struct pci_dev *pdev, u64 addr)
  * bit of NV0000_CTRL_GPU_ID_INFO). Stock sets it from nv->primary_vga (nv-pci.c: the ROM resource carries
  * IORESOURCE_ROM_SHADOW, i.e. the boot VGA device on x86) or a firmware framebuffer console on the GPU
  * (rm_get_uefi_console_status -> nv_get_screen_info). Of nv_get_screen_info, two of its three sources are taken:
- * the firmware's screen_info where the kernel exports it (NV_CHECK_EXPORT_SYMBOL(screen_info): a framebuffer console,
+ * the firmware's screen_info where the kernel exports it (NV_CHECK_EXPORT_SYMBOL(screen_info); sysfb_primary_display
+ * .screen on kernels that no longer export screen_info itself, NV_RS_FIRMWARE_SCREEN: a framebuffer console,
  * orig_video_isVGA > 1, whose base is NV_IS_CONSOLE_MAPPED on this GPU, whichever driver now owns it: efifb,
  * simplefb or simpledrm), then the resource tree: a child resource of the FB or IMEM BAR at the console address
  * whose name ends in "fb" (efifb, vesafb, BOOTFB of the simple-framebuffer device). The registered fbdev list
@@ -5769,15 +5775,18 @@ static u8 nv_rs_rmapi_primary_device(struct pci_dev *pdev)
     int i;
     if ((pci_resource_flags(pdev, PCI_ROM_RESOURCE) & IORESOURCE_ROM_SHADOW) == IORESOURCE_ROM_SHADOW)
         return 1;
-#ifdef NV_RS_HAVE_SCREEN_INFO
-    if (screen_info.orig_video_isVGA > 1) {
-        u64 base = screen_info.lfb_base;
+#ifdef NV_RS_FIRMWARE_SCREEN
+    {
+        const struct screen_info *si = NV_RS_FIRMWARE_SCREEN;
+        if (si->orig_video_isVGA > 1) {
+            u64 base = si->lfb_base;
 #if defined(VIDEO_CAPABILITY_64BIT_BASE)
-        if (screen_info.capabilities & VIDEO_CAPABILITY_64BIT_BASE)
-            base |= (u64)screen_info.ext_lfb_base << 32;
+            if (si->capabilities & VIDEO_CAPABILITY_64BIT_BASE)
+                base |= (u64)si->ext_lfb_base << 32;
 #endif
-        if (nv_rs_rmapi_console_mapped(pdev, base))
-            return 1;
+            if (nv_rs_rmapi_console_mapped(pdev, base))
+                return 1;
+        }
     }
 #endif
     for (i = 0; i < 2; i++) {

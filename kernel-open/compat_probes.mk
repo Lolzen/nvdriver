@@ -32,9 +32,12 @@ ifeq ($(shell grep -qs 'video_is_primary_device' $(srctree)/arch/$(SRCARCH)/incl
 ccflags-y += -DNV_RS_HAVE_VIDEO_IS_PRIMARY_DEVICE
 endif
 
-# screen_info, the firmware's console (stock nv_get_screen_info: NV_CHECK_EXPORT_SYMBOL(screen_info)): declared in
-# linux/screen_info.h and exported by this kernel (Module.symvers), which not every kernel and architecture does
-ifeq ($(shell grep -qs 'extern struct screen_info screen_info' $(srctree)/include/linux/screen_info.h && grep -qsw 'screen_info' $(objtree)/Module.symvers && echo y),y)
+# The firmware's console (stock nv_get_screen_info: NV_CHECK_EXPORT_SYMBOL(screen_info)), declared and exported by
+# this kernel (Module.symvers): newer kernels keep it as sysfb_primary_display.screen (linux/sysfb.h) and no longer
+# export screen_info; older ones export screen_info (linux/screen_info.h); not every architecture exports either
+ifeq ($(shell grep -qs 'extern struct sysfb_display_info sysfb_primary_display' $(srctree)/include/linux/sysfb.h && grep -qsw 'sysfb_primary_display' $(objtree)/Module.symvers && echo y),y)
+ccflags-y += -DNV_RS_HAVE_SYSFB_PRIMARY_DISPLAY
+else ifeq ($(shell grep -qs 'extern struct screen_info screen_info' $(srctree)/include/linux/screen_info.h && grep -qsw 'screen_info' $(objtree)/Module.symvers && echo y),y)
 ccflags-y += -DNV_RS_HAVE_SCREEN_INFO
 endif
 
