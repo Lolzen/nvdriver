@@ -442,6 +442,19 @@ def check_invariants(facts: dict) -> dict:
 DEFINES = ("-DNVCPU_X86_64", "-DNV_LINUX", "-DNVOS_IS_UNIX")
 
 
+def checkout(path: str, what: str = "--root") -> Path:
+    """`path` as an absolute open-gpu-kernel-modules checkout (it has `version.mk`); otherwise the tool stops with a
+    message that names the path and where it came from, instead of failing later on a missing source file."""
+    if not path:
+        raise SystemExit(f"{what} is not set: it must point at an open-gpu-kernel-modules checkout")
+    root = Path(path).expanduser().resolve()
+    if not root.is_dir():
+        raise SystemExit(f"{what} = {root}: no such directory")
+    if not (root / "version.mk").is_file():
+        raise SystemExit(f"{what} = {root}: not an open-gpu-kernel-modules checkout (no version.mk)")
+    return root
+
+
 def tree_version(root: Path) -> str:
     text = (root / "version.mk").read_text()
     m = re.search(r"^NVIDIA_VERSION\s*=\s*(\S+)", text, re.MULTILINE)

@@ -24,6 +24,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gmc_facts import checkout  # noqa: E402
+
 HEADERS = ["uvm_linux_ioctl.h", "uvm_ioctl.h"]
 DEF = re.compile(r"^#define\s+(UVM_\w+)\s+(UVM_IOCTL_BASE\(\s*\d+\s*\)|0x[0-9a-fA-F]+|\d+)(?=\s|$)", re.M)
 TYPEDEF = re.compile(r"\}\s*(UVM_\w+_PARAMS)\s*;")
@@ -170,9 +173,11 @@ def main() -> int:
     if not args.root580 or not args.root615:
         print("need OPEN_GPU_ROOT_580 and OPEN_GPU_ROOT_615")
         return 2
+    root580 = checkout(args.root580, "--root580 / OPEN_GPU_ROOT_580")
+    root615 = checkout(args.root615, "--root615 / OPEN_GPU_ROOT_615")
     with tempfile.TemporaryDirectory() as d:
-        n5, l5 = collect(Path(args.root580), Path(d), "580")
-        n6, l6 = collect(Path(args.root615), Path(d), "615")
+        n5, l5 = collect(root580, Path(d), "580")
+        n6, l6 = collect(root615, Path(d), "615")
     if args.check_rust:
         return check_rust(n5, n6, l6, args.profile)
     diffs = 0

@@ -18,6 +18,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gmc_facts import checkout  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 # chip name -> PMC_BOOT_42 architecture | implementation
 CHIPS = {"AD102": 0x192, "AD103": 0x193, "AD104": 0x194, "AD106": 0x196, "AD107": 0x197}
@@ -127,7 +130,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", required=True)
     args = ap.parse_args()
-    print(json.dumps(extract(Path(args.root)), indent=1))
+    print(json.dumps(extract(checkout(args.root)), indent=1))
     return 0
 
 

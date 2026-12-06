@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gmc_facts import DEFINES, makefile_flags  # noqa: E402
+from gmc_facts import DEFINES, checkout, makefile_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DOSSIER = ROOT / "analysis/closed-driver-580/rmapi-userspace.json"
@@ -101,6 +101,9 @@ def main() -> int:
     ap.add_argument("--check-dossier", action="store_true")
     ap.add_argument("--diff", help="second tree: report methods added, removed or changed in it")
     args = ap.parse_args()
+    args.root = str(checkout(args.root))
+    if args.diff:
+        args.diff = str(checkout(args.diff, "--diff"))
     with tempfile.TemporaryDirectory() as d:
         methods, failed = extract(Path(args.root), Path(d))
         for name, err in failed:
