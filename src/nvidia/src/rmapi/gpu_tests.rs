@@ -4442,10 +4442,19 @@ fn wave8_wpr_info_three_tier_vram_pascal_uvm_and_ptop_discovery() {
         Some((0x0003_f000_0000, 0x0003_f0f1_ffff))
     );
 
-    // 2. 3-tier VRAM sizing: Maxwell (0x10f20c), Pascal/Volta/Turing (0x100ce0), Ampere+ (0x1183a4).
+    // 2. 3-tier VRAM sizing: Maxwell (sum of per-FBPA CSTATUS 0x11020c + i * 0x1000, NOT the
+    //    broadcast 0x10f20c), Pascal/Volta/Turing (0x100ce0), Ampere+ (0x1183a4).
     assert_eq!(
         read_vram_bytes_for_family(ArchFamily::Maxwell2, |r| {
-            (r == 0x10_f20c).then_some(8192)
+            Some(match r {
+                0x2_2438 | 0x2_243c => 2,
+                0x2_2458 => 1,
+                0x2_2450 => 2,
+                0x2_1d70 | 0x2_1d74 => 0,
+                0x2_1c14 | 0x2_1d38 => 0,
+                0x10_f20c | 0x11_020c | 0x11_120c => 4096,
+                _ => 0xbadf_1100,
+            })
         }),
         Some(8u64 << 30)
     );
@@ -8857,6 +8866,46 @@ fn fb_geometry_decodes_pascal_p40_and_1080ti_half_fbpa() {
 }
 
 #[test]
+fn fb_geometry_decodes_gp100_tesla_p100_as_hbm2() {
+    // Tesla P100 PCIe 16 GB (GP100, 0x130 impl 0): the words two cards read (2026-12-06,
+    // read-only, under 580.178.04). [0], [1], [5..7] and [9] are also the values 580.178.04
+    // reads itself at start; it never reads [4] and [8] on GP100. [2..4]: nothing fused off.
+    // [10] (0x10f590, the Maxwell FBIO broadcast) was not read on the cards.
+    let p100_words: [u32; 11] = [
+        8,           // 0x22438: 8 FBPs
+        0x10,        // 0x2243c: 16 FBPAs
+        0,           // 0x21d38
+        0,           // 0x21c14
+        0,           // 0x21c00
+        0x10,        // 0x12006c: 16 LTCs
+        0x221b_0118, // 0x17e480
+        0x0002_0080, // 0x14058c: 2 slices/LTC, 128 KiB/slice
+        0x0002_0080, // 0x17e58c
+        0xd0b,       // 0x9a0590: DDR_MODE 0xb (HBM1 in the table), HBM2 on every GP100
+        0xbadf_0000, // 0x10f590
+    ];
+    let p100 = FbGeometry::from_registers(0x1300_00a1, &p100_words).unwrap();
+    // FB_GET_INFO_V2 as 580.178.04 answers it on both cards.
+    assert_eq!(p100.bus_width, 0x1000);
+    assert_eq!(p100.ram_type, 0x0f);
+    assert_eq!(p100.fbp_count, 8);
+    assert_eq!(p100.fbp_mask, 0xff);
+    assert_eq!(p100.l2_cache_bytes, 0x40_0000);
+    assert_eq!(p100.ltc_count, 0x10);
+    assert_eq!(p100.lts_count, 0x20);
+    // The HBM2 case is GP100's alone: another Pascal chip with DDR_MODE 0xb stays HBM1.
+    let gp102 = FbGeometry::from_registers(0x1320_00a1, &p100_words).unwrap();
+    assert_eq!(gp102.ram_type, 0x0e);
+    // A zero FBIO broadcast (before cold POST) or an unknown DDR_MODE is still rejected on
+    // GP100: the HBM2 answer never stands in for a register that was not valid.
+    for fbio in [0u32, 0xd02] {
+        let mut words = p100_words;
+        words[9] = fbio;
+        assert_eq!(FbGeometry::from_registers(0x1300_00a1, &words), None);
+    }
+}
+
+#[test]
 fn fb_geometry_decodes_maxwell_gm107_m10_and_gm204() {
     // Tesla M10 (GM107, 0x117, 2 FBPs, 2 GDDR5 FBPAs = 128-bit, 2 LTCs * 4 slices * 256 KiB = 2 MiB L2).
     let m10_words: [u32; 11] = [
@@ -9063,4 +9112,64 @@ fn fb_info_v2_uses_attached_fb_geometry_and_vpstate_mclk_ignores_idle_p8_drop() 
         f.live_mclk_observed = true;
     }
     assert_eq!(query_vp(&mut node, 0x0001_0000), (1_607_000, 1_107_000));
+}
+
+#[test]
+fn userspace_and_non_linux_controls_match_stock_580_not_supported() {
+    let mut node = Box::new(Node::new());
+    node.gpus.add(v100(0)).unwrap();
+    node.gpu_open(0).unwrap();
+    let who = caller(0, true, 1);
+    let client = root(&mut node, &who);
+    let block = device_block(client);
+    let (st, device) = alloc(&mut node, &who, client, CLASS_DEVICE, &block);
+    assert_eq!(st, 0);
+    let (st, subdev) = alloc(&mut node, &who, device, CLASS_SUBDEVICE, &[0; 4]);
+    assert_eq!(st, 0);
+
+    let run_ctrl = |node: &mut Node, object: u32, cmd: u32| -> u32 {
+        let mut req = [0u8; 32];
+        req[0..4].copy_from_slice(&client.to_le_bytes());
+        req[4..8].copy_from_slice(&object.to_le_bytes());
+        req[8..12].copy_from_slice(&cmd.to_le_bytes());
+        let call = Call {
+            caller: who,
+            escape: escape::RM_CONTROL,
+            control_node: true,
+        };
+        let mut empty = std::vec![];
+        let (rc, top) = escape_call(node, &call, &req, &mut empty);
+        assert_eq!(rc, 0);
+        word(&top, 28)
+    };
+
+    // Stock 580.178.04 Linux nv-kernel.o_binary does not export these 14
+    // Windows/SoC/debug/userspace-only controls and returns NOT_SUPPORTED (0x56).
+    let root_cmds = [
+        0x0000_0131u32,
+        0x0000_0149,
+        0x0000_0150,
+        0x0000_027a,
+        0x0000_0291,
+        0x0000_0480,
+        0x0000_0481,
+        0x0000_0485,
+        0x0000_0608,
+        0x0000_0b06,
+        0x0000_3d04,
+        0x0000_3d07,
+        0x0000_3d09,
+    ];
+    for cmd in root_cmds {
+        assert_eq!(
+            run_ctrl(&mut node, client, cmd),
+            status::NOT_SUPPORTED.0,
+            "root control {cmd:#010x} must return NOT_SUPPORTED like stock 580"
+        );
+    }
+    assert_eq!(
+        run_ctrl(&mut node, subdev, 0x2080_1321),
+        status::NOT_SUPPORTED.0,
+        "subdevice control 0x20801321 must return NOT_SUPPORTED like stock 580"
+    );
 }

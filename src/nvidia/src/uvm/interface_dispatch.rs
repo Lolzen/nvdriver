@@ -4,7 +4,10 @@
 //! `/usr/src/nvidia-srv-580.178.04/nvidia/nv_uvm_interface.c` across all supported NVIDIA
 //! architectures (Maxwell through Blackwell) without heap allocation.
 
+use super::device::{ARCH_VOLTA, ARCH_VOLTA2};
+use super::va_space::GpuProperties;
 use crate::gpu::chip_arch::ArchFamily;
+use crate::gpu::gv11b_gr::{GV11B_GPC_COUNT, GV11B_TPC_PER_GPC};
 use crate::gpu::multi_gpu::PeerLink;
 use crate::uvm::interface_abi::{
     arch_uvm_classes_for_chip, ce_cap_bits, UvmGpuAccessCntrConfig, UvmGpuAccessCntrInfo,
@@ -72,6 +75,16 @@ pub struct UvmGpuDescriptor {
 
 static ECC_ERROR_ZERO: u8 = 0;
 
+const fn copy_gpu_name(src: &[u8]) -> [u8; UVM_GPU_NAME_LENGTH] {
+    let mut name = [0u8; UVM_GPU_NAME_LENGTH];
+    let mut i = 0;
+    while i < src.len() && i < UVM_GPU_NAME_LENGTH - 1 {
+        name[i] = src[i];
+        i += 1;
+    }
+    name
+}
+
 impl UvmGpuDescriptor {
     /// Helper for Tesla V100-SXM2-32GB (GV100).
     pub const fn tesla_v100_32gb(uuid: [u8; 16]) -> Self {
@@ -80,7 +93,6 @@ impl UvmGpuDescriptor {
 
     /// Helper for any GV100 Tesla V100 SKU (16 GiB or 32 GiB, SXM2/PCIe/SXM3).
     pub const fn tesla_v100(uuid: [u8; 16], pci_device_id: u32, fb_size_bytes: u64) -> Self {
-        let mut name = [0u8; UVM_GPU_NAME_LENGTH];
         let src: &[u8] = match pci_device_id >> 16 {
             0x1db1 => b"Tesla V100-SXM2-16GB",
             0x1db4 => b"Tesla V100-PCIE-16GB",
@@ -90,11 +102,7 @@ impl UvmGpuDescriptor {
             _ if fb_size_bytes <= 16 * 1024 * 1024 * 1024 => b"Tesla V100-SXM2-16GB",
             _ => b"Tesla V100-SXM2-32GB",
         };
-        let mut i = 0;
-        while i < src.len() {
-            name[i] = src[i];
-            i += 1;
-        }
+        let name = copy_gpu_name(src);
         let fb_size = if fb_size_bytes > 0 {
             fb_size_bytes
         } else {
@@ -109,7 +117,7 @@ impl UvmGpuDescriptor {
             uuid,
             name,
             family: ArchFamily::Volta,
-            gpu_arch: 0x140,
+            gpu_arch: ARCH_VOLTA,
             gpu_implementation: 0x0,
             gpc_count: 6,
             max_gpc_count: 6,
@@ -129,6 +137,43 @@ impl UvmGpuDescriptor {
             fault_ring_size: 0,
             gpu_id: 0,
         }
+    }
+
+    /// Helper for the Tegra194 Jetson AGX Xavier integrated GPU (`GV11B`, architecture
+    /// `0x150`, implementation `0xb`): unified system memory only (`fb_size_bytes == 0`,
+    /// `PDB_PROP_GPU_ZERO_FB`), a streaming DMA limit from
+    /// [`GpuProperties::dma_bits_for_arch`], no NVLink, and the `gv11b_gr` GPC/TPC count.
+    pub const fn gv11b(uuid: [u8; 16]) -> Self {
+        let dma_bits = GpuProperties::dma_bits_for_arch(ARCH_VOLTA2);
+        Self {
+            uuid,
+            name: copy_gpu_name(b"NVIDIA Jetson AGX Xavier (GV11B)"),
+            family: ArchFamily::Volta,
+            gpu_arch: ARCH_VOLTA2,
+            gpu_implementation: 0xb,
+            gpc_count: GV11B_GPC_COUNT,
+            max_gpc_count: GV11B_GPC_COUNT,
+            tpc_count: GV11B_GPC_COUNT * GV11B_TPC_PER_GPC,
+            max_tpc_per_gpc_count: GV11B_TPC_PER_GPC,
+            fb_size_bytes: 0,
+            reserved_fb_bytes: 0,
+            ecc_enabled: false,
+            nvlink_recovery_enabled: false,
+            numa_enabled: false,
+            numa_node_id: 0,
+            pci_dev_cookie: 0,
+            dma_addressable_start: 0,
+            dma_addressable_limit: (1u64 << dma_bits) - 1,
+            bar0_vaddr: 0,
+            fault_ring_cpu: 0,
+            fault_ring_size: 0,
+            gpu_id: 0,
+        }
+    }
+
+    /// Whether this is an integrated GPU without vidmem (`PDB_PROP_GPU_ZERO_FB`).
+    pub const fn is_zero_fb(&self) -> bool {
+        self.fb_size_bytes == 0
     }
 }
 
@@ -245,6 +290,7 @@ struct AccessCntrSlot {
 struct AccessBitsBufSlot {
     in_use: bool,
     hw_populated: bool,
+    gsp_backed: bool,
     handle: u64,
     device_handle: u64,
     dirty_bits: bool,
@@ -259,6 +305,7 @@ impl AccessBitsBufSlot {
     const EMPTY: Self = Self {
         in_use: false,
         hw_populated: false,
+        gsp_backed: false,
         handle: 0,
         device_handle: 0,
         dirty_bits: false,
@@ -657,6 +704,23 @@ impl UvmInterfaceRegistry {
     /// `nvUvmInterfaceGetFbInfo` (`nv_uvm_interface.c:794-811`).
     pub fn get_fb_info(&self, device: u64) -> Result<UvmGpuFbInfo, NvStatus> {
         let g = self.device_gpu(device)?;
+        // queryFbInfo (`uvm::device`, replayed against the original by
+        // `gpu_ops2_tests`): on a zero-FB integrated GPU the device's fbInfo stays zeroed
+        // and none of the FB controls are issued, so every field reads back as 0.
+        if g.is_zero_fb() {
+            return Ok(UvmGpuFbInfo {
+                max_allocatable_address: 0,
+                heap_size: 0,
+                reserved_heap_size: 0,
+                b_zero_fb: 0,
+                max_vidmem_page_size: 0,
+                b_static_bar1_enabled: 0,
+                b_static_bar1_write_combined: 0,
+                static_bar1_start_offset: 0,
+                static_bar1_size: 0,
+                heap_start: 0,
+            });
+        }
         let max_vidmem_page_size = match g.family {
             ArchFamily::Hopper
             | ArchFamily::Blackwell1
@@ -1118,9 +1182,13 @@ impl UvmInterfaceRegistry {
             Ok(g) => *g,
             Err(st) => return st,
         };
+        // GV11B has four LCEs (`rmapi::gpu::ce_all_caps_for_arch`, architecture 0x150) and
+        // no NVLink, so none of them is an NVLink P2P engine.
+        let integrated_volta = g.gpu_arch == ARCH_VOLTA2;
         let num_ces = match g.family {
             ArchFamily::Maxwell1 | ArchFamily::Maxwell2 => 3,
             ArchFamily::Pascal => 6,
+            ArchFamily::Volta if integrated_volta => 4,
             ArchFamily::Volta => 9,
             ArchFamily::Turing => 5,
             ArchFamily::Ampere | ArchFamily::Ada => 10,
@@ -1140,6 +1208,7 @@ impl UvmInterfaceRegistry {
                     flags |= ce_cap_bits::SYSMEM_READ | ce_cap_bits::SYSMEM_WRITE;
                 }
                 if idx >= 3
+                    && !integrated_volta
                     && matches!(
                         g.family,
                         ArchFamily::Pascal
@@ -2289,6 +2358,7 @@ impl UvmInterfaceRegistry {
             if !slot.in_use {
                 slot.in_use = true;
                 slot.hw_populated = false;
+                slot.gsp_backed = false;
                 slot.handle = handle;
                 slot.device_handle = device;
                 slot.dirty_bits = false;
@@ -2311,6 +2381,87 @@ impl UvmInterfaceRegistry {
             }
         }
         Err(NV_ERR_INSUFFICIENT_RESOURCES)
+    }
+
+    /// Marks whether `(device, handle)` is backed by a live GSP-RM `0xc763`/`0xc863` object.
+    pub fn access_bits_buf_set_gsp_backed(&mut self, device: u64, handle: u64, backed: bool) {
+        for slot in self.access_bits_bufs.iter_mut() {
+            if slot.in_use && slot.handle == handle && slot.device_handle == device {
+                slot.gsp_backed = backed;
+                return;
+            }
+        }
+    }
+
+    /// Returns whether `(device, handle)` is backed by a live GSP-RM `0xc763`/`0xc863` object.
+    pub fn access_bits_buf_is_gsp_backed(&self, device: u64, handle: u64) -> bool {
+        self.access_bits_bufs.iter().any(|slot| {
+            slot.in_use && slot.handle == handle && slot.device_handle == device && slot.gsp_backed
+        })
+    }
+
+    /// Collects `(gpu_id, handle_u32)` pairs for all GSP-backed access-bits buffer slots owned by `device`.
+    pub fn collect_access_bits_bufs_for_device(
+        &self,
+        device: u64,
+        out: &mut [core::mem::MaybeUninit<(u32, u32)>; MAX_UVM_ACCESS_BITS_BUFS],
+    ) -> usize {
+        let Some((gpu_id, _)) = self.device_hw_ids(device) else {
+            return 0;
+        };
+        let mut n = 0usize;
+        for slot in self.access_bits_bufs.iter() {
+            if slot.in_use && slot.gsp_backed && slot.device_handle == device && n < out.len() {
+                out[n].write((gpu_id, slot.handle as u32));
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Collects `(gpu_id, handle_u32)` pairs for all GSP-backed access-bits buffer slots owned by `session`.
+    pub fn collect_access_bits_bufs_for_session(
+        &self,
+        session: u64,
+        out: &mut [core::mem::MaybeUninit<(u32, u32)>; MAX_UVM_ACCESS_BITS_BUFS],
+    ) -> usize {
+        let mut n = 0usize;
+        for slot in self.access_bits_bufs.iter() {
+            if !slot.in_use || !slot.gsp_backed || n >= out.len() {
+                continue;
+            }
+            let dev_in_session = self
+                .devices
+                .iter()
+                .flatten()
+                .any(|d| d.handle == slot.device_handle && d.session_handle == session);
+            if dev_in_session {
+                if let Some((gpu_id, _)) = self.device_hw_ids(slot.device_handle) {
+                    out[n].write((gpu_id, slot.handle as u32));
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Validates that `(device, handle)` refers to an active allocated access-bits buffer slot.
+    pub fn access_bits_buf_has_slot(&self, device: u64, handle: u64) -> NvStatus {
+        if handle == 0 {
+            return NvStatus::INVALID_ARGUMENT;
+        }
+        if let Err(st) = self.device_gpu(device) {
+            return st;
+        }
+        if self
+            .access_bits_bufs
+            .iter()
+            .any(|slot| slot.in_use && slot.handle == handle && slot.device_handle == device)
+        {
+            NvStatus::OK
+        } else {
+            NV_ERR_INVALID_OBJECT_HANDLE
+        }
     }
 
     /// Reads the allocation metadata (`dirty_bits`, `granularity`, `enabled_mask`) for an
@@ -3288,6 +3439,64 @@ mod tests {
         assert_eq!(
             reg.p2p_object_destroy(sess2, p_other),
             NV_ERR_INVALID_OBJECT_HANDLE
+        );
+    }
+
+    #[test]
+    fn gv11b_zero_fb_descriptor_gpu_fb_and_ce_info() {
+        let uuid = [0x0bu8; 16];
+        let desc = UvmGpuDescriptor::gv11b(uuid);
+        assert!(desc.is_zero_fb());
+        assert_eq!(desc.reserved_fb_bytes, 0);
+        assert_eq!(desc.dma_addressable_limit, (1u64 << 40) - 1);
+        assert_eq!(
+            desc.dma_addressable_limit,
+            (1u64 << GpuProperties::dma_bits_for_arch(ARCH_VOLTA2)) - 1
+        );
+        assert!(desc.name.starts_with(b"NVIDIA Jetson AGX Xavier (GV11B)\0"));
+
+        let mut reg = UvmInterfaceRegistry::new(false, false);
+        reg.add_probed_gpu(desc).unwrap();
+        let (sess, _) = reg.session_create().unwrap();
+        let dev = reg.device_create(sess, &uuid).unwrap();
+
+        let client = UvmGpuClientInfo {
+            h_client: 0,
+            h_smc_part_ref: 0,
+        };
+        let info = reg.get_gpu_info(&uuid, client).unwrap();
+        assert_eq!((info.gpu_arch, info.gpu_implementation), (0x150, 0xb));
+        assert_eq!(
+            (info.host_class, info.ce_class, info.compute_class),
+            (0xc36f, 0xc3b5, 0xc3c0)
+        );
+        assert_eq!((info.gpc_count, info.tpc_count), (1, 4));
+
+        // Zero FB: queryFbInfo leaves every field zeroed, never "size - 1" wrapping.
+        let fb = reg.get_fb_info(dev).unwrap();
+        assert_eq!(fb.max_allocatable_address, 0);
+        assert_eq!(fb.heap_size, 0);
+        assert_eq!(fb.reserved_heap_size, 0);
+        assert_eq!(fb.max_vidmem_page_size, 0);
+
+        // Four LCEs, none of them an NVLink P2P engine.
+        let caps = reg.query_copy_engines_caps(dev).unwrap();
+        for (idx, ce) in caps.copy_engine_caps.iter().enumerate() {
+            assert_eq!(ce.flags & ce_cap_bits::SUPPORTED != 0, idx < 4, "CE {idx}");
+            assert_eq!(ce.flags & ce_cap_bits::NVLINK_P2P, 0, "CE {idx}");
+        }
+
+        // A discrete GV100 keeps nine CEs with NVLink P2P from CE 3.
+        let v100 = [0x64u8; 16];
+        reg.add_probed_gpu(UvmGpuDescriptor::tesla_v100_32gb(v100))
+            .unwrap();
+        let dev_v100 = reg.device_create(sess, &v100).unwrap();
+        let caps = reg.query_copy_engines_caps(dev_v100).unwrap();
+        assert_ne!(caps.copy_engine_caps[8].flags & ce_cap_bits::SUPPORTED, 0);
+        assert_ne!(caps.copy_engine_caps[3].flags & ce_cap_bits::NVLINK_P2P, 0);
+        assert_ne!(
+            reg.get_fb_info(dev_v100).unwrap().max_allocatable_address,
+            0
         );
     }
 
