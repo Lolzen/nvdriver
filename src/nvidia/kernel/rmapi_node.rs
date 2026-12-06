@@ -2974,7 +2974,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_gpu_remove(
         );
         #[cfg(nv_rs_edu_guest)]
         (&mut *node).detach_with(&mut KernelOs, gpu_id);
-        match (&mut *node).gpus.remove(gpu_id) {
+        match (&mut *node).remove_gpu(gpu_id) {
             Ok(()) => 0,
             Err(error) => error,
         }

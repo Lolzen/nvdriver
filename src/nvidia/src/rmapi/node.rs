@@ -232,6 +232,16 @@ impl<A: RmAlloc> ExportFdTable<A> {
             .position(|e| e.is_some_and(|s| s.fd_owner == fd_owner && s.index == index))
     }
 
+    /// The GPU `gpu_id` left the system: the files' attachments of it go (each file keeps its attached marker), so a
+    /// GPU later found at the same PCI location is not reported in use for them.
+    fn forget_gpu(&mut self, gpu_id: u32) {
+        for slot in self.attached_owners.iter_mut() {
+            if slot.is_some_and(|a| a.has(gpu_id)) {
+                *slot = None;
+            }
+        }
+    }
+
     /// Drops the export record of control file `owner` (not its `NV_ESC_ATTACH_GPUS_TO_FD` records).
     fn remove_fd(&mut self, owner: u64) {
         if let Some(i) = self.find_fd(owner) {
@@ -2523,8 +2533,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             system::ESC_CARD_INFO if control_node => {
                 return inventory::card_info(top, &self.gpus);
             }
+            // the physical file (`nvlfp` in nv.c), not a NV_ESC_REGISTER_FD target: its close drops the records
             system::ESC_ATTACH_GPUS_TO_FD if control_node => {
-                return self.attach_gpus_to_fd(caller.owner, top);
+                return self.attach_gpus_to_fd(file_owner, top);
             }
             system::ESC_SYS_PARAMS if control_node => {
                 return system::sys_params(&mut self.memblock_size, top);
@@ -4380,6 +4391,14 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         self.detach_full(os, engine, gpu_id)
     }
 
+    /// The GPU `gpu_id` leaves the GPU table (`nv_rs_rmapi_gpu_remove`, after [`Self::detach_full`]): the control
+    /// files' attachments of it go with it.
+    pub fn remove_gpu(&mut self, gpu_id: u32) -> Result<(), i32> {
+        self.gpus.remove(gpu_id)?;
+        self.exports.forget_gpu(gpu_id);
+        Ok(())
+    }
+
     /// Frees the devices bound to `gpu_id` (the GPU is going away).
     pub fn detach(&mut self, gpu_id: u32) -> usize {
         self.detach_with(&mut NoOs, gpu_id)
@@ -4474,6 +4493,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
 
 #[cfg(test)]
 mod version_negotiation_tests {
+    extern crate std;
+
     use super::*;
     use nv_rs_abi::{RmApiVersion, Wire};
 
@@ -4716,7 +4737,7 @@ mod version_negotiation_tests {
         }
     }
 
-    fn alloc_device(node: &mut ControlNode<0, 0>, owner: u64, client: u32) -> u32 {
+    fn alloc_device<A: RmAlloc>(node: &mut ControlNode<0, 0, A>, owner: u64, client: u32) -> u32 {
         let mut top = [0u8; 48];
         set_word(&mut top, 0, client);
         set_word(&mut top, 4, client);
@@ -4745,7 +4766,7 @@ mod version_negotiation_tests {
         word(&top, 8)
     }
 
-    fn alloc_root(node: &mut ControlNode<0, 0>, owner: u64, client: u32) {
+    fn alloc_root<A: RmAlloc>(node: &mut ControlNode<0, 0, A>, owner: u64, client: u32) {
         let mut top = [0u8; 48];
         set_word(&mut top, 0, client);
         set_word(&mut top, 4, 0);
@@ -4944,33 +4965,6 @@ mod version_negotiation_tests {
 
     #[test]
     fn negotiated_version_slot_alloc_failure_returns_enomem() {
-        extern crate std;
-        use crate::rmapi::slab::{RmAlloc, SlotStorage};
-
-        struct CappedSlots<T, const N: usize>(std::vec::Vec<Option<T>>);
-        impl<T, const N: usize> SlotStorage<T> for CappedSlots<T, N> {
-            const EMPTY: Self = Self(std::vec::Vec::new());
-            fn as_slice(&self) -> &[Option<T>] {
-                self.0.as_slice()
-            }
-            fn as_mut_slice(&mut self) -> &mut [Option<T>] {
-                self.0.as_mut_slice()
-            }
-            fn push_none(&mut self) -> Option<usize> {
-                if self.0.len() >= N {
-                    return None;
-                }
-                let idx = self.0.len();
-                self.0.push(None);
-                Some(idx)
-            }
-        }
-        struct CappedAlloc<const N: usize>;
-        impl<const N: usize> RmAlloc for CappedAlloc<N> {
-            type Slots<T> = CappedSlots<T, N>;
-            type Vec<T> = std::vec::Vec<T>;
-        }
-
         let make_req = |cmd: u32, text: &[u8]| {
             let mut version_string = [0u8; 64];
             version_string[..text.len()].copy_from_slice(text);
@@ -5378,6 +5372,80 @@ mod version_negotiation_tests {
         );
     }
 
+    /// Slot tables of at most `N` entries each: an insert past that fails as an allocation failure does.
+    struct CappedSlots<T, const N: usize>(std::vec::Vec<Option<T>>);
+    impl<T, const N: usize> crate::rmapi::slab::SlotStorage<T> for CappedSlots<T, N> {
+        const EMPTY: Self = Self(std::vec::Vec::new());
+        fn as_slice(&self) -> &[Option<T>] {
+            self.0.as_slice()
+        }
+        fn as_mut_slice(&mut self) -> &mut [Option<T>] {
+            self.0.as_mut_slice()
+        }
+        fn push_none(&mut self) -> Option<usize> {
+            if self.0.len() >= N {
+                return None;
+            }
+            let idx = self.0.len();
+            self.0.push(None);
+            Some(idx)
+        }
+    }
+    struct CappedAlloc<const N: usize>;
+    impl<const N: usize> RmAlloc for CappedAlloc<N> {
+        type Slots<T> = CappedSlots<T, N>;
+        type Vec<T> = std::vec::Vec<T>;
+    }
+
+    #[test]
+    fn a_failed_rusd_export_replacement_keeps_the_export() {
+        // every table holds 16 entries: the RUSD aliases are filled up to one short before the replacement
+        let mut node: ControlNode<0, 0, CappedAlloc<16>> = ControlNode::new();
+        node.gpus.add(ga102_gpu()).unwrap();
+        node.gpu_open(0).unwrap();
+        let (owner, client, fd_owner, gpu) = (0x1001, 0xc1d0_0001u32, 0xfd42u64, 0xb300u32);
+        alloc_root(&mut node, owner, client);
+        let h_dev = alloc_device(&mut node, owner, client);
+        node.classes.rusd.add_buffer(gpu, 0x1000, false).unwrap();
+        assert_eq!(node.classes.rusd.add_object(gpu, client, h_dev), status::OK);
+        node.exports
+            .fds
+            .insert(ExportFd {
+                owner: fd_owner,
+                device_instance: 0,
+                gpu_instance_id: u32::MAX,
+                max_objects: 1,
+                metadata: [0; 64],
+            })
+            .unwrap();
+        for i in 0..15 {
+            assert_eq!(
+                node.classes
+                    .rusd
+                    .add_alias(client, h_dev, client, 0x100 + i),
+                status::OK
+            );
+        }
+        assert_eq!(node.export_slot(fd_owner, 0, client, h_dev), status::OK);
+        let slot = node.exports.find_slot(fd_owner, 0).unwrap();
+        let first = node.exports.slots[slot].unwrap().rusd_ref.unwrap();
+        // no room for the replacement's reference: refused, and the export stays as it was
+        assert_eq!(
+            node.export_slot(fd_owner, 0, client, h_dev),
+            status::INSUFFICIENT_RESOURCES
+        );
+        let slot = node.exports.find_slot(fd_owner, 0).unwrap();
+        assert_eq!(node.exports.slots[slot].unwrap().rusd_ref, Some(first));
+        assert_eq!(node.classes.rusd.object_gpu(0, first), Some(gpu));
+        // still importable: once an entry is free again, an import references the same object through it
+        node.classes.rusd.remove_object(client, 0x100);
+        assert_eq!(
+            node.classes.rusd.add_alias(0, first, client, 0x300),
+            status::OK
+        );
+        assert_eq!(node.classes.rusd.object_gpu(client, 0x300), Some(gpu));
+    }
+
     #[test]
     fn a_replaced_rusd_export_takes_its_reference_before_the_old_one_goes() {
         let mut node = ControlNode::<0, 0>::new();
@@ -5421,6 +5489,28 @@ mod version_negotiation_tests {
             status::OBJECT_NOT_FOUND
         );
         assert_eq!(rusd_ref(&node), second);
+    }
+
+    #[test]
+    fn a_removed_gpus_attachments_go_with_it() {
+        let mut table: ExportFdTable = ExportFdTable::new();
+        for gpu_id in [0, 0xb300, 0xb400] {
+            table
+                .attached_owners
+                .insert(AttachedFd {
+                    owner: 0xfd42,
+                    gpu_id,
+                })
+                .unwrap();
+        }
+        table.forget_gpu(0xb300);
+        let left: std::vec::Vec<u32> = table
+            .attached_owners
+            .iter()
+            .flatten()
+            .map(|a| a.gpu_id)
+            .collect();
+        assert_eq!(left, [0, 0xb400]);
     }
 
     #[test]
