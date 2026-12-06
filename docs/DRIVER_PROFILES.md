@@ -61,8 +61,9 @@ python3 tools/driver_profile.py add --ogkm /path/to/ogkm-<release> --run NVIDIA-
 
 (`--nv-kernel <.run>/kernel-open/nvidia/nv-kernel.o_binary` or `--rmapi-tables <json>` instead of `--run`.)
 `--run` unpacks the installer with its own `--extract-only`, which executes the installer's shell code as the
-calling user: use only a `.run` downloaded from NVIDIA. `add` copies it, hashes the copy, refuses it before
-execution when `--run-sha256` is given and differs, and records the digest in `sources.json` either way.
+calling user: use only a `.run` downloaded from NVIDIA. `--run` therefore needs `--run-sha256`: `add` copies the
+file, hashes the copy, refuses it before execution when the digest differs, runs only the copy it hashed, and
+records the digest in `sources.json`. (`--nv-kernel` and `--rmapi-tables` run nothing from the release.)
 `add` extracts every fact, runs the oracle tools into the profile's `vectors/`, renders the Rust, and writes the
 report `reports/driver-profiles/<release>.md` against the previous profile. It stops with `MISSING ...` when the
 release changed a structure or a function a profile value is read from: that is code to port first.

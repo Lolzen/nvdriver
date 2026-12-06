@@ -6,7 +6,7 @@ A profile is the data one NVIDIA release differs in while the procedure stays th
 data as a report, so a new release is (1) one command for everything mechanical and (2) a list of exactly the places
 that need REA-first porting (AGENTS.md section 1).
 
-    python3 tools/driver_profile.py add --ogkm OPEN_GPU_ROOT (--run NVIDIA-Linux-x86_64-<release>.run [--run-sha256 HEX]
+    python3 tools/driver_profile.py add --ogkm OPEN_GPU_ROOT (--run NVIDIA-Linux-x86_64-<release>.run --run-sha256 HEX
                                          | --nv-kernel nv-kernel.o_binary | --rmapi-tables tables.json)
                                         [--firmware-dir DIR] [--base RELEASE]
     python3 tools/driver_profile.py generate [--check]
@@ -14,8 +14,8 @@ that need REA-first porting (AGENTS.md section 1).
 
 `add` needs the open-gpu-kernel-modules checkout at the release's tag (`git clone --branch <release>
 https://github.com/NVIDIA/open-gpu-kernel-modules`) and the release's RM object: the `.run` (unpacked here with its
-own `--extract-only`, which runs the installer's own shell code: give it only a `.run` from NVIDIA, and pass the
-digest NVIDIA publishes as `--run-sha256` so a different file is refused before it runs), its
+own `--extract-only`, which runs the installer's own shell code: give it only a `.run` from NVIDIA, with the digest
+NVIDIA publishes as `--run-sha256`, required, so a different file is refused before it runs), its
 `kernel-open/nvidia/nv-kernel.o_binary`, or tables already decoded. It writes
 `analysis/driver-profiles/<release>/` (every extracted fact, as JSON), the oracle vectors
 `src/nvidia/src/profile/v<release>/vectors/`, renders the Rust (`generate`) and writes the report
@@ -93,14 +93,14 @@ def sha256(path: Path) -> str:
 
 # ------------------------------------------------------------------------------------------------ extraction
 
-def unpack_run(run: Path, tmp: Path, expected_sha256: "str | None") -> "tuple[Path, str]":
+def unpack_run(run: Path, tmp: Path, expected_sha256: str) -> "tuple[Path, str]":
     """The `.run` unpacked with its own makeself `--extract-only`, and its sha256. `--extract-only` executes the
     installer's shell code, so the file is copied first and the copy is hashed, checked against `expected_sha256`
-    (when given) and only then run: what runs is exactly what was hashed."""
+    and only then run: what runs is exactly what was hashed."""
     copy = tmp / run.name
     shutil.copyfile(run, copy)
     digest = sha256(copy)
-    if expected_sha256 is not None and digest != expected_sha256.strip().lower():
+    if digest != expected_sha256.strip().lower():
         die(f"{run}: sha256 {digest} is not the expected {expected_sha256}: not executed")
     target = tmp / "run"
     r = subprocess.run(["sh", str(copy), "--extract-only", "--target", str(target)], capture_output=True, text=True)
@@ -945,8 +945,8 @@ def main() -> int:
     src.add_argument("--run", help="NVIDIA-Linux-x86_64-<release>.run")
     src.add_argument("--nv-kernel", help="the release's kernel-open/nvidia/nv-kernel.o_binary")
     src.add_argument("--rmapi-tables", help="RM API tables already decoded by tools/decode_rmapi_tables.py")
-    a.add_argument("--run-sha256", help="sha256 the --run file must have (NVIDIA's published digest); checked before "
-                   "the installer's --extract-only runs")
+    a.add_argument("--run-sha256", help="sha256 the --run file must have (NVIDIA's published digest; required with "
+                   "--run); checked before the installer's --extract-only runs")
     a.add_argument("--firmware-dir", help="directory with the release's *_ga10x.bin (recorded in sources.json)")
     a.add_argument("--base", help="release to report against (default: the previous profile)")
     g = sub.add_parser("generate", help="render every profile from analysis/driver-profiles")
@@ -958,6 +958,8 @@ def main() -> int:
     if args.cmd == "add":
         if args.run_sha256 and not args.run:
             ap.error("--run-sha256 is the digest of --run")
+        if args.run and not args.run_sha256:
+            ap.error("--run executes the installer's own shell code: give NVIDIA's published digest as --run-sha256")
         return cmd_add(args)
     if args.cmd == "generate":
         return generate(args.check)
