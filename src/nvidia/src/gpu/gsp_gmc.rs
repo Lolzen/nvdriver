@@ -393,6 +393,7 @@ mod tests {
         // spot values: version string with its NUL, unstable support RPC|EVENTS, IS_PRIMARY in platform flags
         let mut version = None;
         let mut flags = [0u64; 4];
+        let mut timeouts = [0u32; 3];
         crate::gpu::nvkv::decode(&buf, n, |it| {
             let si = &crate::profile::keys().si;
             use crate::gpu::nvkv::Value;
@@ -404,6 +405,13 @@ mod tests {
                     flags[(k - si.pcie_flags) as usize] = v
                 }
                 (k, Value::U32(v)) if k == si.unstable_interface_support => assert_eq!(v, 3),
+                (k, Value::U32(v))
+                    if si.default_timeout_us_vgpu != crate::profile::gmc_keys::NO_KEY
+                        && (si.default_timeout_us_vgpu..si.default_timeout_us_vgpu + 3)
+                            .contains(&k) =>
+                {
+                    timeouts[(k - si.default_timeout_us_vgpu) as usize] = v
+                }
                 _ => {}
             }
             true
@@ -412,6 +420,25 @@ mod tests {
         assert_eq!(version.as_deref(), Some(profile.identity.driver_version_z));
         assert_eq!(flags[1], 1 << 2, "PLATFORM_FLAGS: only IS_PRIMARY");
         assert_eq!(flags[0], 1 << 1, "PCIE_FLAGS: only FLR_SUPPORTED");
+        let si = &profile.keys.si;
+        // FEATURE_FLAGS: DEFAULT_CHANNEL_INTERLEAVED_SCHED where the release has it (Unix), the rest off here
+        assert_eq!(
+            flags[2],
+            si.feature_flags_default_channel_interleaved_sched.num64(1),
+            "{}: FEATURE_FLAGS",
+            profile.version
+        );
+        let d = &profile.defaults;
+        assert_eq!(
+            timeouts,
+            [
+                d.timeout_us_vgpu,
+                d.timeout_us_graphics_mode,
+                d.timeout_us_compute_mode
+            ],
+            "{}: DEFAULT_TIMEOUT_US",
+            profile.version
+        );
     }
 
     #[test]
@@ -733,6 +760,8 @@ pub struct SystemInfo<'a> {
     pub unix_hdmi_frl_compliance: bool,
     pub preserve_video_mem_allocs: bool,
     pub tdr_event_supported: bool,
+    /// `gpuIsTdispFeatureEnabled` (620.85.02 and later: `NVGMC_SI_FEATURE_FLAGS_TDISP_ENABLED`)
+    pub tdisp_enabled: bool,
     /// `KernelDisplay` present: its two properties.
     pub display: Option<(bool, bool)>,
     /// `KernelFsp` present: `bClockBoostSupported`.
@@ -854,6 +883,19 @@ pub fn encode_system_info(
         e.imm32(0, si.chipset, cl.chipset_id);
     }
     e.imm32(0, si.host_page_size, s.host_page_size);
+    // 620.85.02 and later: "Send default timeout values to GSP" (NV_GPU_DEFAULT_TIMEOUT_US_*, the profile's)
+    if si.default_timeout_us_vgpu != crate::profile::gmc_keys::NO_KEY {
+        let d = &crate::profile::current().defaults;
+        e.seq32(
+            0,
+            si.default_timeout_us_vgpu,
+            &[
+                d.timeout_us_vgpu,
+                d.timeout_us_graphics_mode,
+                d.timeout_us_compute_mode,
+            ],
+        );
+    }
     if let Some(a) = &s.acpi {
         e.imm32(0, si.acpi_dod_status, a.dod_status);
         e.array32(0, si.acpi_dod_acpi_ids, a.dod_acpi_ids);
@@ -929,13 +971,18 @@ pub fn encode_system_info(
             si.platform_flags_reserve_zero_fb_addr_as_region,
             s.reserve_zero_fb_addr_as_region,
         );
+    // DEFAULT_CHANNEL_INTERLEAVED_SCHED is `!!RMCFG_FEATURE_PLATFORM_UNIX`: Unix hosts default GR runlists to
+    // channel-interleaved scheduling (620.85.02 and later; NO_FIELD before)
     let mut feature_flags = flag(
         si.feature_flags_unix_hdmi_frl_compliance,
         s.unix_hdmi_frl_compliance,
-    ) | flag(
-        si.feature_flags_preserve_video_mem_allocs,
-        s.preserve_video_mem_allocs,
-    ) | flag(si.feature_flags_tdr_event_supported, s.tdr_event_supported);
+    ) | flag(si.feature_flags_default_channel_interleaved_sched, true)
+        | flag(
+            si.feature_flags_preserve_video_mem_allocs,
+            s.preserve_video_mem_allocs,
+        )
+        | flag(si.feature_flags_tdisp_enabled, s.tdisp_enabled)
+        | flag(si.feature_flags_tdr_event_supported, s.tdr_event_supported);
     if let Some((stretch_vblank, window_channel_always_mapped)) = s.display {
         feature_flags |= flag(si.feature_flags_stretch_vblank_capable, stretch_vblank)
             | flag(
