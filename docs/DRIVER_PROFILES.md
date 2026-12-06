@@ -71,7 +71,8 @@ records the digest in `sources.json`. (`--nv-kernel` and `--rmapi-tables` run no
 `add` extracts every fact, runs the oracle tools into the profile's `vectors/`, renders the Rust (where the
 checkout has `src/nvidia/src/profile.rs`; otherwise it says that this step was left out), and writes the report
 `reports/driver-profiles/<release>.md` against the previous profile. A re-`add` whose publication fails part way
-puts the release's previous files back. It stops with `MISSING ...` when the
+puts the release's previous files back; concurrent `add` runs publish one at a time (a lock on
+`analysis/driver-profiles`), so a rollback never undoes another run's files. It stops with `MISSING ...` when the
 release changed a structure or a function a profile value is read from: that is code to port first.
 
 The tree passed to `--ogkm` is trusted input: `add` compiles and runs probes and NVIDIA's reference functions

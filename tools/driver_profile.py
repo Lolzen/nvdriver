@@ -35,6 +35,8 @@ it has been ported or found not to matter. The digest covers the data the item w
 closing the item when that data changes (a re-extraction, a different base): the item is then open again.
 """
 import argparse
+import fcntl
+import filecmp
 import hashlib
 import json
 import os
@@ -408,27 +410,51 @@ def cmd_add(args) -> int:
 
 def publish_all(plan: list, saved: Path, version: str):
     """Publish each (staged, destination) pair in order; when one fails, the destinations already replaced get their
-    previous content back (saved in `saved` first) and the new ones are removed, then the failure is raised."""
+    previous content back (saved in `saved` first) and the new ones are removed, then the failure is raised.
+
+    Publication and rollback run under an exclusive lock on the profile data directory: a second `add` publishes
+    only before or after, so a rollback never puts back files over what another run published."""
     saved.mkdir()
-    done = []
+    lock = os.open(DATA, os.O_RDONLY)
     try:
-        for i, (src, dst) in enumerate(plan):
-            previous_copy = None
-            if dst.exists():
-                previous_copy = saved / str(i)
-                shutil.copy2(dst, previous_copy)
-            # recorded first: an interrupt right after the rename still rolls this file back (before the rename,
-            # rolling back rewrites the same content or removes a file that was not there)
-            done.append((dst, previous_copy))
-            publish(src, dst)
-    except BaseException:
-        for dst, previous_copy in reversed(done):
-            if previous_copy is None:
-                dst.unlink(missing_ok=True)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"  waiting for another `add` to finish publishing ({DATA.relative_to(ROOT)} is locked)")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        done = []
+        try:
+            for i, (src, dst) in enumerate(plan):
+                previous_copy = None
+                if dst.exists():
+                    previous_copy = saved / str(i)
+                    shutil.copy2(dst, previous_copy)
+                # recorded first: an interrupt right after the rename still rolls this file back (before the rename,
+                # rolling back rewrites the same content or removes a file that was not there)
+                done.append((dst, previous_copy))
+                publish(src, dst)
+        except BaseException:
+            # every destination is restored on its own: one that cannot be (the directory that made publication
+            # fail, say) does not keep the others from going back. The original failure is what is raised
+            failed = []
+            for dst, previous_copy in reversed(done):
+                try:
+                    if previous_copy is None:
+                        dst.unlink(missing_ok=True)
+                    elif not (dst.is_file() and filecmp.cmp(previous_copy, dst, shallow=False)):
+                        publish(previous_copy, dst)  # not already its previous content (never replaced)
+                except Exception as e:  # noqa: BLE001 - reported below, the rest still restored
+                    failed.append(f"{dst.relative_to(ROOT) if dst.is_relative_to(ROOT) else dst}: {e}")
+            if failed:
+                print(f"  publication failed and {len(failed)} file(s) of {version} could not be put back; run "
+                      f"`add` for it again:", file=sys.stderr)
+                for f in failed:
+                    print(f"    {f}", file=sys.stderr)
             else:
-                publish(previous_copy, dst)
-        print(f"  publication failed: the previous files of {version} were put back", file=sys.stderr)
-        raise
+                print(f"  publication failed: the previous files of {version} were put back", file=sys.stderr)
+            raise
+    finally:
+        os.close(lock)  # releases the lock
 
 
 def publish(src: Path, dst: Path):
