@@ -1,4 +1,28 @@
 {
+ "function:gmcapiDispatch": {
+  "evidence": "d158600f7155a136",
+  "note": "3aeff931: the only change is the forward to GSP-RM, now gpuSendGmcRpc(pGpu, pCtx) (gmcapi_impl.c); outParamSize is set only for an NV_OK answer with data (gpu.c:8105-8111), which finish_gmc_response already returns (size 0 unless status 0). [A]"
+ },
+ "function:translateAllocFlagsToVASpaceFlags": {
+  "evidence": "86bd390ff013ca0d",
+  "note": "3aeff931 (review only): NV_VASPACE_ALLOCATION_FLAGS_IS_FLA (bit 9) is gone from the release and nvdriver never acted on it; the ATS bypass now needs PDB_PROP_SYS_ENABLE_RM_TEST_ONLY_CODE and the NVLINK_ATS_TEST flag, so a production driver (property false) still refuses ATS for a non-kernel caller as rmapi::vaspace::flags_refused does. [A]"
+ },
+ "gmcapi:0x30002": {
+  "evidence": "65d539dd7ac937a4",
+  "note": "3aeff931: SCHED_RC_DONE has no caller in open-gpu-kernel-modules@620.85.02 outside gmcapi_table.h and nvdriver sends none; as an event it goes through the profile table (keys.rs), replayed in gmcapi_events_and_drains_match_every_profile. [A]"
+ },
+ "gmcapi:0x30003": {
+  "evidence": "d80ff28605208b9e",
+  "note": "3aeff931: SCHED_RC_RECOVER_RUNLIST has no caller in open-gpu-kernel-modules@620.85.02 outside gmcapi_table.h and nvdriver sends none; as an event it goes through the profile table, replayed in gmcapi_events_and_drains_match_every_profile. [A]"
+ },
+ "gmcapi:0x50001": {
+  "evidence": "963785715861a12d",
+  "note": "3aeff931: GR_GET_GOLDEN_CTX_IMAGE_INFO has no caller in open-gpu-kernel-modules@620.85.02 outside gmcapi_table.h (gmcapi_gr.h defines only its keys) and nvdriver sends none; as an event it goes through the profile table. [A]"
+ },
+ "gmcapi:0x50002": {
+  "evidence": "f80e37692952b9a0",
+  "note": "3aeff931: GR_COPY_GOLDEN_CTX_IMAGE has no caller in open-gpu-kernel-modules@620.85.02 outside gmcapi_table.h and nvdriver sends none; as an event (dynamic request size) it goes through the profile table. [A]"
+ },
  "key:si:DEFAULT_TIMEOUT_US_COMPUTE_MODE": {
   "evidence": "9c4f1bae8392f7c9",
   "note": "d3742889: encode_system_info sends it as _kgspEncodeSystemInfo 620.85.02 does (kernel_gsp.c 6165-6168); values are the profile facts defaults.timeout_us_* from g_gpu_nvoc.h (third word of the SEQ32_3U)"
@@ -18,6 +42,10 @@
  "key:si:FEATURE_FLAGS_TDISP_ENABLED": {
   "evidence": "44be6f7ae9fb1787",
   "note": "d3742889: gpuIsTdispFeatureEnabled (gpu.c 6244) is the TdispMgr property, false without a TdispMgr; nvdriver has none, SystemInfo::tdisp_enabled stays false"
+ },
+ "vectors:gmcapi.rs": {
+  "evidence": "2793b85fca507834",
+  "note": "3aeff931: the differences are the four new table commands (events 0x30002/0x30003/0x50001/0x50002, dispatched through the profile's GMCAPI table, replayed by gmcapi_events_and_drains_match_every_profile) and gpuSendGmcRpc_KERNEL's GMCAPI_CONTEXT form (gpu.c:8050), whose new maxOutParamSize bound stage_gmc_request now applies from 620 on (requests 0xc/0xd; max_response_size_bound_follows_the_release). [A], tests written, not run in this session"
  },
  "vectors:sysinfo.rs": {
   "evidence": "3fc6b6b1eebf844a",
