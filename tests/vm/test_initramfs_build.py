@@ -69,7 +69,9 @@ class ArchiveBuildTests(unittest.TestCase):
         init = (self.root / "target/vm/root/init").read_text(encoding="utf-8")
         # a busybox without the poweroff applet (Void Linux) still powers the guest off instead of panicking
         self.assertIn("poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger", init)
-        self.assertIn("while :; do sleep 1; done", init)
+        # a power-off that cannot be requested or does not happen is reported and ends the guest, not a timeout
+        self.assertNotIn("while :;", init)
+        self.assertEqual(init.count("NV_RS_VM_FAIL_POWEROFF"), 2)
 
     def test_ldd_failure_rejects_build_and_preserves_archive(self):
         self.output.write_bytes(b"previous archive")
@@ -149,6 +151,13 @@ class ArchiveBuildTests(unittest.TestCase):
         result = subprocess.run(["/bin/sh", str(self.script)], env=env, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(os.readlink(guest_root / "usr/lib64"), "../usr/lib")
+        # the host's /usr/lib64 becomes a directory of its own: the next build drops the alias it no longer has
+        os.unlink(host / "usr/lib64")
+        (host / "usr/lib64").mkdir()
+        result = subprocess.run(["/bin/sh", str(self.script)], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((guest_root / "usr/lib64").is_symlink())
+        self.assertEqual(os.readlink(guest_root / "lib64"), "usr/lib")
 
     def test_static_busybox_is_preferred_when_installed(self):
         self.stub("busybox.static", "echo static-busybox")

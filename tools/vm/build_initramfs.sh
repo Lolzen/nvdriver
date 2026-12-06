@@ -42,6 +42,18 @@ mirror_lib_dir_links() {
         ln -s "$m_rel" "$m_root/$m_dir"
     done
 }
+# The staging tree outlives a build: a link mirrored by an earlier build whose host path is no longer a link would
+# send later library copies through a stale alias. Such links go before anything is staged (only links: real
+# directories are left alone), so the layout is the one a clean build of the current host gets.
+drop_stale_lib_dir_links() {
+    d_root=$1
+    d_host=${NV_RS_INITRAMFS_HOST_ROOT:-}
+    for d_dir in lib lib64 lib32 usr/lib64 usr/lib32; do
+        if [ -L "$d_root/$d_dir" ] && [ ! -L "$d_host/$d_dir" ]; then
+            rm -f "$d_root/$d_dir"
+        fi
+    done
+}
 
 # Copy the dynamic loader and shared libraries needed by a dynamically linked
 # binary (e.g. distro busybox on Arch/CachyOS/Fedora without busybox-static).
@@ -98,6 +110,7 @@ stage_elf_deps() {
     done
 }
 
+drop_stale_lib_dir_links "$FS"
 cp "$BUSYBOX_BIN" "$FS/bin/busybox"
 stage_elf_deps "$BUSYBOX_BIN" "$FS"
 cp "$ROOT/target/vm-module/nv_rs_edu_test.ko" "$FS/test.ko"
@@ -135,9 +148,16 @@ for irq_mode in 2 4; do
 done
 sync
 # Some busybox builds (Void Linux's, static and dynamic) have no poweroff applet: power off through the kernel
-# instead, and keep init alive until it happens (an exiting init panics the guest, which fails the run).
-poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger
-while :; do sleep 1; done
+# instead, and keep init alive while it happens (an exiting init panics the guest, which fails the run). A request
+# that cannot be made, or a guest still running 10 s after it, is reported (NV_RS_VM_FAIL fails the run) and init
+# exits: the panic ends the guest at once (panic=-1, QEMU -no-reboot) instead of at the launcher's timeout.
+if poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger; then
+    i=0
+    while [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
+    echo "NV_RS_VM_FAIL_POWEROFF: guest still running 10 s after the power-off request"
+else
+    echo "NV_RS_VM_FAIL_POWEROFF: no poweroff applet and /proc/sysrq-trigger not writable"
+fi
 INIT
 chmod +x "$FS/init"
 # Check each writer before publishing the archive. A POSIX pipeline only
