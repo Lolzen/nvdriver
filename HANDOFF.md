@@ -235,7 +235,8 @@ stock sends 0 to GSP-RM needs a capture.
   - *RUSD retry cap* (architecture; raised again as "give outstanding cleanup or replay an owner"): bounded by design
     so a GSP-RM that keeps refusing or timing out does not cost each of its GPU's requests one more RPC for ever;
     `8d0b2c04` gives every accepted aggregate a fresh budget. Since the review's next round the retries' owner is the
-    GPU's own traffic (`rusd::Table::retry` from `gsp_route::post`/`post_routed` on a control that reached that GPU),
+    GPU's own traffic (`rusd::Table::retry` from `gsp_route::post`/`post_routed` on a control that reached that GPU,
+    succeeded (status 0) and came from the owner of the object's client, the ownership `rusd_control` checks),
     no longer every escape; only the first update after a free is the freeing escape's (`reconcile`, as stock's
     destructor RPC is the free's). After the cap the GPU's next 0xde control (checked against the live objects'
     union, `b4d8d450`, `968608a1` and the interval check) or the next GSP-RM link restores the state. A timer-driven

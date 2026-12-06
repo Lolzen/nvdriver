@@ -2701,7 +2701,7 @@ pub(crate) fn post(
     if value != 0 {
         return;
     }
-    rusd_retry_for(node, escape, top);
+    rusd_retry_for(node, owner, escape, top);
     match escape {
         0x2a if top.len() >= 32 => {
             let cmd = rd(top, 8);
@@ -6880,24 +6880,31 @@ fn rusd_send_on(g: &mut Ga10xGpu, req: rusd::PollRequest) -> nv_rs_abi::NvStatus
 
 /// After an escape [`pre`] answered (routed to GSP-RM): RUSD objects it freed drop out of what GSP-RM polls, and a
 /// control on a GPU carries that GPU's pending RUSD retry.
-pub(crate) fn post_routed(node: &mut Node, escape: u32, top: &[u8]) {
+pub(crate) fn post_routed(node: &mut Node, owner: u64, escape: u32, top: &[u8]) {
     rusd_reconcile(node);
-    rusd_retry_for(node, escape, top);
+    rusd_retry_for(node, owner, escape, top);
 }
 
 /// A pending RUSD update of a GPU (a failed one, a refused replay after a restart) rides on a control that reached
-/// that GPU (routed to its GSP-RM by [`pre`] or answered natively before [`post`]), never on an unrelated escape.
-pub(crate) fn rusd_retry_for(node: &mut Node, escape: u32, top: &[u8]) {
-    if escape != 0x2a || top.len() < 8 {
+/// that GPU (routed to its GSP-RM by [`pre`] or answered natively before [`post`]), never on an unrelated escape:
+/// only a control that succeeded, on an object whose client the caller owns (the same ownership `rusd_control`
+/// asks before it sends anything), so a caller cannot put firmware work on a GPU it holds no client of.
+pub(crate) fn rusd_retry_for(node: &mut Node, owner: u64, escape: u32, top: &[u8]) {
+    if escape != 0x2a || top.len() < 32 || rd(top, 28) != 0 {
         return;
     }
     let (client, object) = (rd(top, 0), rd(top, 4));
-    let gpu = node
+    let native = node
         .classes
         .find(client, object)
         .map(|e| e.gpu_id)
-        .filter(|&g| g != 0)
-        .or_else(|| find(client, object).map(|m| m.gpu));
+        .filter(|&g| g != 0);
+    let gpu = match native {
+        Some(g) => Some(g).filter(|_| node.server.client_owner(client) == Some(owner)),
+        None => find(client, object)
+            .map(|m| m.gpu)
+            .filter(|&g| find_root(g, client).is_some_and(|r| r.owner == owner)),
+    };
     if let Some(gpu) = gpu.filter(|&g| node.classes.rusd.needs_retry(g)) {
         node.classes.rusd.retry(gpu, rusd_send);
     }
