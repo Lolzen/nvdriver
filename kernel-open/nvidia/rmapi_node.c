@@ -863,7 +863,7 @@ MODULE_PARM_DESC(driver_version,
                  "Reported NVIDIA userspace driver version string (default \"auto\": derives 620.73.04/580.178.04 from gsp_abi, and adopts valid client versions when strict_version_check=0; or set an explicit string)");
 module_param(strict_version_check, bool, 0444);
 MODULE_PARM_DESC(strict_version_check,
-                 "Enforce strict stock NV_ESC_CHECK_VERSION_STR matching against driver_version (0=permissive auto-negotiation default, 1=strict stock)");
+                 "Enforce strict stock NV_ESC_CHECK_VERSION_STR matching against driver_version (0=permissive auto-negotiation default, 1=strict stock; always strict while a driver profile is selected with ga10x_gsp_rm)");
 #endif
 
 extern bool nv_rs_sysmem_pool_push(void *page);
@@ -6400,6 +6400,7 @@ int nv_rs_rmapi_node_init(void)
         /* The chipset input of the host capabilities: the first host bridge the PCI core
          * lists (configuration ids only; nothing of a GPU is touched). */
         struct pci_dev *bridge = pci_get_class(PCI_CLASS_BRIDGE_HOST << 8, NULL);
+        bool profile_selected = false;
         if (bridge) {
             nv_rs_rmapi_set_host_bridge(state, bridge->vendor, bridge->device);
             pci_dev_put(bridge);
@@ -6418,8 +6419,10 @@ int nv_rs_rmapi_node_init(void)
             int sel = nv_rs_profile_select((const u8 *)want, strlen(want), (u8 *)nv_rs_profile_version,
                                            sizeof(nv_rs_profile_version), &open_items);
 
-            if (sel == 1 || sel == 2)
+            if (sel == 1 || sel == 2) {
+                profile_selected = true;
                 pr_info("nvidia_rs: ga10x_gsp_rm=%s: driver profile %s\n", want, nv_rs_profile_version);
+            }
             if (sel == 2)
                 pr_warn("nvidia_rs: driver profile %s: its firmware (nvidia/%s/gsp_ga10x.bin, ucodes_ga10x.bin and its "
                         "AD102 boot ucode under nvidia/ad102/gsp/, see tools/driver_profile.py list) is not "
@@ -6438,7 +6441,13 @@ int nv_rs_rmapi_node_init(void)
                         "580.178.04\n");
         }
 #endif
-        nv_rs_rmapi_set_strict_version_check(strict_version_check);
+        /* A driver profile serves one release's RM API: check client versions as that stock release does
+         * (RmPerformVersionCheck, osapi.c: exact, or major prefix for the relaxed command) instead of adopting
+         * any client's version, which serves a client of another release an interface it does not speak. */
+        if (profile_selected && !strict_version_check)
+            pr_info("nvidia_rs: driver profile %s: client version check is strict (stock RmPerformVersionCheck)\n",
+                    nv_rs_profile_version);
+        nv_rs_rmapi_set_strict_version_check(strict_version_check || profile_selected);
         nv_rs_rmapi_set_driver_version(driver_version ? driver_version : "",
                                        driver_version ? strlen(driver_version) : 0);
 #ifndef NV_RS_PCI_TEST_EDU
