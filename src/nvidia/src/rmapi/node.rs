@@ -1236,7 +1236,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 };
                 let result = os.add_context(&MappingContext {
                     descriptor,
-                    protection: memory::map_protection(flags),
+                    protection,
                     pages,
                     page_index,
                     address,
