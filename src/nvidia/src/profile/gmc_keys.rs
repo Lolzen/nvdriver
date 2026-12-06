@@ -12,8 +12,12 @@ pub struct Field {
 }
 
 impl Field {
-    /// `NVKV_NUM64(field, value)`: `value` masked to the field width and shifted into place.
+    /// `NVKV_NUM64(field, value)`: `value` masked to the field width and shifted into place; 0 for
+    /// [`NO_FIELD`].
     pub const fn num64(self, value: u64) -> u64 {
+        if self.hi < self.lo {
+            return 0;
+        }
         let width = self.hi - self.lo + 1;
         let mask = if width >= 64 {
             u64::MAX
@@ -22,8 +26,11 @@ impl Field {
         };
         (value & mask) << self.lo
     }
-    /// `NVKV_VAL64(field, word)`
+    /// `NVKV_VAL64(field, word)`; 0 for [`NO_FIELD`].
     pub const fn val64(self, word: u64) -> u64 {
+        if self.hi < self.lo {
+            return 0;
+        }
         let width = self.hi - self.lo + 1;
         let mask = if width >= 64 {
             u64::MAX
@@ -36,8 +43,9 @@ impl Field {
 
 /// A value key the release does not have (NVKV keys are 16 bits).
 pub const NO_KEY: u64 = u64::MAX;
-/// A bit range the release does not have.
-pub const NO_FIELD: Field = Field { hi: 0, lo: 0 };
+/// A bit range the release does not have: `hi < lo`, which no `hi:lo` definition is (`0:0` is bit 0), so it
+/// sets and reads nothing.
+pub const NO_FIELD: Field = Field { hi: 0, lo: 1 };
 
 /// One release's keys, engine map and GMCAPI command table.
 pub struct Keys {

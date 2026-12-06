@@ -333,6 +333,15 @@ PROFILE_SOURCE_FACTS = {
     "defaults.imex_channel_count": ("kernel-open/nvidia/nv-reg.h",
                                     r"NV_DEFINE_REG_ENTRY_GLOBAL\(__NV_IMEX_CHANNEL_COUNT,\s*(\d+)\)", 10),
 }
+# Values a release has only when it uses them: profile field -> (file, regex with the value, base, file, regex of the
+# use). When the use is in the tree the value must be found exactly once (else MISSING); without the use it is 0.
+PROFILE_SOURCE_FACTS_IF_USED = {
+    # the DEFAULT_TIMEOUT_US triple _kgspEncodeSystemInfo sends (620.85.02 and later)
+    f"defaults.timeout_us_{name.lower()}": (
+        "src/nvidia/generated/g_gpu_nvoc.h", rf"#define NV_GPU_DEFAULT_TIMEOUT_US_{name}\s+\((\d+)U?\)", 10,
+        "src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c", rf"\bDEFAULT_TIMEOUT_US_{name}\s*,\s*NV_GPU_DEFAULT_TIMEOUT_US_{name}\b")
+    for name in ("VGPU", "GRAPHICS_MODE", "COMPUTE_MODE")
+}
 # Values written as an expression in a .c function: profile field -> (file under the tree root, regex that must
 # match, expression over the header facts)
 PROFILE_SOURCE_EXPR = {
@@ -370,6 +379,17 @@ def profile_values(root: Path, facts: dict) -> tuple:
             missing[field] = f"{rel}: /{pattern}/ matches {len(found)} times ({found}): ambiguous"
         else:
             missing[field] = f"{rel}: /{pattern}/ not found"
+    for field, (rel, pattern, base, use_rel, use) in PROFILE_SOURCE_FACTS_IF_USED.items():
+        use_path = root / use_rel
+        if not (use_path.is_file() and re.search(use, _live_source(use_path))):
+            values[field] = 0
+            continue
+        path = root / rel
+        found = [m.group(1) for m in re.finditer(pattern, _live_source(path))] if path.is_file() else []
+        if len(found) == 1:
+            values[field] = int(found[0], base)
+        else:
+            missing[field] = f"{rel}: /{pattern}/ matches {len(found)} times ({found}), used in {use_rel}"
     for field, (rel, pattern, expr) in PROFILE_SOURCE_EXPR.items():
         path = root / rel
         n = len(re.findall(pattern, _live_source(path))) if path.is_file() else 0

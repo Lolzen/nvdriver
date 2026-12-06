@@ -161,6 +161,9 @@ pub static PROFILE: DriverProfile = DriverProfile {
     },
     defaults: Defaults {
         imex_channel_count: 0x800,
+        timeout_us_compute_mode: 0x1c9c380,
+        timeout_us_graphics_mode: 0x3d0900,
+        timeout_us_vgpu: 0x1b7740,
     },
     open_items: 0,
 };

@@ -61,7 +61,10 @@ def collect(root: Path, group: str):
             seen[key] = name
             r = re.fullmatch(r"(\d+):(\d+)", value)
             if r:
-                out.append((key, "field", int(r.group(1)), int(r.group(2)), name))
+                hi, lo = int(r.group(1)), int(r.group(2))
+                if hi < lo:  # NO_FIELD (profile/gmc_keys.rs) is hi < lo: a real field must not look like it
+                    raise SystemExit(f"{name}: NVGMC_{group.upper()}_{key} is {value}: hi below lo")
+                out.append((key, "field", hi, lo, name))
             elif re.fullmatch(r"0x[0-9a-fA-F]+|\d+", value):
                 out.append((key, "value", int(value, 0), None, name))
             else:

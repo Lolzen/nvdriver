@@ -168,6 +168,9 @@
  "invariant_diffs": {},
  "profile": {
   "defaults.imex_channel_count": 2048,
+  "defaults.timeout_us_compute_mode": 0,
+  "defaults.timeout_us_graphics_mode": 0,
+  "defaults.timeout_us_vgpu": 0,
   "layout.gmc.err_internal_rm_error": 158,
   "layout.gmc.err_invalid_command_id": 146,
   "layout.gmc.err_max_response_size_too_small": 149,

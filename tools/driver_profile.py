@@ -366,8 +366,12 @@ def render_keys_type(union: dict) -> str:
         "}",
         "",
         "impl Field {",
-        "    /// `NVKV_NUM64(field, value)`: `value` masked to the field width and shifted into place.",
+        "    /// `NVKV_NUM64(field, value)`: `value` masked to the field width and shifted into place; 0 for",
+        "    /// [`NO_FIELD`].",
         "    pub const fn num64(self, value: u64) -> u64 {",
+        "        if self.hi < self.lo {",
+        "            return 0;",
+        "        }",
         "        let width = self.hi - self.lo + 1;",
         "        let mask = if width >= 64 {",
         "            u64::MAX",
@@ -376,8 +380,11 @@ def render_keys_type(union: dict) -> str:
         "        };",
         "        (value & mask) << self.lo",
         "    }",
-        "    /// `NVKV_VAL64(field, word)`",
+        "    /// `NVKV_VAL64(field, word)`; 0 for [`NO_FIELD`].",
         "    pub const fn val64(self, word: u64) -> u64 {",
+        "        if self.hi < self.lo {",
+        "            return 0;",
+        "        }",
         "        let width = self.hi - self.lo + 1;",
         "        let mask = if width >= 64 {",
         "            u64::MAX",
@@ -390,8 +397,9 @@ def render_keys_type(union: dict) -> str:
         "",
         "/// A value key the release does not have (NVKV keys are 16 bits).",
         "pub const NO_KEY: u64 = u64::MAX;",
-        "/// A bit range the release does not have.",
-        "pub const NO_FIELD: Field = Field { hi: 0, lo: 0 };",
+        "/// A bit range the release does not have: `hi < lo`, which no `hi:lo` definition is (`0:0` is bit 0), so it",
+        "/// sets and reads nothing.",
+        "pub const NO_FIELD: Field = Field { hi: 0, lo: 1 };",
         "",
         "/// One release's keys, engine map and GMCAPI command table.",
         "pub struct Keys {",
@@ -666,7 +674,18 @@ def render_registry(versions: list) -> str:
     lines += [f"pub mod {module(v)};" for v in versions]
     lines.append(f"pub static PROFILES: [&DriverProfile; {len(versions)}] = [")
     lines += [f"    &{module(v)}::PROFILE," for v in versions]
-    lines += ["];", END]
+    lines += ["];",
+              "/// Tests only: `$m!(v615_71_09, ...)`, every compiled-in profile module oldest first, so a test can include",
+              "/// each profile's `vectors/` and replay them under that profile.",
+              "#[cfg(test)]",
+              "macro_rules! with_profiles {",
+              "    ($m:ident) => {",
+              f"        $m!({', '.join(module(v) for v in versions)});",
+              "    };",
+              "}",
+              "#[cfg(test)]",
+              "pub(crate) use with_profiles;",
+              END]
     return "\n".join(lines)
 
 
@@ -686,6 +705,19 @@ def used_keys() -> dict:
     return {g: sorted(set(re.findall(rf"\b{g}\.([a-z0-9_]+)\b", text))) for g in ("si", "sc")}
 
 
+# Keys gsp_gmc.rs uses only where the release has them: a value key behind a `!= NO_KEY` check, a bit range through
+# `Field::num64`, which is 0 for NO_FIELD. A release may lack these; every other used key it must have.
+OPTIONAL_KEYS = {
+    "si": {
+        # 620.85.02: the DEFAULT_TIMEOUT_US triple (encode_system_info sends it only when the key exists)
+        "default_timeout_us_vgpu",
+        # 620.85.02: FEATURE_FLAGS bits (`flag()` sets nothing for NO_FIELD)
+        "feature_flags_default_channel_interleaved_sched", "feature_flags_tdisp_enabled",
+    },
+    "sc": set(),
+}
+
+
 def generate(check: bool) -> int:
     versions = releases()
     if not versions:
@@ -696,7 +728,7 @@ def generate(check: bool) -> int:
     for v, keys in all_keys.items():
         for g in ("si", "sc"):
             have = {snake(k[0]) for k in keys[g]}
-            lost = [k for k in used[g] if k not in have]
+            lost = [k for k in used[g] if k not in have and k not in OPTIONAL_KEYS[g]]
             if lost:
                 die(f"{v} lacks NVKV keys nvdriver uses ({g}: {', '.join(lost)}): port the change first")
     outputs = {KEYS_TYPE: render_keys_type(union)}
