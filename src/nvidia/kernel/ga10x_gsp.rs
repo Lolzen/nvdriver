@@ -574,6 +574,9 @@ pub(crate) struct Ga10xGsp {
     dma: LinuxDma,
     dma_open: bool,
     bus_master: bool,
+    /// Set once every firmware image is loaded (`gsprm_load`): a failure before it (a firmware file missing or
+    /// refused) started nothing on the GPU's falcons, so it is no boot attempt.
+    firmware_loaded: bool,
     pub layout: fw::FbLayout,
     wpr: nv_rs_core::gpu::gsp_boot::GspFwWprMeta,
     queues: fw::Queues,
@@ -3136,6 +3139,7 @@ impl Ga10xGsp {
         self.program_sysmem_flush()?;
         self.bootloader_load()?;
         self.gsprm_load()?;
+        self.firmware_loaded = true;
         self.libos_init()?;
         if !self.gmc {
             // 615: GSP_SET_SYSTEM_INFO and SET_REGISTRY are deprecated; the data goes with GMCAPI GSP_INIT
@@ -4594,10 +4598,12 @@ pub(crate) fn alloc_state() -> Option<Heap<Ga10xGsp>> {
 /// quarantine the GPU slot whenever falcons could not be confirmed stopped or a GA100 HBM baseline
 /// remains unrestored. `h` is the zeroed state from [`alloc_state`], allocated by the caller before the boot starts,
 /// so a failed allocation is told apart from a boot that touched the GPU.
+/// The error is `(errno, dma_leaked, pending_hbm_baseline, firmware_loaded)`: `firmware_loaded` false means the boot
+/// stopped before every firmware image was loaded, with nothing started on the falcons.
 pub(crate) fn boot(
     mut h: Heap<Ga10xGsp>,
     pci: *mut c_void,
-) -> Result<Heap<Ga10xGsp>, (i32, bool, u32)> {
+) -> Result<Heap<Ga10xGsp>, (i32, bool, u32, bool)> {
     let g = h.get();
     Ga10xGsp::new_into(g, pci);
     g.gmc = gmc_active();
@@ -4646,7 +4652,7 @@ pub(crate) fn boot(
     };
     g.dma = dma.map_err(|e| {
         error(pci, b"DMA context\0", e.0 as u64, 0, 0, 0);
-        (e.0, false, 0)
+        (e.0, false, 0, false)
     })?;
     g.dma_open = true;
     // Turing turns bus mastering on only once FWSEC-FRTS is about to run (`fwsec_frts`), so a refusal before it
@@ -4659,13 +4665,14 @@ pub(crate) fn boot(
     let r = g.init().and_then(|()| g.boot());
     if let Err(e) = r {
         error(pci, b"boot failed\0", e as u64, 0, 0, 0);
+        let firmware_loaded = g.firmware_loaded;
         let fini = g.fini();
         let dma_leaked = !fini.dma_closed;
         if dma_leaked {
             // system memory kept on purpose (the falcons were not confirmed stopped): leak the state
             let _ = h.into_raw();
         }
-        return Err((e, dma_leaked, fini.pending_hbm_baseline));
+        return Err((e, dma_leaked, fini.pending_hbm_baseline, firmware_loaded));
     }
     Ok(h)
 }

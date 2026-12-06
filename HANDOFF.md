@@ -177,6 +177,42 @@ stock sends 0 to GSP-RM needs a capture.
   Skipped with reason: the msgq u32 slot wrap (same as `msgq.c` and the firmware's reader), `Seen::in_caps` RM
   index (stock tests the NV2080 bit; the stock class list pins it), the trial's sysrq restart (by design; NO_REBOOT=1
   exists).
+- *PR 619 CodeRabbit round 2 (2026-12-05, `9b794bc6`..`d4c707c2`):* each finding checked against the code and the
+  stock 615.71.09 sources. **Fixed:** gmc_keys reads a key's whole definition (`9b794bc6`); driver_profile binds key
+  reviews to both records and scans `rmapi/gpu.rs` for handled controls (`705b4fa6`); a pre-GSP GPU keeps the
+  profile's reported version (`8635870b`); RUSD link updates go through the held GPU, `HEAP_SIZE` honours
+  `vram_limit_mb` (`dfa5e505`); an accepted RUSD aggregate resets the retry budget (`8d0b2c04`); ATTACH_GPUS_TO_FD
+  keeps GPU IDs, not instances (`1c8581c2`, records reworked in `bc5da242` to avoid a struct-copy `memcpy`); GR/GPU
+  info copy-in plans use the interface's list capacity (`7bf4577a`, new profile fact `gpu_info_max_list_size`);
+  sub-page sysmem objects (the 0xc70-byte RUSD buffer) map their page and an imported 0xde object is a RUSD
+  reference like a dup (`bc5da242`); a GMCAPI boot failing before its firmware is loaded re-arms the one-boot guard
+  (`a0022dc4`); `driver_profile add --run-sha256` checks the `.run` before `--extract-only` runs it (`d4c707c2`).
+  **Not changed, by design (stock parity, please do not re-raise):**
+  - *RUSD link / `FEATURES_GSP_CLIENT` only after a confirmed INIT_USER_SHARED_DATA* (`ga10x.rs`, `gsp_route.rs`
+    `rusd_link`): stock `gpuCreateRusdMemory_IMPL` ignores the result of `gpuRusdInitPhysical`, and `_rusdSupported`
+    depends only on the buffer existing. Linking and advertising on buffer presence is the stock behaviour.
+  - *RUSD `request_data_poll` returns early when the mask is unchanged* (`rusd.rs`): stock
+    `gpushareddataCtrlCmdRequestDataPoll_IMPL` has the same shortcut; a transport-ambiguous send is already covered
+    by the `UNCONFIRMED` state, which forces the next reconcile.
+  - *RUSD interval change sends `lastPolledDataMask`* (`rusd.rs`): stock `_handlePollMaskHelper` sends the last
+    polled mask with the shorter interval, exactly as here.
+  - *RUSD early returns on removal* (`rusd.rs`): removal marks the buffer dirty and the aggregate is recomputed by
+    `reconcile` -> `helper` once the free completes; the early returns mirror `gpushareddataDestruct_IMPL`
+    (`!bConstructed` / no memdesc).
+  - *RUSD retry cap* (architecture): bounded by design so a dead GSP cannot spin cleanups; `8d0b2c04` gives every
+    accepted aggregate a fresh budget.
+  - *Suspend wait in `drain_gmc` / its caller* (`ga10x_gsp.rs`): stock `_kgspRpcDrainOneEvent` checks the condition
+    after each GMCAPI event and `_kgspRpcDrainEvents` once more after the drain; `drain_gmc` does the first, the
+    unload loop (`met = met || mailbox0 bit 31`) the second, including when no event arrived.
+  - *`export_slot` rollback via `purge_owner`* (`node.rs`, OS_UNIX_EXPORT_OBJECT_TO_FD): `init_export_fd` refuses an
+    fd that already has export state (`STATE_IN_USE`), so at that point every record of the owner was created by this
+    request; `purge_owner` removes exactly those.
+  **Deferred (feature, fails closed):** RM controls whose parameters exceed one RPC record (`gsp_route.rs`
+  `NOT_SUPPORTED`) need stock's large-RPC continuation protocol (`_issueRpcAndWaitLarge`,
+  `NV_VGPU_MSG_FUNCTION_CONTINUATION_RECORD`); until it is ported they are refused, never truncated.
+  **Open point found while checking:** stock's copy constructor of `GpuUserSharedData` gives a dup its own empty
+  poll mask and the default interval (`RS_IS_COPY_CTOR`), while `rusd::Table` treats a dup/import as another
+  reference to the original's mask; to be verified with a capture before changing.
 - *Trial 615-11 (run-20261205-171821, git 239288f6-dirty, `gsp_route_trace=1`): cause of the TSG failure found.*
   Same result as 615-10 (machine healthy, nvidia-smi steps pass, `RM_ALLOC 0xa06c` = 0x1f), but the route trace has
   no `alloc (client, object, class, status)` line for the TSG: `gsp_route::post` runs only after the core accepted

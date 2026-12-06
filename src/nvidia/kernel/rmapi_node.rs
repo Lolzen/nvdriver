@@ -2931,6 +2931,10 @@ fn refresh_live_fb_geometry(facts: &mut GpuFacts, rd: &impl Fn(u64) -> u32) {
 /// build version (0x101) before any 0xd2 negotiation, so 620.73.04 fails it with 803.
 #[inline(never)]
 fn prefer_pre_gsp_auto_version(boot0: u32) {
+    // a driver profile is the userspace ABI of every GPU (`auto_default_version_for_abi`): its version stays
+    if nv_rs_core::rmapi::abi::current() == nv_rs_core::rmapi::abi::Abi::Gmc {
+        return;
+    }
     let architecture = (boot0 >> 3 & 0x20 | boot0 >> 24 & 0x1f) << 4;
     if matches!(architecture, 0x110 | 0x120 | 0x130 | 0x140) {
         let _ver_guard = VersionLockGuard::acquire();

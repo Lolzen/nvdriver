@@ -29,7 +29,10 @@ HEADERS = {
     "si": ("gmcapi_system_info.h", "gmcapi_system_info_unstable.h"),
     "sc": ("gmcapi_gsp_config.h", "gmcapi_gsp_config_unstable.h"),
 }
-DEFINE = re.compile(r"^#define\s+NVGMC_(SI|SC)_(\w+)\s+(\S+)")
+# the whole replacement text (comments removed before it is checked), not its first token: `0x10 + 1` must not
+# read as 0x10
+DEFINE = re.compile(r"^#define\s+NVGMC_(SI|SC)_(\w+)\s+(.*)$")
+COMMENT = re.compile(r"/\*.*?\*/|//.*$")
 
 
 CONDITIONAL = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else)\b")
@@ -52,7 +55,7 @@ def collect(root: Path, group: str):
             m = DEFINE.match(line)
             if not m or m.group(1).lower() != group:
                 continue
-            key, value = m.group(2), m.group(3)
+            key, value = m.group(2), COMMENT.sub(" ", m.group(3)).strip()
             if key in seen:
                 raise SystemExit(f"{name}: NVGMC_{group.upper()}_{key} is defined again (first in {seen[key]})")
             seen[key] = name

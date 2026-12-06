@@ -147,6 +147,15 @@ pub fn gr_info_max_size_in(abi: Abi) -> usize {
     }
 }
 
+/// `NV2080_CTRL_GPU_INFO_MAX_LIST_SIZE`: the longest GPU_GET_INFO list, 0x46 in 580.178.04, the profile's in a
+/// GMCAPI release (0x48 in 615.71.09).
+pub fn gpu_info_max_list_size() -> usize {
+    match current() {
+        Abi::R580 => 0x46,
+        Abi::Gmc => crate::profile::current().layout.rm.gpu_info_max_list_size as usize,
+    }
+}
+
 /// The size of the allocation parameter block `NV_ESC_RM_ALLOC` copies in for `class` under the active
 /// interface (`serverAllocApiCopyIn`: the class's `allocParamSize`; a required block without a pointer is
 /// INVALID_ARGUMENT; an optional one without a pointer is 0 bytes). Under 615 the size comes from the 615
