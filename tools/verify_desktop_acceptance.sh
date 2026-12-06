@@ -2,9 +2,13 @@
 # Phase 4 live desktop acceptance check suite (run after booting into nvidia_rs Stage 1 or Stage 2).
 # Enforces AGENTS.md safety rules: checks taint + D-state before touching /dev/nvidia* and
 # wraps every GPU probe in a short foreground timeout.
+#   NV_RS_EXPECT_MODE      connector mode that must be listed (default 3840x2160)
+#   NV_RS_VK_GPU_NAME      device name vulkaninfo must report (default "NVIDIA GeForce RTX 3080 Ti")
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+EXPECT_MODE="${NV_RS_EXPECT_MODE:-3840x2160}"
+VK_GPU_NAME="${NV_RS_VK_GPU_NAME:-NVIDIA GeForce RTX 3080 Ti}"
 PASS=0
 FAIL=0
 GPU_PROBE_ABORTED=0
@@ -56,7 +60,7 @@ run_vulkan_probe() {
     local out
     out="$(timeout 15 vulkaninfo --summary 2>/dev/null)" || return $?
     printf '%s\n' "${out}" >&2
-    grep -q 'NVIDIA GeForce RTX 3080 Ti' <<<"${out}"
+    grep -qF -- "${VK_GPU_NAME}" <<<"${out}"
 }
 
 echo "=== 0. Machine safety pre-check ==="
@@ -78,13 +82,42 @@ cat /proc/cmdline
 lsmod | grep -E 'nvidia|drm' || true
 check "nvidia_rs_loaded" bash -c "lsmod | grep -q '^nvidia_rs '"
 
-echo "=== 2. Physical 4K DRM connectors ==="
+# The release nvidia_rs presents is the installed one: its driver_version (and ga10x_gsp_rm for a driver profile)
+# as the release table gives them for the stock nvidia-modeset.ko and the installed libcuda.so.1 (sysfs and
+# ldconfig only; nothing opens a device node).
+release_consistent() {
+    local table=/usr/local/lib/nvidia-rs/releases.sh stock user lib dv gsp_rm
+    [ -r "${table}" ] || table="${REPO_ROOT}/tools/nvrs_releases.sh"
+    stock="$(modinfo -F version nvidia-modeset 2>/dev/null | head -n 1 || true)"
+    lib="$(ldconfig -p 2>/dev/null | sed -n 's/.*libcuda\.so\.1 (libc6,x86-64) => //p' | head -n 1 || true)"
+    user=""
+    if [ -n "${lib}" ]; then
+        lib="$(readlink -f "${lib}")"
+        case "${lib}" in */*.so.[0-9]*.[0-9]*) user="${lib##*.so.}" ;; esac
+    fi
+    dv="$(cat /sys/module/nvidia_rs/parameters/driver_version 2>/dev/null || true)"
+    gsp_rm="$(cat /sys/module/nvidia_rs/parameters/ga10x_gsp_rm 2>/dev/null || true)"
+    echo "  stock nvidia-modeset ${stock:-none}, libcuda ${user:-none}, nvidia_rs driver_version=${dv:-?} ga10x_gsp_rm=${gsp_rm:-?}" >&2
+    [ -n "${stock}" ] && [ -n "${dv}" ] || return 1
+    [ -z "${user}" ] || [ "${user}" = "${stock}" ] || return 1
+    # shellcheck disable=SC1090
+    . "${table}"
+    if nvrs_release "${stock}"; then
+        [ "${dv}" = "${R_DRIVER_VERSION}" ] && [ "${gsp_rm}" = "${R_GA10X_GSP_RM}" ]
+    else
+        # a 580.x the table does not list: driver_version as given, no profile
+        case "${stock}" in 580.*) [ "${dv}" = "${stock}" ] && [ "${gsp_rm}" = 580 ] ;; *) return 1 ;; esac
+    fi
+}
+check "release_consistent" release_consistent
+
+echo "=== 2. Physical DRM connectors (${EXPECT_MODE}) ==="
 for c in /sys/class/drm/card0-*/status; do
     [ -e "$c" ] || continue
     d="$(dirname "$c")"
     echo "  $(basename "$d"): $(cat "$c") modes=$(head -n 1 "$d/modes" 2>/dev/null || echo none)"
 done
-check "4k_connector_present" bash -c "grep -q '3840x2160' /sys/class/drm/card0-*/modes 2>/dev/null"
+check "mode_${EXPECT_MODE}_present" bash -c 'grep -qF -- "$1" /sys/class/drm/card0-*/modes 2>/dev/null' _ "${EXPECT_MODE}"
 
 echo "=== 3. GDM / GNOME Shell / Wayland health ==="
 ps -eo pid,user,stat,comm | grep -E 'gdm|gnome-shell|Xwayland' || true
@@ -247,7 +280,7 @@ assert gl.glGetError() == 0
 
 echo "=== 5. Vulkan 1.4 enumeration ==="
 if command -v vulkaninfo >/dev/null 2>&1; then
-    check --gpu "vulkan_rtx_3080_ti" run_vulkan_probe
+    check --gpu "vulkan_device_name" run_vulkan_probe
 else
     echo "SKIP: vulkaninfo not installed"
 fi
