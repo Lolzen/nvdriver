@@ -432,8 +432,13 @@ impl<A: RmAlloc> Table<A> {
         let Some(o) = self.objects.as_slice()[slot] else {
             return status::INVALID_STATE;
         };
-        // nothing to change, unless GSP-RM may poll something else after an unconfirmed request
-        if o.mask == mask && !self.unconfirmed(o.gpu) {
+        // nothing to change (stock compares only the object's mask), unless GSP-RM may not poll that mask: after an
+        // unconfirmed request, or when a GSP-RM linked again under the object refused the union ([`Self::link`]) and
+        // the reconcile retries ran out, so GSP-RM's accepted mask lacks the object's bits
+        let applied = self
+            .buffer(o.gpu)
+            .is_none_or(|b| !b.unconfirmed && o.mask & !b.last_mask == 0);
+        if o.mask == mask && applied {
             return status::OK;
         }
         let (gpu, original) = (o.gpu, o.mask);

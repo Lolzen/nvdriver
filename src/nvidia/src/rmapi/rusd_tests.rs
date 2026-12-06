@@ -425,6 +425,31 @@ fn a_failed_reconcile_stays_pending_for_a_few_tries() {
 }
 
 #[test]
+fn a_repeated_request_is_sent_when_gsp_rm_lacks_the_mask() {
+    let mut t = table();
+    let mut gsp = Gsp::new();
+    assert_eq!(t.link(GPU, gsp.send()), status::OK);
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x9, gsp.send()), status::OK);
+    // GSP-RM linked again refuses the union until the retries run out: it polls nothing for the object
+    gsp.reply = NvStatus(0x40);
+    assert_eq!(t.link(GPU, gsp.send()), NvStatus(0x40));
+    while t.needs_reconcile() {
+        t.reconcile(gsp.send());
+    }
+    assert_eq!(t.buffer(GPU).unwrap().last_mask, 0);
+    // the object asks for the mask it already has: sent, since GSP-RM never took it
+    gsp.reply = status::OK;
+    gsp.sent.clear();
+    assert_eq!(t.request_data_poll(1, 0x10, 0x9, gsp.send()), status::OK);
+    assert_eq!(gsp.sent, [(GPU, req(0x9, 500))]);
+    // confirmed now: the stock shortcut holds again
+    gsp.sent.clear();
+    assert_eq!(t.request_data_poll(1, 0x10, 0x9, gsp.send()), status::OK);
+    assert!(gsp.sent.is_empty());
+}
+
+#[test]
 fn a_dup_is_another_reference_to_the_same_object() {
     let mut t: Table = Table::new();
     let mut gsp = Gsp::new();
