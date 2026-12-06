@@ -3679,6 +3679,7 @@ pub(crate) unsafe fn execute_kernel_rmapi_op(ops_cmd: *mut core::ffi::c_void) {
                 if crate::gsp_route::pre(&mut *node, MODESET_OWNER, escape, top, params, nested)
                     .is_some()
                 {
+                    crate::gsp_route::post_routed(&mut *node, escape, top);
                     return;
                 }
             }
@@ -3881,6 +3882,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_execute(
                     params_slice,
                     block(nested, nested_length),
                 ) {
+                    crate::gsp_route::post_routed(&mut *node, escape, top);
                     return v;
                 }
             }

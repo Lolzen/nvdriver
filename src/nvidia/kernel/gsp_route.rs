@@ -2696,11 +2696,12 @@ pub(crate) fn post(
     owner: u64,
     value: i32,
 ) {
-    // RUSD objects freed by this escape (or before it) drop out of what GSP-RM polls
+    // RUSD objects freed by this escape drop out of what GSP-RM polls
     rusd_reconcile(node);
     if value != 0 {
         return;
     }
+    rusd_retry_for(node, escape, top);
     match escape {
         0x2a if top.len() >= 32 => {
             let cmd = rd(top, 8);
@@ -6877,7 +6878,33 @@ fn rusd_send_on(g: &mut Ga10xGpu, req: rusd::PollRequest) -> nv_rs_abi::NvStatus
     }
 }
 
-/// The poll update of `0xde` objects freed since the last call (their destructors' `_handlePollMaskHelper`).
+/// After an escape [`pre`] answered (routed to GSP-RM): RUSD objects it freed drop out of what GSP-RM polls, and a
+/// control on a GPU carries that GPU's pending RUSD retry.
+pub(crate) fn post_routed(node: &mut Node, escape: u32, top: &[u8]) {
+    rusd_reconcile(node);
+    rusd_retry_for(node, escape, top);
+}
+
+/// A pending RUSD update of a GPU (a failed one, a refused replay after a restart) rides on a control that reached
+/// that GPU (routed to its GSP-RM by [`pre`] or answered natively before [`post`]), never on an unrelated escape.
+pub(crate) fn rusd_retry_for(node: &mut Node, escape: u32, top: &[u8]) {
+    if escape != 0x2a || top.len() < 8 {
+        return;
+    }
+    let (client, object) = (rd(top, 0), rd(top, 4));
+    let gpu = node
+        .classes
+        .find(client, object)
+        .map(|e| e.gpu_id)
+        .filter(|&g| g != 0)
+        .or_else(|| find(client, object).map(|m| m.gpu));
+    if let Some(gpu) = gpu.filter(|&g| node.classes.rusd.needs_retry(g)) {
+        node.classes.rusd.retry(gpu, rusd_send);
+    }
+}
+
+/// The poll update of `0xde` objects freed since the last call (their destructors' `_handlePollMaskHelper`); a
+/// pending retry is not this call's ([`post`] runs it on the GPU's own controls).
 pub(crate) fn rusd_reconcile(node: &mut Node) {
     if node.classes.rusd.needs_reconcile() {
         node.classes.rusd.reconcile(rusd_send);

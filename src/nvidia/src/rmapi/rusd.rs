@@ -111,8 +111,11 @@ pub struct Buffer {
     /// `lastPolledDataMask` and `pollingIntervalMs`: what GSP-RM last accepted.
     pub last_mask: u64,
     pub interval_ms: u32,
-    /// An object went since the last [`Table::reconcile`].
+    /// GSP-RM owes an update: an object went, or a link or request left GSP-RM behind.
     dirty: bool,
+    /// The update is owed because an object went since the last [`Table::reconcile`]: the escape that freed it
+    /// pays for the first attempt, as the stock destructor's RPC is paid by the free.
+    fresh: bool,
     /// A request may have reached GSP-RM without its answer ([`UNCONFIRMED`]): `last_mask`/`interval_ms` are
     /// then not known to be what GSP-RM polls, so the next request is sent even when it matches them.
     unconfirmed: bool,
@@ -120,9 +123,10 @@ pub struct Buffer {
     reconcile_failures: u8,
 }
 
-/// How many consecutive failed reconcile updates of a GPU stay pending: reconcile runs after every escape, so a
-/// GSP-RM that keeps refusing or timing out must not cost every later escape an RPC. After that the GPU's next
-/// poll request (or a new GSP-RM link) brings the state back.
+/// How many consecutive failed updates of a GPU stay pending ([`Table::reconcile`], [`Table::retry`]): retries ride
+/// on that GPU's own traffic, so a GSP-RM that keeps refusing or timing out must not cost each of its requests one
+/// more RPC (and, timing out, another wait) for ever. After that the GPU's next poll request, which checks GSP-RM's
+/// accepted state against the live objects, or a new GSP-RM link brings the state back.
 pub const RECONCILE_RETRIES: u8 = 3;
 
 /// What a poll `send` returns when the request may or may not have reached GSP-RM (the transport failed after
@@ -227,6 +231,7 @@ impl<A: RmAlloc> Table<A> {
                 last_mask: 0,
                 interval_ms: interval,
                 dirty: false,
+                fresh: false,
                 unconfirmed: false,
                 reconcile_failures: 0,
             })
@@ -258,6 +263,7 @@ impl<A: RmAlloc> Table<A> {
         b.last_mask = 0;
         b.interval_ms = b.default_interval_ms;
         b.dirty = false;
+        b.fresh = false;
         b.unconfirmed = false; // a GSP-RM just linked has no earlier request
         b.reconcile_failures = 0;
         let _ = send(
@@ -384,6 +390,7 @@ impl<A: RmAlloc> Table<A> {
         if let Some(o) = self.objects.clear_slot(slot) {
             if let Some(b) = self.buffer_mut(o.gpu) {
                 b.dirty = true;
+                b.fresh = true;
             }
         }
     }
@@ -534,33 +541,57 @@ impl<A: RmAlloc> Table<A> {
     }
 
     /// The poll update the destructors of freed objects ask for (`_handlePollMaskHelper(pGpu, FALSE, TRUE)`, errors
-    /// only logged), once per GPU an object left.
-    /// A failed update stays pending for the GPU (up to [`RECONCILE_RETRIES`] in a row): the objects' owners have
-    /// let go of them, so no later request of theirs would repair GSP-RM's poll state.
+    /// only logged), once per GPU an object left since the last call: the escape that freed them pays for it.
+    /// A failed update stays pending for the GPU (up to [`RECONCILE_RETRIES`] failures in a row): the objects' owners
+    /// have let go of them, so no later request of theirs would repair GSP-RM's poll state. Its retries are
+    /// [`Self::retry`]'s, on that GPU's own traffic, never on an unrelated escape.
     pub fn reconcile(&mut self, mut send: impl FnMut(u32, PollRequest) -> NvStatus) {
         for i in 0..self.buffers.len() {
             let gpu = match self.buffers.as_mut_slice()[i].as_mut() {
-                Some(b) if b.dirty => {
-                    b.dirty = false;
-                    b.gpu
-                }
+                Some(b) if b.dirty && b.fresh => b.gpu,
                 _ => continue,
             };
-            let st = self.helper(gpu, &mut send);
-            if let Some(b) = self.buffers.as_mut_slice()[i].as_mut() {
-                if st == status::OK {
-                    b.reconcile_failures = 0;
-                } else {
-                    b.reconcile_failures = b.reconcile_failures.saturating_add(1);
-                    b.dirty = b.reconcile_failures < RECONCILE_RETRIES;
-                }
+            self.attempt(i, gpu, &mut send);
+        }
+    }
+
+    /// A pending update of `gpu` (a failed reconcile, a refused union after a link, an unconfirmed request), for an
+    /// escape that reaches that GPU's GSP-RM anyway: the retry costs that GPU's users, not every escape.
+    pub fn retry(&mut self, gpu: u32, mut send: impl FnMut(u32, PollRequest) -> NvStatus) {
+        let Some(i) = self
+            .buffers
+            .iter()
+            .position(|b| b.is_some_and(|b| b.gpu == gpu && b.dirty))
+        else {
+            return;
+        };
+        self.attempt(i, gpu, &mut send);
+    }
+
+    fn attempt(&mut self, i: usize, gpu: u32, send: &mut impl FnMut(u32, PollRequest) -> NvStatus) {
+        if let Some(b) = self.buffers.as_mut_slice()[i].as_mut() {
+            b.dirty = false;
+            b.fresh = false;
+        }
+        let st = self.helper(gpu, &mut *send);
+        if let Some(b) = self.buffers.as_mut_slice()[i].as_mut() {
+            if st == status::OK {
+                b.reconcile_failures = 0;
+            } else {
+                b.reconcile_failures = b.reconcile_failures.saturating_add(1);
+                b.dirty = b.reconcile_failures < RECONCILE_RETRIES;
             }
         }
     }
 
     /// Whether [`Self::reconcile`] has work.
     pub fn needs_reconcile(&self) -> bool {
-        self.buffers.iter().flatten().any(|b| b.dirty)
+        self.buffers.iter().flatten().any(|b| b.dirty && b.fresh)
+    }
+
+    /// Whether [`Self::retry`] has work for `gpu`.
+    pub fn needs_retry(&self, gpu: u32) -> bool {
+        self.buffer(gpu).is_some_and(|b| b.dirty)
     }
 
     /// `_handlePollMaskHelper` without a permanent mask: the union of the objects' masks and the minimum of their
