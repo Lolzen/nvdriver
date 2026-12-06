@@ -32,6 +32,12 @@ ifeq ($(shell grep -qs 'video_is_primary_device' $(srctree)/arch/$(SRCARCH)/incl
 ccflags-y += -DNV_RS_HAVE_VIDEO_IS_PRIMARY_DEVICE
 endif
 
+# screen_info, the firmware's console (stock nv_get_screen_info: NV_CHECK_EXPORT_SYMBOL(screen_info)): declared in
+# linux/screen_info.h and exported by this kernel (Module.symvers), which not every kernel and architecture does
+ifeq ($(shell grep -qs 'extern struct screen_info screen_info' $(srctree)/include/linux/screen_info.h && grep -qsw 'screen_info' $(objtree)/Module.symvers && echo y),y)
+ccflags-y += -DNV_RS_HAVE_SCREEN_INFO
+endif
+
 # class_create() lost its owner argument in 6.4 and class.devnode took a const device in 6.2;
 # RHEL 9 backports both to 5.14, so probe the header instead of LINUX_VERSION_CODE.
 NV_RS_CLASS_H := $(srctree)/include/linux/device/class.h

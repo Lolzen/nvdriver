@@ -220,12 +220,18 @@ impl<A: RmAlloc> ExportFdTable<A> {
             .position(|e| e.is_some_and(|s| s.fd_owner == fd_owner && s.index == index))
     }
 
+    /// The file `owner` is closed: its attachments and its export state go.
     fn purge_owner(&mut self, owner: u64) {
         for slot in self.attached_owners.iter_mut() {
             if slot.is_some_and(|a| a.owner == owner) {
                 *slot = None;
             }
         }
+        self.purge_exports(owner);
+    }
+
+    /// The export state of `owner` (its `ExportFd` and export slots), not its attached GPUs.
+    fn purge_exports(&mut self, owner: u64) {
         for fd in self.fds.iter_mut() {
             if fd.is_some_and(|f| f.owner == owner) {
                 *fd = None;
@@ -2558,7 +2564,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 return inventory::card_info(top, &self.gpus);
             }
             system::ESC_ATTACH_GPUS_TO_FD if control_node => {
-                return self.attach_gpus_to_fd(caller.owner, top);
+                // the attachment belongs to the file the escape came through (`nvlfp`), whatever file it was
+                // registered to: its close releases it
+                return self.attach_gpus_to_fd(file_owner, top);
             }
             system::ESC_SYS_PARAMS if control_node => {
                 return system::sys_params(&mut self.memblock_size, top);
@@ -3043,14 +3051,23 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 return self.handle_os_unix_fd_control(os, caller, request, params);
             }
             // Commands of the client object read the GPU table and no object state; the id info's IN_USE bit
-            // (`gpuIsInUse`, the same in 580 and 615) comes from the node: a user client's device
-            // (`_gpuGetUserClientCount`) or a file with the GPU attached (`externalKernelClientCount`).
-            if matches!(request.cmd, client::CMD_ID_INFO | client::CMD_ID_INFO_V2) {
-                let (classes, attached) = (&self.classes, &self.exports.attached_owners);
-                self.gpus.set_in_use(|gpu_id, _| {
-                    classes.device_on(gpu_id).is_some()
-                        || attached.iter().flatten().any(|a| a.has(gpu_id))
-                });
+            // (`gpuIsInUse`, the same in 580 and 615) of the GPU asked for (`gpuId`, +0 in both) comes from the
+            // node: a device of a client that is not the kernel's (`_gpuGetUserClientCount` skips
+            // `CLIENT_TYPE_KERNEL`) or a file with the GPU attached (`externalKernelClientCount`).
+            if matches!(request.cmd, client::CMD_ID_INFO | client::CMD_ID_INFO_V2)
+                && params.len() >= 4
+            {
+                let gpu_id = word(params, 0);
+                let server = &self.server;
+                let in_use = self.classes.any_device_on(gpu_id, |client| {
+                    server.client_owner(client) != Some(server::KERNEL_MODESET_OWNER)
+                }) || self
+                    .exports
+                    .attached_owners
+                    .iter()
+                    .flatten()
+                    .any(|a| a.has(gpu_id));
+                self.gpus.set_in_use(gpu_id, in_use);
             }
             self.server.control_with_version(
                 caller,
@@ -4000,7 +4017,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 }
                 let st = self.export_slot(fd_owner, 0, request.client, h_object);
                 if st != status::OK {
-                    self.exports.purge_owner(fd_owner);
+                    // only what this call set up; the file's attached GPUs stay until it is closed
+                    self.exports.purge_exports(fd_owner);
                 }
                 st
             }
@@ -4395,6 +4413,17 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             self.cache.flush(instance as u8);
         }
         self.detach_full(os, engine, gpu_id)
+    }
+
+    /// The GPU `gpu_id` is removed: control files that attached it no longer hold it (their once-per-file
+    /// marker stays). A GPU registered later at the same PCI address gets the same GPU ID and must not inherit
+    /// them. Not on the release of the last device-node file, which leaves the attachments in place.
+    pub fn forget_attachments(&mut self, gpu_id: u32) {
+        for slot in self.exports.attached_owners.iter_mut() {
+            if slot.is_some_and(|a| a.has(gpu_id)) {
+                *slot = None;
+            }
+        }
     }
 
     /// Frees the devices bound to `gpu_id` (the GPU is going away).

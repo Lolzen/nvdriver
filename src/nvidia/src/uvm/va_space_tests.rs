@@ -4865,6 +4865,44 @@ fn uvm_free_615_takes_the_base_only() {
 }
 
 #[test]
+fn uvm_unregister_channel_615_unregisters_a_registered_channel() {
+    // registered through the unchanged UVM_REGISTER_CHANNEL (client 0xc1d0_0001, channel 0x60), unregistered
+    // with the 615 block: swapped or constant handles would answer INVALID_CHANNEL
+    let (mut file, mut mock) = ready();
+    mock.channels = vec![(0x60, None, vec![resource(0, 0x1000, 0x2345, 0x1000)])];
+    assert_eq!(
+        register_channel(
+            &mut file,
+            &mut mock,
+            &UUID_A,
+            0x60,
+            0x2_0560_0000,
+            0x10_0000
+        ),
+        0
+    );
+    mock.taken();
+    let unregister = |file: &mut TestFile, mock: &mut Mock| {
+        call_615(
+            file,
+            mock,
+            ioctl::UVM_UNREGISTER_CHANNEL,
+            &[
+                (0, &0xc1d0_0001u32.to_le_bytes()),
+                (4, &0x60u32.to_le_bytes()),
+            ],
+        )
+        .0
+    };
+    assert_eq!(unregister(&mut file, &mut mock), 0);
+    let log = mock.taken();
+    assert_eq!(log.first().map(String::as_str), Some("stop_channel 9060"));
+    assert_eq!(log.last().map(String::as_str), Some("release_channel 9060"));
+    // the channel is gone
+    assert_eq!(unregister(&mut file, &mut mock), status::INVALID_CHANNEL.0);
+}
+
+#[test]
 fn uvm_unregister_channel_615_reads_handles_at_zero() {
     // an unknown channel: INVALID_CHANNEL whichever layout; under 615 the handles are at +0 / +4
     let (mut file, mut mock) = ready();

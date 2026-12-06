@@ -29,6 +29,9 @@
 #include <linux/proc_fs.h>
 #include <linux/rcupdate.h>
 #include <linux/scatterlist.h>
+#ifdef NV_RS_HAVE_SCREEN_INFO
+#include <linux/screen_info.h>
+#endif
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
@@ -5744,19 +5747,39 @@ static struct miscdevice nv_rs_rmapi_device = {
     .fops = &nv_rs_rmapi_operations, .mode = 0666,
 };
 
+/* NV_IS_CONSOLE_MAPPED (nv.h): a console at the start of the FB BAR (OS BAR 1) or at IMEM BAR (OS BAR 3) + 16 MiB. */
+static bool nv_rs_rmapi_console_mapped(struct pci_dev *pdev, u64 addr)
+{
+    return (pci_resource_len(pdev, 1) != 0 && addr == pci_resource_start(pdev, 1)) ||
+           (pci_resource_len(pdev, 3) != 0 && addr == pci_resource_start(pdev, 3) + 0x1000000);
+}
+
 /* Bit 0 of nv_rs_rmapi_gpu.reserved: the GPU is the primary device (PDB_PROP_GPU_PRIMARY_DEVICE, the BOOT_MASTER
  * bit of NV0000_CTRL_GPU_ID_INFO). Stock sets it from nv->primary_vga (nv-pci.c: the ROM resource carries
  * IORESOURCE_ROM_SHADOW, i.e. the boot VGA device on x86) or a firmware framebuffer console on the GPU
- * (rm_get_uefi_console_status -> nv_get_screen_info). Of the latter, the resource-tree path is taken here: a child
- * resource of the FB BAR (OS BAR 1) starting at the BAR, or of the IMEM BAR (OS BAR 3) at +16 MiB
- * (NV_IS_CONSOLE_MAPPED), whose name ends in "fb" (efifb, vesafb, BOOTFB). The screen_info path is not taken
- * (its symbol differs across kernels). */
+ * (rm_get_uefi_console_status -> nv_get_screen_info). Of nv_get_screen_info, two of its three sources are taken:
+ * the firmware's screen_info where the kernel exports it (NV_CHECK_EXPORT_SYMBOL(screen_info): a framebuffer console,
+ * orig_video_isVGA > 1, whose base is NV_IS_CONSOLE_MAPPED on this GPU, whichever driver now owns it: efifb,
+ * simplefb or simpledrm), then the resource tree: a child resource of the FB or IMEM BAR at the console address
+ * whose name ends in "fb" (efifb, vesafb, BOOTFB of the simple-framebuffer device). The registered fbdev list
+ * (num_registered_fb, CONFIG_FB) that stock reads first is not. */
 static u8 nv_rs_rmapi_primary_device(struct pci_dev *pdev)
 {
     static const int bars[2] = { 1, 3 };
     int i;
     if ((pci_resource_flags(pdev, PCI_ROM_RESOURCE) & IORESOURCE_ROM_SHADOW) == IORESOURCE_ROM_SHADOW)
         return 1;
+#ifdef NV_RS_HAVE_SCREEN_INFO
+    if (screen_info.orig_video_isVGA > 1) {
+        u64 base = screen_info.lfb_base;
+#if defined(VIDEO_CAPABILITY_64BIT_BASE)
+        if (screen_info.capabilities & VIDEO_CAPABILITY_64BIT_BASE)
+            base |= (u64)screen_info.ext_lfb_base << 32;
+#endif
+        if (nv_rs_rmapi_console_mapped(pdev, base))
+            return 1;
+    }
+#endif
     for (i = 0; i < 2; i++) {
         struct resource *res;
         resource_size_t want = pci_resource_start(pdev, bars[i]) + (bars[i] == 3 ? 0x1000000 : 0);

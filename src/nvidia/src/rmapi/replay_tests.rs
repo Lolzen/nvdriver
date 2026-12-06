@@ -899,4 +899,20 @@ fn id_info_in_use_follows_attached_files() {
     // closing file 2 lets the GPU go
     node.close(2);
     assert_eq!(id_info(&mut node, &mut run, 0x1b00), 0);
+    // a removed GPU leaves the files that attached it: a GPU added later under its id is not held by them
+    let mut attach = [0u8; 32 * 4];
+    set_word(&mut attach, 0, 0x1b00);
+    assert_eq!(
+        run(
+            &mut node,
+            3,
+            system::ESC_ATTACH_GPUS_TO_FD,
+            &mut attach,
+            &mut []
+        ),
+        0
+    );
+    assert_eq!(id_info(&mut node, &mut run, 0x1b00), 1);
+    node.forget_attachments(0x1b00);
+    assert_eq!(id_info(&mut node, &mut run, 0x1b00), 0);
 }

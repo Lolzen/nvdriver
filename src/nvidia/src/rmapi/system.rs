@@ -208,13 +208,15 @@ impl GpuTable {
         gpu.opens = next_opens;
         Ok(())
     }
-    /// `gpuIsInUse` (gpu_rmapi.c) for the IN_USE bit of the GPU id info: whether a user client holds a device of
-    /// the GPU or an external kernel client holds it (a file it is attached to), which only the caller knows;
-    /// `in_use(gpu_id, gpu_instance)` is asked for every attached GPU before the id info is read.
-    pub fn set_in_use(&mut self, mut in_use: impl FnMut(u32, u32) -> bool) {
+    /// `gpuIsInUse` (gpu_rmapi.c) for the IN_USE bit of the GPU id info of `gpu_id`: whether a user client holds
+    /// a device of the GPU or an external kernel client holds it (a file it is attached to), which only the
+    /// caller knows; set before the id info of that GPU is read. No effect on a GPU that is not attached.
+    pub fn set_in_use(&mut self, gpu_id: u32, in_use: bool) {
         for gpu in self.gpus.iter_mut().flatten() {
             if let Some(attached) = gpu.attached.as_mut() {
-                attached.flags.in_use = in_use(attached.gpu_id, attached.gpu_instance);
+                if attached.gpu_id == gpu_id {
+                    attached.flags.in_use = in_use;
+                }
             }
         }
     }

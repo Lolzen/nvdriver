@@ -5083,6 +5083,12 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
             .find(|entry| entry.kind == Kind::Device && entry.gpu_id == gpu_id)
             .copied()
     }
+    /// Whether a device bound to `gpu_id` belongs to a client `counts` accepts.
+    pub fn any_device_on(&self, gpu_id: u32, mut counts: impl FnMut(u32) -> bool) -> bool {
+        self.entries.iter().flatten().any(|entry| {
+            entry.kind == Kind::Device && entry.gpu_id == gpu_id && counts(entry.client)
+        })
+    }
     pub fn len(&self) -> usize {
         self.entries.iter().flatten().count()
     }
