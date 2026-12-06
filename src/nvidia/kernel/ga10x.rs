@@ -69,23 +69,39 @@ static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
 /// that GPU are refused instead of booting GSP-RM again on it; a GPU whose GSP-RM was stopped cleanly (`end`: falcons
 /// and DMA confirmed stopped, nothing left to restore, e.g. for suspend or RTD3) is re-armed, so the open after resume
 /// boots it again, and so is one whose open failed before GSP-RM's boot started (an allocation before `ga10x_gsp::boot`). Other GPUs keep their own attempt. Each entry is `gpu_id + 1` of a GPU that was tried (0: free).
-static GMC_TRIED: [AtomicU32; MAX_GPUS] = [const { AtomicU32::new(0) }; MAX_GPUS];
+///
+/// The entries outlive the GPU slots (a failed GPU keeps its record after its slot is FREE again), so there are more of
+/// them than slots: failed boots at a few PCI locations do not use up the table for GPUs at others. Should it still
+/// fill, an untried GPU is refused with its own note ([`GmcAttempt::NoRoom`]): its attempt could not be recorded.
+const GMC_TRIED_ENTRIES: usize = 4 * MAX_GPUS;
+static GMC_TRIED: [AtomicU32; GMC_TRIED_ENTRIES] = [const { AtomicU32::new(0) }; GMC_TRIED_ENTRIES];
 
-/// Records the first GMCAPI boot of `gpu_id`; `true` when it was tried already (or no entry is left to record it).
-fn gmc_tried_before(gpu_id: u32) -> bool {
+/// What [`gmc_attempt`] found.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GmcAttempt {
+    /// The first boot of the GPU: recorded.
+    First,
+    /// Tried already in this module load, not confirmed stopped since.
+    TriedBefore,
+    /// No entry left to record the attempt.
+    NoRoom,
+}
+
+/// Records the first GMCAPI boot of `gpu_id`.
+fn gmc_attempt(gpu_id: u32) -> GmcAttempt {
     let key = gpu_id.wrapping_add(1);
     if GMC_TRIED.iter().any(|t| t.load(Ordering::Acquire) == key) {
-        return true;
+        return GmcAttempt::TriedBefore;
     }
     // rmapi_node serializes boots under its lock; the CAS keeps one entry per GPU even so
     for t in GMC_TRIED.iter() {
         match t.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return false,
-            Err(v) if v == key => return true,
+            Ok(_) => return GmcAttempt::First,
+            Err(v) if v == key => return GmcAttempt::TriedBefore,
             Err(_) => {}
         }
     }
-    true
+    GmcAttempt::NoRoom
 }
 
 /// A clean stop of `gpu_id`'s GMCAPI GSP-RM (see [`GMC_TRIED`]): its next open may boot it again.
@@ -1703,11 +1719,20 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
     }
     // recorded only here, once every check that refuses without touching the GPU has passed: an open refused
     // above (quarantine, no slot, a racing boot) does not use up the GPU's one GMCAPI boot
-    if ga10x_gsp::gmc_active() && gmc_tried_before(gpu_id) {
+    let attempt = if ga10x_gsp::gmc_active() {
+        gmc_attempt(gpu_id)
+    } else {
+        GmcAttempt::First
+    };
+    if attempt != GmcAttempt::First {
         slot.state.store(FREE, Ordering::Release);
         ga10x_gsp::note(
             pci,
-            b"gmc: GSP-RM boot on this GPU failed or was not confirmed stopped in this module load: open refused without booting again (gpu)\0",
+            if attempt == GmcAttempt::TriedBefore {
+                b"gmc: GSP-RM boot on this GPU failed or was not confirmed stopped in this module load: open refused without booting again (gpu)\0"
+            } else {
+                b"gmc: no entry left to record this GPU's GSP-RM boot attempt (other GPUs' failed boots hold them): open refused (gpu)\0"
+            },
             u64::from(gpu_id),
             0,
             0,
