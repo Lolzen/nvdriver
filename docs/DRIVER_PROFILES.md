@@ -117,7 +117,8 @@ adding its id to `analysis/driver-profiles/<release>/reviewed.json`
 or another base changes that data, the decision no longer closes the item and it is open again. Until then the profile's `open_items` is non-zero and the
 driver warns when it is selected.
 
-Then: `python3 tools/driver_profile.py generate --check` (a separate step: `make check` does not run it),
+Then: `python3 tools/driver_profile.py generate --check` (also run by `make check`; it reports a profile whose
+Rust files do not match its data and report, e.g. after a `report` or `add` that stopped before `generate` ended),
 `cargo test --workspace`, `make modules`. A trial on the card with the release's stock driver as the baseline is
 planned; its harness is not in the tree yet.
 
@@ -125,6 +126,6 @@ planned; its harness is not in the tree yet.
 
 ```sh
 python3 tools/driver_profile.py generate            # re-render every profile from analysis/driver-profiles/*
-python3 tools/driver_profile.py generate --check    # fail when a rendered file is stale (not part of make check)
+python3 tools/driver_profile.py generate --check    # fail when a rendered file is stale (also run by make check)
 python3 tools/driver_profile.py report <release> [--base <release>]
 ```

@@ -1070,7 +1070,15 @@ def write_report_locked(version: str, base: str) -> None:
     blocking = [i for i in items if i["blocking"]]
     print(f"  report: reports/driver-profiles/{version}.md ({len(blocking)} item(s) to port, "
           f"{len(items) - len(blocking)} informational)")
-    generate_if_present()  # open_items
+    # the Rust profile carries open_items from the report just written. The two are not replaced in one step: when
+    # this does not finish, the reports are new and the Rust files old (or some of each), which `generate --check`
+    # (part of `make check`) reports as stale until `generate` has run
+    try:
+        generate_if_present()  # open_items
+    except BaseException:
+        print(f"  the reports of {version} were written but the Rust profile was not regenerated: fix the cause, "
+              "then run `python3 tools/driver_profile.py generate` and `generate --check`", file=sys.stderr)
+        raise
 
 
 def write_whole(dst: Path, text: str):

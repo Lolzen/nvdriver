@@ -515,6 +515,14 @@ pub fn send_command(
 /// (`NV_WARN_NOTHING_TO_DO`). A record that was read is marked `MCTP_MAGIC_SEEN` in shared memory; up to 16
 /// already-seen records are skipped, and every attempt that does not return early consumes its elements, as
 /// in the reference.
+///
+/// That includes a record whose continuation was still missing after the retries (`NotReady`): the reference's
+/// `exit:` path retires the declared element count all the same (580.178.04, 615.71.09, 620.85.02, 621.73.03), so
+/// elements that arrive between the last read and the retirement are consumed unread. The CPU side of the
+/// reference publishes a record whole (one `msgqTxSubmitBuffers` for all its elements, after the copies); that
+/// GSP-RM does the same is not shown here. Before a production caller uses this receiver (the GA10x drain, not in
+/// this revision), either establish that from the firmware or make an incomplete read non-consuming as
+/// `gsp_transport::recv_rpc_620` does, and record which.
 pub fn receive_status(
     q: &mut Msgq,
     regs: &mut impl Regs,
