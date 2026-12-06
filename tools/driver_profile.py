@@ -474,7 +474,14 @@ def cmd_add(args) -> int:
             "facts": facts, "profile": values, "identity": gmc_facts.identity(tree),
             "invariant_diffs": gmc_facts.check_invariants(facts)}, indent=1, sort_keys=True) + "\n")
         print("  GMCAPI keys, engine map, command table")
-        (out / "keys.json").write_text(json.dumps(gmc_keys.extract(tree), indent=1) + "\n")
+        keys = gmc_keys.extract(tree)
+        # nvdriver sends each multi-key NVKV sequence under its first key: the release must define the keys of every
+        # such group as consecutive IDs, as the reference's own NVKV_SET_SEQ macros require
+        bad_seq = gmc_keys.check_seq_groups(tree, keys["si"])
+        if bad_seq:
+            die("NVKV sequence keys not consecutive: " + "; ".join(
+                f"{macro} {[f'{k}={v}' for k, v in got]}" for macro, got in bad_seq) + "; port the encoder first")
+        (out / "keys.json").write_text(json.dumps(keys, indent=1) + "\n")
         print("  UVM interface")
         (out / "uvm.json").write_text(json.dumps(uvm_profile(tree), indent=1, sort_keys=True) + "\n")
         print("  reference functions cited by nvdriver")
