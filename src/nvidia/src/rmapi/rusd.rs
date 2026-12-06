@@ -483,13 +483,17 @@ impl<A: RmAlloc> Table<A> {
         };
         let (global, client_original) = (b.interval_ms, o.interval_ms);
         self.set_object_interval(slot, input);
-        // shorter than the current global interval: poll at the new one
+        // shorter than the current global interval: poll at the new one. Stock sends `lastPolledDataMask` with the
+        // input; with the live objects folded in, that is the same request wherever stock can be (GSP-RM's accepted
+        // state covers every object), and a GSP-RM linked again that refused their union until the retries ran out
+        // ([`Self::link`]) gets their masks and shortest interval back instead of losing them
         if global > input {
+            let live = self.aggregate(o.gpu, b.default_interval_ms);
             let st = self.send_rpc(
                 o.gpu,
                 PollRequest {
-                    mask: b.last_mask,
-                    interval_ms: input,
+                    mask: b.last_mask | live.mask,
+                    interval_ms: live.interval_ms,
                 },
                 &mut send,
             );
@@ -560,14 +564,7 @@ impl<A: RmAlloc> Table<A> {
         let Some(b) = self.buffer(gpu) else {
             return status::NOT_SUPPORTED;
         };
-        let mut req = PollRequest {
-            mask: 0,
-            interval_ms: b.default_interval_ms,
-        };
-        for o in self.objects.iter().flatten().filter(|o| o.gpu == gpu) {
-            req.mask |= o.mask;
-            req.interval_ms = req.interval_ms.min(o.interval_ms);
-        }
+        let req = self.aggregate(gpu, b.default_interval_ms);
         let st = self.send_rpc(gpu, req, &mut send);
         if st == status::OK {
             // GSP-RM holds the live aggregate: a later failed cleanup starts with a fresh retry budget
@@ -576,6 +573,20 @@ impl<A: RmAlloc> Table<A> {
             }
         }
         st
+    }
+
+    /// `_gpushareddataGetPollDataUnion`: the union of `gpu`'s objects' masks and the minimum of their intervals,
+    /// starting from the default.
+    fn aggregate(&self, gpu: u32, default_interval_ms: u32) -> PollRequest {
+        let mut req = PollRequest {
+            mask: 0,
+            interval_ms: default_interval_ms,
+        };
+        for o in self.objects.iter().flatten().filter(|o| o.gpu == gpu) {
+            req.mask |= o.mask;
+            req.interval_ms = req.interval_ms.min(o.interval_ms);
+        }
+        req
     }
 
     /// `_gpushareddataSendDataPollRpc`: nothing to send when GSP-RM already polls exactly this; the global state

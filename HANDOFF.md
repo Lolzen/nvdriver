@@ -216,8 +216,11 @@ stock sends 0 to GSP-RM needs a capture.
     case for case. They only skip a stale global interval when that recompute was refused `RECONCILE_RETRIES` times;
     GSP-RM then polls faster than any object asks (no data is lost), as stock does after its destructor's logged
     failure, and the next request that reaches `helper` restores it.
-  - *RUSD interval change sends `lastPolledDataMask`* (`rusd.rs`): stock `_handlePollMaskHelper` sends the last
-    polled mask with the shorter interval, exactly as here.
+  - *RUSD interval change sends `lastPolledDataMask`* (`rusd.rs`): stock `gpushareddataCtrlCmdRequestPollInterval_IMPL`
+    sends the last polled mask with the shorter interval. Since the review's next round the request also folds in
+    the live objects' union and shortest interval: wherever stock can be that is the same request (GSP-RM's accepted
+    state covers every object); only a re-linked GSP-RM that refused the union until the retries ran out gets the
+    objects' masks and interval back instead of the shorter interval alone.
   - *RUSD early returns on removal* (`rusd.rs`): removal marks the buffer dirty and the aggregate is recomputed by
     `reconcile` -> `helper` once the free completes; the early returns mirror `gpushareddataDestruct_IMPL`
     (`!bConstructed` / no memdesc).

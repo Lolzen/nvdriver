@@ -450,6 +450,40 @@ fn a_repeated_request_is_sent_when_gsp_rm_lacks_the_mask() {
 }
 
 #[test]
+fn a_shorter_interval_keeps_what_the_live_objects_need() {
+    let mut t = table();
+    let mut gsp = Gsp::new();
+    assert_eq!(t.link(GPU, gsp.send()), status::OK);
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x9, gsp.send()), status::OK);
+    // in a consistent state the request is stock's: the accepted mask with the new interval
+    gsp.sent.clear();
+    assert_eq!(
+        t.request_poll_interval(1, 0x10, 100, gsp.send()),
+        status::OK
+    );
+    assert_eq!(gsp.sent, [(GPU, req(0x9, 100))]);
+    assert_eq!(t.add_object(GPU, 1, 0x11), status::OK);
+    // a GSP-RM linked again refuses the union until the retries run out: it polls nothing at the default
+    gsp.reply = NvStatus(0x40);
+    assert_eq!(t.link(GPU, gsp.send()), NvStatus(0x40));
+    while t.needs_reconcile() {
+        t.reconcile(gsp.send());
+    }
+    assert_eq!(t.buffer(GPU).unwrap().interval_ms, 500);
+    // another object asks for 200 ms: the first object's mask and 100 ms go with it
+    gsp.reply = status::OK;
+    gsp.sent.clear();
+    assert_eq!(
+        t.request_poll_interval(1, 0x11, 200, gsp.send()),
+        status::OK
+    );
+    assert_eq!(gsp.sent, [(GPU, req(0x9, 100))]);
+    let b = t.buffer(GPU).unwrap();
+    assert_eq!((b.last_mask, b.interval_ms), (0x9, 100));
+}
+
+#[test]
 fn a_dup_is_another_reference_to_the_same_object() {
     let mut t: Table = Table::new();
     let mut gsp = Gsp::new();
