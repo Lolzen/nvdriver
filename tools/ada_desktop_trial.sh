@@ -219,6 +219,8 @@ desktop_prepare() {
     log "== 580 X driver and GL/EGL/Vulkan libraries (private, under $X)"
     stage_x580 "$pkg" || die "staging the 580 X userspace failed"
 
+    stock_reference
+
     {
         echo "KREL=$krel"
         echo "GIT_REV=$rev"
@@ -238,6 +240,27 @@ desktop_prepare() {
         log "desktop prepared. Test boot with the command line in this script's header, then: sudo bash $SELF run (Stage 1) or sudo STAGE=2 bash $SELF run (Stage 2)"
     else
         log "desktop prepared for Stage 2. Test boot, then: sudo STAGE=2 bash $SELF run"
+    fi
+}
+
+# [O] The stock driver's view of the display in this normal boot, read only: connectors and EDID from sysfs, and,
+# when prepare runs inside the X desktop, xrandr / glxinfo / vulkaninfo. Each run copies it next to its own.
+stock_reference() {
+    local ref=$DESK/reference c
+    rm -rf "${ref:?}" && mkdir -p "$ref" || return 0
+    head -n 1 /proc/driver/nvidia/version > "$ref/driver.txt" 2>/dev/null
+    for c in /sys/class/drm/card*-*; do
+        [ -e "$c/status" ] || continue
+        echo "${c##*/}: $(cat "$c/status" 2>/dev/null) enabled=$(cat "$c/enabled" 2>/dev/null) edid=$(stat -c %s "$c/edid" 2>/dev/null)"
+        [ -s "$c/edid" ] && cp -f "$c/edid" "$ref/${c##*/}.edid" 2>/dev/null
+    done > "$ref/connectors.txt"
+    if [ -n "${DISPLAY:-}" ]; then
+        timeout -k 5 30 xrandr --verbose > "$ref/xrandr.txt" 2>&1
+        command -v glxinfo >/dev/null && timeout -k 5 30 glxinfo -B > "$ref/glxinfo.txt" 2>&1
+        command -v vulkaninfo >/dev/null && timeout -k 5 30 vulkaninfo --summary > "$ref/vulkaninfo.txt" 2>&1
+        log "stock display reference recorded in $ref (driver: $(cat "$ref/driver.txt" 2>/dev/null))"
+    else
+        log "note: no DISPLAY: the stock reference has the connectors only (run prepare inside the X desktop for xrandr/glxinfo)"
     fi
 }
 
@@ -472,6 +495,8 @@ desktop_run() {
         echo "kind: desktop A3 (Stage 2, nvidia_rs_modeset/nvidia_rs_drm, X11)" >> "$RUN/info.txt"
     fi
     cp -p "$DCONF" "$RUN/desktop-config" || die_disarmed "cannot snapshot $DCONF into $RUN"
+    [ ! -d "$DESK/reference" ] || cp -a "$DESK/reference" "$RUN/reference/display" \
+        || die_disarmed "cannot snapshot the display reference into $RUN"
 
     # shellcheck disable=SC2086
     step insmod "$B_INSMOD" insmod "$PREP/nvidia_rs.ko" "pci_target=$BDF" $INSMOD_ARGS
@@ -561,10 +586,30 @@ desktop_run() {
     finish "desktop $([ "$STAGE" = 1 ] && echo A1 || echo A3) (Stage $STAGE) steps ran${failed:+; $failed}" 1
 }
 
+# The desktop part of the latest run, then the trial's report (summary, kernel messages, tarball).
+desktop_report() {
+    local run f
+    run=$(ls -d "$PREP"/run-*/ 2>/dev/null | tail -n 1)
+    run=${run%/}
+    if [ -n "$run" ] && [ -f "$run/desktop-config" ]; then
+        echo "=== desktop run $run"
+        grep -E '^(kind|mode):' "$run/info.txt" 2>/dev/null
+        for f in x_verdict.txt connectors.txt; do
+            [ -f "$run/$f" ] && { echo "--- $f"; cat "$run/$f"; }
+        done
+        for f in drm_smoke modetest; do
+            [ -f "$run/$f.out" ] && { echo "--- $f (tail)"; tail -n 15 "$run/$f.out"; }
+        done
+        [ -f "$run/Xorg.log" ] && { echo "--- Xorg.log (errors and NVIDIA lines)"; grep -E '\((EE|WW)\)|NVIDIA\(' "$run/Xorg.log" | tail -n 40; }
+        echo
+    fi
+    report
+}
+
 case "${1:-}" in
     prepare) desktop_prepare ;;
     run) desktop_run ;;
-    report) report ;;
+    report) desktop_report ;;
     __watchdog) watchdog "$2" ;;
     __xsession) xsession "$2" "$3" ;;
     __session) user_session "$2" "$3" ;;
