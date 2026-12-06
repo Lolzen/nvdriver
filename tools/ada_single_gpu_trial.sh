@@ -786,7 +786,11 @@ finish() { # finish REASON [PASSED]; never returns. PASSED=1 only when every ste
     exit 1
 }
 
-run() {
+# The test boot up to the first hardware step, shared with tools/ada_desktop_trial.sh: every check, the YES prompt,
+# the run directory with its console log, the kernel-log stream and the watchdog, the snapshots, and the firmware
+# console unbound (dmesg quiet, synced). Sets RUN, BDF, NS, KMSG_PID and TAINT0. TRIAL_MINUTES overrides the
+# worst-case time the prompt names.
+run_setup() {
     [ "$(id -u)" = 0 ] || die "run needs root: sudo bash $SELF run"
     [ -f "$CONF" ] || die "$CONF missing; run 'bash $SELF prepare' in a normal boot first (or set NVRS_BASE)"
     local krel ko_sha m tok list b f holders
@@ -845,7 +849,7 @@ $holders"
 nvidia_rs trial on $BDF ($(cfg DEVID)), kernel $krel, module $PREP/nvidia_rs.ko (git $(cfg GIT_REV)).
 After you type YES the text console is switched off: the screen freezes or goes dark and stays so.
 All results go to $PREP/run-<time>/. At the end, or when a step hangs, the machine restarts by
-itself (sysrq: sync, read-only remount, restart). Worst case about $(worst_case_minutes) minutes; if nothing has
+itself (sysrq: sync, read-only remount, restart). Worst case about ${TRIAL_MINUTES:-$(worst_case_minutes)} minutes; if nothing has
 happened after that, press the reset button. Then boot normally and run: bash $SELF report
 EOF
     printf 'Type YES to start: '
@@ -909,6 +913,11 @@ EOF
     done
     dmesg -n 1
     sync
+}
+
+run() {
+    local f
+    run_setup
 
     # shellcheck disable=SC2086
     step insmod "$B_INSMOD" insmod "$PREP/nvidia_rs.ko" "pci_target=$BDF" $INSMOD_ARGS
@@ -1069,5 +1078,7 @@ case "${1:-}" in
         ;;
     __watchdog) watchdog "$2" ;;
     __ns) RUN=$2; BDF=$3; shift 3; ns_child "$RUN" "$BDF" "$@" ;;
+    # sourced by tools/ada_desktop_trial.sh for its settings and functions
+    __lib) return 0 2>/dev/null || exit 0 ;;
     *) sed -n '2,13p' "$SELF"; exit 2 ;;
 esac

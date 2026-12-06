@@ -4,6 +4,23 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-A. Track A: desktop picture and gaming on the RTX 4090, 580 mode (started 2026-12-06, branch `ada-desktop`)
+
+Plan of 2026-12-06 (user): phase 0 (merge the 8/8 stack) and phase 1 (the master form on the 4090: 580 and 615
+compute, 615 suspend/resume) are other agents' work. This agent does track A; track B (615 parity, display and
+gaming under 615, further releases) follows later. Log and procedure: `reports/ada-desktop-trial-log.md`.
+
+- **A1 tooling (offline, not run yet):** `tools/ada_desktop_trial.sh` covers Stage 1 on X11 on the user's Void
+  machine, which has no SSH rescue path. `prepare` builds the bridge and the stock 580 modeset/drm modules for the
+  running kernel, checks CRC conformance, builds `desktop_drm_smoke` and stages the 580 X/GL/Vulkan userspace
+  privately. `run` loads the stack, runs the KMS checks, and runs a private X server with an on-screen
+  confirmation and checks, then restarts through sysrq. `tools/ada_single_gpu_trial.sh` gained `run_setup` (its
+  test-boot preamble, unchanged) and `__lib` so the desktop trial reuses its checks and watchdog.
+- **Test-boot command line differs from the compute trial's:** `module_blacklist=nvidia,nvidia_uvm,nouveau
+  modprobe.blacklist=nvidia_drm,nvidia_modeset`. The kernel's `module_blacklist` also refuses insmod by path.
+- **First open question:** do the stock 580.178.04 kernel modules build for kernel 7.3.1? (`prepare` stops with the
+  log if not.)
+
 ## 0-U. GMCAPI path upstreamed into master in eight PRs (2026-12-06 UTC)
 
 Sections 0-P and 0-615 below are the branch history (`nv615`, `nv615-renew`, `ada-profiles`); this is how that work
