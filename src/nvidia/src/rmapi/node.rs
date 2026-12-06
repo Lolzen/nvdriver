@@ -176,15 +176,17 @@ struct ExportedObject {
     high_priority: bool,
     entry: crate::rmapi::gpu::Entry,
     mem: Option<memory::Object>,
-    /// The export holds a reference to a `0xde` object ([`export_rusd_ref`]): stock exports by duping the object
-    /// into the RM's export client, so it lives until the export goes, whatever happens to the source handle.
-    rusd: bool,
+    /// The handle of the reference the export holds on a `0xde` object ([`export_rusd_ref`]): stock exports by
+    /// duping the object into the RM's export client, so it lives until the export goes, whatever happens to the
+    /// source handle.
+    rusd_ref: Option<u32>,
 }
 
 /// The `rusd::Table` reference an export slot holds on a `0xde` object: client 0 is no RM client handle, so the key
-/// never meets a client's own, and a slot index is reused only after its export (and with it this reference) went.
-fn export_rusd_ref(slot_idx: usize) -> (u32, u32) {
-    (0, slot_idx as u32)
+/// never meets a client's own. Each slot has two (`second`), so a replacing export takes its reference before the
+/// one it replaces goes; a slot index is reused only after its export (and with it its reference) went.
+fn export_rusd_ref(slot_idx: usize, second: bool) -> (u32, u32) {
+    (0, (slot_idx as u32) << 1 | u32::from(second))
 }
 
 /// One GPU a `/dev/nvidiactl` file attached (`NV_ESC_ATTACH_GPUS_TO_FD`), by GPU ID (not by instance, which a later
@@ -3809,6 +3811,25 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 return status::INSUFFICIENT_RESOURCES;
             }
         }
+        // the new RUSD reference is taken while the export it replaces still holds its own (under the slot's other
+        // key): a failure leaves that export as it was
+        let rusd_ref = if rusd {
+            let second = self.exports.slots[slot_idx]
+                .and_then(|old| old.rusd_ref)
+                .is_some_and(|h| h & 1 == 0);
+            let (c, h) = export_rusd_ref(slot_idx, second);
+            if self.classes.rusd.add_alias(client, h_object, c, h) != status::OK {
+                if let Some(mem_obj) = mem {
+                    self.classes
+                        .memory
+                        .unpin_export(mem_obj.gpu, mem_obj.backing);
+                }
+                return status::INSUFFICIENT_RESOURCES;
+            }
+            Some(h)
+        } else {
+            None
+        };
         if let Some(old_exp) = self.exports.slots[slot_idx].take() {
             if let Some(old_mem) = old_exp.mem {
                 self.classes
@@ -3822,20 +3843,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     self.classes.memory.release_video_scatter(old_mem.backing);
                 }
             }
-            if old_exp.rusd {
-                let (c, h) = export_rusd_ref(slot_idx);
-                self.classes.rusd.remove_object(c, h);
-            }
-        }
-        if rusd {
-            let (c, h) = export_rusd_ref(slot_idx);
-            if self.classes.rusd.add_alias(client, h_object, c, h) != status::OK {
-                if let Some(mem_obj) = mem {
-                    self.classes
-                        .memory
-                        .unpin_export(mem_obj.gpu, mem_obj.backing);
-                }
-                return status::INSUFFICIENT_RESOURCES;
+            if let Some(h) = old_exp.rusd_ref {
+                self.classes.rusd.remove_object(0, h);
             }
         }
         self.exports.slots[slot_idx] = Some(ExportedObject {
@@ -3846,7 +3855,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             high_priority,
             entry,
             mem,
-            rusd,
+            rusd_ref,
         });
         status::OK
     }
@@ -3918,9 +3927,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         }
         // an imported 0xde object is another reference to the exported one, as a `NV_ESC_RM_DUP_OBJECT` copy is; it
         // is reached through the export's own reference, which outlives the source handle
-        let st = if exp.rusd {
-            let (c, h) = export_rusd_ref(slot_idx);
-            self.classes.rusd.add_alias(c, h, obj.client, obj.handle)
+        let st = if let Some(h) = exp.rusd_ref {
+            self.classes.rusd.add_alias(0, h, obj.client, obj.handle)
         } else {
             status::OK
         };
@@ -4210,7 +4218,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         self.classes.events.purge_file(owner);
         // Unpin any exported memory backings held by this closing FD owner; release any
         // orphaned backing whose source handle was already freed before import.
-        for (slot_idx, slot) in self.exports.slots.iter_mut().enumerate() {
+        for slot in self.exports.slots.iter_mut() {
             if slot.is_some_and(|s| s.fd_owner == owner) {
                 if let Some(exp) = slot.take() {
                     if let Some(mem) = exp.mem {
@@ -4218,9 +4226,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                         self.classes.release_unreferenced(&mem, os);
                     }
                     // the export's reference goes; the last one takes the object out of the poll state
-                    if exp.rusd {
-                        let (c, h) = export_rusd_ref(slot_idx);
-                        self.classes.rusd.remove_object(c, h);
+                    if let Some(h) = exp.rusd_ref {
+                        self.classes.rusd.remove_object(0, h);
                     }
                 }
             }
@@ -5369,6 +5376,51 @@ mod version_negotiation_tests {
             ControlNode::<8, 64>::prepare_alloc_stateless(true, &short),
             (0, 0)
         );
+    }
+
+    #[test]
+    fn a_replaced_rusd_export_takes_its_reference_before_the_old_one_goes() {
+        let mut node = ControlNode::<0, 0>::new();
+        node.gpus.add(ga102_gpu()).unwrap();
+        node.gpu_open(0).unwrap();
+        let (owner, client, fd_owner, gpu) = (0x1001, 0xc1d0_0001u32, 0xfd42u64, 0xb300u32);
+        alloc_root(&mut node, owner, client);
+        let h_dev = alloc_device(&mut node, owner, client);
+        // a resource the export can snapshot that the RUSD table knows as a 0xde object
+        node.classes.rusd.add_buffer(gpu, 0x1000, false).unwrap();
+        assert_eq!(node.classes.rusd.add_object(gpu, client, h_dev), status::OK);
+        node.exports
+            .fds
+            .insert(ExportFd {
+                owner: fd_owner,
+                device_instance: 0,
+                gpu_instance_id: u32::MAX,
+                max_objects: 1,
+                metadata: [0; 64],
+            })
+            .unwrap();
+        let rusd_ref = |node: &ControlNode<0, 0>| {
+            let i = node.exports.find_slot(fd_owner, 0).unwrap();
+            node.exports.slots[i].unwrap().rusd_ref.unwrap()
+        };
+        assert_eq!(node.export_slot(fd_owner, 0, client, h_dev), status::OK);
+        let first = rusd_ref(&node);
+        // the replacement holds the slot's other key; the replaced reference is gone
+        assert_eq!(node.export_slot(fd_owner, 0, client, h_dev), status::OK);
+        let second = rusd_ref(&node);
+        assert_ne!(first, second);
+        assert_eq!(node.classes.rusd.object_gpu(0, second), Some(gpu));
+        assert_eq!(node.classes.rusd.object_gpu(0, first), None);
+        // the source goes: the export carries the object
+        node.classes.rusd.remove_object(client, h_dev);
+        assert_eq!(node.classes.rusd.object_gpu(0, second), Some(gpu));
+        assert!(!node.classes.rusd.needs_reconcile());
+        // an export that fails leaves the slot's export as it was
+        assert_eq!(
+            node.export_slot(fd_owner, 0, 0, second),
+            status::OBJECT_NOT_FOUND
+        );
+        assert_eq!(rusd_ref(&node), second);
     }
 
     #[test]
