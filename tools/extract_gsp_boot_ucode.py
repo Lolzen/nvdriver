@@ -13,6 +13,10 @@ Note: The input must be the open-kernel-modules object
 (`kernel-open/nvidia/nv-kernel.o_binary` from the 580.x `.run` installer or
 `open-gpu-kernel-modules` build). The proprietary `kernel/nvidia/nv-kernel.o_binary`
 strips the `kgspBinArchive*` bindata symbols and cannot be used here.
+`--ogkm TREE` reads the same bindata from an open-gpu-kernel-modules checkout instead
+(`src/nvidia/generated/g_bindata_<function>.c`, the arrays that object is compiled from), so
+no installer has to run: for 580.178.04 the four AD102 files come out byte for byte as the
+ones extracted from the 580.178.04 object (`tools/ada_single_gpu_trial.sh` checks their digests).
 Currently supports Ampere (`ga102`), Ada (`ad102`) and the GeForce/RTX PRO Blackwell
 chips GB202..GB207 (`gb202`); Hopper and GB10x are out of scope for this extractor.
 
@@ -21,6 +25,8 @@ Usage:
       --rm-object /path/to/kernel-open/nvidia/nv-kernel.o_binary \\
       --chip ad102 \\
       --out-dir /lib/firmware/nvidia
+  python3 tools/extract_gsp_boot_ucode.py --ogkm /path/to/open-gpu-kernel-modules \\
+      --chip ad102 --suffix 620.85.02 --out-dir DIR
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -402,6 +409,64 @@ def extract_chip_from_parsed(
         print(f"{dst}: {len(blob)} bytes sha256={digest}...")
 
 
+_BINDATA_ARRAY = re.compile(
+    r"static\s+BINDATA_CONST\s+(NvU8|NV_DECLARE_ALIGNED\(\s*NvU64\s*,\s*8\s*\))\s+(\w+_data)\s*\[\]\s*=\s*\{(.*?)\};",
+    re.S,
+)
+
+
+def bindata_source(tree: Path, prefix: str) -> Path:
+    """The generated C file of a bindata archive: `kgspBinArchiveBooterLoadUcode_AD102` is compiled from
+    `src/nvidia/generated/g_bindata_kgspGetBinArchiveBooterLoadUcode_AD102.c`."""
+    engine, sep, rest = prefix.partition("BinArchive")
+    if not sep:
+        raise ValueError(f"{prefix}: not a bindata archive name")
+    return tree / "src/nvidia/generated" / f"g_bindata_{engine}GetBinArchive{rest}.c"
+
+
+def parse_bindata_c(path: Path) -> dict[str, bytes]:
+    """Every `<archive>_BINDATA_LABEL_<label>_data` array of a generated bindata file, as the bytes the object
+    stores for it: an `NvU8` array byte by byte, an `NvU64` array (615.x and later) as little-endian words, so its
+    size is rounded up to 8 bytes exactly as the symbol in the object is (`read_bindata` strips that padding)."""
+    text = path.read_text()
+    out: dict[str, bytes] = {}
+    for kind, name, body in _BINDATA_ARRAY.findall(text):
+        if kind == "NvU8":
+            vals = re.findall(r"0x([0-9a-fA-F]{1,2})\b", body)
+            raw = bytes(int(v, 16) for v in vals)
+        else:
+            vals = re.findall(r"0x([0-9a-fA-F]{1,16})ULL\b", body)
+            raw = b"".join(struct.pack("<Q", int(v, 16)) for v in vals)
+        if name in out:
+            raise ValueError(f"{path}: {name} defined twice")
+        out[name] = raw
+    if not out:
+        raise ValueError(f"{path}: no bindata arrays")
+    return out
+
+
+def parse_ogkm_bindata(tree: Path, chips: list[str]) -> tuple[bytes, int, int, dict[str, tuple[int, int]]]:
+    """The bindata the chips' archives need, read from an open-gpu-kernel-modules checkout, laid out as
+    `parse_elf64_rodata_and_syms` returns an object's `.rodata` and symbols (one blob, each array at its offset)."""
+    if not (tree / "version.mk").is_file():
+        raise ValueError(f"{tree} is not an open-gpu-kernel-modules checkout (no version.mk)")
+    blob = bytearray()
+    syms: dict[str, tuple[int, int]] = {}
+    prefixes = []
+    for chip in chips:
+        for value in CHIPS[chip].values():
+            if isinstance(value, str) and value not in prefixes:
+                prefixes.append(value)
+    for prefix in prefixes:
+        src = bindata_source(tree, prefix)
+        if not src.is_file():
+            raise ValueError(f"{src}: missing (the tree has no {prefix} bindata)")
+        for name, raw in parse_bindata_c(src).items():
+            syms[name] = (len(blob), len(raw))
+            blob.extend(raw)
+    return bytes(blob), 0, len(blob), syms
+
+
 def extract_chip(rm_object: Path, chip: str, out_dir: Path, suffix: str) -> None:
     data, rodata_off, rodata_size, syms = parse_elf64_rodata_and_syms(rm_object)
     extract_chip_from_parsed(data, rodata_off, rodata_size, syms, chip, out_dir, suffix)
@@ -414,6 +479,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=Path("/usr/src/nvidia-580.178.04/nvidia/nv-kernel.o_binary"),
         help="Path to 580.x kernel-open/nvidia/nv-kernel.o_binary (not proprietary kernel/)",
+    )
+    ap.add_argument(
+        "--ogkm",
+        type=Path,
+        help="read the bindata from this open-gpu-kernel-modules checkout instead of --rm-object",
     )
     ap.add_argument(
         "--chip",
@@ -432,7 +502,10 @@ def main(argv: list[str] | None = None) -> int:
 
     chips = list(CHIPS.keys()) if args.chip == "all" else [args.chip]
     try:
-        data, rodata_off, rodata_size, syms = parse_elf64_rodata_and_syms(args.rm_object)
+        if args.ogkm is not None:
+            data, rodata_off, rodata_size, syms = parse_ogkm_bindata(args.ogkm, chips)
+        else:
+            data, rodata_off, rodata_size, syms = parse_elf64_rodata_and_syms(args.rm_object)
         for chip in chips:
             extract_chip_from_parsed(data, rodata_off, rodata_size, syms, chip, args.out_dir, args.suffix)
     except (OSError, ValueError, KeyError, zlib.error) as exc:
