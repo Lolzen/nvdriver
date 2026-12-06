@@ -73,8 +73,14 @@ static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
 /// The entries outlive the GPU slots (a failed GPU keeps its record after its slot is FREE again), so there are more of
 /// them than slots: failed boots at a few PCI locations do not use up the table for GPUs at others. Should it still
 /// fill, an untried GPU is refused with its own note ([`GmcAttempt::NoRoom`]): its attempt could not be recorded.
+///
+/// A PCI location is not a card: each entry also keeps the PCIe Device Serial Number of the card that was tried
+/// ([`GMC_TRIED_DSN`], 0 when it had none), so a different card at the same location (a replacement after a removal)
+/// takes the entry over as its own first attempt. Without a serial number on either side the location decides.
 const GMC_TRIED_ENTRIES: usize = 4 * MAX_GPUS;
 static GMC_TRIED: [AtomicU32; GMC_TRIED_ENTRIES] = [const { AtomicU32::new(0) }; GMC_TRIED_ENTRIES];
+/// The Device Serial Number of the card behind each [`GMC_TRIED`] entry (0: none).
+static GMC_TRIED_DSN: [AtomicU64; GMC_TRIED_ENTRIES] = [const { AtomicU64::new(0) }; GMC_TRIED_ENTRIES];
 
 /// What [`gmc_attempt`] found.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,16 +93,28 @@ enum GmcAttempt {
     NoRoom,
 }
 
-/// Records the first GMCAPI boot of `gpu_id`.
-fn gmc_attempt(gpu_id: u32) -> GmcAttempt {
+/// Records the first GMCAPI boot of `gpu_id`, the card with Device Serial Number `dsn` (0: none).
+fn gmc_attempt(gpu_id: u32, dsn: u64) -> GmcAttempt {
     let key = gpu_id.wrapping_add(1);
-    if GMC_TRIED.iter().any(|t| t.load(Ordering::Acquire) == key) {
+    if let Some(i) = GMC_TRIED
+        .iter()
+        .position(|t| t.load(Ordering::Acquire) == key)
+    {
+        let tried = GMC_TRIED_DSN[i].load(Ordering::Acquire);
+        if dsn != 0 && tried != 0 && tried != dsn {
+            // another card at this location: the record was the previous card's
+            GMC_TRIED_DSN[i].store(dsn, Ordering::Release);
+            return GmcAttempt::First;
+        }
         return GmcAttempt::TriedBefore;
     }
     // rmapi_node serializes boots under its lock; the CAS keeps one entry per GPU even so
-    for t in GMC_TRIED.iter() {
+    for (t, d) in GMC_TRIED.iter().zip(GMC_TRIED_DSN.iter()) {
         match t.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return GmcAttempt::First,
+            Ok(_) => {
+                d.store(dsn, Ordering::Release);
+                return GmcAttempt::First;
+            }
             Err(v) if v == key => return GmcAttempt::TriedBefore,
             Err(_) => {}
         }
@@ -107,8 +125,11 @@ fn gmc_attempt(gpu_id: u32) -> GmcAttempt {
 /// A clean stop of `gpu_id`'s GMCAPI GSP-RM (see [`GMC_TRIED`]): its next open may boot it again.
 fn gmc_rearm(gpu_id: u32) {
     let key = gpu_id.wrapping_add(1);
-    for t in GMC_TRIED.iter() {
-        let _ = t.compare_exchange(key, 0, Ordering::AcqRel, Ordering::Acquire);
+    for (t, d) in GMC_TRIED.iter().zip(GMC_TRIED_DSN.iter()) {
+        if t.load(Ordering::Acquire) == key {
+            d.store(0, Ordering::Release);
+            let _ = t.compare_exchange(key, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
     }
 }
 
@@ -1720,7 +1741,7 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
     // recorded only here, once every check that refuses without touching the GPU has passed: an open refused
     // above (quarantine, no slot, a racing boot) does not use up the GPU's one GMCAPI boot
     let attempt = if ga10x_gsp::gmc_active() {
-        gmc_attempt(gpu_id)
+        gmc_attempt(gpu_id, cur_dsn)
     } else {
         GmcAttempt::First
     };

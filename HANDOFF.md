@@ -251,6 +251,8 @@ stock sends 0 to GSP-RM needs a capture.
     GSP-RM boot failed or whose stop was not confirmed (since the review's next round a kernel-side RM setup failure
     with a confirmed stop re-arms like a published GPU's end). Evicting one would boot a failed GPU again; the
     ledger has 32 entries for 8 slots and a full ledger is refused with its own note (`559956bd`).
+    Each record also keeps the card's PCIe Device Serial Number: a different card at the same PCI location (a
+    replacement) takes the record over as its own first attempt; without a serial number the location decides.
   - *Suspend wait in `drain_gmc` / its caller* (`ga10x_gsp.rs`; raised twice, also as "re-check the status queue
     after the suspend bit before accepting completion"): stock `_kgspRpcDrainOneEvent` (615.71.09 `kernel_gsp.c`
     ~2013-2020) evaluates the wait condition right after handling one GMCAPI event and returns
