@@ -232,8 +232,24 @@ stock sends 0 to GSP-RM needs a capture.
   - *RUSD early returns on removal* (`rusd.rs`): removal marks the buffer dirty and the aggregate is recomputed by
     `reconcile` -> `helper` once the free completes; the early returns mirror `gpushareddataDestruct_IMPL`
     (`!bConstructed` / no memdesc).
-  - *RUSD retry cap* (architecture): bounded by design so a dead GSP cannot spin cleanups; `8d0b2c04` gives every
-    accepted aggregate a fresh budget.
+  - *RUSD retry cap* (architecture; raised again as "give outstanding cleanup or replay an owner"): bounded by design
+    so a GSP-RM that keeps refusing or timing out does not cost each of its GPU's requests one more RPC for ever;
+    `8d0b2c04` gives every accepted aggregate a fresh budget. Since the review's next round the retries' owner is the
+    GPU's own traffic (`rusd::Table::retry` from `gsp_route::post`/`post_routed` on a control that reached that GPU),
+    no longer every escape; only the first update after a free is the freeing escape's (`reconcile`, as stock's
+    destructor RPC is the free's). After the cap the GPU's next 0xde control (checked against the live objects'
+    union, `b4d8d450`, `968608a1` and the interval check) or the next GSP-RM link restores the state. A timer-driven
+    owner would need RPCs from a work item outside the node lock; not done.
+  - *RUSD polling advertised before GSP-RM acknowledged the buffer* (`FEATURES_GSP_CLIENT`, raised again as an
+    architecture concern): the stock answer, see the `FEATURES_GSP_CLIENT` entry above.
+  - *Module init commits the GMC ABI before the GPUs are known to boot it* (architecture): `ga10x_gsp_rm=<release>`
+    / `auto` is an operator opt-in for a host whose GA10x/AD10x GPUs all run that release; the userspace ABI is one
+    per module load (`rmapi::abi`), so it cannot fall back per GPU once userspace has negotiated it. The default stays
+    `580`. Operators validate the device set and the firmware files before switching a host (DRIVER_PROFILES.md).
+  - *GMC attempt ledger fills with retained failures* (architecture): the records that stay are exactly the GPUs whose
+    GSP-RM boot failed or whose stop was not confirmed (since the review's next round a kernel-side RM setup failure
+    with a confirmed stop re-arms like a published GPU's end). Evicting one would boot a failed GPU again; the
+    ledger has 32 entries for 8 slots and a full ledger is refused with its own note (`559956bd`).
   - *Suspend wait in `drain_gmc` / its caller* (`ga10x_gsp.rs`; raised twice, also as "re-check the status queue
     after the suspend bit before accepting completion"): stock `_kgspRpcDrainOneEvent` (615.71.09 `kernel_gsp.c`
     ~2013-2020) evaluates the wait condition right after handling one GMCAPI event and returns
