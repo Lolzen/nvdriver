@@ -30,7 +30,9 @@ Nothing here has run on hardware or in a test suite; the checks run were fmt, cl
   nvdriver answers itself whose sizes changed, `nvGpuOpsRetainChannel`, `nvUvmInterfaceSessionCreate`,
   `embeddedParamCopyIn`, `rpcRmApiControl_GSP`), inherited by 621.73.03.
 
-Before any hardware trial on this branch: the validation list at the end of `reports/future-wip-log.md`.
+B1 (MEMACCT, class 0x73, heap gap, hwmon), B2 (bridge design: 615+ `open_gpu`/`close_gpu` take `reset_aware`) and the
+Ada display class review are recorded in `reports/future-wip-log.md`; no code for them. Before any hardware trial on
+this branch: the validation list at the end of that log.
 
 ## 0-U. GMCAPI path upstreamed into master in eight PRs (2026-12-06 UTC)
 
