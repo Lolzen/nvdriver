@@ -3622,9 +3622,12 @@ impl Ga10xGsp {
     #[inline(never)]
     fn unload(&mut self) -> bool {
         if self.rd(0) == u32::MAX {
-            self.error(b"unload: BAR0 reads all-ones (device gone)\0", 0, 0, 0, 0);
+            // all-ones is a removed device, but also one behind a failed link or in D3cold whose falcons may still
+            // master the bus once it comes back: nothing here shows them stopped, so the system memory is kept and
+            // the slot stays quarantined (a leak rather than a device writing into reused pages)
+            self.error(b"unload: BAR0 reads all-ones (falcons not confirmed stopped)\0", 0, 0, 0, 0);
             self.running = false;
-            return true;
+            return false;
         }
         if self.ga100_hbm_baseline != 0 {
             let mut io = PciRegIo(self.pci);
