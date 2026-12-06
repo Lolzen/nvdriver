@@ -87,17 +87,21 @@ NUMBERS = [
     "NV2080_CTRL_CMD_GPU_PROMOTE_CTX", "NV2080_CTRL_CMD_GPU_EVICT_CTX", "NVA06F_CTRL_CMD_STOP_CHANNEL",
     "NV0080_CTRL_CMD_DMA_SET_PAGE_DIRECTORY", "NV0080_CTRL_CMD_DMA_UNSET_PAGE_DIRECTORY",
     "NV2080_CTRL_CMD_GR_GET_INFO_V2", "NV2080_CTRL_INTERNAL_GR_MAX_ENGINES",
-    "NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_COUNT", "NV2080_CTRL_FIFO_GET_DEVICE_INFO_MAX_ENTRIES",
-    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_ENGINE_DATA_TYPES", "NV2080_CTRL_FIFO_GET_DEVICE_INFO_ENGINE_MAX_PBDMA",
-    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_ENGINE_MAX_NAME_LEN",
-    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_ENGINE_INFO_TYPE_RM_ENGINE_TYPE",
-    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_ENGINE_INFO_TYPE_RUNLIST",
-    "NV2080_CTRL_INTERNAL_KGR_MAX_SUBCTX_COUNT",
+    "NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_COUNT",
+    # the device info table (0x20801112): entry count, engineData[] size and the two indices ga10x.rs reads, the
+    # pbdma and name array sizes
+    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_MAX_ENTRIES", "NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_ENGINE_DATA_TYPES",
+    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_ENGINE_MAX_PBDMA",
+    "NV2080_CTRL_FIFO_GET_DEVICE_INFO_TABLE_ENGINE_MAX_NAME_LEN",
+    "ENGINE_INFO_TYPE_RM_ENGINE_TYPE", "ENGINE_INFO_TYPE_RUNLIST",
+    # the GR info index of the subcontext count (0x20800a2a)
+    "NV2080_CTRL_GR_INFO_INDEX_MAX_SUBCONTEXT_COUNT",
     "NV_VGPU_MSG_FUNCTION_GSP_RM_ALLOC", "NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL", "NV_VGPU_MSG_FUNCTION_FREE",
 ]
-# enum constants (rpc_global_enums.h), not macros: #ifdef cannot see them, so they are printed directly (a tree that
-# lacks one fails the probe build instead of reporting it undefined)
-ENUM_NUMBERS = {"NV_VGPU_MSG_FUNCTION_GSP_RM_ALLOC", "NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL", "NV_VGPU_MSG_FUNCTION_FREE"}
+# enum constants (rpc_global_enums.h, gpu/fifo/engine_info.h), not macros: #ifdef cannot see them, so they are printed
+# directly (a tree that lacks one fails the probe build instead of reporting it undefined)
+ENUM_NUMBERS = {"NV_VGPU_MSG_FUNCTION_GSP_RM_ALLOC", "NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL", "NV_VGPU_MSG_FUNCTION_FREE",
+                "ENGINE_INFO_TYPE_RM_ENGINE_TYPE", "ENGINE_INFO_TYPE_RUNLIST"}
 
 
 def probe(rm: Path) -> str:
@@ -105,6 +109,7 @@ def probe(rm: Path) -> str:
                if re.match(r"#(include|define|undef)\b", line)]
     lines = ["#include <stdatomic.h>", "#include <stdio.h>", "#include <stddef.h>", *prelude]
     lines += [f'#include "{h}"' for h in HEADERS]
+    lines.append('#include "kernel/gpu/fifo/engine_info.h"')
     lines += ['#include "nv-ioctl.h"', '#include "nv-ioctl-numa.h"', '#include "nv-ioctl-numbers.h"', '#include "nv-unix-nvos-params-wrappers.h"']
     if "nv_ioctl_query_device_intr_t" not in (rm.parent.parent / "kernel-open/common/inc/nv-ioctl.h").read_text():
         lines.append("typedef nv_ioctl_query_device_intr nv_ioctl_query_device_intr_t;")
@@ -120,11 +125,7 @@ def probe(rm: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def collect(root: Path, tmp: Path, tag: str):
-    root = root.resolve()  # the compiler runs in rm: every path handed to it is absolute
-    rm = root / "src/nvidia"
-    src, exe = tmp / f"probe-{tag}.c", tmp / f"probe-{tag}"
-    src.write_text(probe(rm))
+def build(root: Path, rm: Path, src: Path, exe: Path, tag: str):
     r = subprocess.run(["gcc", "-std=gnu11", "-w", "-g", "-O0", *DEFINES, *makefile_flags(rm),
                         "-I", str(rm / "arch/nvalloc/common/inc"), "-I", str(root / "kernel-open/common/inc"),
                         "-I", str(rm / "arch/nvalloc/unix/include"), "-include", "stdatomic.h", str(src), "-o", str(exe)],
@@ -132,6 +133,47 @@ def collect(root: Path, tmp: Path, tag: str):
     if r.returncode != 0:
         sys.stderr.write(r.stderr[-6000:])
         raise SystemExit(f"probe build failed for {tag}")
+
+
+# a member declaration as gdb's plain ptype prints it: `type name;`, `type name[n];`, `type name[];`
+MEMBER = re.compile(r"^(?:[\w ]+?[\s\*]+)?(\w+)(\[\d*\])?;$")
+
+
+def compiled_layouts(root: Path, rm: Path, tmp: Path, tag: str, header: str, plain: dict) -> dict:
+    """gdb prints no offsets (`ptype /o`) for a struct that ends in a flexible array member: its layout is taken
+    from the compiler instead, `/* offset | size */ member` per member as gdb's plain ptype lists them (size `-` for
+    the flexible array) and the total size."""
+    lines = [header, "int main(void) {"]
+    for t, body in plain.items():
+        lines.append(f'    printf("@@{t}\\n");')
+        for decl in body.splitlines()[1:-1]:
+            m = MEMBER.match(decl)
+            if not m:
+                raise SystemExit(f"{tag}: {t}: member `{decl}` not understood")
+            field, flex = m.group(1), m.group(2) == "[]"
+            size = '"-"' if flex else f"sizeof((({t} *)0)->{field})"
+            fmt = "%s" if flex else "%zu"
+            lines.append(f'    printf("/* %zu | {fmt} */ {decl}\\n", offsetof({t}, {field}), {size});')
+        lines.append(f'    printf("/* total size (bytes): %zu */\\n", sizeof({t}));')
+    lines.append("    return 0; }")
+    src, exe = tmp / f"probe-{tag}-flex.c", tmp / f"probe-{tag}-flex"
+    src.write_text("\n".join(lines) + "\n")
+    build(root, rm, src, exe, tag)
+    out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout
+    layouts = {}
+    for chunk in out.split("@@")[1:]:
+        name, _, body = chunk.partition("\n")
+        layouts[name.strip()] = plain[name.strip()].splitlines()[0] + "\n" + body.strip()
+    return layouts
+
+
+def collect(root: Path, tmp: Path, tag: str):
+    root = root.resolve()  # the compiler runs in rm: every path handed to it is absolute
+    rm = root / "src/nvidia"
+    src, exe = tmp / f"probe-{tag}.c", tmp / f"probe-{tag}"
+    text = probe(rm)
+    src.write_text(text)
+    build(root, rm, src, exe, tag)
     numbers = dict(line.split(" ", 1) for line in
                    subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.splitlines())
     cmd = ["gdb", "-batch", "-nx"]
@@ -146,6 +188,11 @@ def collect(root: Path, tmp: Path, tag: str):
     for chunk in out.split("@@")[1:]:
         name, _, body = chunk.partition("\n")
         layouts[name.strip()] = "\n".join(" ".join(line.split()) for line in body.splitlines() if line.strip())
+    # a struct ending in a flexible array member comes back from gdb without offsets: measured by the compiler
+    flexible = {t: b for t, b in layouts.items()
+                if "total size (bytes)" not in b and re.search(r"\[\];\n\}$", b)}
+    if flexible:
+        layouts.update(compiled_layouts(root, rm, tmp, tag, text[:text.index("int main(void) {")], flexible))
     return numbers, layouts
 
 
