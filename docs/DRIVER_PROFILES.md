@@ -60,7 +60,9 @@ the firmware names and the RM API all follow it.
 
 ## Adding a release
 
-On a machine that has the release's `.run` and network access to GitHub:
+On a machine that has the release's `.run` and network access to GitHub, with `gcc`, `gdb` (UVM struct layouts),
+`rustfmt` and, unless the tables are given with `--rmapi-tables`, the Python module `pyelftools` installed (`add`
+checks them first and names what is missing):
 
 ```sh
 git clone --branch <release> https://github.com/NVIDIA/open-gpu-kernel-modules /path/to/ogkm-<release>
