@@ -26,7 +26,9 @@ while :; do
     if flock -n 9; then
         # the lock counts only on the file the path names now; otherwise the current file is opened and the wait
         # goes on, within the same bound
-        [ "/proc/$$/fd/9" -ef "$OUT/.build.lock" ] && break
+        if [ "/proc/$$/fd/9" -ef "$OUT/.build.lock" ]; then
+            break
+        fi
         exec 9>>"$OUT/.build.lock"
     fi
     if [ "$lock_waited" -ge "$lock_wait" ]; then
