@@ -103,6 +103,7 @@ pub static PROFILE: DriverProfile = DriverProfile {
             device_info_table_bytes: 0xd8c,
             engine_info_type_rm_engine_type: 0x2,
             engine_info_type_runlist: 0x3,
+            gpu_info_max_list_size: 0x49,
             gr_get_info_v2_bytes: 0x210,
             gr_get_info_v2_route: 0x200,
             gr_info_index_max_subcontext_count: 0x2c,
@@ -161,5 +162,5 @@ pub static PROFILE: DriverProfile = DriverProfile {
     defaults: Defaults {
         imex_channel_count: 0x800,
     },
-    open_items: 23,
+    open_items: 31,
 };
