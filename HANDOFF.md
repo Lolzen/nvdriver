@@ -197,6 +197,12 @@ stock sends 0 to GSP-RM needs a capture.
     the empty mask and the default interval; nothing retries the INIT. `_rusdSupported` depends only on the buffer.
     `rusd_link` does the same: INIT, then `Table::link` (SET_DATA_POLL with mask 0 and the default interval) whatever
     the INIT returned; `rusd_linked` only records the INIT result for the teardown's `bInit = FALSE`.
+    `FEATURES_GSP_CLIENT` (raised a third time as "advertise only after confirmed registration, or recover it
+    first"): stock `subdeviceCtrlCmdRusdGetSupportedFeatures_IMPL` reports NON_POLLING whenever `_rusdSupported`,
+    and POLLING whenever `_rusdPollingSupported`; `_rusdSupported` (615 `gpu_user_shared_data.c` ~56-84) checks only
+    vGPU and CPU/GPU confidential compute, neither the INIT result nor any SET_DATA_POLL result. `gsp_route`
+    answers it where the GPU has a buffer (needed to construct a 0xde object at all), which is already narrower
+    than stock; it does not gate on the INIT result either.
   - *RUSD `request_data_poll` returns early when the mask is unchanged* (`rusd.rs`): stock
     `gpushareddataCtrlCmdRequestDataPoll_IMPL` has the same shortcut; a transport-ambiguous send is already covered
     by the `UNCONFIRMED` state, which forces the next reconcile.
