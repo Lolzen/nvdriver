@@ -205,7 +205,17 @@ stock sends 0 to GSP-RM needs a capture.
     than stock; it does not gate on the INIT result either.
   - *RUSD `request_data_poll` returns early when the mask is unchanged* (`rusd.rs`): stock
     `gpushareddataCtrlCmdRequestDataPoll_IMPL` has the same shortcut; a transport-ambiguous send is already covered
-    by the `UNCONFIRMED` state, which forces the next reconcile.
+    by the `UNCONFIRMED` state, which forces the next reconcile. Since `b4d8d450` the shortcut also yields when
+    GSP-RM's accepted mask lacks the object's bits (a re-linked GSP-RM refused the union until the retries ran out),
+    a state only nvdriver reaches since stock never restarts GSP-RM under live objects.
+  - *RUSD `request_poll_interval` should recompute the aggregate in its confirmed early returns, so the remaining
+    objects' interval reaches GSP-RM after the shortest-interval object goes* (`rusd.rs` ~479-504): the removal
+    already does that: `remove_object` marks the buffer dirty and `reconcile` -> `helper` sends the minimum of the
+    remaining objects, as `gpushareddataDestruct_IMPL` -> `_handlePollMaskHelper(pGpu, FALSE, TRUE)` does. The early
+    returns are stock `gpushareddataCtrlCmdRequestPollInterval_IMPL` (615.71.09 `gpu_user_shared_data.c` ~829-856)
+    case for case. They only skip a stale global interval when that recompute was refused `RECONCILE_RETRIES` times;
+    GSP-RM then polls faster than any object asks (no data is lost), as stock does after its destructor's logged
+    failure, and the next request that reaches `helper` restores it.
   - *RUSD interval change sends `lastPolledDataMask`* (`rusd.rs`): stock `_handlePollMaskHelper` sends the last
     polled mask with the shorter interval, exactly as here.
   - *RUSD early returns on removal* (`rusd.rs`): removal marks the buffer dirty and the aggregate is recomputed by
