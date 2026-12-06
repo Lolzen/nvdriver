@@ -2958,7 +2958,10 @@ pub unsafe extern "C" fn nv_rs_gpu_first_open(key: *const gpu_registry::Key) -> 
 /// `tools/check_native_codegen.py`): the module itself does not call them.
 #[cfg(feature = "codegen_audit")]
 #[derive(Debug)]
-#[allow(dead_code, reason = "the payloads are the cause, kept for `Debug`; the audit only compiles the wrappers")]
+#[allow(
+    dead_code,
+    reason = "the payloads are the cause, kept for `Debug`; the audit only compiles the wrappers"
+)]
 pub(crate) enum PmuWaitError {
     Device(device_software::Error),
     TimeoutAssociation(timeout_runtime::Error),
