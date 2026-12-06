@@ -503,9 +503,10 @@ impl<A: RmAlloc> Table<A> {
             return st;
         }
         // another object holds the shorter global interval, or nothing changes (unless GSP-RM's state is unknown
-        // after an unconfirmed request: then the union is sent again)
+        // after an unconfirmed request, or GSP-RM refused the live objects' union after a restart: then the union is
+        // sent again)
         if ((global < client_original && global < input) || global == input)
-            && !self.unconfirmed(o.gpu)
+            && self.covers_live(o.gpu)
         {
             return status::OK;
         }
@@ -517,9 +518,13 @@ impl<A: RmAlloc> Table<A> {
         st
     }
 
-    /// Whether GSP-RM's poll state for `gpu` is unknown after an [`UNCONFIRMED`] request.
-    fn unconfirmed(&self, gpu: u32) -> bool {
-        self.buffer(gpu).is_some_and(|b| b.unconfirmed)
+    /// Whether GSP-RM's accepted poll state for `gpu` is known and polls every live object's mask. Always so where
+    /// stock can be; not after an [`UNCONFIRMED`] request, nor when a GSP-RM linked again refused the objects' union
+    /// ([`Self::link`]), whether its retry is still pending or ran out.
+    fn covers_live(&self, gpu: u32) -> bool {
+        self.buffer(gpu).is_some_and(|b| {
+            !b.unconfirmed && self.aggregate(gpu, b.default_interval_ms).mask & !b.last_mask == 0
+        })
     }
 
     fn set_object_interval(&mut self, slot: usize, interval_ms: u32) {
