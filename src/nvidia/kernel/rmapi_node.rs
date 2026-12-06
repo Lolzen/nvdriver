@@ -352,6 +352,7 @@ pub(crate) unsafe fn ga10x_publish_telemetry(
         }
         if let Some(khz) = mclk_khz {
             f.live_mclk_khz = khz;
+            f.live_mclk_observed = true;
         }
         if let Some(pct) = gpu_util_pct {
             f.live_gpu_util_pct = pct;
@@ -1884,6 +1885,7 @@ pub(crate) unsafe fn activate_runtime(
                 f.bios_version = bver;
                 f.bios_oem_version = oem;
             }
+            f.vbios_clocks = nv_rs_core::rmapi::nvml_ctrl::read_prom_vbios_p0_clocks(&rd);
             populate_live_inforom(pci, &mut f.props);
             unsafe extern "C" {
                 fn nv_rs_pci_pdev(pci: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
@@ -1995,6 +1997,7 @@ pub(crate) unsafe fn update_live_telemetry(
         }
         if mclk_khz >= 400_000 {
             f.live_mclk_khz = mclk_khz;
+            f.live_mclk_observed = true;
         } else if mclk_khz == 0 {
             // On GP100 (Tesla P100), sample live HBM2 PLL COEFF at FBPA site 2
             // (`0x901250 + 2 * 0x4000 = 0x909250`, 580.178.04 `_nv020152rm`).
@@ -2005,6 +2008,7 @@ pub(crate) unsafe fn update_live_telemetry(
                     let khz = nv_rs_core::gpu::hbm_clock::HbmCoeff(raw_coeff).khz();
                     if (400_000..=1_500_000).contains(&khz) {
                         f.live_mclk_khz = khz;
+                        f.live_mclk_observed = true;
                     }
                 }
             }
@@ -2130,6 +2134,7 @@ pub(crate) unsafe fn activate_legacy_runtime(
                 facts.bios_version = bver;
                 facts.bios_oem_version = oem;
             }
+            facts.vbios_clocks = nv_rs_core::rmapi::nvml_ctrl::read_prom_vbios_p0_clocks(&rd);
             facts.vbios_ecc_capable =
                 nv_rs_core::rmapi::nvml_ctrl::read_prom_vbios_ecc_capable(&rd);
             if profile.id.is_pascal() {
@@ -2931,6 +2936,10 @@ fn refresh_live_fb_geometry(facts: &mut GpuFacts, rd: &impl Fn(u64) -> u32) {
 /// build version (0x101) before any 0xd2 negotiation, so 620.73.04 fails it with 803.
 #[inline(never)]
 fn prefer_pre_gsp_auto_version(boot0: u32) {
+    // a driver profile is the userspace ABI of every GPU (`auto_default_version_for_abi`): its version stays
+    if nv_rs_core::rmapi::abi::current() == nv_rs_core::rmapi::abi::Abi::Gmc {
+        return;
+    }
     let architecture = (boot0 >> 3 & 0x20 | boot0 >> 24 & 0x1f) << 4;
     if matches!(architecture, 0x110 | 0x120 | 0x130 | 0x140) {
         let _ver_guard = VersionLockGuard::acquire();
@@ -2970,7 +2979,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_gpu_remove(
         );
         #[cfg(nv_rs_edu_guest)]
         (&mut *node).detach_with(&mut KernelOs, gpu_id);
-        match (&mut *node).gpus.remove(gpu_id) {
+        match (&mut *node).remove_gpu(gpu_id) {
             Ok(()) => 0,
             Err(error) => error,
         }
@@ -3675,6 +3684,7 @@ pub(crate) unsafe fn execute_kernel_rmapi_op(ops_cmd: *mut core::ffi::c_void) {
                 if crate::gsp_route::pre(&mut *node, MODESET_OWNER, escape, top, params, nested)
                     .is_some()
                 {
+                    crate::gsp_route::post_routed(&mut *node, MODESET_OWNER, escape, top);
                     return;
                 }
             }
@@ -3877,6 +3887,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_execute(
                     params_slice,
                     block(nested, nested_length),
                 ) {
+                    crate::gsp_route::post_routed(&mut *node, owner, escape, top);
                     return v;
                 }
             }

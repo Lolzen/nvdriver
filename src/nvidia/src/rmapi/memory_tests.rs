@@ -50,6 +50,8 @@ struct Recorder {
     flushes: usize,
     context_status: u32,
     lock_status: u32,
+    /// `(fd, owner)` of the one control file `ctl_fd_owner` knows (an export file).
+    export_fd: Option<(i32, u64)>,
 }
 
 impl Recorder {
@@ -59,6 +61,10 @@ impl Recorder {
 }
 
 impl OsMemory for Recorder {
+    fn ctl_fd_owner(&self, fd: i32) -> Option<u64> {
+        self.export_fd
+            .and_then(|(f, owner)| (f == fd).then_some(owner))
+    }
     fn alloc_pages(
         &mut self,
         _: u32,
@@ -605,6 +611,67 @@ fn rusd_objects_share_the_gpus_read_only_buffer() {
         "{}",
         mapped[1]
     );
+    // an export holds its own reference: freed at the source before the import, the object is still what the
+    // import refers to, and it leaves the poll state only with the export's file
+    let (st, exported) = alloc(&mut node, &mut os, subdevice, rusd::CLASS, &[0; 8]);
+    assert_eq!(st, 0);
+    os.export_fd = Some((42, 0xfd42));
+    let control = |node: &mut Node, os: &mut Recorder, cmd: u32, params: &[u8]| {
+        let mut request = [0u8; 32];
+        request[0..4].copy_from_slice(&client.to_le_bytes());
+        request[4..8].copy_from_slice(&client.to_le_bytes());
+        request[8..12].copy_from_slice(&cmd.to_le_bytes());
+        request[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
+        request[24..28].copy_from_slice(&(params.len() as u32).to_le_bytes());
+        let mut params = params.to_vec();
+        let (result, top) = run(node, os, &call(escape::RM_CONTROL), &request, &mut params);
+        assert_eq!(result, 0);
+        word(&top, 28)
+    };
+    let mut export = [0u8; 24];
+    export[0..4].copy_from_slice(&1u32.to_le_bytes());
+    export[4..8].copy_from_slice(&device.to_le_bytes());
+    export[8..12].copy_from_slice(&device.to_le_bytes());
+    export[12..16].copy_from_slice(&exported.to_le_bytes());
+    export[16..20].copy_from_slice(&42u32.to_le_bytes());
+    assert_eq!(control(&mut node, &mut os, 0x3d05, &export), 0);
+    let mut free = [0u8; 16];
+    free[0..4].copy_from_slice(&client.to_le_bytes());
+    free[4..8].copy_from_slice(&subdevice.to_le_bytes());
+    free[8..12].copy_from_slice(&exported.to_le_bytes());
+    let (result, top) = run(
+        &mut node,
+        &mut os,
+        &call(escape::RM_FREE),
+        &free,
+        &mut Vec::new(),
+    );
+    assert_eq!((result, word(&top, 12)), (0, 0));
+    assert_eq!(node.classes.rusd.object_gpu(client, exported), None);
+    assert!(!node.classes.rusd.needs_reconcile());
+    let imported = 0x5de0_0001u32;
+    let mut import = [0u8; 20];
+    import[0..4].copy_from_slice(&42u32.to_le_bytes());
+    import[4..8].copy_from_slice(&1u32.to_le_bytes());
+    import[12..16].copy_from_slice(&device.to_le_bytes());
+    import[16..20].copy_from_slice(&imported.to_le_bytes());
+    assert_eq!(control(&mut node, &mut os, 0x3d06, &import), 0);
+    assert_eq!(node.classes.rusd.object_gpu(client, imported), Some(0xb300));
+    free[4..8].copy_from_slice(&device.to_le_bytes());
+    free[8..12].copy_from_slice(&imported.to_le_bytes());
+    let (result, top) = run(
+        &mut node,
+        &mut os,
+        &call(escape::RM_FREE),
+        &free,
+        &mut Vec::new(),
+    );
+    assert_eq!((result, word(&top, 12)), (0, 0));
+    assert!(!node.classes.rusd.needs_reconcile());
+    node.close_with(&mut os, 0xfd42);
+    assert!(node.classes.rusd.needs_reconcile());
+    node.classes.rusd.reconcile(|_, _| status::OK);
+    os.export_fd = None;
     // the zero-page object maps as asked: the rule is the buffer's
     map[8..12].copy_from_slice(&own.to_le_bytes());
     os.events.clear();

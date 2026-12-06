@@ -177,6 +177,107 @@ stock sends 0 to GSP-RM needs a capture.
   Skipped with reason: the msgq u32 slot wrap (same as `msgq.c` and the firmware's reader), `Seen::in_caps` RM
   index (stock tests the NV2080 bit; the stock class list pins it), the trial's sysrq restart (by design; NO_REBOOT=1
   exists).
+- *PR 619 CodeRabbit round 2 (2026-12-05, `9b794bc6`..`d4c707c2`):* each finding checked against the code and the
+  stock 615.71.09 sources. **Fixed:** gmc_keys reads a key's whole definition (`9b794bc6`); driver_profile binds key
+  reviews to both records and scans `rmapi/gpu.rs` for handled controls (`705b4fa6`); a pre-GSP GPU keeps the
+  profile's reported version (`8635870b`); RUSD link updates go through the held GPU, `HEAP_SIZE` honours
+  `vram_limit_mb` (`dfa5e505`); an accepted RUSD aggregate resets the retry budget (`8d0b2c04`); ATTACH_GPUS_TO_FD
+  keeps GPU IDs, not instances (`1c8581c2`, records reworked in `bc5da242` to avoid a struct-copy `memcpy`); GR/GPU
+  info copy-in plans use the interface's list capacity (`7bf4577a`, new profile fact `gpu_info_max_list_size`);
+  sub-page sysmem objects (the 0xc70-byte RUSD buffer) map their page and an imported 0xde object is a RUSD
+  reference like a dup (`bc5da242`); since the review's next round an export slot holds its own RUSD reference until
+  its file closes (stock dups the object into the export client), and the import resolves through it, so a source
+  handle freed (or reused) before the import no longer loses or misdirects the alias; a GMCAPI boot failing before its firmware is loaded re-arms the one-boot guard
+  (`a0022dc4`); `driver_profile add --run-sha256` checks the `.run` before `--extract-only` runs it (`d4c707c2`).
+  **Not changed, by design (stock parity, please do not re-raise):**
+  - *RUSD link / `FEATURES_GSP_CLIENT` only after a confirmed INIT_USER_SHARED_DATA* (`ga10x.rs` ~1758 via
+    `ga10x_rusd_link`, `gsp_route.rs` `rusd_link`; raised again as "run `Table::link` only on success, on rejection
+    keep `rusd_linked` false and send no SET_DATA_POLL"): in stock 615.71.09 `gpu_user_shared_data.c`,
+    `gpuRusdInitPhysical_KERNEL` returns the control's error (`NV_ASSERT_OK_OR_RETURN`), but
+    `gpuCreateRusdMemory_IMPL` calls `gpuRusdInitPhysical_HAL(pGpu);` without looking at it and then always runs
+    `_gpushareddataInitPollingFrequency`, which sends `NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL` with
+    the empty mask and the default interval; nothing retries the INIT. `_rusdSupported` depends only on the buffer.
+    `rusd_link` does the same: INIT, then `Table::link` (SET_DATA_POLL with mask 0 and the default interval) whatever
+    the INIT returned; `rusd_linked` only records the INIT result for the teardown's `bInit = FALSE`.
+    `FEATURES_GSP_CLIENT` (raised a third time as "advertise only after confirmed registration, or recover it
+    first"): stock `subdeviceCtrlCmdRusdGetSupportedFeatures_IMPL` reports NON_POLLING whenever `_rusdSupported`,
+    and POLLING whenever `_rusdPollingSupported`; `_rusdSupported` (615 `gpu_user_shared_data.c` ~56-84) checks only
+    vGPU and CPU/GPU confidential compute, neither the INIT result nor any SET_DATA_POLL result. `gsp_route`
+    answers it where the GPU has a buffer (needed to construct a 0xde object at all), which is already narrower
+    than stock; it does not gate on the INIT result either.
+  - *RUSD GPU (DMA) mappings forced read-only* (`node.rs` ~1550 and `gsp_route.rs` DMA path; the page-length half
+    of that finding is `bc5da242`): stock makes the buffer with `MEMDESC_FLAGS_USER_READ_ONLY` only
+    (`gpuCreateRusdMemory_IMPL`, 615.71.09 `gpu_user_shared_data.c` ~417), and `gpushareddataConstruct_IMPL` calls
+    `memConstructCommon(..., attr2 = 0, ...)` (~142), so `MEMDESC_FLAGS_DEVICE_READ_ONLY` (`mem.c` ~421-427, only
+    from `NVOS32_ATTR2_PROTECTION_DEVICE_READ_ONLY`) is never set: GPU mappings follow the caller's DMA flags. The
+    read-only rule is the CPU mapping's, which `node.rs` ~1213 enforces.
+  - *RUSD `request_data_poll` returns early when the mask is unchanged* (`rusd.rs`): stock
+    `gpushareddataCtrlCmdRequestDataPoll_IMPL` has the same shortcut; a transport-ambiguous send is already covered
+    by the `UNCONFIRMED` state, which forces the next reconcile. Since `b4d8d450` the shortcut also yields when
+    GSP-RM's accepted mask lacks the object's bits (a re-linked GSP-RM refused the union until the retries ran out),
+    a state only nvdriver reaches since stock never restarts GSP-RM under live objects.
+  - *RUSD `request_poll_interval` should recompute the aggregate in its confirmed early returns, so the remaining
+    objects' interval reaches GSP-RM after the shortest-interval object goes* (`rusd.rs` ~479-504): the removal
+    already does that: `remove_object` marks the buffer dirty and `reconcile` -> `helper` sends the minimum of the
+    remaining objects, as `gpushareddataDestruct_IMPL` -> `_handlePollMaskHelper(pGpu, FALSE, TRUE)` does. The early
+    returns are stock `gpushareddataCtrlCmdRequestPollInterval_IMPL` (615.71.09 `gpu_user_shared_data.c` ~829-856)
+    case for case. They only skip a stale global interval when that recompute was refused `RECONCILE_RETRIES` times;
+    GSP-RM then polls faster than any object asks (no data is lost), as stock does after its destructor's logged
+    failure, and the next request that reaches `helper` restores it.
+  - *RUSD interval change sends `lastPolledDataMask`* (`rusd.rs`): stock `gpushareddataCtrlCmdRequestPollInterval_IMPL`
+    sends the last polled mask with the shorter interval. Since the review's next round the request also folds in
+    the live objects' union and shortest interval: wherever stock can be that is the same request (GSP-RM's accepted
+    state covers every object); only a re-linked GSP-RM that refused the union until the retries ran out gets the
+    objects' masks and interval back instead of the shorter interval alone.
+  - *RUSD early returns on removal* (`rusd.rs`): removal marks the buffer dirty and the aggregate is recomputed by
+    `reconcile` -> `helper` once the free completes; the early returns mirror `gpushareddataDestruct_IMPL`
+    (`!bConstructed` / no memdesc).
+  - *RUSD retry cap* (architecture; raised again as "give outstanding cleanup or replay an owner"): bounded by design
+    so a GSP-RM that keeps refusing or timing out does not cost each of its GPU's requests one more RPC for ever;
+    `8d0b2c04` gives every accepted aggregate a fresh budget. Since the review's next round the retries' owner is the
+    GPU's own traffic (`rusd::Table::retry` from `gsp_route::post`/`post_routed` on a control that reached that GPU,
+    succeeded (status 0) and came from the owner of the object's client, the ownership `rusd_control` checks),
+    no longer every escape; only the first update after a free is the freeing escape's (`reconcile`, as stock's
+    destructor RPC is the free's). After the cap the GPU's next 0xde control (checked against the live objects'
+    union, `b4d8d450`, `968608a1` and the interval check) or the next GSP-RM link restores the state. A timer-driven
+    owner would need RPCs from a work item outside the node lock; not done.
+  - *RUSD polling advertised before GSP-RM acknowledged the buffer* (`FEATURES_GSP_CLIENT`, raised again as an
+    architecture concern): the stock answer, see the `FEATURES_GSP_CLIENT` entry above.
+  - *Module init commits the GMC ABI before the GPUs are known to boot it* (architecture): `ga10x_gsp_rm=<release>`
+    / `auto` is an operator opt-in for a host whose GA10x/AD10x GPUs all run that release; the userspace ABI is one
+    per module load (`rmapi::abi`), so it cannot fall back per GPU once userspace has negotiated it. The default stays
+    `580`. Operators validate the device set and the firmware files before switching a host (DRIVER_PROFILES.md).
+  - *GMC attempt ledger fills with retained failures* (architecture): the records that stay are exactly the GPUs whose
+    GSP-RM boot failed or whose stop was not confirmed (since the review's next round a kernel-side RM setup failure
+    with a confirmed stop re-arms like a published GPU's end). Evicting one would boot a failed GPU again; the
+    ledger has 32 entries for 8 slots and a full ledger is refused with its own note (`559956bd`).
+    Each record also keeps the card's PCIe Device Serial Number: a different card at the same PCI location (a
+    replacement) takes the record over as its own first attempt; without a serial number the location decides.
+  - *Suspend wait in `drain_gmc` / its caller* (`ga10x_gsp.rs`; raised twice, also as "re-check the status queue
+    after the suspend bit before accepting completion"): stock `_kgspRpcDrainOneEvent` (615.71.09 `kernel_gsp.c`
+    ~2013-2020) evaluates the wait condition right after handling one GMCAPI event and returns
+    `NV_WARN_MORE_PROCESSING_REQUIRED` at once, without reading further records; `_kgspRpcDrainEvents` (~2082)
+    evaluates it once more after a drain that found nothing; `kgspRecvPoll` then completes on that status. The
+    condition is `_kgspIsProcessorSuspended` (`kernel_gsp_tu102.c`), MAILBOX0 bit 31 only, used by
+    `kgspWaitForProcessorSuspend_TU102(.., NV_TRUE)` after the fire-and-forget `GMCAPI_CMD_GSP_SUSPEND`
+    (`kernel_gsp.c` ~5907); on timeout stock only warns (`NV_CHECK_OK`) and continues the teardown. `drain_gmc`
+    checks after each GMCAPI event, the unload loop after each drain (`met = met || mailbox0 bit 31`) with the same
+    6 s budget and continues the teardown on timeout. An extra queue pass after the bit would be a behaviour stock
+    does not have, so it is not added.
+  - *`export_slot` rollback via `purge_owner`* (`node.rs`, OS_UNIX_EXPORT_OBJECT_TO_FD): `init_export_fd` refuses an
+    fd that already has export state (`STATE_IN_USE`), so at that point every record of the owner was created by this
+    request; `purge_owner` removes exactly those.
+  **Ported later in the review (was deferred):** GSS-legacy and BinaryApi pass-through controls whose parameters
+  exceed one RPC record now go as stock sends them (`rpcRmApiControl_GSP` -> `_issueRpcAndWaitLarge`,
+  `bBidirectional`; 615.71.09 `vgpu/rpc.c` `_issueRpcLarge`): `Ga10xGpu::rm_control_large` builds the message in a
+  heap copy (stock's `large_message_copy`, `NV_ERR_NO_MEMORY` when it cannot be had), `Ga10xGsp::rpc_gmc_large`
+  sends one `maxRpcSize` record and `CONTINUATION_RECORD`s (next sequence each, zeroed header), waits for
+  `(function, first sequence)` and then one continuation per sequence until the request's size is filled, with
+  stock's length checks; the result is the last record's. Untested on silicon: no capture of a >64 KiB GSS control
+  yet.
+  **Open point found while checking:** stock's copy constructor of `GpuUserSharedData` gives a dup its own empty
+  poll mask and the default interval (`RS_IS_COPY_CTOR`), while `rusd::Table` treats a dup/import as another
+  reference to the original's mask; to be verified with a capture before changing.
 - *Trial 615-11 (run-20261205-171821, git 239288f6-dirty, `gsp_route_trace=1`): cause of the TSG failure found.*
   Same result as 615-10 (machine healthy, nvidia-smi steps pass, `RM_ALLOC 0xa06c` = 0x1f), but the route trace has
   no `alloc (client, object, class, status)` line for the TSG: `gsp_route::post` runs only after the core accepted

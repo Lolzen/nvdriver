@@ -205,11 +205,14 @@ fn freed_objects_drop_out_of_the_union_once_reconciled() {
     t.remove_object(1, 0x12);
     t.reconcile(gsp.send());
     assert_eq!(t.buffer(GPU).unwrap().last_mask, 0x4);
-    assert!(t.needs_reconcile());
-    gsp.reply = status::OK;
-    t.reconcile(gsp.send());
-    assert_eq!(t.buffer(GPU).unwrap().last_mask, 0x0);
+    // the retry is the GPU's own traffic's, not the next escape's
     assert!(!t.needs_reconcile());
+    assert!(t.needs_retry(GPU));
+    assert!(!t.needs_retry(OTHER));
+    gsp.reply = status::OK;
+    t.retry(GPU, gsp.send());
+    assert_eq!(t.buffer(GPU).unwrap().last_mask, 0x0);
+    assert!(!t.needs_retry(GPU));
 }
 
 #[test]
@@ -298,13 +301,14 @@ fn a_restarted_gsp_rm_is_linked_and_then_asked_for_the_union() {
     gsp.reply = NvStatus(0x40);
     assert_eq!(t.link(GPU, gsp.send()), NvStatus(0x40));
     assert_eq!(t.buffer(GPU).unwrap().last_mask, 0);
-    // the refused union of the live objects stays pending: the next reconcile restores their polling
-    assert!(t.needs_reconcile());
+    // the refused union of the live objects stays pending: the GPU's next traffic restores their polling
+    assert!(!t.needs_reconcile());
+    assert!(t.needs_retry(GPU));
     gsp.reply = status::OK;
     gsp.sent.clear();
-    t.reconcile(gsp.send());
+    t.retry(GPU, gsp.send());
     assert_eq!(gsp.sent, [(GPU, req(0x9, 100))]);
-    assert!(!t.needs_reconcile());
+    assert!(!t.needs_retry(GPU));
     let b = t.take_buffer(GPU).unwrap();
     assert_eq!(b.pages, 0x1000);
     assert_eq!(t.buffer(GPU), None);
@@ -385,14 +389,14 @@ fn an_unconfirmed_allocation_leaves_a_pending_update() {
     assert_eq!(t.alloc_poll(1, 0x10, 0x4, |_, _| UNCONFIRMED), UNCONFIRMED);
     // the object is gone, but GSP-RM may poll 0x4: the GPU has an update pending without anyone's help
     assert_eq!(t.object_gpu(1, 0x10), None);
-    assert!(t.needs_reconcile());
+    assert!(t.needs_retry(GPU));
     let mut sent = std::vec::Vec::new();
-    t.reconcile(|_, r| {
+    t.retry(GPU, |_, r| {
         sent.push(r.mask);
         status::OK
     });
     assert_eq!(sent, [0]);
-    assert!(!t.needs_reconcile());
+    assert!(!t.needs_retry(GPU));
 }
 
 #[test]
@@ -403,8 +407,13 @@ fn a_failed_reconcile_stays_pending_for_a_few_tries() {
     assert_eq!(t.alloc_poll(1, 0x10, 0x4, |_, _| status::OK), status::OK);
     t.remove_object(1, 0x10);
     let mut tries = 0u8;
-    while t.needs_reconcile() {
-        t.reconcile(|_, _| {
+    // the first attempt is the freeing escape's, the others the GPU's own traffic's
+    t.reconcile(|_, _| {
+        tries += 1;
+        status::INVALID_STATE
+    });
+    while t.needs_retry(GPU) {
+        t.retry(GPU, |_, _| {
             tries += 1;
             status::INVALID_STATE
         });
@@ -422,6 +431,93 @@ fn a_failed_reconcile_stays_pending_for_a_few_tries() {
         status::OK
     );
     assert_eq!(sent, [0x8]);
+}
+
+#[test]
+fn a_repeated_request_is_sent_when_gsp_rm_lacks_the_mask() {
+    let mut t = table();
+    let mut gsp = Gsp::new();
+    assert_eq!(t.link(GPU, gsp.send()), status::OK);
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x9, gsp.send()), status::OK);
+    // GSP-RM linked again refuses the union until the retries run out: it polls nothing for the object
+    gsp.reply = NvStatus(0x40);
+    assert_eq!(t.link(GPU, gsp.send()), NvStatus(0x40));
+    while t.needs_retry(GPU) {
+        t.retry(GPU, gsp.send());
+    }
+    assert_eq!(t.buffer(GPU).unwrap().last_mask, 0);
+    // the object asks for the mask it already has: sent, since GSP-RM never took it
+    gsp.reply = status::OK;
+    gsp.sent.clear();
+    assert_eq!(t.request_data_poll(1, 0x10, 0x9, gsp.send()), status::OK);
+    assert_eq!(gsp.sent, [(GPU, req(0x9, 500))]);
+    // confirmed now: the stock shortcut holds again
+    gsp.sent.clear();
+    assert_eq!(t.request_data_poll(1, 0x10, 0x9, gsp.send()), status::OK);
+    assert!(gsp.sent.is_empty());
+}
+
+#[test]
+fn a_shorter_interval_keeps_what_the_live_objects_need() {
+    let mut t = table();
+    let mut gsp = Gsp::new();
+    assert_eq!(t.link(GPU, gsp.send()), status::OK);
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x9, gsp.send()), status::OK);
+    // in a consistent state the request is stock's: the accepted mask with the new interval
+    gsp.sent.clear();
+    assert_eq!(
+        t.request_poll_interval(1, 0x10, 100, gsp.send()),
+        status::OK
+    );
+    assert_eq!(gsp.sent, [(GPU, req(0x9, 100))]);
+    assert_eq!(t.add_object(GPU, 1, 0x11), status::OK);
+    // a GSP-RM linked again refuses the union until the retries run out: it polls nothing at the default
+    gsp.reply = NvStatus(0x40);
+    assert_eq!(t.link(GPU, gsp.send()), NvStatus(0x40));
+    while t.needs_retry(GPU) {
+        t.retry(GPU, gsp.send());
+    }
+    assert_eq!(t.buffer(GPU).unwrap().interval_ms, 500);
+    // another object asks for 200 ms: the first object's mask and 100 ms go with it
+    gsp.reply = status::OK;
+    gsp.sent.clear();
+    assert_eq!(
+        t.request_poll_interval(1, 0x11, 200, gsp.send()),
+        status::OK
+    );
+    assert_eq!(gsp.sent, [(GPU, req(0x9, 100))]);
+    let b = t.buffer(GPU).unwrap();
+    assert_eq!((b.last_mask, b.interval_ms), (0x9, 100));
+}
+
+#[test]
+fn an_unchanged_interval_is_sent_while_gsp_rm_lacks_the_live_masks() {
+    let mut t = table();
+    let mut gsp = Gsp::new();
+    assert_eq!(t.link(GPU, gsp.send()), status::OK);
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x9, gsp.send()), status::OK);
+    // a GSP-RM linked again refuses the union: its retry is pending, GSP-RM polls nothing for the object
+    gsp.reply = NvStatus(0x40);
+    assert_eq!(t.link(GPU, gsp.send()), NvStatus(0x40));
+    assert!(t.needs_retry(GPU));
+    // the object asks for the interval GSP-RM already has: the union goes with it
+    gsp.reply = status::OK;
+    gsp.sent.clear();
+    assert_eq!(
+        t.request_poll_interval(1, 0x10, 500, gsp.send()),
+        status::OK
+    );
+    assert_eq!(gsp.sent, [(GPU, req(0x9, 500))]);
+    // GSP-RM has it now: the stock shortcut holds
+    gsp.sent.clear();
+    assert_eq!(
+        t.request_poll_interval(1, 0x10, 500, gsp.send()),
+        status::OK
+    );
+    assert!(gsp.sent.is_empty());
 }
 
 #[test]

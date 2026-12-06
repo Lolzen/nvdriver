@@ -69,30 +69,67 @@ static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
 /// that GPU are refused instead of booting GSP-RM again on it; a GPU whose GSP-RM was stopped cleanly (`end`: falcons
 /// and DMA confirmed stopped, nothing left to restore, e.g. for suspend or RTD3) is re-armed, so the open after resume
 /// boots it again, and so is one whose open failed before GSP-RM's boot started (an allocation before `ga10x_gsp::boot`). Other GPUs keep their own attempt. Each entry is `gpu_id + 1` of a GPU that was tried (0: free).
-static GMC_TRIED: [AtomicU32; MAX_GPUS] = [const { AtomicU32::new(0) }; MAX_GPUS];
+///
+/// The entries outlive the GPU slots (a failed GPU keeps its record after its slot is FREE again), so there are more of
+/// them than slots: failed boots at a few PCI locations do not use up the table for GPUs at others. Should it still
+/// fill, an untried GPU is refused with its own note ([`GmcAttempt::NoRoom`]): its attempt could not be recorded.
+///
+/// A PCI location is not a card: each entry also keeps the PCIe Device Serial Number of the card that was tried
+/// ([`GMC_TRIED_DSN`], 0 when it had none), so a different card at the same location (a replacement after a removal)
+/// takes the entry over as its own first attempt. Without a serial number on either side the location decides.
+const GMC_TRIED_ENTRIES: usize = 4 * MAX_GPUS;
+static GMC_TRIED: [AtomicU32; GMC_TRIED_ENTRIES] = [const { AtomicU32::new(0) }; GMC_TRIED_ENTRIES];
+/// The Device Serial Number of the card behind each [`GMC_TRIED`] entry (0: none).
+static GMC_TRIED_DSN: [AtomicU64; GMC_TRIED_ENTRIES] = [const { AtomicU64::new(0) }; GMC_TRIED_ENTRIES];
 
-/// Records the first GMCAPI boot of `gpu_id`; `true` when it was tried already (or no entry is left to record it).
-fn gmc_tried_before(gpu_id: u32) -> bool {
+/// What [`gmc_attempt`] found.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GmcAttempt {
+    /// The first boot of the GPU: recorded.
+    First,
+    /// Tried already in this module load, not confirmed stopped since.
+    TriedBefore,
+    /// No entry left to record the attempt.
+    NoRoom,
+}
+
+/// Records the first GMCAPI boot of `gpu_id`, the card with Device Serial Number `dsn` (0: none).
+fn gmc_attempt(gpu_id: u32, dsn: u64) -> GmcAttempt {
     let key = gpu_id.wrapping_add(1);
-    if GMC_TRIED.iter().any(|t| t.load(Ordering::Acquire) == key) {
-        return true;
+    if let Some(i) = GMC_TRIED
+        .iter()
+        .position(|t| t.load(Ordering::Acquire) == key)
+    {
+        let tried = GMC_TRIED_DSN[i].load(Ordering::Acquire);
+        if dsn != 0 && tried != 0 && tried != dsn {
+            // another card at this location: the record was the previous card's
+            GMC_TRIED_DSN[i].store(dsn, Ordering::Release);
+            return GmcAttempt::First;
+        }
+        return GmcAttempt::TriedBefore;
     }
     // rmapi_node serializes boots under its lock; the CAS keeps one entry per GPU even so
-    for t in GMC_TRIED.iter() {
+    for (t, d) in GMC_TRIED.iter().zip(GMC_TRIED_DSN.iter()) {
         match t.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return false,
-            Err(v) if v == key => return true,
+            Ok(_) => {
+                d.store(dsn, Ordering::Release);
+                return GmcAttempt::First;
+            }
+            Err(v) if v == key => return GmcAttempt::TriedBefore,
             Err(_) => {}
         }
     }
-    true
+    GmcAttempt::NoRoom
 }
 
 /// A clean stop of `gpu_id`'s GMCAPI GSP-RM (see [`GMC_TRIED`]): its next open may boot it again.
 fn gmc_rearm(gpu_id: u32) {
     let key = gpu_id.wrapping_add(1);
-    for t in GMC_TRIED.iter() {
-        let _ = t.compare_exchange(key, 0, Ordering::AcqRel, Ordering::Acquire);
+    for (t, d) in GMC_TRIED.iter().zip(GMC_TRIED_DSN.iter()) {
+        if t.load(Ordering::Acquire) == key {
+            d.store(0, Ordering::Release);
+            let _ = t.compare_exchange(key, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
     }
 }
 
@@ -375,6 +412,52 @@ impl Ga10xGpu {
             fw::copy(params, &b[h..h + len]);
         }
         Ok((st, copied_back))
+    }
+
+    /// `GSP_RM_CONTROL` whose parameters do not fit one RPC record (`rpcRmApiControl_GSP` -> `_issueRpcAndWaitLarge`
+    /// with `bBidirectional`): the message is assembled in a heap copy of its full size (stock's
+    /// `large_message_copy`), sent and answered in records by the 615 transport, and the parameters come back only on
+    /// success, as [`Self::rm_control`]'s do. `ENOMEM` when the copy cannot be allocated.
+    #[inline(never)]
+    pub fn rm_control_large(
+        &mut self,
+        client: u32,
+        object: u32,
+        cmd: u32,
+        params: &mut [u8],
+    ) -> Result<u32, i32> {
+        let h = RM_CONTROL_HEADER_BYTES;
+        let len = params.len();
+        let total = h.checked_add(len).ok_or(EINVAL)?;
+        let p = ga10x_gsp::alloc_zeroed(total);
+        if p.is_null() {
+            return Err(ENOMEM);
+        }
+        let b = unsafe { core::slice::from_raw_parts_mut(p, total) };
+        let r = (|| {
+            fw::wr32(b, 0, client).map_err(|_| EINVAL)?;
+            fw::wr32(b, 4, object).map_err(|_| EINVAL)?;
+            fw::wr32(b, 8, cmd).map_err(|_| EINVAL)?;
+            fw::wr32(b, 16, len as u32).map_err(|_| EINVAL)?;
+            fw::copy(&mut b[h..], params);
+            let gsp = unsafe { &mut *self.gsp };
+            let (res, n) = gsp
+                .rpc_inplace_staged(function::GSP_RM_CONTROL, b, total)
+                .map_err(|(e, _)| e)?;
+            let st = if res != 0 {
+                res
+            } else if n >= h {
+                fw::rd32(b, 12).unwrap_or(0x40)
+            } else {
+                0x40
+            };
+            if st == 0 && len > 0 && n >= total {
+                fw::copy(params, &b[h..total]);
+            }
+            Ok(st)
+        })();
+        ga10x_gsp::free(p);
+        r
     }
 
     /// `GSP_RM_CONTROL` (`rpc_gsp_rm_control_v03_00`): returns `(rm_status, copied_back)` where
@@ -1657,11 +1740,20 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
     }
     // recorded only here, once every check that refuses without touching the GPU has passed: an open refused
     // above (quarantine, no slot, a racing boot) does not use up the GPU's one GMCAPI boot
-    if ga10x_gsp::gmc_active() && gmc_tried_before(gpu_id) {
+    let attempt = if ga10x_gsp::gmc_active() {
+        gmc_attempt(gpu_id, cur_dsn)
+    } else {
+        GmcAttempt::First
+    };
+    if attempt != GmcAttempt::First {
         slot.state.store(FREE, Ordering::Release);
         ga10x_gsp::note(
             pci,
-            b"gmc: GSP-RM boot on this GPU failed or was not confirmed stopped in this module load: open refused without booting again (gpu)\0",
+            if attempt == GmcAttempt::TriedBefore {
+                b"gmc: GSP-RM boot on this GPU failed or was not confirmed stopped in this module load: open refused without booting again (gpu)\0"
+            } else {
+                b"gmc: no entry left to record this GPU's GSP-RM boot attempt (other GPUs' failed boots hold them): open refused (gpu)\0"
+            },
             u64::from(gpu_id),
             0,
             0,
@@ -1669,8 +1761,12 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
         );
         return Err(ga10x_gsp::EOPNOTSUPP);
     }
-    // set once GSP-RM's boot starts: a failure before that (the allocations below) leaves no firmware or DMA state
+    // set once GSP-RM's firmware is loaded: a failure before that (the allocations below, a firmware file missing or
+    // refused) started nothing on the falcons and is no boot attempt
     let mut firmware_started = false;
+    // GSP-RM booted, the kernel-side RM setup failed and the teardown confirmed GSP-RM stopped with nothing kept:
+    // the same clean stop that re-arms a published GPU (`end`)
+    let mut stopped_cleanly = false;
     let r = (|| -> Result<*mut Ga10xGpu, (i32, bool, u32)> {
         // Safety: Ga10xGpu is valid all-zero (integers, bools, raw pointers, and the all-zero parts below).
         let mut h = unsafe { Heap::<Ga10xGpu>::zeroed() }.ok_or((ENOMEM, false, 0))?;
@@ -1685,10 +1781,15 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
             ga10x_gsp::free(g.scratch);
             return Err((ENOMEM, false, 0));
         };
+        g.gsp = match ga10x_gsp::boot(state, pci) {
+            Ok(gsp) => gsp.into_raw(),
+            Err((e, dma_leaked, pending_hbm, firmware_loaded)) => {
+                firmware_started = firmware_loaded || dma_leaked || pending_hbm != 0;
+                ga10x_gsp::free(g.scratch);
+                return Err((e, dma_leaked, pending_hbm));
+            }
+        };
         firmware_started = true;
-        g.gsp = ga10x_gsp::boot(state, pci)
-            .inspect_err(|_| ga10x_gsp::free(g.scratch))?
-            .into_raw();
         if let Err(e) = g.boot_rm() {
             ga10x_gsp::error(
                 pci,
@@ -1699,6 +1800,7 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
                 0,
             );
             let (dma_leaked, pending_hbm) = g.teardown();
+            stopped_cleanly = !dma_leaked && pending_hbm == 0;
             return Err((e, dma_leaked, pending_hbm));
         }
         if g.gmc() {
@@ -1726,8 +1828,11 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
             Ok(())
         }
         Err((e, dma_leaked, pending_hbm)) => {
-            if !firmware_started {
-                // out of memory before GSP-RM was touched: not an attempt, the next open may boot it
+            if !firmware_started || stopped_cleanly {
+                // out of memory or a firmware file missing or refused, before anything ran on the falcons and with
+                // the cleanup confirmed (no DMA or HBM state kept): not an attempt, the next open may boot it; and a
+                // GSP-RM that booted but whose kernel-side RM setup failed, confirmed stopped as a published GPU's
+                // end is. A failed GSP-RM boot itself keeps its attempt.
                 gmc_rearm(gpu_id);
             }
             let quarantine = dma_leaked || pending_hbm != 0;

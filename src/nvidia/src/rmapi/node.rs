@@ -25,7 +25,7 @@ use crate::rmapi::rusd;
 use crate::rmapi::server::{self, Alloc, Caller, Control, ControlPlan, NoObjects, Server};
 use crate::rmapi::slab::{DefaultAlloc, RmAlloc, Slab};
 use crate::rmapi::status;
-use crate::rmapi::system::{self, GpuTable, EINVAL};
+use crate::rmapi::system::{self, GpuTable, EINVAL, ENOMEM};
 use nv_rs_abi::NvStatus;
 
 /// Result for an escape that the dispatcher accepts but that has no body in this slice.
@@ -176,15 +176,33 @@ struct ExportedObject {
     high_priority: bool,
     entry: crate::rmapi::gpu::Entry,
     mem: Option<memory::Object>,
+    /// The handle of the reference the export holds on a `0xde` object ([`export_rusd_ref`]): stock exports by
+    /// duping the object into the RM's export client, so it lives until the export goes, whatever happens to the
+    /// source handle.
+    rusd_ref: Option<u32>,
 }
 
-/// A `/dev/nvidiactl` file with GPUs attached (`NV_ESC_ATTACH_GPUS_TO_FD`): `gpus` holds a bit per attached GPU
-/// instance. Each attached GPU counts as held by an external kernel client until the file is closed
-/// (`nvidia_dev_get` -> `rm_set_external_kernel_client_count`), which `gpuIsInUse` reports.
+/// The `rusd::Table` reference an export slot holds on a `0xde` object: client 0 is no RM client handle, so the key
+/// never meets a client's own. Each slot has two (`second`), so a replacing export takes its reference before the
+/// one it replaces goes; a slot index is reused only after its export (and with it its reference) went.
+fn export_rusd_ref(slot_idx: usize, second: bool) -> (u32, u32) {
+    (0, (slot_idx as u32) << 1 | u32::from(second))
+}
+
+/// One GPU a `/dev/nvidiactl` file attached (`NV_ESC_ATTACH_GPUS_TO_FD`), by GPU ID (not by instance, which a later
+/// GPU can reuse); `gpu_id` 0 marks the file as attached (the call is accepted once per file, even with no GPU). Each
+/// attached GPU counts as held by an external kernel client until the file is closed (`nvidia_dev_get` ->
+/// `rm_set_external_kernel_client_count`), which `gpuIsInUse` reports.
 #[derive(Clone, Copy)]
 struct AttachedFd {
     owner: u64,
-    gpus: u32,
+    gpu_id: u32,
+}
+
+impl AttachedFd {
+    fn has(&self, gpu_id: u32) -> bool {
+        gpu_id != 0 && self.gpu_id == gpu_id
+    }
 }
 
 struct ExportFdTable<A: RmAlloc = DefaultAlloc> {
@@ -212,6 +230,23 @@ impl<A: RmAlloc> ExportFdTable<A> {
         self.slots
             .iter()
             .position(|e| e.is_some_and(|s| s.fd_owner == fd_owner && s.index == index))
+    }
+
+    /// The GPU `gpu_id` left the system: the files' attachments of it go (each file keeps its attached marker), so a
+    /// GPU later found at the same PCI location is not reported in use for them.
+    fn forget_gpu(&mut self, gpu_id: u32) {
+        for slot in self.attached_owners.iter_mut() {
+            if slot.is_some_and(|a| a.has(gpu_id)) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Drops the export record of control file `owner` (not its `NV_ESC_ATTACH_GPUS_TO_FD` records).
+    fn remove_fd(&mut self, owner: u64) {
+        if let Some(i) = self.find_fd(owner) {
+            self.fds[i] = None;
+        }
     }
 
     fn purge_owner(&mut self, owner: u64) {
@@ -811,20 +846,24 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             });
         }
         if cmd == 0x80_1104 && params.len() == 16 {
-            // NV0080_CTRL_CMD_GR_GET_INFO: { u32 grInfoListSize; u32 pad; NvP64 grInfoList; }
+            // NV0080_CTRL_CMD_GR_GET_INFO: { u32 grInfoListSize; u32 pad; NvP64 grInfoList; }, up to the interface's
+            // NV0080_CTRL_GR_INFO_MAX_SIZE (0x3a in 580, 0x3f in 615)
             let count = word(params, 0);
             let list_ptr = quad(params, 8);
-            return (count != 0 && count <= 0x3a && list_ptr != 0).then(|| Nested {
+            let max = crate::rmapi::abi::gr_info_max_size() as u32;
+            return (count != 0 && count <= max && list_ptr != 0).then(|| Nested {
                 input: list_ptr,
                 output: list_ptr,
                 len: 8 * count as usize,
             });
         }
         if cmd == 0x2080_0101 && params.len() == 16 {
-            // NV2080_CTRL_CMD_GPU_GET_INFO: { u32 gpuInfoListSize; u32 pad; NvP64 gpuInfoList; }
+            // NV2080_CTRL_CMD_GPU_GET_INFO: { u32 gpuInfoListSize; u32 pad; NvP64 gpuInfoList; }, up to the
+            // interface's NV2080_CTRL_GPU_INFO_MAX_LIST_SIZE (0x46 in 580, 0x48 in 615)
             let count = word(params, 0);
             let list_ptr = quad(params, 8);
-            return (count != 0 && count <= 0x46 && list_ptr != 0).then(|| Nested {
+            let max = crate::rmapi::abi::gpu_info_max_list_size() as u32;
+            return (count != 0 && count <= max && list_ptr != 0).then(|| Nested {
                 input: list_ptr,
                 output: list_ptr,
                 len: 8 * count as usize,
@@ -1547,11 +1586,17 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             } else {
                 avail
             };
+            // System and user-page backings hold whole pages, so a sub-page object (the 0xc70-byte RUSD
+            // buffer) still maps its last page; video ranges stay inside the object's own bytes.
+            let backing_end = match backing {
+                Backing::Video { .. } => size,
+                _ => size.div_ceil(0x1000).saturating_mul(0x1000),
+            };
             let aligned_len = page_off
                 .saturating_add(map_len)
                 .div_ceil(0x1000)
                 .saturating_mul(0x1000)
-                .min(size.saturating_sub(aligned_off));
+                .min(backing_end.saturating_sub(aligned_off));
             if let Backing::Video { .. } = backing {
                 if let Err(st) = self.classes.memory.visit_video_range(
                     &mem,
@@ -2488,8 +2533,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             system::ESC_CARD_INFO if control_node => {
                 return inventory::card_info(top, &self.gpus);
             }
+            // the physical file (`nvlfp` in nv.c), not a NV_ESC_REGISTER_FD target: its close drops the records
             system::ESC_ATTACH_GPUS_TO_FD if control_node => {
-                return self.attach_gpus_to_fd(caller.owner, top);
+                return self.attach_gpus_to_fd(file_owner, top);
             }
             system::ESC_SYS_PARAMS if control_node => {
                 return system::sys_params(&mut self.memblock_size, top);
@@ -2955,14 +3001,10 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             // (`gpuIsInUse`, the same in 580 and 615) comes from the node: a user client's device
             // (`_gpuGetUserClientCount`) or a file with the GPU attached (`externalKernelClientCount`).
             if matches!(request.cmd, client::CMD_ID_INFO | client::CMD_ID_INFO_V2) {
-                let mut attached = 0u32;
-                for a in self.exports.attached_owners.iter().flatten() {
-                    attached |= a.gpus;
-                }
-                let classes = &self.classes;
-                self.gpus.set_in_use(|gpu_id, instance| {
+                let (classes, attached) = (&self.classes, &self.exports.attached_owners);
+                self.gpus.set_in_use(|gpu_id, _| {
                     classes.device_on(gpu_id).is_some()
-                        || attached & 1u32.checked_shl(instance).unwrap_or(0) != 0
+                        || attached.iter().flatten().any(|a| a.has(gpu_id))
                 });
             }
             self.server.control_with_version(
@@ -3419,22 +3461,39 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         {
             return EINVAL;
         }
-        let mut gpus = 0u32;
         let mut offset = 0;
         while offset < top.len() {
             let gpu_id = word(top, offset);
-            if gpu_id != 0 {
-                let Some(instance) = self.gpus.instance_of(gpu_id) else {
-                    return EINVAL;
-                };
-                gpus |= 1u32.checked_shl(instance).unwrap_or(0);
+            if gpu_id != 0 && self.gpus.instance_of(gpu_id).is_none() {
+                return EINVAL;
             }
             offset += 4;
         }
-        let _ = self
-            .exports
-            .attached_owners
-            .insert(AttachedFd { owner, gpus });
+        // the marker first, then one record per distinct GPU; the owner had no record before, so a failed insert
+        // drops exactly this call's records
+        let attached = &mut self.exports.attached_owners;
+        if attached.insert(AttachedFd { owner, gpu_id: 0 }).is_none() {
+            return ENOMEM;
+        }
+        let mut offset = 0;
+        while offset < top.len() {
+            let gpu_id = word(top, offset);
+            if gpu_id != 0
+                && !attached
+                    .iter()
+                    .flatten()
+                    .any(|a| a.owner == owner && a.has(gpu_id))
+                && attached.insert(AttachedFd { owner, gpu_id }).is_none()
+            {
+                for slot in attached.iter_mut() {
+                    if slot.is_some_and(|a| a.owner == owner) {
+                        *slot = None;
+                    }
+                }
+                return ENOMEM;
+            }
+            offset += 4;
+        }
         0
     }
 
@@ -3750,6 +3809,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         } else {
             None
         };
+        let rusd = self.classes.rusd.object_gpu(client, h_object).is_some();
         let slot_idx = if let Some(existing) = self.exports.find_slot(fd_owner, index) {
             existing
         } else if let Some(free) = self.exports.slots.alloc_slot() {
@@ -3762,6 +3822,25 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 return status::INSUFFICIENT_RESOURCES;
             }
         }
+        // the new RUSD reference is taken while the export it replaces still holds its own (under the slot's other
+        // key): a failure leaves that export as it was
+        let rusd_ref = if rusd {
+            let second = self.exports.slots[slot_idx]
+                .and_then(|old| old.rusd_ref)
+                .is_some_and(|h| h & 1 == 0);
+            let (c, h) = export_rusd_ref(slot_idx, second);
+            if self.classes.rusd.add_alias(client, h_object, c, h) != status::OK {
+                if let Some(mem_obj) = mem {
+                    self.classes
+                        .memory
+                        .unpin_export(mem_obj.gpu, mem_obj.backing);
+                }
+                return status::INSUFFICIENT_RESOURCES;
+            }
+            Some(h)
+        } else {
+            None
+        };
         if let Some(old_exp) = self.exports.slots[slot_idx].take() {
             if let Some(old_mem) = old_exp.mem {
                 self.classes
@@ -3775,6 +3854,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     self.classes.memory.release_video_scatter(old_mem.backing);
                 }
             }
+            if let Some(h) = old_exp.rusd_ref {
+                self.classes.rusd.remove_object(0, h);
+            }
         }
         self.exports.slots[slot_idx] = Some(ExportedObject {
             fd_owner,
@@ -3784,6 +3866,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             high_priority,
             entry,
             mem,
+            rusd_ref,
         });
         status::OK
     }
@@ -3853,6 +3936,21 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             self.server.remove_resource(obj.client, obj.handle);
             return Err(status::INSUFFICIENT_RESOURCES);
         }
+        // an imported 0xde object is another reference to the exported one, as a `NV_ESC_RM_DUP_OBJECT` copy is; it
+        // is reached through the export's own reference, which outlives the source handle
+        let st = if let Some(h) = exp.rusd_ref {
+            self.classes.rusd.add_alias(0, h, obj.client, obj.handle)
+        } else {
+            status::OK
+        };
+        if st != status::OK {
+            let _ = self.classes.remove_entry(obj.client, obj.handle);
+            if exp.mem.is_some() {
+                let _ = self.classes.memory.remove(obj.client, obj.handle);
+            }
+            self.server.remove_resource(obj.client, obj.handle);
+            return Err(st);
+        }
         if dup_entry.kind == Kind::SemaphoreSurface && dup_entry.instance != 0 {
             self.classes.inc_semsurf_ref(dup_entry.instance);
         }
@@ -3893,7 +3991,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 }
                 let st = self.export_slot(fd_owner, 0, request.client, h_object);
                 if st != status::OK {
-                    self.exports.purge_owner(fd_owner);
+                    // only this request's export record goes: a failed export_slot wrote no slot, and the file's
+                    // GPU attachments are not the export's
+                    self.exports.remove_fd(fd_owner);
                 }
                 st
             }
@@ -4136,6 +4236,10 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                         self.classes.memory.unpin_export(mem.gpu, mem.backing);
                         self.classes.release_unreferenced(&mem, os);
                     }
+                    // the export's reference goes; the last one takes the object out of the poll state
+                    if let Some(h) = exp.rusd_ref {
+                        self.classes.rusd.remove_object(0, h);
+                    }
                 }
             }
         }
@@ -4287,6 +4391,14 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         self.detach_full(os, engine, gpu_id)
     }
 
+    /// The GPU `gpu_id` leaves the GPU table (`nv_rs_rmapi_gpu_remove`, after [`Self::detach_full`]): the control
+    /// files' attachments of it go with it.
+    pub fn remove_gpu(&mut self, gpu_id: u32) -> Result<(), i32> {
+        self.gpus.remove(gpu_id)?;
+        self.exports.forget_gpu(gpu_id);
+        Ok(())
+    }
+
     /// Frees the devices bound to `gpu_id` (the GPU is going away).
     pub fn detach(&mut self, gpu_id: u32) -> usize {
         self.detach_with(&mut NoOs, gpu_id)
@@ -4381,6 +4493,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
 
 #[cfg(test)]
 mod version_negotiation_tests {
+    extern crate std;
+
     use super::*;
     use nv_rs_abi::{RmApiVersion, Wire};
 
@@ -4623,7 +4737,7 @@ mod version_negotiation_tests {
         }
     }
 
-    fn alloc_device(node: &mut ControlNode<0, 0>, owner: u64, client: u32) -> u32 {
+    fn alloc_device<A: RmAlloc>(node: &mut ControlNode<0, 0, A>, owner: u64, client: u32) -> u32 {
         let mut top = [0u8; 48];
         set_word(&mut top, 0, client);
         set_word(&mut top, 4, client);
@@ -4652,7 +4766,7 @@ mod version_negotiation_tests {
         word(&top, 8)
     }
 
-    fn alloc_root(node: &mut ControlNode<0, 0>, owner: u64, client: u32) {
+    fn alloc_root<A: RmAlloc>(node: &mut ControlNode<0, 0, A>, owner: u64, client: u32) {
         let mut top = [0u8; 48];
         set_word(&mut top, 0, client);
         set_word(&mut top, 4, 0);
@@ -4851,33 +4965,6 @@ mod version_negotiation_tests {
 
     #[test]
     fn negotiated_version_slot_alloc_failure_returns_enomem() {
-        extern crate std;
-        use crate::rmapi::slab::{RmAlloc, SlotStorage};
-
-        struct CappedSlots<T, const N: usize>(std::vec::Vec<Option<T>>);
-        impl<T, const N: usize> SlotStorage<T> for CappedSlots<T, N> {
-            const EMPTY: Self = Self(std::vec::Vec::new());
-            fn as_slice(&self) -> &[Option<T>] {
-                self.0.as_slice()
-            }
-            fn as_mut_slice(&mut self) -> &mut [Option<T>] {
-                self.0.as_mut_slice()
-            }
-            fn push_none(&mut self) -> Option<usize> {
-                if self.0.len() >= N {
-                    return None;
-                }
-                let idx = self.0.len();
-                self.0.push(None);
-                Some(idx)
-            }
-        }
-        struct CappedAlloc<const N: usize>;
-        impl<const N: usize> RmAlloc for CappedAlloc<N> {
-            type Slots<T> = CappedSlots<T, N>;
-            type Vec<T> = std::vec::Vec<T>;
-        }
-
         let make_req = |cmd: u32, text: &[u8]| {
             let mut version_string = [0u8; 64];
             version_string[..text.len()].copy_from_slice(text);
@@ -5283,6 +5370,176 @@ mod version_negotiation_tests {
             ControlNode::<8, 64>::prepare_alloc_stateless(true, &short),
             (0, 0)
         );
+    }
+
+    /// Slot tables of at most `N` entries each: an insert past that fails as an allocation failure does.
+    struct CappedSlots<T, const N: usize>(std::vec::Vec<Option<T>>);
+    impl<T, const N: usize> crate::rmapi::slab::SlotStorage<T> for CappedSlots<T, N> {
+        const EMPTY: Self = Self(std::vec::Vec::new());
+        fn as_slice(&self) -> &[Option<T>] {
+            self.0.as_slice()
+        }
+        fn as_mut_slice(&mut self) -> &mut [Option<T>] {
+            self.0.as_mut_slice()
+        }
+        fn push_none(&mut self) -> Option<usize> {
+            if self.0.len() >= N {
+                return None;
+            }
+            let idx = self.0.len();
+            self.0.push(None);
+            Some(idx)
+        }
+    }
+    struct CappedAlloc<const N: usize>;
+    impl<const N: usize> RmAlloc for CappedAlloc<N> {
+        type Slots<T> = CappedSlots<T, N>;
+        type Vec<T> = std::vec::Vec<T>;
+    }
+
+    #[test]
+    fn a_failed_rusd_export_replacement_keeps_the_export() {
+        // every table holds 16 entries: the RUSD aliases are filled up to one short before the replacement
+        let mut node: ControlNode<0, 0, CappedAlloc<16>> = ControlNode::new();
+        node.gpus.add(ga102_gpu()).unwrap();
+        node.gpu_open(0).unwrap();
+        let (owner, client, fd_owner, gpu) = (0x1001, 0xc1d0_0001u32, 0xfd42u64, 0xb300u32);
+        alloc_root(&mut node, owner, client);
+        let h_dev = alloc_device(&mut node, owner, client);
+        node.classes.rusd.add_buffer(gpu, 0x1000, false).unwrap();
+        assert_eq!(node.classes.rusd.add_object(gpu, client, h_dev), status::OK);
+        node.exports
+            .fds
+            .insert(ExportFd {
+                owner: fd_owner,
+                device_instance: 0,
+                gpu_instance_id: u32::MAX,
+                max_objects: 1,
+                metadata: [0; 64],
+            })
+            .unwrap();
+        for i in 0..15 {
+            assert_eq!(
+                node.classes
+                    .rusd
+                    .add_alias(client, h_dev, client, 0x100 + i),
+                status::OK
+            );
+        }
+        assert_eq!(node.export_slot(fd_owner, 0, client, h_dev), status::OK);
+        let slot = node.exports.find_slot(fd_owner, 0).unwrap();
+        let first = node.exports.slots[slot].unwrap().rusd_ref.unwrap();
+        // no room for the replacement's reference: refused, and the export stays as it was
+        assert_eq!(
+            node.export_slot(fd_owner, 0, client, h_dev),
+            status::INSUFFICIENT_RESOURCES
+        );
+        let slot = node.exports.find_slot(fd_owner, 0).unwrap();
+        assert_eq!(node.exports.slots[slot].unwrap().rusd_ref, Some(first));
+        assert_eq!(node.classes.rusd.object_gpu(0, first), Some(gpu));
+        // still importable: once an entry is free again, an import references the same object through it
+        node.classes.rusd.remove_object(client, 0x100);
+        assert_eq!(
+            node.classes.rusd.add_alias(0, first, client, 0x300),
+            status::OK
+        );
+        assert_eq!(node.classes.rusd.object_gpu(client, 0x300), Some(gpu));
+    }
+
+    #[test]
+    fn a_replaced_rusd_export_takes_its_reference_before_the_old_one_goes() {
+        let mut node = ControlNode::<0, 0>::new();
+        node.gpus.add(ga102_gpu()).unwrap();
+        node.gpu_open(0).unwrap();
+        let (owner, client, fd_owner, gpu) = (0x1001, 0xc1d0_0001u32, 0xfd42u64, 0xb300u32);
+        alloc_root(&mut node, owner, client);
+        let h_dev = alloc_device(&mut node, owner, client);
+        // a resource the export can snapshot that the RUSD table knows as a 0xde object
+        node.classes.rusd.add_buffer(gpu, 0x1000, false).unwrap();
+        assert_eq!(node.classes.rusd.add_object(gpu, client, h_dev), status::OK);
+        node.exports
+            .fds
+            .insert(ExportFd {
+                owner: fd_owner,
+                device_instance: 0,
+                gpu_instance_id: u32::MAX,
+                max_objects: 1,
+                metadata: [0; 64],
+            })
+            .unwrap();
+        let rusd_ref = |node: &ControlNode<0, 0>| {
+            let i = node.exports.find_slot(fd_owner, 0).unwrap();
+            node.exports.slots[i].unwrap().rusd_ref.unwrap()
+        };
+        assert_eq!(node.export_slot(fd_owner, 0, client, h_dev), status::OK);
+        let first = rusd_ref(&node);
+        // the replacement holds the slot's other key; the replaced reference is gone
+        assert_eq!(node.export_slot(fd_owner, 0, client, h_dev), status::OK);
+        let second = rusd_ref(&node);
+        assert_ne!(first, second);
+        assert_eq!(node.classes.rusd.object_gpu(0, second), Some(gpu));
+        assert_eq!(node.classes.rusd.object_gpu(0, first), None);
+        // the source goes: the export carries the object
+        node.classes.rusd.remove_object(client, h_dev);
+        assert_eq!(node.classes.rusd.object_gpu(0, second), Some(gpu));
+        assert!(!node.classes.rusd.needs_reconcile());
+        // an export that fails leaves the slot's export as it was
+        assert_eq!(
+            node.export_slot(fd_owner, 0, 0, second),
+            status::OBJECT_NOT_FOUND
+        );
+        assert_eq!(rusd_ref(&node), second);
+    }
+
+    #[test]
+    fn a_removed_gpus_attachments_go_with_it() {
+        let mut table: ExportFdTable = ExportFdTable::new();
+        for gpu_id in [0, 0xb300, 0xb400] {
+            table
+                .attached_owners
+                .insert(AttachedFd {
+                    owner: 0xfd42,
+                    gpu_id,
+                })
+                .unwrap();
+        }
+        table.forget_gpu(0xb300);
+        let left: std::vec::Vec<u32> = table
+            .attached_owners
+            .iter()
+            .flatten()
+            .map(|a| a.gpu_id)
+            .collect();
+        assert_eq!(left, [0, 0xb400]);
+    }
+
+    #[test]
+    fn a_failed_export_keeps_the_files_gpu_attachments() {
+        let mut table: ExportFdTable = ExportFdTable::new();
+        table
+            .attached_owners
+            .insert(AttachedFd {
+                owner: 0xfd42,
+                gpu_id: 0,
+            })
+            .unwrap();
+        table
+            .fds
+            .insert(ExportFd {
+                owner: 0xfd42,
+                device_instance: 0,
+                gpu_instance_id: u32::MAX,
+                max_objects: 1,
+                metadata: [0; 64],
+            })
+            .unwrap();
+        table.remove_fd(0xfd42);
+        assert!(table.find_fd(0xfd42).is_none());
+        assert!(table
+            .attached_owners
+            .iter()
+            .flatten()
+            .any(|a| a.owner == 0xfd42));
     }
 
     #[test]

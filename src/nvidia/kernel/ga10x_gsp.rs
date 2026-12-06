@@ -198,8 +198,18 @@ pub(crate) struct PciInfo {
     pub page_size: u64,
     pub domain: u32,
     pub link_cap: u32,
+    pub hypervisor_type: u32,
     pub is_passthru: u8,
-    pub pad2: [u8; 7],
+    pub oor_arch: u8,
+    pub upstream_l0s_unsupported: u8,
+    pub upstream_l1_unsupported: u8,
+    pub upstream_address_valid: u8,
+    pub fhb_revision_id: u8,
+    pub fhb_device_id: u16,
+    pub fhb_vendor_id: u16,
+    pub fhb_subdevice_id: u16,
+    pub fhb_subvendor_id: u16,
+    pub pad2: [u8; 6],
 }
 
 // ---- logging: a static message and up to four values ----
@@ -574,6 +584,9 @@ pub(crate) struct Ga10xGsp {
     dma: LinuxDma,
     dma_open: bool,
     bus_master: bool,
+    /// Set once every firmware image is loaded (`gsprm_load`): a failure before it (a firmware file missing or
+    /// refused) started nothing on the GPU's falcons, so it is no boot attempt.
+    firmware_loaded: bool,
     pub layout: fw::FbLayout,
     wpr: nv_rs_core::gpu::gsp_boot::GspFwWprMeta,
     queues: fw::Queues,
@@ -2413,7 +2426,7 @@ impl Ga10xGsp {
         use nv_rs_core::gpu::gsp_rpc::{RpcHeader, NVDM_TYPE_RM_RPC, RPC_HEADER_BYTES};
         let max = gsp_gmc::gmc::max_rpc_size() as usize;
         if tx_len + RPC_HEADER_BYTES > max {
-            return Err((E2BIG, false));
+            return self.rpc_gmc_large(function, buf, tx_len);
         }
         let seq = self.rpc_seq;
         self.rpc_seq = self.rpc_seq.wrapping_add(1);
@@ -2432,10 +2445,31 @@ impl Ga10xGsp {
         // published (ambiguous)
         self.send_gmc(NVDM_TYPE_RM_RPC, (RPC_HEADER_BYTES + tx_len) as u32)
             .map_err(|e| (e, e != ETIMEDOUT && e != E2BIG && e != EFAULT))?;
+        self.wait_rpc_gmc(function, seq)?;
+        let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
+        // the reply is read from its own record only: a length past the record is a malformed reply
+        let payload = status_payload(elem);
+        let m = fw::RpcReply::parse(payload).map_err(|_| (EIO, true))?;
+        if m.length as usize > payload.len() {
+            return Err((EIO, true));
+        }
+        let n = (m.length as usize)
+            .saturating_sub(RPC_HEADER_BYTES)
+            .min(max - RPC_HEADER_BYTES);
+        let c = n.min(buf.len());
+        let from = ELEM_PAYLOAD + RPC_HEADER_BYTES;
+        fw::copy(&mut buf[..c], &elem[from..from + c]);
+        Ok((m.result, n))
+    }
+
+    /// `_kgspRpcRecvPoll` for one RM RPC record `(function, seq)` (`rpcRecvPoll`): drains the status queue until it
+    /// is the record in the element scratch. Every error here comes after the request was published.
+    #[inline(never)]
+    fn wait_rpc_gmc(&mut self, function: u32, seq: u32) -> Result<(), (i32, bool)> {
         let end = now_ns() + RPC_TIMEOUT_MS * 1_000_000;
         loop {
             match self.drain_gmc(function, seq, end, false) {
-                Ok(true) => break,
+                Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(e) => return Err((e, true)),
             }
@@ -2452,20 +2486,104 @@ impl Ga10xGsp {
             }
             sleep_us(20);
         }
-        let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
-        // the reply is read from its own record only: a length past the record is a malformed reply
-        let payload = status_payload(elem);
-        let m = fw::RpcReply::parse(payload).map_err(|_| (EIO, true))?;
-        if m.length as usize > payload.len() {
-            return Err((EIO, true));
+    }
+
+    /// `_issueRpcAndWaitLarge(.., bBidirectional = NV_TRUE)` (615.71.09 `vgpu/rpc.c` `_issueRpcLarge`) for an RPC
+    /// longer than one record: the request (`RPC_HEADER_BYTES + tx_len` bytes, here `buf[..tx_len]` behind the
+    /// header) goes as one `maxRpcSize` record of `function`, then `CONTINUATION_RECORD`s of up to `maxRpcSize` less
+    /// the header, each with the next sequence; the reply is the record `(function, first sequence)` followed by one
+    /// `CONTINUATION_RECORD` per sequence sent, their payloads written back over `buf` up to the request's size. The
+    /// result is that of the last record received, as stock reads it from the message header it last filled.
+    #[inline(never)]
+    fn rpc_gmc_large(
+        &mut self,
+        function: u32,
+        buf: &mut [u8],
+        tx_len: usize,
+    ) -> Result<(u32, usize), (i32, bool)> {
+        use nv_rs_core::gpu::gsp_rpc::{
+            func, RpcHeader, NVDM_TYPE_RM_RPC, RPC_HEADER_BYTES as HDR,
+        };
+        let max = gsp_gmc::gmc::max_rpc_size() as usize;
+        let buf_size = HDR + tx_len;
+        let first_seq = self.rpc_seq;
+        // the first record: `NV_MIN(bufSize, maxRpcSize)` bytes, its header length that record's
+        let mut off = max - HDR;
+        let mut published = false;
+        let mut records = 0u32;
+        loop {
+            let (fun, chunk) = if !published {
+                (function, max - HDR)
+            } else {
+                (func::CONTINUATION_RECORD, (tx_len - off).min(max - HDR))
+            };
+            let from = if published { off } else { 0 };
+            let seq = self.rpc_seq;
+            self.rpc_seq = self.rpc_seq.wrapping_add(1);
+            let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
+            let msg = &mut elem[ELEM_PAYLOAD..ELEM_PAYLOAD + max];
+            fw::zero(msg);
+            let mut h = RpcHeader::request(fun, chunk as u32, seq, 0);
+            if published {
+                // a continuation record's header is zeroed, then given version, signature, length and function
+                h.rpc_result = 0;
+                h.rpc_result_private = 0;
+            }
+            h.encode(msg).map_err(|_| (EINVAL, published))?;
+            fw::copy(&mut msg[HDR..HDR + chunk], &buf[from..from + chunk]);
+            self.send_gmc(NVDM_TYPE_RM_RPC, (HDR + chunk) as u32)
+                .map_err(|e| {
+                    let sent = published || (e != ETIMEDOUT && e != E2BIG && e != EFAULT);
+                    (e, sent)
+                })?;
+            if published {
+                off += chunk;
+                records += 1;
+            }
+            published = true;
+            if off >= tx_len {
+                break;
+            }
         }
-        let n = (m.length as usize)
-            .saturating_sub(RPC_HEADER_BYTES)
-            .min(max - RPC_HEADER_BYTES);
-        let c = n.min(buf.len());
-        let from = ELEM_PAYLOAD + RPC_HEADER_BYTES;
-        fw::copy(&mut buf[..c], &elem[from..from + c]);
-        Ok((m.result, n))
+        // the reply: `(function, first sequence)`, then a continuation per sequence until the request's size is
+        // filled; each record no longer than `maxRpcSize` and, past the first, at least a header
+        self.wait_rpc_gmc(function, first_seq)?;
+        let (mut result, mut got) = {
+            let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
+            let payload = status_payload(elem);
+            let m = fw::RpcReply::parse(payload).map_err(|_| (EIO, true))?;
+            let len = m.length as usize;
+            if len > max || len > payload.len() {
+                return Err((EIO, true));
+            }
+            let n = len.min(buf_size) - HDR;
+            let from = ELEM_PAYLOAD + HDR;
+            fw::copy(&mut buf[..n], &elem[from..from + n]);
+            (m.result, n)
+        };
+        let mut seq = first_seq.wrapping_add(1);
+        while got < tx_len {
+            if records == 0 {
+                // more continuations than were sent would be needed: stock asserts recordCount == 0
+                return Err((EIO, true));
+            }
+            self.wait_rpc_gmc(func::CONTINUATION_RECORD, seq)?;
+            let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
+            let payload = status_payload(elem);
+            let m = fw::RpcReply::parse(payload).map_err(|_| (EIO, true))?;
+            let len = m.length as usize;
+            if len > max || len < HDR || len > payload.len() {
+                return Err((EIO, true));
+            }
+            let n = (len - HDR).min(tx_len - got);
+            let from = ELEM_PAYLOAD + HDR;
+            fw::copy(&mut buf[got..got + n], &elem[from..from + n]);
+            result = m.result;
+            got += n;
+            records -= 1;
+            seq = seq.wrapping_add(1);
+        }
+        Ok((result, got))
     }
 
     /// Whether the DMA context is closed: GSP-RM and the falcons are stopped and their system memory freed.
@@ -2870,6 +2988,13 @@ impl Ga10xGsp {
         let bdf = (u64::from(info.domain) << 32)
             | u64::from(info.dev_id & 0xff00)
             | u64::from((info.dev_id >> 3) & 0x1f);
+        let fhb = fw::BusInfo {
+            device_id: info.fhb_device_id,
+            vendor_id: info.fhb_vendor_id,
+            subdevice_id: info.fhb_subdevice_id,
+            subvendor_id: info.fhb_subvendor_id,
+            revision_id: info.fhb_revision_id,
+        };
         let s = fw::SystemInfo {
             bar0: info.bar[0],
             bar1: info.bar[1],
@@ -2886,13 +3011,29 @@ impl Ga10xGsp {
             subsystem_vendor: info.subsystem_vendor,
             subsystem_device: info.subsystem_device,
             revision: info.revision,
+            oor_arch: info.oor_arch,
             behind_bridge: info.behind_bridge != 0,
             flr_supported: info.flr_supported != 0,
             bar0_64b: info.bar0_64b != 0,
+            upstream_l0s_unsupported: info.upstream_l0s_unsupported != 0,
+            upstream_l1_unsupported: info.upstream_l1_unsupported != 0,
+            upstream_address_valid: info.upstream_address_valid != 0,
+            fhb_bus_info: fhb,
+            chipset_id_info: fw::BusInfo::default(),
+            hypervisor_type: info.hypervisor_type,
             is_passthru: info.is_passthru != 0,
             link_cap: info.link_cap,
             host_page_size: info.page_size,
         };
+        note(
+            self.pci,
+            b"sysinfo (hypervisor, passthru, fhb vid:did, up_aspm_dis)\0",
+            u64::from(info.hypervisor_type),
+            u64::from(info.is_passthru),
+            (u64::from(info.fhb_vendor_id) << 16) | u64::from(info.fhb_device_id),
+            (u64::from(info.upstream_l1_unsupported) << 1)
+                | u64::from(info.upstream_l0s_unsupported),
+        );
         let mut b = Bytes::zeroed(fw::SYSTEM_INFO_BYTES)?;
         fw::write_system_info(b.get(), &s).map_err(fw_errno)?;
         // acpiMethodData (_DOD, JT and Optimus _DSM) and bIsPrimary, as nouveau and OpenRM fill them on Optimus
@@ -3136,6 +3277,7 @@ impl Ga10xGsp {
         self.program_sysmem_flush()?;
         self.bootloader_load()?;
         self.gsprm_load()?;
+        self.firmware_loaded = true;
         self.libos_init()?;
         if !self.gmc {
             // 615: GSP_SET_SYSTEM_INFO and SET_REGISTRY are deprecated; the data goes with GMCAPI GSP_INIT
@@ -3513,9 +3655,12 @@ impl Ga10xGsp {
     #[inline(never)]
     fn unload(&mut self) -> bool {
         if self.rd(0) == u32::MAX {
-            self.error(b"unload: BAR0 reads all-ones (device gone)\0", 0, 0, 0, 0);
+            // all-ones is a removed device, but also one behind a failed link or in D3cold whose falcons may still
+            // master the bus once it comes back: nothing here shows them stopped, so the system memory is kept and
+            // the slot stays quarantined (a leak rather than a device writing into reused pages)
+            self.error(b"unload: BAR0 reads all-ones (falcons not confirmed stopped)\0", 0, 0, 0, 0);
             self.running = false;
-            return true;
+            return false;
         }
         if self.ga100_hbm_baseline != 0 {
             let mut io = PciRegIo(self.pci);
@@ -4594,10 +4739,12 @@ pub(crate) fn alloc_state() -> Option<Heap<Ga10xGsp>> {
 /// quarantine the GPU slot whenever falcons could not be confirmed stopped or a GA100 HBM baseline
 /// remains unrestored. `h` is the zeroed state from [`alloc_state`], allocated by the caller before the boot starts,
 /// so a failed allocation is told apart from a boot that touched the GPU.
+/// The error is `(errno, dma_leaked, pending_hbm_baseline, firmware_loaded)`: `firmware_loaded` false means the boot
+/// stopped before every firmware image was loaded, with nothing started on the falcons.
 pub(crate) fn boot(
     mut h: Heap<Ga10xGsp>,
     pci: *mut c_void,
-) -> Result<Heap<Ga10xGsp>, (i32, bool, u32)> {
+) -> Result<Heap<Ga10xGsp>, (i32, bool, u32, bool)> {
     let g = h.get();
     Ga10xGsp::new_into(g, pci);
     g.gmc = gmc_active();
@@ -4646,7 +4793,7 @@ pub(crate) fn boot(
     };
     g.dma = dma.map_err(|e| {
         error(pci, b"DMA context\0", e.0 as u64, 0, 0, 0);
-        (e.0, false, 0)
+        (e.0, false, 0, false)
     })?;
     g.dma_open = true;
     // Turing turns bus mastering on only once FWSEC-FRTS is about to run (`fwsec_frts`), so a refusal before it
@@ -4659,13 +4806,14 @@ pub(crate) fn boot(
     let r = g.init().and_then(|()| g.boot());
     if let Err(e) = r {
         error(pci, b"boot failed\0", e as u64, 0, 0, 0);
+        let firmware_loaded = g.firmware_loaded;
         let fini = g.fini();
         let dma_leaked = !fini.dma_closed;
         if dma_leaked {
             // system memory kept on purpose (the falcons were not confirmed stopped): leak the state
             let _ = h.into_raw();
         }
-        return Err((e, dma_leaked, fini.pending_hbm_baseline));
+        return Err((e, dma_leaked, fini.pending_hbm_baseline, firmware_loaded));
     }
     Ok(h)
 }

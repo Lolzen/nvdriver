@@ -173,6 +173,8 @@ FACTS = {
     "gr_info_v2.sizeof": "sizeof(NV2080_CTRL_GR_GET_INFO_V2_PARAMS)",
     "gr_info_v2.grRouteInfo": "offsetof(NV2080_CTRL_GR_GET_INFO_V2_PARAMS, grRouteInfo)",
     "NV2080_CTRL_GR_INFO_MAX_SIZE": "NV2080_CTRL_GR_INFO_MAX_SIZE",
+    # GPU_GET_INFO (v1, list behind a user pointer): the longest list
+    "NV2080_CTRL_GPU_INFO_MAX_LIST_SIZE": "NV2080_CTRL_GPU_INFO_MAX_LIST_SIZE",
     # allocation blocks the kernel side fills for GSP-RM (alloc/alloc_channel.h, cla06c.h)
     "tsg.sizeof": "sizeof(NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS)",
     "chan.sizeof": "sizeof(NV_CHANNEL_ALLOC_PARAMS)",
@@ -291,6 +293,7 @@ PROFILE_FACTS = {
     "layout.rm.gr_get_info_v2_bytes": "gr_info_v2.sizeof",
     "layout.rm.gr_get_info_v2_route": "gr_info_v2.grRouteInfo",
     "layout.rm.gr_info_max_size": "NV2080_CTRL_GR_INFO_MAX_SIZE",
+    "layout.rm.gpu_info_max_list_size": "NV2080_CTRL_GPU_INFO_MAX_LIST_SIZE",
     "layout.rm.channel_group_alloc_bytes": "tsg.sizeof",
     "layout.rm.channel_alloc.bytes": "chan.sizeof",
     "layout.rm.channel_alloc.user_end": "chan.hObjectEccError.end",

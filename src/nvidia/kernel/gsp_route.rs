@@ -660,8 +660,8 @@ fn ensure_client(g: &mut Ga10xGpu, client: u32, owner: u64) -> bool {
 
 /// The 615 RM's two table-less forwards (`rmapi::abi`): a GSS-legacy command (bit 15; `RmGssLegacyRpcCmd`, ahead of
 /// any table) and any command on a BinaryApi object (`binapiControl_IMPL`). `Some(status)`: the answer, GSP-RM's or a
-/// check's; never nvdriver's own 580 bodies. A block GSP-RM cannot take in one RPC (stock splits it into continuation
-/// records, which the 615 queue here does not send yet) is NOT_SUPPORTED. `None`: neither rule applies.
+/// check's; never nvdriver's own 580 bodies. A block GSP-RM cannot take in one RPC goes in continuation records
+/// (`Ga10xGpu::rm_control_large`, stock `_issueRpcAndWaitLarge`). `None`: neither rule applies.
 #[inline(never)]
 fn pass_through_gmc(
     g: &mut Ga10xGpu,
@@ -694,7 +694,11 @@ fn pass_through_gmc(
         - nv_rs_core::gpu::gsp_rpc::RM_CONTROL_HEADER_BYTES;
     let st = match checked {
         Err(st) => st,
-        Ok(()) if params.len() > flat => ST_NOT_SUPPORTED,
+        Ok(()) if params.len() > flat => match g.rm_control_large(client, object, cmd, params) {
+            Ok(st) => st,
+            Err(e) if e == crate::ga10x_gsp::ENOMEM => ST_NO_MEMORY,
+            Err(_) => ST_INVALID_STATE,
+        },
         Ok(()) => match g.rm_control(client, object, cmd, params) {
             Ok(st) => st,
             Err(_) => ST_INVALID_STATE,
@@ -1047,7 +1051,9 @@ pub(crate) fn pre(
     // native `providers::kernel_bus::host_caps` answers, as for the v1 form.
     // `0x2080_183c` (BUS_GET_PCI_INFO_V2) is newer than the 580.178.04 export table; it has a
     // synthetic descriptor for the pre-GSP path only, so keep it on host `Node` here as before.
-    if matches!(cmd, 0x0080_1401 | 0x0080_1402 | 0x2080_8165 | 0x2080_183c) {
+    // CPU-RM's compute policy query (`0x2080_0195`) stays here too: GSP-RM refuses it with
+    // `0x57`, and cuInit then returns 100.
+    if nv_rs_core::rmapi::server::gsp_host_side_control(cmd) {
         return None;
     }
     let kernel_caller = owner == KERNEL_MODESET_OWNER;
@@ -2555,6 +2561,7 @@ fn sync_hwmon_from_gsp_reply(node: &mut Node, gpu_id: u32, cmd: u32, params: &[u
             if let Some(khz) = mclk {
                 if let Some(f) = node.gpus.facts_mut(gpu_id) {
                     f.live_mclk_khz = khz;
+                    f.live_mclk_observed = true;
                 }
                 if khz >= 1000 {
                     sample.mem_mhz = khz / 1000;
@@ -2642,11 +2649,16 @@ fn patch_fb_info_v2_heap(
     };
     // HEAP_SIZE: the stock CPU-RM's PMA total for GSP-RM's region table (CUDA's total memory) where the boot decoded
     // one (615: `fb_heap_gmc::pma_total`; 0 otherwise). The kernel-side pool counts as in use, as the stock RM's own
-    // PMA allocations do: HEAP_FREE stays what the client allocator can still hand out.
+    // PMA allocations do: HEAP_FREE stays what the client allocator can still hand out. A VRAM limit (`vram_limit_mb`)
+    // caps it as it caps RAM_SIZE and the client region.
+    let pma_total = match g.mem.vram_limit_bytes {
+        0 => g.mem.info.pma_total,
+        limit => g.mem.info.pma_total.min(limit),
+    };
     nv_rs_core::rmapi::gpu::patch_fb_info_v2_gsp_reply(
         params,
         g.mem.vram_limit_bytes,
-        total.max(g.mem.info.pma_total),
+        total.max(pma_total),
         free,
         largest_free,
     );
@@ -2687,11 +2699,12 @@ pub(crate) fn post(
     owner: u64,
     value: i32,
 ) {
-    // RUSD objects freed by this escape (or before it) drop out of what GSP-RM polls
+    // RUSD objects freed by this escape drop out of what GSP-RM polls
     rusd_reconcile(node);
     if value != 0 {
         return;
     }
+    rusd_retry_for(node, owner, escape, top);
     match escape {
         0x2a if top.len() >= 32 => {
             let cmd = rd(top, 8);
@@ -3026,11 +3039,17 @@ fn map_dma_ga10x_no_flush(
     } else {
         avail
     };
+    // System and user-page backings hold whole pages, so a sub-page object (the 0xc70-byte RUSD buffer) still
+    // maps its last page; video ranges stay inside the object's own bytes.
+    let backing_end = match mem.backing {
+        nv_rs_core::rmapi::memory::Backing::Video { .. } => mem.size,
+        _ => mem.size.div_ceil(0x1000).saturating_mul(0x1000),
+    };
     let map_len = page_off
         .saturating_add(raw_len)
         .div_ceil(0x1000)
         .saturating_mul(0x1000)
-        .min(mem.size - aligned_off);
+        .min(backing_end.saturating_sub(aligned_off));
     let Some(va_end_excl) = va.checked_add(map_len) else {
         return Err(ST_INVALID_ARGUMENT);
     };
@@ -6831,7 +6850,8 @@ pub(crate) fn rusd_link(
         u64::from(b.default_interval_ms),
         0,
     );
-    let _ = node.classes.rusd.link(gpu, rusd_send);
+    // through `g`, which this path already holds: a lookup (`rusd_send`) would make a second `&mut` to it
+    let _ = node.classes.rusd.link(gpu, |_, req| rusd_send_on(g, req));
 }
 
 /// The SET_DATA_POLL RPC of `rmapi::rusd` (`_gpushareddataSendDataPollRpc`) on GSP-RM's internal subdevice.
@@ -6839,6 +6859,11 @@ fn rusd_send(gpu: u32, req: rusd::PollRequest) -> nv_rs_abi::NvStatus {
     let Some(g) = ga10x::get(gpu) else {
         return nv_rs_abi::NvStatus(ST_INVALID_STATE);
     };
+    rusd_send_on(g, req)
+}
+
+/// [`rusd_send`] on a GPU the caller already holds.
+fn rusd_send_on(g: &mut Ga10xGpu, req: rusd::PollRequest) -> nv_rs_abi::NvStatus {
     let mut p = rusd::set_data_poll_params(req);
     let (c, s) = (g.mem.info.client, g.mem.info.subdevice);
     let r = g.rm_control(c, s, rusd::cmd_set_data_poll(), &mut p);
@@ -6856,7 +6881,40 @@ fn rusd_send(gpu: u32, req: rusd::PollRequest) -> nv_rs_abi::NvStatus {
     }
 }
 
-/// The poll update of `0xde` objects freed since the last call (their destructors' `_handlePollMaskHelper`).
+/// After an escape [`pre`] answered (routed to GSP-RM): RUSD objects it freed drop out of what GSP-RM polls, and a
+/// control on a GPU carries that GPU's pending RUSD retry.
+pub(crate) fn post_routed(node: &mut Node, owner: u64, escape: u32, top: &[u8]) {
+    rusd_reconcile(node);
+    rusd_retry_for(node, owner, escape, top);
+}
+
+/// A pending RUSD update of a GPU (a failed one, a refused replay after a restart) rides on a control that reached
+/// that GPU (routed to its GSP-RM by [`pre`] or answered natively before [`post`]), never on an unrelated escape:
+/// only a control that succeeded, on an object whose client the caller owns (the same ownership `rusd_control`
+/// asks before it sends anything), so a caller cannot put firmware work on a GPU it holds no client of.
+pub(crate) fn rusd_retry_for(node: &mut Node, owner: u64, escape: u32, top: &[u8]) {
+    if escape != 0x2a || top.len() < 32 || rd(top, 28) != 0 {
+        return;
+    }
+    let (client, object) = (rd(top, 0), rd(top, 4));
+    let native = node
+        .classes
+        .find(client, object)
+        .map(|e| e.gpu_id)
+        .filter(|&g| g != 0);
+    let gpu = match native {
+        Some(g) => Some(g).filter(|_| node.server.client_owner(client) == Some(owner)),
+        None => find(client, object)
+            .map(|m| m.gpu)
+            .filter(|&g| find_root(g, client).is_some_and(|r| r.owner == owner)),
+    };
+    if let Some(gpu) = gpu.filter(|&g| node.classes.rusd.needs_retry(g)) {
+        node.classes.rusd.retry(gpu, rusd_send);
+    }
+}
+
+/// The poll update of `0xde` objects freed since the last call (their destructors' `_handlePollMaskHelper`); a
+/// pending retry is not this call's ([`post`] runs it on the GPU's own controls).
 pub(crate) fn rusd_reconcile(node: &mut Node) {
     if node.classes.rusd.needs_reconcile() {
         node.classes.rusd.reconcile(rusd_send);
