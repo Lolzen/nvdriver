@@ -1743,6 +1743,9 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
     // set once GSP-RM's firmware is loaded: a failure before that (the allocations below, a firmware file missing or
     // refused) started nothing on the falcons and is no boot attempt
     let mut firmware_started = false;
+    // GSP-RM booted, the kernel-side RM setup failed and the teardown confirmed GSP-RM stopped with nothing kept:
+    // the same clean stop that re-arms a published GPU (`end`)
+    let mut stopped_cleanly = false;
     let r = (|| -> Result<*mut Ga10xGpu, (i32, bool, u32)> {
         // Safety: Ga10xGpu is valid all-zero (integers, bools, raw pointers, and the all-zero parts below).
         let mut h = unsafe { Heap::<Ga10xGpu>::zeroed() }.ok_or((ENOMEM, false, 0))?;
@@ -1776,6 +1779,7 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
                 0,
             );
             let (dma_leaked, pending_hbm) = g.teardown();
+            stopped_cleanly = !dma_leaked && pending_hbm == 0;
             return Err((e, dma_leaked, pending_hbm));
         }
         if g.gmc() {
@@ -1803,9 +1807,11 @@ fn boot(pci: *mut c_void, gpu_id: u32) -> Result<(), i32> {
             Ok(())
         }
         Err((e, dma_leaked, pending_hbm)) => {
-            if !firmware_started {
+            if !firmware_started || stopped_cleanly {
                 // out of memory or a firmware file missing or refused, before anything ran on the falcons and with
-                // the cleanup confirmed (no DMA or HBM state kept): not an attempt, the next open may boot it
+                // the cleanup confirmed (no DMA or HBM state kept): not an attempt, the next open may boot it; and a
+                // GSP-RM that booted but whose kernel-side RM setup failed, confirmed stopped as a published GPU's
+                // end is. A failed GSP-RM boot itself keeps its attempt.
                 gmc_rearm(gpu_id);
             }
             let quarantine = dma_leaked || pending_hbm != 0;
