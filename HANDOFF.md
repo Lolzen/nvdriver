@@ -20,6 +20,19 @@ gaming under 615, further releases) follows later. Log and procedure: `reports/a
   modprobe.blacklist=nvidia_drm,nvidia_modeset`. The kernel's `module_blacklist` also refuses insmod by path.
 - **A3 (Stage 2) in the same tool:** `STAGE=2` loads nvidia_rs's own `nvidia_rs_modeset.ko` / `nvidia_rs_drm.ko`
   (`compat_drm_name=1`) instead of the bridge and the stock modules, and needs no stock build.
+- **A2 tooling:**
+  - `MODE=session` runs the user's own X session on the staged 580 userspace: 32-bit libraries, and vendor
+    files with absolute paths for the Steam runtime, for at most `SESSION_MINUTES`.
+  - `tools/ada_gaming_bench.py` covers glmark2, vkmark, Xonotic, a soak with Xid check, MangoHud summaries and
+    the stock-against-rs comparison.
+  - `tools/gpu_fault_probe.py` raises a deliberate MMU fault and checks that a fresh context recovers.
+- **A4 parts:**
+  - `SUSPEND=1`: a 20 s rtcwake suspend with the picture up, confirmed on screen.
+  - `FBDEV=1`: console hand-over.
+  - The verdict asks for all monitors.
+  - `prepare` records the stock display reference ([O]).
+- **Nothing of track A has run on hardware yet**; every piece is offline-checked only (bash -n, shellcheck, the
+  staging and the MangoHud/compare logic on synthetic input).
 - **First open question:** do the stock 580.178.04 kernel modules build for kernel 7.3.1? (`prepare` stops with the
   log if not; the user checks it.) Void's 7.3 configuration has `CONFIG_MODVERSIONS` off.
 
