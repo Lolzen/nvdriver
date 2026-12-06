@@ -2,8 +2,9 @@
 //! RM API tables of NVIDIA 615.71.09: exported control methods, NVOC class ancestry and the resource
 //! list of the open-kernel flavor's RM (`kernel-open/nvidia/nv-kernel.o_binary` sha256
 //! cf9b219820207251c18b166f26f14d0ad41a25e4e337954905a114dbd0986a21), decoded by tools/decode_rmapi_tables.py. Its methods keep
-//! their names, so `handler` is 0. GSS-legacy commands (bit 15) are not here: that RM forwards them to
-//! GSP-RM first.
+//! their names, so `handler` is 0. GSS-legacy commands (bit 15) that a class exports stay listed as
+//! exported, but that RM forwards every GSS-legacy command to GSP-RM before any table lookup
+//! (`rmapi::abi::gss_legacy`): their rows are never used to dispatch or size a control.
 
 use crate::resources::ResourceDescriptor;
 use crate::rmapi::control_table::ControlMethod;

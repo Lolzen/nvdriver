@@ -165,7 +165,7 @@ fn gmcapi_matches_reference_trace() {
                             event(&mut log, command, &payload);
                             0 // a failed event is only logged
                         }
-                        StatusRecord::Ignored => 0,
+                        StatusRecord::OversizedGmcEvent { .. } | StatusRecord::Ignored => 0,
                     };
                 log.push(format!("-> {r}"));
             }
@@ -559,6 +559,43 @@ fn channel_alloc_layouts() {
     assert!(!sub_device_id_valid(0x1));
     assert!(!sub_device_id_valid(0x30));
     assert!(!sub_device_id_valid(0x1_0000));
+}
+
+#[test]
+fn gmc_event_data_must_fit_its_record() {
+    use crate::gpu::gsp_rpc::{GMCAPI_HEADER_BYTES, NVDM_TYPE_GMCAPI};
+    // a GMCAPI request (no response flag) declaring 8 data bytes: dispatched when the record holds them, not when
+    // its logical extent ends earlier, however large the staging copy behind it
+    let mut rec = std::vec![0u8; GMCAPI_HEADER_BYTES + 8];
+    rec[0..4].copy_from_slice(&0x55u32.to_le_bytes());
+    rec[4..8].copy_from_slice(&8u32.to_le_bytes());
+    assert_eq!(
+        classify_status_record(NVDM_TYPE_GMCAPI, &rec, 0, u32::MAX),
+        StatusRecord::GmcEvent {
+            command: 0x55,
+            size: 8
+        }
+    );
+    assert_eq!(
+        classify_status_record(
+            NVDM_TYPE_GMCAPI,
+            &rec[..GMCAPI_HEADER_BYTES + 7],
+            0,
+            u32::MAX
+        ),
+        StatusRecord::OversizedGmcEvent {
+            command: 0x55,
+            size: 8
+        }
+    );
+    rec[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        classify_status_record(NVDM_TYPE_GMCAPI, &rec, 0, u32::MAX),
+        StatusRecord::OversizedGmcEvent {
+            command: 0x55,
+            size: u32::MAX
+        }
+    );
 }
 
 #[test]

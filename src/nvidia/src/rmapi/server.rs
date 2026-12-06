@@ -1646,10 +1646,15 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         if self.clients[slot].is_some_and(|client| client.owner != caller.owner) {
             return ControlPlan::Done(status::INVALID_CLIENT);
         }
-        if control_info(request.cmd).is_some_and(|method| {
-            method.param_size != request.params_size
-                && extra_control_size(request.cmd) != Some(request.params_size)
-        }) || (request.params_size != 0) != request.pointer_nonnull
+        // a GSS-legacy command of the 615 interface goes to GSP-RM before any table lookup
+        // (`RmDeprecatedGetControlHandler` -> `RmGssLegacyRpcCmd`): an exported row of it sizes nothing
+        let table_sized = !abi::gss_legacy(abi::current(), request.cmd);
+        if (table_sized
+            && control_info(request.cmd).is_some_and(|method| {
+                method.param_size != request.params_size
+                    && extra_control_size(request.cmd) != Some(request.params_size)
+            }))
+            || (request.params_size != 0) != request.pointer_nonnull
         {
             return ControlPlan::Done(status::INVALID_ARGUMENT);
         }

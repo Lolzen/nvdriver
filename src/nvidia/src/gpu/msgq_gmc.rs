@@ -140,8 +140,11 @@ impl Msgq {
         }
     }
 
-    /// `msgqTxCreate`: on success the caller writes `self.tx.to_bytes()` to the start of the backing store before
-    /// anything else (the reference copies the header, fences, then writes `regHead = 0`, as done here).
+    /// `msgqTxCreate`. `write_header` stores the header bytes at the start of our backing store (the reference's
+    /// `fcnBackendRw` write or `portMemCopy`) and returns `false` when it could not; it is called before `regHead`
+    /// is reset, and that store must be visible to the peer before the register write (the reference's
+    /// `portAtomicMemoryFenceStore`; a Linux `writel` orders it). A failed header write returns -1 without touching
+    /// the register; the queue state is then left as the reference leaves it (linked).
     #[allow(clippy::too_many_arguments)]
     pub fn tx_create(
         &mut self,
@@ -152,6 +155,7 @@ impl Msgq {
         entry_align: u32,
         reg_head: u32,
         reg_tail: u32,
+        write_header: impl FnOnce(&[u8; TX_HEADER_BYTES]) -> bool,
     ) -> i32 {
         if self.tx_linked {
             return -1;
@@ -187,14 +191,18 @@ impl Msgq {
         self.tx_free = self.tx.msg_count;
         self.reg_tx_head = reg_head;
         self.reg_tx_tail = reg_tail;
+        if !write_header(&self.tx.to_bytes()) {
+            return -1;
+        }
         regs.write(reg_head, 0);
         0
     }
 
     /// `msgqRxLink` with the peer's header already read from its backing store (`their`); 0 or the reference's
-    /// negative code. After all of the reference's checks, an `entry_off` inside the peer's 32-byte header is
-    /// refused with -12 (not in the reference, whose peer never sends one; -11 is its failed backend read): entries
-    /// there would overlap the header the peer keeps at the start of its store.
+    /// negative code. After all of the reference's checks, an `entry_off` inside the peer's 32-byte header or past
+    /// `size - msg_size` is refused with -12 (not in the reference, whose peer never sends one; -11 is its failed
+    /// backend read): entries there would overlap the header the peer keeps at the start of its store, or lie
+    /// outside the store (the reference's 32-bit sums wrap, so its -6 and -10 checks can pass such a header).
     pub fn rx_link(
         &mut self,
         regs: &mut impl Regs,
@@ -233,7 +241,8 @@ impl Msgq {
         if self.rx.msg_count != size.wrapping_sub(self.rx.entry_off) / msg_size {
             return -10;
         }
-        if self.rx.entry_off < TX_HEADER_BYTES as u32 {
+        // msg_size <= size (-3 above)
+        if self.rx.entry_off < TX_HEADER_BYTES as u32 || self.rx.entry_off > size - msg_size {
             return -12;
         }
         self.rx_linked = true;
@@ -394,7 +403,9 @@ use crate::gpu::gsp_rpc::{MCTP_MAGIC, MCTP_MAGIC_SEEN, MCTP_MSG_HEADER_VENDOR_ID
 /// The queue backing stores as the CPU sees them: the command queue (written by us) and the status queue
 /// (written by GSP). Offsets are the ones `Msgq` returns, relative to the start of each store.
 /// Each copy returns `false` when it could not be done (the reference's `portMemCopy` cannot fail; nvdriver's
-/// DMA accessors can): the queue then stops before it publishes or consumes anything built on that copy.
+/// DMA accessors can): the queue then stops before it publishes or consumes anything built on that copy. The one
+/// exception is `write_status_u32`, used only for the `MCTP_MAGIC_SEEN` mark of a record already read whole: a
+/// failed mark is ignored and the record is consumed, losing only the stale-record hint for that slot.
 pub trait QueueMem {
     #[must_use]
     fn read_status(&mut self, offset: u32, dst: &mut [u8]) -> bool;

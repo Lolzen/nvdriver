@@ -15,9 +15,11 @@
 //! controls nvdriver answers itself, UVM handlers) is listed in `reports/driver-profiles/<release>.md`; a profile
 //! with such items still open says so in [`DriverProfile::open_items`].
 //!
-//! Selection ([`select`]) happens once at module load from `ga10x_gsp_rm`: `580` keeps the 580.178.04 path (no
-//! profile), `<release>` an exact profile, `<major>` the newest profile of that major, `auto` the newest profile
-//! whose firmware is installed (the kernel side checks the files). [`active`] is the profile in effect.
+//! Selection API: [`request`] parses a `ga10x_gsp_rm` value (`580` keeps the 580.178.04 path, no profile;
+//! `<release>` an exact profile, `<major>` the newest profile of that major, `auto` the newest profile whose
+//! firmware is installed, which the caller checks) and [`select`] makes the result the profile in effect
+//! ([`active`]). Nothing in this revision calls [`select`]: the module parameter and the kernel bring-up that
+//! would come later, so no profile is active and the module runs the 580.178.04 path.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -256,10 +258,19 @@ std::thread_local! {
     static THREAD_PROFILE: core::cell::Cell<Option<Option<usize>>> = const { core::cell::Cell::new(None) };
 }
 
-/// Tests only: the profile the calling thread sees (`Some(None)`: none; `None`: the global selection).
+/// Tests only: the profile the calling thread sees (`Some(Some(p))`: `p`, which must be one of [`PROFILES`];
+/// `Some(None)`: none; `None`: the global selection). Panics for a profile that is not compiled in, rather than
+/// silently running the test without one.
 #[cfg(test)]
 pub fn set_thread_override(profile: Option<Option<&'static DriverProfile>>) {
-    let index = profile.map(|p| p.and_then(|p| PROFILES.iter().position(|q| core::ptr::eq(*q, p))));
+    let index = profile.map(|p| {
+        p.map(|p| {
+            PROFILES
+                .iter()
+                .position(|q| core::ptr::eq(*q, p))
+                .expect("set_thread_override: not a compiled-in profile (PROFILES)")
+        })
+    });
     THREAD_PROFILE.with(|c| c.set(index));
 }
 

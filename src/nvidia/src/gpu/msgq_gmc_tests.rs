@@ -89,10 +89,20 @@ fn msgq_matches_reference_trace() {
                 head,
                 tail,
             } => {
-                let r = q[ep].tx_create(&mut regs, size, msg, hdr_align, entry_align, head, tail);
-                if r == 0 {
-                    store[ep][..TX_HEADER_BYTES].copy_from_slice(&q[ep].tx.to_bytes());
-                }
+                let ours = &mut store[ep];
+                let r = q[ep].tx_create(
+                    &mut regs,
+                    size,
+                    msg,
+                    hdr_align,
+                    entry_align,
+                    head,
+                    tail,
+                    |h| {
+                        ours[..TX_HEADER_BYTES].copy_from_slice(h);
+                        true
+                    },
+                );
                 regs.log.push(format!("tx_create -> {r}"));
             }
             Step::RxLink {
@@ -163,7 +173,8 @@ fn queue_registers_follow_dev_gsp() {
             4,
             12,
             gsp_queue_head(0),
-            gsp_queue_tail(0)
+            gsp_queue_tail(0),
+            |_| true
         ),
         0
     );
@@ -261,8 +272,11 @@ fn element_framing_matches_reference_trace() {
         12,
         gsp_queue_head(0),
         gsp_queue_tail(0),
+        |h| {
+            st.a[..TX_HEADER_BYTES].copy_from_slice(h);
+            true
+        },
     );
-    st.a[..TX_HEADER_BYTES].copy_from_slice(&cpu.tx.to_bytes());
     regs.log.push(format!("setup {r}"));
     let r = gsp.tx_create(
         &mut regs,
@@ -272,8 +286,11 @@ fn element_framing_matches_reference_trace() {
         12,
         gsp_msgq_head(0),
         gsp_msgq_tail(0),
+        |h| {
+            st.b[..TX_HEADER_BYTES].copy_from_slice(h);
+            true
+        },
     );
-    st.b[..TX_HEADER_BYTES].copy_from_slice(&gsp.tx.to_bytes());
     regs.log.push(format!("setup {r}"));
     let r = cpu.rx_link(
         &mut regs,
@@ -430,7 +447,8 @@ fn element_header_is_mctp_nvdm() {
             4,
             12,
             gsp_queue_head(0),
-            gsp_queue_tail(0)
+            gsp_queue_tail(0),
+            |_| true
         ),
         0
     );
@@ -470,7 +488,15 @@ fn rx_link_refuses_entries_inside_the_peer_header() {
         log: Vec::new(),
     };
     let (size, msg) = (112u32, 16u32);
-    for (entry_off, want) in [(0u32, -12), (31, -12), (32, 0)] {
+    // 0xffff_fff0: entry_off + msg_size wraps to 0 and (size - entry_off) / msg_size to 8, so the reference's own
+    // checks pass a store offset far past the queue
+    for (entry_off, want) in [
+        (0u32, -12),
+        (31, -12),
+        (32, 0),
+        (size - msg, 0),
+        (0xffff_fff0, -12),
+    ] {
         let mut q = Msgq::new();
         assert_eq!(
             q.tx_create(
@@ -480,7 +506,8 @@ fn rx_link_refuses_entries_inside_the_peer_header() {
                 4,
                 3,
                 gsp_queue_head(0),
-                gsp_queue_tail(0)
+                gsp_queue_tail(0),
+                |_| true
             ),
             0
         );
@@ -490,7 +517,7 @@ fn rx_link_refuses_entries_inside_the_peer_header() {
             version_minor: VERSION_MINOR,
             size,
             msg_size: msg,
-            msg_count: (size - entry_off) / msg,
+            msg_count: size.wrapping_sub(entry_off) / msg,
             entry_off,
         };
         regs.log.clear();

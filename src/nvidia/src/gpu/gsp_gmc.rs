@@ -1583,14 +1583,19 @@ pub enum StatusRecord {
     Awaited,
     /// An RM RPC event (`_kgspProcessRpcEvent`).
     RpcEvent { function: u32, sequence: u32 },
-    /// A GMCAPI request from GSP-RM, dispatched locally (`gmcapiCommand` with no output buffer).
+    /// A GMCAPI request from GSP-RM, dispatched locally (`gmcapiCommand` with no output buffer); its `size` data
+    /// bytes lie within the record.
     GmcEvent { command: u32, size: u32 },
+    /// nvdriver only: a GMCAPI record whose header declares more data than the record holds. The reference hands
+    /// `pGmcHdr->size` to `gmcapiCommand` unchecked; here the event is not dispatched.
+    OversizedGmcEvent { command: u32, size: u32 },
     /// Any other NVDM type: dropped without a status.
     Ignored,
 }
 
 /// `_kgspRpcDrainOneEvent` (`kernel_gsp.c:1959`) after a successful `GspMsgQueueReceiveStatus`. `payload` is the
-/// element's payload; `expected_func` is the RPC function or GMCAPI command ID being waited for (0 = none: no
+/// record's NVDM payload as far as its `mctpPayloadSize` reaches (its logical extent, not the staging copy rounded
+/// up to whole elements); `expected_func` is the RPC function or GMCAPI command ID being waited for (0 = none: no
 /// GMCAPI record matches).
 pub fn classify_status_record(
     nvdm_type: u8,
@@ -1598,7 +1603,9 @@ pub fn classify_status_record(
     expected_func: u32,
     expected_sequence: u32,
 ) -> StatusRecord {
-    use crate::gpu::gsp_rpc::{GmcApiHeader, NVDM_TYPE_GMCAPI, NVDM_TYPE_RM_RPC};
+    use crate::gpu::gsp_rpc::{
+        GmcApiHeader, GMCAPI_HEADER_BYTES, NVDM_TYPE_GMCAPI, NVDM_TYPE_RM_RPC,
+    };
     let le32 =
         |o: usize| u32::from_le_bytes([payload[o], payload[o + 1], payload[o + 2], payload[o + 3]]);
     if nvdm_type == NVDM_TYPE_RM_RPC {
@@ -1620,6 +1627,13 @@ pub fn classify_status_record(
         if expected_func != 0 && cmd == expected_func && h.sequence == u64::from(expected_sequence)
         {
             return StatusRecord::Awaited;
+        }
+        // decode checked that the header fits
+        if h.size as usize > payload.len() - GMCAPI_HEADER_BYTES {
+            return StatusRecord::OversizedGmcEvent {
+                command: cmd,
+                size: h.size,
+            };
         }
         return StatusRecord::GmcEvent {
             command: cmd,
