@@ -197,7 +197,8 @@ fn replay_drain(
 
 /// The event and drain steps of every profile's `vectors/gmcapi.rs`, replayed under that profile (its GMCAPI table
 /// and NVKV keys). The request steps are replayed for 615.71.09 only (`gmcapi_matches_reference_trace`): 620.85.02
-/// changed `gpuSendGmcRpc_KERNEL` (`GMCAPI_CONTEXT`, the large-RPC limit), an open item of its report until ported.
+/// changed `gpuSendGmcRpc_KERNEL` (`GMCAPI_CONTEXT`, the large-RPC limit), whose trace has another form; its one
+/// behavioural change for nvdriver's requests, the `max_response_size` bound, is `max_response_size_bound_follows_the_release`.
 #[test]
 fn gmcapi_events_and_drains_match_every_profile() {
     macro_rules! gmcapi_vectors {
@@ -703,4 +704,44 @@ fn rm_rpc_record_too_short_for_its_header_is_ignored() {
             sequence: 5
         }
     );
+}
+
+/// `gpuSendGmcRpc_KERNEL`'s bound on `max_response_size`: 620.85.02 and later refuse one past the payload
+/// (`vectors/gmcapi.rs` of those profiles: requests 0xc and 0xd, max_response 0xffc0 staged, 0xffc1 refused with
+/// `NV_ERR_GMCAPI_REQUEST_SIZE_TOO_LARGE`); 615.71.09 stages any (its request steps never exceed the payload).
+#[test]
+fn max_response_size_bound_follows_the_release() {
+    macro_rules! all_profiles {
+        ($($m:ident),* $(,)?) => {
+            const ALL: &[&crate::profile::DriverProfile] = &[$(&crate::profile::$m::PROFILE),*];
+        };
+    }
+    crate::profile::with_profiles!(all_profiles);
+    let mut buf = std::vec![0u8; 0x10000];
+    for &profile in ALL {
+        crate::profile::set_thread_override(Some(Some(profile)));
+        let room = gmc::max_rpc_size() - GMCAPI_HEADER_BYTES as u32;
+        assert_eq!(room, 0xffc0, "{}: payload room", profile.version);
+        assert!(
+            stage_gmc_request(&mut buf, 0x10001, 0xc, 0x40, room).is_ok(),
+            "{}",
+            profile.version
+        );
+        let over = stage_gmc_request(&mut buf, 0x10001, 0xd, 0x40, room + 1);
+        if profile.version.starts_with("615.") {
+            assert!(
+                over.is_ok(),
+                "{}: 615 checks the request size only",
+                profile.version
+            );
+        } else {
+            assert_eq!(
+                over,
+                Err(gmc::err_request_size_too_large()),
+                "{}",
+                profile.version
+            );
+        }
+    }
+    crate::profile::set_thread_override(None);
 }

@@ -1610,6 +1610,21 @@ pub mod gmc {
     pub fn max_rpc_size() -> u32 {
         p().max_rpc_size
     }
+    /// Whether `gpuSendGmcRpc_KERNEL` has the `GMCAPI_CONTEXT` form (620.85.02 and later, `gpu.c:8050`), which also
+    /// refuses a `maxOutParamSize` past the payload (`largeRpcSize - sizeof(GMCAPI_HEADER)`; `kgspInitRm` sets
+    /// `largeRpcSize = maxRpcSize`, `kernel_gsp.c:4199`) with `NV_ERR_GMCAPI_REQUEST_SIZE_TOO_LARGE`. 615.71.09's
+    /// `GMCAPI_HEADER` form (`gpu.c:7831`) checks the request size only. Read from the release: the major of the
+    /// profile's version (tools/oracle_gmc_gmcapi.py `ctx_shape` tells the two apart by the same sources).
+    pub fn checks_max_response_size() -> bool {
+        let v = crate::profile::current().version.as_bytes();
+        let mut major = 0u32;
+        let mut i = 0usize;
+        while i < v.len() && v[i].is_ascii_digit() && i < 4 {
+            major = major * 10 + u32::from(v[i] - b'0');
+            i += 1;
+        }
+        major >= 620
+    }
     /// `maxStaticInfoDataSize` of `kgspSendInitRpcs_IMPL`: the `max_response_size` of `GSP_INIT`.
     pub fn gsp_init_max_response() -> u32 {
         p().gsp_init_max_response
@@ -1644,6 +1659,11 @@ pub fn stage_gmc_request(
 ) -> core::result::Result<u32, u32> {
     use crate::gpu::gsp_rpc::{GmcApiHeader, GMCAPI_HEADER_BYTES};
     if request_size > gmc::max_rpc_size() - GMCAPI_HEADER_BYTES as u32 {
+        return Err(gmc::err_request_size_too_large());
+    }
+    if gmc::checks_max_response_size()
+        && max_response_size > gmc::max_rpc_size() - GMCAPI_HEADER_BYTES as u32
+    {
         return Err(gmc::err_request_size_too_large());
     }
     GmcApiHeader::request(
