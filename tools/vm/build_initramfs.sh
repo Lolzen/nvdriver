@@ -11,7 +11,9 @@ mkdir -p "$OUT"
 # them exits, so a killed build leaves nothing to clean up and its surviving staging work still excludes the next
 # build (no PIDs, no stale state). flock -n is retried once a second (BusyBox flock has no -w) up to
 # NV_RS_INITRAMFS_LOCK_WAIT seconds (default 600; tests shorten it); a build that gets no lock stages and
-# publishes nothing.
+# publishes nothing. The lock file is never removed, and must not be removed or replaced by hand: a builder holding or
+# waiting on the old file and one opening the new one would each get a lock. A waiter whose file was replaced anyway
+# opens the current one and waits again.
 if ! command -v flock >/dev/null 2>&1; then
     echo "error: flock (util-linux or BusyBox) is required to keep builds of $OUT apart" >&2
     exit 1
@@ -20,7 +22,13 @@ trap 'exit 1' HUP INT TERM
 exec 9>>"$OUT/.build.lock"
 lock_wait=${NV_RS_INITRAMFS_LOCK_WAIT:-600}
 lock_waited=0
-until flock -n 9; do
+while :; do
+    if flock -n 9; then
+        # the lock counts only on the file the path names now
+        [ "/proc/$$/fd/9" -ef "$OUT/.build.lock" ] && break
+        exec 9>>"$OUT/.build.lock"
+        continue
+    fi
     if [ "$lock_waited" -ge "$lock_wait" ]; then
         echo "error: another build_initramfs.sh still holds $OUT/.build.lock after $lock_waited s" >&2
         exit 1
