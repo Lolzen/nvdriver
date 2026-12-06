@@ -201,9 +201,17 @@ stock sends 0 to GSP-RM needs a capture.
     (`!bConstructed` / no memdesc).
   - *RUSD retry cap* (architecture): bounded by design so a dead GSP cannot spin cleanups; `8d0b2c04` gives every
     accepted aggregate a fresh budget.
-  - *Suspend wait in `drain_gmc` / its caller* (`ga10x_gsp.rs`): stock `_kgspRpcDrainOneEvent` checks the condition
-    after each GMCAPI event and `_kgspRpcDrainEvents` once more after the drain; `drain_gmc` does the first, the
-    unload loop (`met = met || mailbox0 bit 31`) the second, including when no event arrived.
+  - *Suspend wait in `drain_gmc` / its caller* (`ga10x_gsp.rs`; raised twice, also as "re-check the status queue
+    after the suspend bit before accepting completion"): stock `_kgspRpcDrainOneEvent` (615.71.09 `kernel_gsp.c`
+    ~2013-2020) evaluates the wait condition right after handling one GMCAPI event and returns
+    `NV_WARN_MORE_PROCESSING_REQUIRED` at once, without reading further records; `_kgspRpcDrainEvents` (~2082)
+    evaluates it once more after a drain that found nothing; `kgspRecvPoll` then completes on that status. The
+    condition is `_kgspIsProcessorSuspended` (`kernel_gsp_tu102.c`), MAILBOX0 bit 31 only, used by
+    `kgspWaitForProcessorSuspend_TU102(.., NV_TRUE)` after the fire-and-forget `GMCAPI_CMD_GSP_SUSPEND`
+    (`kernel_gsp.c` ~5907); on timeout stock only warns (`NV_CHECK_OK`) and continues the teardown. `drain_gmc`
+    checks after each GMCAPI event, the unload loop after each drain (`met = met || mailbox0 bit 31`) with the same
+    6 s budget and continues the teardown on timeout. An extra queue pass after the bit would be a behaviour stock
+    does not have, so it is not added.
   - *`export_slot` rollback via `purge_owner`* (`node.rs`, OS_UNIX_EXPORT_OBJECT_TO_FD): `init_export_fd` refuses an
     fd that already has export state (`STATE_IN_USE`), so at that point every record of the owner was created by this
     request; `purge_owner` removes exactly those.
