@@ -188,9 +188,15 @@ stock sends 0 to GSP-RM needs a capture.
   reference like a dup (`bc5da242`); a GMCAPI boot failing before its firmware is loaded re-arms the one-boot guard
   (`a0022dc4`); `driver_profile add --run-sha256` checks the `.run` before `--extract-only` runs it (`d4c707c2`).
   **Not changed, by design (stock parity, please do not re-raise):**
-  - *RUSD link / `FEATURES_GSP_CLIENT` only after a confirmed INIT_USER_SHARED_DATA* (`ga10x.rs`, `gsp_route.rs`
-    `rusd_link`): stock `gpuCreateRusdMemory_IMPL` ignores the result of `gpuRusdInitPhysical`, and `_rusdSupported`
-    depends only on the buffer existing. Linking and advertising on buffer presence is the stock behaviour.
+  - *RUSD link / `FEATURES_GSP_CLIENT` only after a confirmed INIT_USER_SHARED_DATA* (`ga10x.rs` ~1758 via
+    `ga10x_rusd_link`, `gsp_route.rs` `rusd_link`; raised again as "run `Table::link` only on success, on rejection
+    keep `rusd_linked` false and send no SET_DATA_POLL"): in stock 615.71.09 `gpu_user_shared_data.c`,
+    `gpuRusdInitPhysical_KERNEL` returns the control's error (`NV_ASSERT_OK_OR_RETURN`), but
+    `gpuCreateRusdMemory_IMPL` calls `gpuRusdInitPhysical_HAL(pGpu);` without looking at it and then always runs
+    `_gpushareddataInitPollingFrequency`, which sends `NV2080_CTRL_CMD_INTERNAL_USER_SHARED_DATA_SET_DATA_POLL` with
+    the empty mask and the default interval; nothing retries the INIT. `_rusdSupported` depends only on the buffer.
+    `rusd_link` does the same: INIT, then `Table::link` (SET_DATA_POLL with mask 0 and the default interval) whatever
+    the INIT returned; `rusd_linked` only records the INIT result for the teardown's `bInit = FALSE`.
   - *RUSD `request_data_poll` returns early when the mask is unchanged* (`rusd.rs`): stock
     `gpushareddataCtrlCmdRequestDataPoll_IMPL` has the same shortcut; a transport-ambiguous send is already covered
     by the `UNCONFIRMED` state, which forces the next reconcile.
