@@ -71,6 +71,7 @@ use crate::rmapi::providers::class_db::{self, DisplayFuse, Stage};
 use crate::rmapi::providers::kernel_bus::{self, Chipset};
 use crate::rmapi::providers::kernel_ce::{self, CeMapping};
 use crate::rmapi::providers::kernel_rc::{self, Requests, Watchdog};
+use crate::rmapi::rusd;
 use crate::rmapi::server::{ObjectRef, Objects, Scope};
 use crate::rmapi::slab::{DefaultAlloc, HandleIndex, RmAlloc, Slab};
 use crate::rmapi::status;
@@ -4481,6 +4482,8 @@ pub struct GpuClasses<const N: usize, A: RmAlloc = DefaultAlloc> {
     pub channels: channel::Table<A>,
     /// OS event records and registered events (`rmapi::event`).
     pub events: event::Table<A>,
+    /// RM User Shared Data buffers of GPUs run by GSP-RM 615 and the `0xde` objects mapping them (`rmapi::rusd`).
+    pub rusd: rusd::Table<A>,
     /// Handles in the order the server destroyed them (the oracle comparison reads it).
     #[cfg(test)]
     pub destroyed: std::vec::Vec<u32>,
@@ -4508,6 +4511,7 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
             memory: memory::Table::new(),
             channels: channel::Table::new_in(),
             events: event::Table::new(),
+            rusd: rusd::Table::new(),
             #[cfg(test)]
             destroyed: std::vec::Vec::new(),
         }
@@ -4526,6 +4530,20 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
             s.refcount = s.refcount.saturating_add(1);
         }
     }
+    /// Releases `mem`'s backing once no object or export names it any more, except a GPU's RUSD buffer
+    /// (`rusd::Table::is_buffer`), which only [`crate::rmapi::node`]'s `rusd_release` frees.
+    pub fn release_unreferenced(&mut self, mem: &memory::Object, os: &mut dyn OsMemory) {
+        if let Backing::System { pages, .. } = mem.backing {
+            if self.rusd.is_buffer(mem.gpu, pages) {
+                return;
+            }
+        }
+        if !self.memory.has_backing_ref(mem.gpu, mem.backing) {
+            self.memory.release_video_scatter(mem.backing);
+            memory::release(mem, os);
+        }
+    }
+
     pub fn release_semsurf_ref(&mut self, id: u32, os: &mut dyn OsMemory) {
         if id == 0 {
             return;
@@ -4551,9 +4569,7 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
             }
             for pin_handle in [0x8000_0000 | id, 0x9000_0000 | id] {
                 if let Some(mem) = self.memory.remove(0, pin_handle) {
-                    if !self.memory.has_backing_ref(mem.gpu, mem.backing) {
-                        memory::release(&mem, os);
-                    }
+                    self.release_unreferenced(&mem, os);
                 }
             }
         }
@@ -5915,6 +5931,51 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         )
     }
 
+    /// `0xde` on a GPU with an RUSD buffer (`gpushareddataConstruct_IMPL`): a system-memory object of
+    /// `sizeof(NV00DE_SHARED_DATA)` bytes on the GPU's one buffer, which it never releases. `None` for a GPU without
+    /// a buffer. The allocation's `polledDataMask` is the kernel side's to send (`rusd::Table::alloc_poll`).
+    fn shared_data(&mut self, object: &ObjectRef) -> Option<NvStatus> {
+        let Some(device) = self.device_above(object) else {
+            return Some(status::INVALID_OBJECT_PARENT);
+        };
+        let buffer = self.classes.rusd.buffer(device.gpu_id)?;
+        if !self.classes.memory.has_room() {
+            return Some(status::INSUFFICIENT_RESOURCES);
+        }
+        let st = self
+            .classes
+            .rusd
+            .add_object(device.gpu_id, object.client, object.handle);
+        if st != status::OK {
+            return Some(st);
+        }
+        let st = self.memory_entry(
+            object,
+            memory::Object {
+                client: object.client,
+                handle: object.handle,
+                gpu: device.gpu_id,
+                size: rusd::shared_data_bytes(),
+                backing: Backing::System {
+                    pages: buffer.pages,
+                    contiguous: true,
+                    cache: 0, // NV_MEMORY_CACHED
+                    gpu_cacheable: false,
+                    kernel_mapped: false,
+                    shared: false,
+                },
+                p2p: 0,
+                duped: false,
+            },
+        );
+        if st != status::OK {
+            self.classes
+                .rusd
+                .remove_object(object.client, object.handle);
+        }
+        Some(st)
+    }
+
     /// 0x50a0 (`memory::virtual_memory`): a range of an RM-managed address space.
     fn virtual_memory(&mut self, object: &ObjectRef, params: &mut [u8]) -> NvStatus {
         let Some(device) = self.device_above(object) else {
@@ -6657,9 +6718,31 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 };
                 (Some(m), false)
             };
+            // semsurfConstruct_IMPL takes only memory whose NVOS32_ATTR_LOCATION is PCI; the RUSD object is built
+            // with attr 0 (gpushareddataConstruct_IMPL -> memConstructCommon), so a semaphore surface is never made
+            // on the GPU's RUSD buffer (GSP-RM writes it; the kernel side would write semaphore values into it)
+            if let memory::Backing::System { pages, .. } = sem_mem.backing {
+                if self.classes.rusd.is_buffer(sem_mem.gpu, pages) {
+                    return status::INVALID_PARAMETER;
+                }
+            }
             let caps = self.gpus.facts_mut(gpu_id).map_or(0, |g| g.semsurf_caps());
             let monitored_fence = (caps & 1) != 0;
             let is_64bit = (caps & 2) != 0;
+            // the same for a separate max-submitted memory, which semsurfConstruct_IMPL maps and checks for
+            // NVOS32_ATTR_LOCATION_PCI only without 64-bit semaphores (the kernel side writes max values into it)
+            if !is_64bit {
+                if let Some(memory::Object {
+                    gpu,
+                    backing: memory::Backing::System { pages, .. },
+                    ..
+                }) = max_mem
+                {
+                    if self.classes.rusd.is_buffer(gpu, pages) {
+                        return status::INVALID_PARAMETER;
+                    }
+                }
+            }
             if monitored_fence {
                 if let memory::Backing::System { pages, .. } = sem_mem.backing {
                     let shared = self.classes.semsurfs.iter().flatten().any(|existing| {
@@ -7118,8 +7201,12 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             }
             // `NV_MEMORY_EXPORT` (`0x00e0`).
             0x00e0 => self.child(object, Kind::BinaryApi),
-            // `RM_USER_SHARED_DATA` (`0xde`): 16 KiB shared-data sysmem buffer.
-            0xde => {
+            // `RM_USER_SHARED_DATA` (`0xde`): the GPU's RUSD buffer where it has one (`rmapi::rusd`); otherwise a
+            // zeroed 16 KiB sysmem buffer of its own, whose data GSP-RM never writes (every timestamp 0, invalid).
+            rusd::CLASS => {
+                if let Some(st) = self.shared_data(object) {
+                    return st;
+                }
                 let mut synth = [0u8; memory::PARAMS];
                 put(&mut synth, 0, 0x4e56_5253);
                 put(&mut synth, 24, 0x2a00_0000);
@@ -7273,6 +7360,11 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             .classes
             .channels
             .userd_released(object.client, object.handle);
+        if object.class == rusd::CLASS {
+            self.classes
+                .rusd
+                .remove_object(object.client, object.handle);
+        }
         if let Some(memory) = self.classes.memory.remove(object.client, object.handle) {
             // The object's CPU mappings end with it, in the order they were made.
             let os = &mut *self.os;
@@ -7319,7 +7411,8 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 Backing::Video { scatter_id: 0, .. }
                     | Backing::Virtual { .. }
                     | Backing::Register { .. }
-            );
+            ) && !matches!(memory.backing, Backing::System { pages, .. }
+                    if self.classes.rusd.is_buffer(memory.gpu, pages));
             if needs_release
                 && !self
                     .classes
