@@ -221,9 +221,14 @@ stock sends 0 to GSP-RM needs a capture.
   - *`export_slot` rollback via `purge_owner`* (`node.rs`, OS_UNIX_EXPORT_OBJECT_TO_FD): `init_export_fd` refuses an
     fd that already has export state (`STATE_IN_USE`), so at that point every record of the owner was created by this
     request; `purge_owner` removes exactly those.
-  **Deferred (feature, fails closed):** RM controls whose parameters exceed one RPC record (`gsp_route.rs`
-  `NOT_SUPPORTED`) need stock's large-RPC continuation protocol (`_issueRpcAndWaitLarge`,
-  `NV_VGPU_MSG_FUNCTION_CONTINUATION_RECORD`); until it is ported they are refused, never truncated.
+  **Ported later in the review (was deferred):** GSS-legacy and BinaryApi pass-through controls whose parameters
+  exceed one RPC record now go as stock sends them (`rpcRmApiControl_GSP` -> `_issueRpcAndWaitLarge`,
+  `bBidirectional`; 615.71.09 `vgpu/rpc.c` `_issueRpcLarge`): `Ga10xGpu::rm_control_large` builds the message in a
+  heap copy (stock's `large_message_copy`, `NV_ERR_NO_MEMORY` when it cannot be had), `Ga10xGsp::rpc_gmc_large`
+  sends one `maxRpcSize` record and `CONTINUATION_RECORD`s (next sequence each, zeroed header), waits for
+  `(function, first sequence)` and then one continuation per sequence until the request's size is filled, with
+  stock's length checks; the result is the last record's. Untested on silicon: no capture of a >64 KiB GSS control
+  yet.
   **Open point found while checking:** stock's copy constructor of `GpuUserSharedData` gives a dup its own empty
   poll mask and the default interval (`RS_IS_COPY_CTOR`), while `rusd::Table` treats a dup/import as another
   reference to the original's mask; to be verified with a capture before changing.

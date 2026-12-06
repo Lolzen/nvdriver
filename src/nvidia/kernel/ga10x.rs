@@ -377,6 +377,52 @@ impl Ga10xGpu {
         Ok((st, copied_back))
     }
 
+    /// `GSP_RM_CONTROL` whose parameters do not fit one RPC record (`rpcRmApiControl_GSP` -> `_issueRpcAndWaitLarge`
+    /// with `bBidirectional`): the message is assembled in a heap copy of its full size (stock's
+    /// `large_message_copy`), sent and answered in records by the 615 transport, and the parameters come back only on
+    /// success, as [`Self::rm_control`]'s do. `ENOMEM` when the copy cannot be allocated.
+    #[inline(never)]
+    pub fn rm_control_large(
+        &mut self,
+        client: u32,
+        object: u32,
+        cmd: u32,
+        params: &mut [u8],
+    ) -> Result<u32, i32> {
+        let h = RM_CONTROL_HEADER_BYTES;
+        let len = params.len();
+        let total = h.checked_add(len).ok_or(EINVAL)?;
+        let p = ga10x_gsp::alloc_zeroed(total);
+        if p.is_null() {
+            return Err(ENOMEM);
+        }
+        let b = unsafe { core::slice::from_raw_parts_mut(p, total) };
+        let r = (|| {
+            fw::wr32(b, 0, client).map_err(|_| EINVAL)?;
+            fw::wr32(b, 4, object).map_err(|_| EINVAL)?;
+            fw::wr32(b, 8, cmd).map_err(|_| EINVAL)?;
+            fw::wr32(b, 16, len as u32).map_err(|_| EINVAL)?;
+            fw::copy(&mut b[h..], params);
+            let gsp = unsafe { &mut *self.gsp };
+            let (res, n) = gsp
+                .rpc_inplace_staged(function::GSP_RM_CONTROL, b, total)
+                .map_err(|(e, _)| e)?;
+            let st = if res != 0 {
+                res
+            } else if n >= h {
+                fw::rd32(b, 12).unwrap_or(0x40)
+            } else {
+                0x40
+            };
+            if st == 0 && len > 0 && n >= total {
+                fw::copy(params, &b[h..total]);
+            }
+            Ok(st)
+        })();
+        ga10x_gsp::free(p);
+        r
+    }
+
     /// `GSP_RM_CONTROL` (`rpc_gsp_rm_control_v03_00`): returns `(rm_status, copied_back)` where
     /// `copied_back` is `true` only when `rm_status == 0`, `params` is non-empty, and the GSP reply
     /// carried at least `h + params.len()` bytes (so `params` contains firmware output rather than

@@ -2416,7 +2416,7 @@ impl Ga10xGsp {
         use nv_rs_core::gpu::gsp_rpc::{RpcHeader, NVDM_TYPE_RM_RPC, RPC_HEADER_BYTES};
         let max = gsp_gmc::gmc::max_rpc_size() as usize;
         if tx_len + RPC_HEADER_BYTES > max {
-            return Err((E2BIG, false));
+            return self.rpc_gmc_large(function, buf, tx_len);
         }
         let seq = self.rpc_seq;
         self.rpc_seq = self.rpc_seq.wrapping_add(1);
@@ -2435,10 +2435,31 @@ impl Ga10xGsp {
         // published (ambiguous)
         self.send_gmc(NVDM_TYPE_RM_RPC, (RPC_HEADER_BYTES + tx_len) as u32)
             .map_err(|e| (e, e != ETIMEDOUT && e != E2BIG && e != EFAULT))?;
+        self.wait_rpc_gmc(function, seq)?;
+        let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
+        // the reply is read from its own record only: a length past the record is a malformed reply
+        let payload = status_payload(elem);
+        let m = fw::RpcReply::parse(payload).map_err(|_| (EIO, true))?;
+        if m.length as usize > payload.len() {
+            return Err((EIO, true));
+        }
+        let n = (m.length as usize)
+            .saturating_sub(RPC_HEADER_BYTES)
+            .min(max - RPC_HEADER_BYTES);
+        let c = n.min(buf.len());
+        let from = ELEM_PAYLOAD + RPC_HEADER_BYTES;
+        fw::copy(&mut buf[..c], &elem[from..from + c]);
+        Ok((m.result, n))
+    }
+
+    /// `_kgspRpcRecvPoll` for one RM RPC record `(function, seq)` (`rpcRecvPoll`): drains the status queue until it
+    /// is the record in the element scratch. Every error here comes after the request was published.
+    #[inline(never)]
+    fn wait_rpc_gmc(&mut self, function: u32, seq: u32) -> Result<(), (i32, bool)> {
         let end = now_ns() + RPC_TIMEOUT_MS * 1_000_000;
         loop {
             match self.drain_gmc(function, seq, end, false) {
-                Ok(true) => break,
+                Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(e) => return Err((e, true)),
             }
@@ -2455,20 +2476,104 @@ impl Ga10xGsp {
             }
             sleep_us(20);
         }
-        let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
-        // the reply is read from its own record only: a length past the record is a malformed reply
-        let payload = status_payload(elem);
-        let m = fw::RpcReply::parse(payload).map_err(|_| (EIO, true))?;
-        if m.length as usize > payload.len() {
-            return Err((EIO, true));
+    }
+
+    /// `_issueRpcAndWaitLarge(.., bBidirectional = NV_TRUE)` (615.71.09 `vgpu/rpc.c` `_issueRpcLarge`) for an RPC
+    /// longer than one record: the request (`RPC_HEADER_BYTES + tx_len` bytes, here `buf[..tx_len]` behind the
+    /// header) goes as one `maxRpcSize` record of `function`, then `CONTINUATION_RECORD`s of up to `maxRpcSize` less
+    /// the header, each with the next sequence; the reply is the record `(function, first sequence)` followed by one
+    /// `CONTINUATION_RECORD` per sequence sent, their payloads written back over `buf` up to the request's size. The
+    /// result is that of the last record received, as stock reads it from the message header it last filled.
+    #[inline(never)]
+    fn rpc_gmc_large(
+        &mut self,
+        function: u32,
+        buf: &mut [u8],
+        tx_len: usize,
+    ) -> Result<(u32, usize), (i32, bool)> {
+        use nv_rs_core::gpu::gsp_rpc::{
+            func, RpcHeader, NVDM_TYPE_RM_RPC, RPC_HEADER_BYTES as HDR,
+        };
+        let max = gsp_gmc::gmc::max_rpc_size() as usize;
+        let buf_size = HDR + tx_len;
+        let first_seq = self.rpc_seq;
+        // the first record: `NV_MIN(bufSize, maxRpcSize)` bytes, its header length that record's
+        let mut off = max - HDR;
+        let mut published = false;
+        let mut records = 0u32;
+        loop {
+            let (fun, chunk) = if !published {
+                (function, max - HDR)
+            } else {
+                (func::CONTINUATION_RECORD, (tx_len - off).min(max - HDR))
+            };
+            let from = if published { off } else { 0 };
+            let seq = self.rpc_seq;
+            self.rpc_seq = self.rpc_seq.wrapping_add(1);
+            let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
+            let msg = &mut elem[ELEM_PAYLOAD..ELEM_PAYLOAD + max];
+            fw::zero(msg);
+            let mut h = RpcHeader::request(fun, chunk as u32, seq, 0);
+            if published {
+                // a continuation record's header is zeroed, then given version, signature, length and function
+                h.rpc_result = 0;
+                h.rpc_result_private = 0;
+            }
+            h.encode(msg).map_err(|_| (EINVAL, published))?;
+            fw::copy(&mut msg[HDR..HDR + chunk], &buf[from..from + chunk]);
+            self.send_gmc(NVDM_TYPE_RM_RPC, (HDR + chunk) as u32)
+                .map_err(|e| {
+                    let sent = published || (e != ETIMEDOUT && e != E2BIG && e != EFAULT);
+                    (e, sent)
+                })?;
+            if published {
+                off += chunk;
+                records += 1;
+            }
+            published = true;
+            if off >= tx_len {
+                break;
+            }
         }
-        let n = (m.length as usize)
-            .saturating_sub(RPC_HEADER_BYTES)
-            .min(max - RPC_HEADER_BYTES);
-        let c = n.min(buf.len());
-        let from = ELEM_PAYLOAD + RPC_HEADER_BYTES;
-        fw::copy(&mut buf[..c], &elem[from..from + c]);
-        Ok((m.result, n))
+        // the reply: `(function, first sequence)`, then a continuation per sequence until the request's size is
+        // filled; each record no longer than `maxRpcSize` and, past the first, at least a header
+        self.wait_rpc_gmc(function, first_seq)?;
+        let (mut result, mut got) = {
+            let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
+            let payload = status_payload(elem);
+            let m = fw::RpcReply::parse(payload).map_err(|_| (EIO, true))?;
+            let len = m.length as usize;
+            if len > max || len > payload.len() {
+                return Err((EIO, true));
+            }
+            let n = len.min(buf_size) - HDR;
+            let from = ELEM_PAYLOAD + HDR;
+            fw::copy(&mut buf[..n], &elem[from..from + n]);
+            (m.result, n)
+        };
+        let mut seq = first_seq.wrapping_add(1);
+        while got < tx_len {
+            if records == 0 {
+                // more continuations than were sent would be needed: stock asserts recordCount == 0
+                return Err((EIO, true));
+            }
+            self.wait_rpc_gmc(func::CONTINUATION_RECORD, seq)?;
+            let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
+            let payload = status_payload(elem);
+            let m = fw::RpcReply::parse(payload).map_err(|_| (EIO, true))?;
+            let len = m.length as usize;
+            if len > max || len < HDR || len > payload.len() {
+                return Err((EIO, true));
+            }
+            let n = (len - HDR).min(tx_len - got);
+            let from = ELEM_PAYLOAD + HDR;
+            fw::copy(&mut buf[got..got + n], &elem[from..from + n]);
+            result = m.result;
+            got += n;
+            records -= 1;
+            seq = seq.wrapping_add(1);
+        }
+        Ok((result, got))
     }
 
     /// Whether the DMA context is closed: GSP-RM and the falcons are stopped and their system memory freed.
