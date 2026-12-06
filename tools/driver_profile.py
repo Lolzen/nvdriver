@@ -417,6 +417,12 @@ def cmd_add(args) -> int:
         print("  RM API tables against the tree's NVOC exports")
         check_tables_against_tree(tables, tree, tmp)
         sources["nv_kernel_sha256"] = tables.get("sha256", sources.get("nv_kernel_sha256"))
+        if obj is None and not args.rmapi_tables and (final / "sources.json").is_file():
+            # a re-extraction from the tree on the tables already published: the installer and firmware they came
+            # from are still theirs, when the published record names the same RM object
+            prev = json.loads((final / "sources.json").read_text())
+            if prev.get("nv_kernel_sha256") == sources["nv_kernel_sha256"]:
+                sources.update({k: prev[k] for k in ("run", "run_sha256", "firmware") if k in prev})
         if firmware_dir and firmware_dir.is_dir():
             sources["firmware"] = {p.name: {"bytes": p.stat().st_size, "sha256": sha256(p)}
                                    for p in sorted(firmware_dir.glob("*_ga10x.bin"))}
@@ -820,10 +826,16 @@ def invariant_items(facts: dict) -> list:
 def open_items(version: str) -> list:
     """The blocking report items not yet reviewed, recomputed from the current inputs against the report's base
     (a saved report can be older than the data or nvdriver's code); without a report (the first profile) the
-    fixed invariants."""
+    fixed invariants.
+
+    A report compares a release with its base only, so what is still open in the base (and, through its report, in
+    the base's base) is open in the release too: those items are added, each id once. A review closes an item in the
+    release whose report raised it."""
     path = REPORTS / f"{version}.json"
+    base = None
     if path.is_file():
-        items = report_items(version, json.loads(path.read_text())["base"])
+        base = json.loads(path.read_text())["base"]
+        items = report_items(version, base)
     else:
         # only the first profile has nothing to compare with; a later one without its report would count only the
         # invariants and leave out the comparison's items (oracle vectors, controls, UVM)
@@ -832,7 +844,11 @@ def open_items(version: str) -> list:
             die(f"{version}: no report against {base}; run `python3 tools/driver_profile.py report {version} "
                 f"--base {base}`")
         items = invariant_items(load(version, "facts.json"))
-    return [i for i in items if i["blocking"] and not review_closes(version, i)]
+    own = [i for i in items if i["blocking"] and not review_closes(version, i)]
+    if base is None:
+        return own
+    ids = {i["id"] for i in own}
+    return own + [i for i in open_items(base) if i["id"] not in ids]
 
 
 def review_closes(version: str, it: dict) -> bool:
@@ -1255,8 +1271,10 @@ def referenced_controls():
     """Control commands nvdriver's GMCAPI-path code and its native control handlers name (hex literals of the form
     0xCCCC_MMMM), and the handler files this checkout does not have."""
     out, absent = {}, []
+    # every file that answers controls on the GMCAPI path; one a later change adds (RUSD's rmapi/rusd.rs) joins the
+    # list with it
     for path in [ROOT / "src/nvidia/kernel/gsp_route.rs", ROOT / "src/nvidia/kernel/ga10x.rs",
-                 ROOT / "src/nvidia/kernel/ga10x_objects.rs", ROOT / "src/nvidia/src/rmapi/rusd.rs",
+                 ROOT / "src/nvidia/kernel/ga10x_objects.rs",
                  ROOT / "src/nvidia/src/rmapi/abi.rs", ROOT / "src/nvidia/src/gpu/cpu_rm_info.rs",
                  ROOT / "src/nvidia/src/rmapi/gpu.rs"]:  # the controls CPU-RM answers natively
         if not path.is_file():
@@ -1290,7 +1308,10 @@ def render_report(version: str, base: str, items: list) -> str:
              f"{version} --base {base}`.", "",
              f"**{len(blocking)} item(s) need porting** before the profile can be trusted on hardware "
              f"(AGENTS.md section 1: REA the reference, implement, check against the oracles). Close an item by adding "
-             f"its id and evidence digest to `analysis/driver-profiles/{version}/reviewed.json` with what was done.", ""]
+             f"its id and evidence digest to `analysis/driver-profiles/{version}/reviewed.json` with what was done.", "",
+             f"This report lists what changed since {base} only. Items still open in the report of {base} (and of "
+             f"its own base) are open in {version} as well and count in its `open_items`; they are closed there.",
+             ""]
     for key, title, what in SECTIONS:
         sec = [i for i in items if i["section"] == key]
         lines += [f"## {title} ({len(sec)})", "", what, ""]
