@@ -18,8 +18,10 @@ gaming under 615, further releases) follows later. Log and procedure: `reports/a
   test-boot preamble, unchanged) and `__lib` so the desktop trial reuses its checks and watchdog.
 - **Test-boot command line differs from the compute trial's:** `module_blacklist=nvidia,nvidia_uvm,nouveau
   modprobe.blacklist=nvidia_drm,nvidia_modeset`. The kernel's `module_blacklist` also refuses insmod by path.
+- **A3 (Stage 2) in the same tool:** `STAGE=2` loads nvidia_rs's own `nvidia_rs_modeset.ko` / `nvidia_rs_drm.ko`
+  (`compat_drm_name=1`) instead of the bridge and the stock modules, and needs no stock build.
 - **First open question:** do the stock 580.178.04 kernel modules build for kernel 7.3.1? (`prepare` stops with the
-  log if not.)
+  log if not; the user checks it.) Void's 7.3 configuration has `CONFIG_MODVERSIONS` off.
 
 ## 0-U. GMCAPI path upstreamed into master in eight PRs (2026-12-06 UTC)
 

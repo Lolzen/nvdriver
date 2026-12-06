@@ -1,18 +1,23 @@
 #!/bin/bash
-# Desktop trial A1 (Stage 1) of nvidia_rs on a single, display-attached Ada GPU (AD10x, e.g. RTX 4090), 580 mode,
-# X11: nvidia_rs.ko + nvidia_rs_modeset_bridge.ko, the UNMODIFIED stock 580.178.04 nvidia-modeset.ko and
-# nvidia-drm.ko (modeset=1) on top, and a private X server with the 580.178.04 X driver and GL/Vulkan libraries.
-# Nothing is installed: the system's own driver (any release) and its userspace stay as they are.
+# Desktop trial of nvidia_rs on a single, display-attached Ada GPU (AD10x, e.g. RTX 4090), 580 mode, X11.
+# STAGE=1 (A1, default): nvidia_rs.ko + nvidia_rs_modeset_bridge.ko, the UNMODIFIED stock 580.178.04
+# nvidia-modeset.ko and nvidia-drm.ko (modeset=1) on top. STAGE=2 (A3): nvidia_rs's own nvidia_rs_modeset.ko and
+# nvidia_rs_drm.ko (modeset=1 compat_drm_name=1) instead, no stock module. Both with a private X server with the
+# 580.178.04 X driver and GL/Vulkan libraries. Nothing is installed: the system's own driver (any release) and its
+# userspace stay as they are.
 #
 #   bash tools/ada_desktop_trial.sh prepare      normal boot, as the desktop user, after
 #                                                `bash tools/ada_single_gpu_trial.sh prepare` (the same build,
-#                                                firmware, 580 package and offline gate): builds the modeset
+#                                                firmware, 580 package and offline gate): takes nvidia_rs's own
+#                                                modeset/drm modules of that build (Stage 2); builds the modeset
 #                                                bridge, the stock 580 nvidia-modeset.ko / nvidia-drm.ko for the
-#                                                running kernel from the 580 package, checks their symbol CRCs
-#                                                against the bridge, builds tools/desktop_drm_smoke.c and stages
+#                                                running kernel from the 580 package and checks their symbols and
+#                                                CRCs against the bridge (Stage 1; STAGE=2 prepare skips this);
+#                                                builds tools/desktop_drm_smoke.c and stages
 #                                                the 580 X driver and GL/EGL/Vulkan libraries under
 #                                                $NVRS_BASE/nvrs-ada/desktop/
-#   sudo bash tools/ada_desktop_trial.sh run     test boot only (below); asks for "YES"
+#   sudo [STAGE=2] bash tools/ada_desktop_trial.sh run
+#                                                test boot only (below); asks for "YES"
 #   bash tools/ada_desktop_trial.sh report       normal boot again; summary + tarball (the run-* directories are
 #                                                shared with ada_single_gpu_trial.sh)
 #
@@ -21,27 +26,31 @@
 #
 #   module_blacklist=nvidia,nvidia_uvm,nouveau modprobe.blacklist=nvidia_drm,nvidia_modeset panic=30 sysrq_always_enabled=1
 #
-# module_blacklist= makes the kernel refuse a module of that name even from insmod, so nvidia_modeset and
-# nvidia_drm must not be on it (the run loads the stock 580 ones by path); modprobe.blacklist= keeps udev and
-# modprobe from loading the installed driver's modules of those names.
+# module_blacklist= makes the kernel refuse a module of that name even from insmod, so for Stage 1 nvidia_modeset
+# and nvidia_drm must not be on it (the run loads the stock 580 ones by path); modprobe.blacklist= keeps udev and
+# modprobe from loading the installed driver's modules of those names. Stage 2's modules have names of their own:
+# there either list may block nvidia_modeset / nvidia_drm (the compute trial's command line works too).
 #
 # What `run` does, in order, each step under its own time budget and the trial's health gate (taint, tasks in
 # uninterruptible sleep, timeouts), with the trial's watchdog and sysrq restart at the end:
 #   the trial's test-boot checks, firmware console unbound (the screen goes dark)
 #   insmod nvidia_rs ... compat_chardev_major=1 (the /dev/nvidia* nodes the stock modules and libraries open)
 #   580 nvidia-smi                       first open: boots GSP-RM
-#   insmod nvidia_rs_modeset_bridge.ko, stock nvidia-modeset.ko, stock nvidia-drm.ko modeset=1 fbdev=0
+#   Stage 1: insmod nvidia_rs_modeset_bridge.ko, stock nvidia-modeset.ko, stock nvidia-drm.ko modeset=1 fbdev=0;
+#   Stage 2: insmod nvidia_rs_modeset.ko, nvidia_rs_drm.ko modeset=1 fbdev=0 compat_drm_name=1
 #   connector states and EDID sizes from sysfs, desktop-drm-smoke on the nvidia-drm card, modetest when installed
 #   a private X server (:8 on vt8) with the 580 nvidia_drv.so: an xterm asks you to type JA within 3 minutes. Then
 #   glxinfo, glxgears, vulkaninfo, vkcube and xrandr run on the screen, a hotplug check (unplug and replug a
 #   monitor) and a last question whether everything looked right. Without the JA the X server is stopped and the
 #   run ends: you need no second machine; if the screen stays dark, wait for the restart.
-#   UNLOAD=1: rmmod nvidia-drm, nvidia-modeset, the bridge and nvidia_rs before the restart (the A1 clean-unload
+#   UNLOAD=1: rmmod the drm and modeset modules (and the bridge) and nvidia_rs before the restart (the clean-unload
 #   check; off by default, as the compute trial never unloads nvidia_rs)
 # There is no SSH rescue path in this design: every result is on disk before the restart.
 set -u
 
 GSP_RM=580   # track A runs in 580 mode
+STAGE=${STAGE:-1}
+case "$STAGE" in 1|2) ;; *) echo "ABORT: STAGE must be 1 (stock modeset/drm over the bridge) or 2 (nvidia_rs's own)" >&2; exit 1 ;; esac
 export GSP_RM
 # the stock modules and the 580 libraries open the real /dev/nvidia* nodes (no private namespace here)
 EXTRA_INSMOD="compat_chardev_major=1${EXTRA_INSMOD:+ $EXTRA_INSMOD}"
@@ -127,31 +136,44 @@ desktop_prepare() {
     mkdir -p "$DESK" || die "cannot create $DESK"
     jobs=$(nproc 2>/dev/null || echo 4)
 
-    log "== modeset bridge (log: $DESK/bridge.log)"
-    (cd "$REPO" && make modeset-bridge) > "$DESK/bridge.log" 2>&1 || die "bridge build failed, see $DESK/bridge.log"
-    # the bridge resolves its nv_rs_modeset_* imports against this build's Module.symvers: the module the run
-    # loads must be that build's
-    sha_ok "$REPO/kernel-open/nvidia_rs.ko" "$(cfg KO_SHA256)" \
-        || die "'make modeset-bridge' rebuilt nvidia_rs.ko (now differs from the trial's): rerun 'bash $TRIAL prepare', then this"
-    cp -f "$REPO/kernel-open/modeset_bridge/nvidia_rs_modeset_bridge.ko" "$DESK/" || die "copy of the bridge failed"
-
-    log "== stock 580.178.04 nvidia-modeset.ko / nvidia-drm.ko for $krel (log: $DESK/stock-build.log)"
-    src=$DESK/stock-src
-    rm -rf "${src:?}" && cp -a "$pkg/kernel-open" "$src" || die "cannot copy $pkg/kernel-open"
-    if ! make -C "$src" -j"$jobs" modules SYSSRC="/lib/modules/$krel/build" > "$DESK/stock-build.log" 2>&1; then
-        tail -n 25 "$DESK/stock-build.log" >&2
-        die "the stock 580 kernel modules do not build for $krel (see $DESK/stock-build.log). Stage 1 needs them; send the log (a kernel too new for 580.178.04 means porting its compat, or going to Stage 2)"
-    fi
-    for t in nvidia.ko nvidia-modeset.ko nvidia-drm.ko; do
-        [ -s "$src/$t" ] || die "the stock build made no $t"
+    log "== Stage 2 modules of this build (nvidia_rs_modeset.ko, nvidia_rs_drm.ko)"
+    mkdir -p "$DESK/rs"
+    for t in nvidia_rs_modeset.ko nvidia_rs_drm.ko; do
+        [ -s "$REPO/kernel-open/$t" ] || die "kernel-open/$t missing: the trial's 'make modules' builds it"
+        cp -f "$REPO/kernel-open/$t" "$DESK/rs/" || die "copy of $t failed"
     done
-    mkdir -p "$DESK/stock" && cp -f "$src/nvidia-modeset.ko" "$src/nvidia-drm.ko" "$DESK/stock/" || die "copy of the stock modules failed"
 
-    log "== symbol and CRC conformance of the stock modules against the bridge (log: $DESK/conformance.log)"
-    python3 "$REPO/tools/check_modeset_symbol_conformance.py" --stock-modeset-ko "$src/nvidia-modeset.ko" \
-        --stock-drm-ko "$src/nvidia-drm.ko" --stock-nvidia-ko "$src/nvidia.ko" \
-        --report "$DESK/modeset-symbol-conformance.json" > "$DESK/conformance.log" 2>&1 \
-        || { tail -n 20 "$DESK/conformance.log" >&2; die "the stock modules would not load against the bridge (see $DESK/conformance.log)"; }
+    local stock=1
+    [ "$STAGE" = 2 ] && stock=0
+    if [ "$stock" = 1 ]; then
+        log "== modeset bridge (log: $DESK/bridge.log)"
+        (cd "$REPO" && make modeset-bridge) > "$DESK/bridge.log" 2>&1 || die "bridge build failed, see $DESK/bridge.log"
+        # the bridge resolves its nv_rs_modeset_* imports against this build's Module.symvers: the module the run
+        # loads must be that build's
+        sha_ok "$REPO/kernel-open/nvidia_rs.ko" "$(cfg KO_SHA256)" \
+            || die "'make modeset-bridge' rebuilt nvidia_rs.ko (now differs from the trial's): rerun 'bash $TRIAL prepare', then this"
+        cp -f "$REPO/kernel-open/modeset_bridge/nvidia_rs_modeset_bridge.ko" "$DESK/" || die "copy of the bridge failed"
+
+        log "== stock 580.178.04 nvidia-modeset.ko / nvidia-drm.ko for $krel (log: $DESK/stock-build.log)"
+        src=$DESK/stock-src
+        rm -rf "${src:?}" && cp -a "$pkg/kernel-open" "$src" || die "cannot copy $pkg/kernel-open"
+        if ! make -C "$src" -j"$jobs" modules SYSSRC="/lib/modules/$krel/build" > "$DESK/stock-build.log" 2>&1; then
+            tail -n 25 "$DESK/stock-build.log" >&2
+            die "the stock 580 kernel modules do not build for $krel (see $DESK/stock-build.log). Stage 1 needs them; send the log (a kernel too new for 580.178.04 means porting its compat, or going to Stage 2)"
+        fi
+        for t in nvidia.ko nvidia-modeset.ko nvidia-drm.ko; do
+            [ -s "$src/$t" ] || die "the stock build made no $t"
+        done
+        mkdir -p "$DESK/stock" && cp -f "$src/nvidia-modeset.ko" "$src/nvidia-drm.ko" "$DESK/stock/" || die "copy of the stock modules failed"
+
+        log "== symbol and CRC conformance of the stock modules against the bridge (log: $DESK/conformance.log)"
+        python3 "$REPO/tools/check_modeset_symbol_conformance.py" --stock-modeset-ko "$src/nvidia-modeset.ko" \
+            --stock-drm-ko "$src/nvidia-drm.ko" --stock-nvidia-ko "$src/nvidia.ko" \
+            --report "$DESK/modeset-symbol-conformance.json" > "$DESK/conformance.log" 2>&1 \
+            || { tail -n 20 "$DESK/conformance.log" >&2; die "the stock modules would not load against the bridge (see $DESK/conformance.log)"; }
+    else
+        log "== Stage 1 files (bridge, stock 580 modules) skipped: STAGE=2"
+    fi
 
     log "== desktop-drm-smoke"
     gcc -O2 -Wall -Wextra -o "$DESK/desktop-drm-smoke" "$REPO/tools/desktop_drm_smoke.c" 2> "$DESK/smoke-build.log" \
@@ -164,14 +186,22 @@ desktop_prepare() {
         echo "KREL=$krel"
         echo "GIT_REV=$rev"
         echo "KO_SHA256=$(cfg KO_SHA256)"
-        echo "BRIDGE_SHA256=$(sha_of "$DESK/nvidia_rs_modeset_bridge.ko")"
-        echo "STOCK_MODESET_SHA256=$(sha_of "$DESK/stock/nvidia-modeset.ko")"
-        echo "STOCK_DRM_SHA256=$(sha_of "$DESK/stock/nvidia-drm.ko")"
+        echo "RS_MODESET_SHA256=$(sha_of "$DESK/rs/nvidia_rs_modeset.ko")"
+        echo "RS_DRM_SHA256=$(sha_of "$DESK/rs/nvidia_rs_drm.ko")"
+        if [ "$stock" = 1 ]; then
+            echo "BRIDGE_SHA256=$(sha_of "$DESK/nvidia_rs_modeset_bridge.ko")"
+            echo "STOCK_MODESET_SHA256=$(sha_of "$DESK/stock/nvidia-modeset.ko")"
+            echo "STOCK_DRM_SHA256=$(sha_of "$DESK/stock/nvidia-drm.ko")"
+        fi
         echo "X_DRIVER_SHA256=$(sha_of "$X/modules/drivers/nvidia_drv.so")"
         echo "PREPARED=$(date -Iseconds)"
     } > "$DCONF"
     sync
-    log "desktop prepared. Test boot as for the compute trial, then: sudo bash $SELF run"
+    if [ "$stock" = 1 ]; then
+        log "desktop prepared. Test boot with the command line in this script's header, then: sudo bash $SELF run (Stage 1) or sudo STAGE=2 bash $SELF run (Stage 2)"
+    else
+        log "desktop prepared for Stage 2. Test boot, then: sudo STAGE=2 bash $SELF run"
+    fi
 }
 
 # X server for the session: the staged 580 modules first, then the system's (input drivers, glx loader).
@@ -209,7 +239,7 @@ EOF
 # by xsession). Each answer and output goes to RUN; the exit status is the verdict (0 good, 1 no JA, 2 bad).
 xterm_flow() { # xterm_flow RUNDIR
     local run=$1 a c
-    echo "nvidia_rs Desktop-Test A1 (Stage 1, 580)."
+    echo "nvidia_rs Desktop-Test (Stage $STAGE, 580)."
     echo
     echo "Wenn du diesen Text lesen kannst: tippe JA und Enter (3 Minuten Zeit)."
     read -r -t 180 a || a=""
@@ -290,9 +320,15 @@ xsession() { # xsession RUNDIR BDF
 desktop_run() {
     [ -f "$DCONF" ] || die "$DCONF missing: run 'bash $SELF prepare' in a normal boot first"
     [ "$(dcfg KO_SHA256)" = "$(cfg KO_SHA256)" ] || die "the desktop files were prepared for another nvidia_rs build: rerun 'bash $SELF prepare'"
-    sha_ok "$DESK/nvidia_rs_modeset_bridge.ko" "$(dcfg BRIDGE_SHA256)" || die "the bridge changed since prepare"
-    sha_ok "$DESK/stock/nvidia-modeset.ko" "$(dcfg STOCK_MODESET_SHA256)" || die "stock nvidia-modeset.ko changed since prepare"
-    sha_ok "$DESK/stock/nvidia-drm.ko" "$(dcfg STOCK_DRM_SHA256)" || die "stock nvidia-drm.ko changed since prepare"
+    if [ "$STAGE" = 1 ]; then
+        [ -n "$(dcfg BRIDGE_SHA256)" ] || die "prepare skipped the Stage 1 files (STAGE=2): rerun 'bash $SELF prepare'"
+        sha_ok "$DESK/nvidia_rs_modeset_bridge.ko" "$(dcfg BRIDGE_SHA256)" || die "the bridge changed since prepare"
+        sha_ok "$DESK/stock/nvidia-modeset.ko" "$(dcfg STOCK_MODESET_SHA256)" || die "stock nvidia-modeset.ko changed since prepare"
+        sha_ok "$DESK/stock/nvidia-drm.ko" "$(dcfg STOCK_DRM_SHA256)" || die "stock nvidia-drm.ko changed since prepare"
+    else
+        sha_ok "$DESK/rs/nvidia_rs_modeset.ko" "$(dcfg RS_MODESET_SHA256)" || die "nvidia_rs_modeset.ko changed since prepare"
+        sha_ok "$DESK/rs/nvidia_rs_drm.ko" "$(dcfg RS_DRM_SHA256)" || die "nvidia_rs_drm.ko changed since prepare"
+    fi
     sha_ok "$X/modules/drivers/nvidia_drv.so" "$(dcfg X_DRIVER_SHA256)" || die "the staged X driver changed since prepare"
     command -v Xorg >/dev/null && command -v xterm >/dev/null || die "Xorg and xterm are needed"
     local f card c m tok kernel_list="" modprobe_list="" failed=""
@@ -303,11 +339,21 @@ desktop_run() {
         esac
     done
     for m in $MODPROBE_BLACKLIST_REQUIRED; do
-        case ",$kernel_list," in *",$m,"*) die "module_blacklist= names $m: the kernel would refuse the stock 580 $m (see the header for this test boot's command line)" ;; esac
-        case ",$modprobe_list," in *",$m,"*) ;; *) die "kernel command line lacks modprobe.blacklist entry '$m' (see the header)" ;; esac
+        if [ "$STAGE" = 1 ]; then
+            case ",$kernel_list," in *",$m,"*) die "module_blacklist= names $m: the kernel would refuse the stock 580 $m (see the header for this test boot's command line)" ;; esac
+            case ",$modprobe_list," in *",$m,"*) ;; *) die "kernel command line lacks modprobe.blacklist entry '$m' (see the header)" ;; esac
+        else
+            case ",$kernel_list,$modprobe_list," in *",$m,"*) ;; *) die "neither module_blacklist= nor modprobe.blacklist= names $m: the installed driver's $m could load (see the header)" ;; esac
+        fi
     done
+    # Stage 2 runs under either command line: the kernel refuses only names on module_blacklist=
+    [ "$STAGE" = 1 ] || BLACKLIST_REQUIRED="nvidia nvidia_uvm nouveau"
     run_setup
-    echo "kind: desktop A1 (Stage 1, stock 580 nvidia-modeset/nvidia-drm, X11)" >> "$RUN/info.txt"
+    if [ "$STAGE" = 1 ]; then
+        echo "kind: desktop A1 (Stage 1, stock 580 nvidia-modeset/nvidia-drm over the bridge, X11)" >> "$RUN/info.txt"
+    else
+        echo "kind: desktop A3 (Stage 2, nvidia_rs_modeset/nvidia_rs_drm, X11)" >> "$RUN/info.txt"
+    fi
     cp -p "$DCONF" "$RUN/desktop-config" || die_disarmed "cannot snapshot $DCONF into $RUN"
 
     # shellcheck disable=SC2086
@@ -324,16 +370,26 @@ desktop_run() {
     gate "the first open (nvidia-smi)"
     [ "$STEP_RC" -eq 0 ] || finish "first open failed (nvidia-smi rc $STEP_RC)"
 
-    step bridge "$B_MOD" insmod "$DESK/nvidia_rs_modeset_bridge.ko"
-    gate "the modeset bridge"
-    [ "$STEP_RC" -eq 0 ] || finish "the modeset bridge did not load (rc $STEP_RC)"
-    step stock_modeset "$B_MOD" insmod "$DESK/stock/nvidia-modeset.ko"
-    gate "stock nvidia-modeset"
-    [ "$STEP_RC" -eq 0 ] || finish "stock nvidia-modeset.ko did not load (rc $STEP_RC)"
-    [ -e /dev/nvidia-modeset ] || mknod -m 0666 /dev/nvidia-modeset c 195 254
-    step stock_drm "$B_MOD" insmod "$DESK/stock/nvidia-drm.ko" modeset=1 fbdev=0
-    gate "stock nvidia-drm"
-    [ "$STEP_RC" -eq 0 ] || finish "stock nvidia-drm.ko did not load (rc $STEP_RC)"
+    if [ "$STAGE" = 1 ]; then
+        step bridge "$B_MOD" insmod "$DESK/nvidia_rs_modeset_bridge.ko"
+        gate "the modeset bridge"
+        [ "$STEP_RC" -eq 0 ] || finish "the modeset bridge did not load (rc $STEP_RC)"
+        step stock_modeset "$B_MOD" insmod "$DESK/stock/nvidia-modeset.ko"
+        gate "stock nvidia-modeset"
+        [ "$STEP_RC" -eq 0 ] || finish "stock nvidia-modeset.ko did not load (rc $STEP_RC)"
+        [ -e /dev/nvidia-modeset ] || mknod -m 0666 /dev/nvidia-modeset c 195 254
+        step stock_drm "$B_MOD" insmod "$DESK/stock/nvidia-drm.ko" modeset=1 fbdev=0
+        gate "stock nvidia-drm"
+        [ "$STEP_RC" -eq 0 ] || finish "stock nvidia-drm.ko did not load (rc $STEP_RC)"
+    else
+        step rs_modeset "$B_MOD" insmod "$DESK/rs/nvidia_rs_modeset.ko"
+        gate "nvidia_rs_modeset"
+        [ "$STEP_RC" -eq 0 ] || finish "nvidia_rs_modeset.ko did not load (rc $STEP_RC)"
+        [ -e /dev/nvidia-modeset ] || finish "nvidia_rs_modeset registered no /dev/nvidia-modeset"
+        step rs_drm "$B_MOD" insmod "$DESK/rs/nvidia_rs_drm.ko" modeset=1 fbdev=0 compat_drm_name=1
+        gate "nvidia_rs_drm"
+        [ "$STEP_RC" -eq 0 ] || finish "nvidia_rs_drm.ko did not load (rc $STEP_RC)"
+    fi
 
     # the nvidia-drm card, its connectors (status, EDID size) as the kernel sees them
     card=""
@@ -348,7 +404,7 @@ desktop_run() {
         done
         echo "nvidia-drm card: ${card:-none}"
     } > "$RUN/connectors.txt" 2>&1
-    [ -n "$card" ] || finish "no DRM card of nvidia_rs's GPU after nvidia-drm modeset=1"
+    [ -n "$card" ] || finish "no DRM card of nvidia_rs's GPU after the drm module loaded with modeset=1"
 
     step drm_smoke "$B_SMOKE" "$DESK/desktop-drm-smoke" "$card" /dev/nvidia-modeset
     gate "desktop-drm-smoke"
@@ -372,14 +428,16 @@ desktop_run() {
 
     if [ "${UNLOAD:-0}" = 1 ]; then
         # the A1 clean-unload check: modules in reverse order, each with its own budget; a hang is the watchdog's
-        for m in nvidia_drm nvidia_modeset nvidia_rs_modeset_bridge nvidia_rs; do
+        local mods="nvidia_drm nvidia_modeset nvidia_rs_modeset_bridge nvidia_rs"
+        [ "$STAGE" = 1 ] || mods="nvidia_rs_drm nvidia_rs_modeset nvidia_rs"
+        for m in $mods; do
             step "rmmod_$m" "$B_UNLOAD" rmmod "$m"
             gate "rmmod $m"
             required "rmmod $m"
             [ "$STEP_RC" -eq 0 ] || break
         done
     fi
-    finish "desktop A1 steps ran${failed:+; $failed}" 1
+    finish "desktop $([ "$STAGE" = 1 ] && echo A1 || echo A3) (Stage $STAGE) steps ran${failed:+; $failed}" 1
 }
 
 case "${1:-}" in

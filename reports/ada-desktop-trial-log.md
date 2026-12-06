@@ -54,8 +54,12 @@ Wayland and an RTX 3080 Ti. On this machine the X session's checks stand in for 
 4090's VBIOS DCB connectors, DP/HDMI link training, EDID/HPD, vblank and flip.
 
 **Open before the first run:**
-- Whether the stock 580.178.04 kernel modules build for kernel 7.3.1. If not, Stage 1 needs their compat ported,
-  or A3 (Stage 2, nvidia_rs's own modules, built with nvidia_rs) comes first.
+- Whether the stock 580.178.04 kernel modules build for kernel 7.3.1 (the user builds and checks this; `prepare`
+  stops with the log if not). [A] An offline build against linux 7.3.1 with Void's 7.3 configuration stopped only
+  because that tree had no `Module.symvers`: `nv-timer.h` then takes its fallback `del_timer_sync`, which 7.x
+  removed. With a real header tree the conftest finds `timer_delete_sync` and uses it. Void's 7.3 configuration
+  has `CONFIG_MODVERSIONS` off, so only symbol names, not CRCs, link the stock modules to the bridge. If the build
+  fails, A3 (Stage 2) does not need the stock modules.
 - The file names of the 580 X userspace in the package (`nvidia_drv.so`, `libglxserver_nvidia.so.580.178.04`,
   `10_nvidia.json`, `nvidia_icd.json[.template]`) are taken from the installer's layout. `prepare` names any it
   does not find.
@@ -66,8 +70,23 @@ Wayland and an RTX 3080 Ti. On this machine the X session's checks stand in for 
 
 (none yet)
 
-## A2, A3, A4
+## A3: desktop picture, Stage 2 (X11)
 
-Not started. A2 (OpenGL Xonotic, Vulkan + sparse CS2, Steam/Proton) needs A1 or A3 first. A3 replaces the stock
-modeset/drm modules with `nvidia_rs_modeset.ko` / `nvidia_rs_drm.ko`. A4 (suspend/resume with a desktop, several
-monitors, console hand-over, DKMS, MOK) comes last. `./install.sh` as the normal boot only on the user's decision.
+Same tool and procedure with `STAGE=2`: nvidia_rs's own `nvidia_rs_modeset.ko` (it registers `/dev/nvidia-modeset`
+itself) and `nvidia_rs_drm.ko modeset=1 fbdev=0 compat_drm_name=1` (DRM driver name `nvidia-drm`). No bridge, no
+stock module. Both come from the trial build of `nvidia_rs.ko`, so Stage 2 does not depend on the stock 580 modules
+building for the running kernel. `STAGE=2 bash tools/ada_desktop_trial.sh prepare` skips the Stage 1 files. The
+test boot may use either command line; `nvidia_modeset` / `nvidia_drm` only need to be on one of the two lists.
+Run it with `sudo STAGE=2 bash tools/ada_desktop_trial.sh run`.
+
+**Acceptance:** as A1 and A2, without stock modules.
+
+### Runs
+
+(none yet)
+
+## A2, A4
+
+Not started. A2 (OpenGL Xonotic, Vulkan + sparse CS2, Steam/Proton) needs A1 or A3 first. A4 (suspend/resume with a
+desktop, several monitors, console hand-over, DKMS, MOK) comes last. `./install.sh` as the normal boot only on the
+user's decision.
