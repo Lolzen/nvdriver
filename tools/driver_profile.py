@@ -439,10 +439,18 @@ def cmd_add(args) -> int:
         out = tmp / "data"
         out.mkdir()
         # a re-extraction without a new source reuses the published tables and their provenance, but only those of a
-        # completed `add` (an interrupted one leaves records no generation vouches for: the inputs are needed again)
-        published = published_generation_complete(version)
+        # completed `add` (an interrupted one leaves records no generation vouches for: the inputs are needed again).
+        # They are checked and copied under the shared lock, so a concurrent `add` publishing the release is seen
+        # whole or not at all; the lock is released before this run publishes
+        snapshot = tmp / "published"
+        snapshot.mkdir()
+        with reading_data():
+            published = published_generation_complete(version)
+            if published:
+                for n in ("rmapi-tables-open.json", "sources.json"):
+                    shutil.copy2(final / n, snapshot / n)
         if published:
-            shutil.copy2(final / "rmapi-tables-open.json", out / "rmapi-tables-open.json")
+            shutil.copy2(snapshot / "rmapi-tables-open.json", out / "rmapi-tables-open.json")
         sources = {"version": version, "ogkm": f"open-gpu-kernel-modules@{version}"}
         firmware_dir = Path(args.firmware_dir) if args.firmware_dir else None
         if args.run:
@@ -474,7 +482,7 @@ def cmd_add(args) -> int:
         if obj is None and not args.rmapi_tables and published:
             # a re-extraction from the tree on the tables already published: the installer and firmware they came
             # from are still theirs, when the published record names the same RM object
-            prev = json.loads((final / "sources.json").read_text())
+            prev = json.loads((snapshot / "sources.json").read_text())
             if prev.get("nv_kernel_sha256") == sources["nv_kernel_sha256"]:
                 sources.update({k: prev[k] for k in ("run", "run_sha256", "firmware") if k in prev})
         if firmware_dir and firmware_dir.is_dir():
