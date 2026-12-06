@@ -41,8 +41,11 @@ Module parameter `ga10x_gsp_rm` (string; it needs `ga10x_gsp=1`, without which t
 - `580` (default): the 580.178.04 path, no profile.
 - `<release>`, e.g. `615.71.09`: that profile.
 - `<major>`, e.g. `615`: the newest compiled-in profile of that major.
-- `auto`: the newest compiled-in profile whose `nvidia/<release>/gsp_ga10x.bin` and `ucodes_ga10x.bin` are
+- `auto`: the newest compiled-in profile whose `nvidia/<release>/gsp_ga10x.bin` and `ucodes_ga10x.bin` and AD102
+  boot ucode (`nvidia/ad102/gsp/{bootloader,booter_load,booter_unload,scrubber}-<suffix>.bin`, below) are
   installed (looked up in `/lib/firmware/updates`, `/lib/firmware`, `/usr/lib/firmware`; the files are not loaded).
+  `auto` follows the installed firmware, not the installed userspace: the trial harness and the desktop boot script
+  pick the release from the installed driver and pass it explicitly.
 
 A release without a profile keeps the 580 path and logs the pipeline command. The selected profile is logged at
 load (`nvidia_rs: ga10x_gsp_rm=...: driver profile <release>`), with a warning when its report still has open items
@@ -54,6 +57,51 @@ is then booted with that release's GSP-RM, which nvdriver's GMCAPI path does on 
 keeps `ga10x_gsp_rm=580`.
 With a profile, `rmapi::abi::current()` is `Gmc`, and `/proc/driver/nvidia/version`, the `auto` driver version,
 the firmware names and the RM API all follow it.
+
+While a profile is selected, the client version check is the stock one (`RmPerformVersionCheck`: the exact string,
+or the major for the relaxed command) even with the default `strict_version_check=0`, which otherwise adopts any
+client's version: a client of another release would be served an interface it does not speak. The module warns at
+load when `driver_version` is not the profile's release, and when `driver_version` names a profile release while
+`ga10x_gsp_rm` keeps 580 (`profile::driver_version_fit`).
+
+### AD102 boot ucode
+
+Each profile names the four AD10x boot ucode files it loads (`Firmware::ad102_*`): `<part>-580.bin` when all four are
+byte-identical to 580.178.04's (615.71.09), `<part>-<release>.bin` otherwise (620.85.02 and 621.73.03 have their own
+`booter_load` and `booter_unload`). The digests are recorded in `analysis/driver-profiles/<release>/boot-ucode.json`
+by `python3 tools/driver_profile.py boot-ucode <release> --ogkm <tree>` (`add` does it too) from the release's
+`g_bindata_kgspGetBinArchive*_AD10[2X].c`; `tools/extract_gsp_boot_ucode.py --ogkm <tree>` or `--rm-object
+<the .run's kernel-open/nvidia/nv-kernel.o_binary>` with `--suffix <release>` writes the files.
+
+## Which releases nvidia_rs serves (the release table)
+
+`python3 tools/driver_profile.py list [--json]` prints every release the GA10x/AD10x path serves and how: the path
+(`r580`: native 580 interface; `r620`: 620.73.04 userspace over GSP-RM 580.178.04 through `rmapi::r620_translate`;
+`profile`), the GSP-RM booted, the module parameters (`ga10x_gsp_rm`, `driver_version`, `gsp_abi`), where userspace
+and firmware come from, the boot ucode suffix and digests, the open report items and whether
+`tools/ada_single_gpu_trial.sh` may run it. Native releases are described in `analysis/driver-profiles/releases.json`,
+profiles come from their own data. `generate` also writes `tools/nvrs_releases.sh` (a `nvrs_release <release>`
+shell function setting `R_*` variables), which the trial harness and `tools/install_desktop_boot.sh` source;
+`generate --check` fails when it is stale. A release missing from the table has no path in nvidia_rs: for a
+GMCAPI-generation release, `add` registers it.
+
+## Trial on an AD10x (tools/ada_single_gpu_trial.sh)
+
+`GSP_RM` picks the release (default `auto`): `auto` takes the release of the installed `libcuda.so.1` and `nvidia`
+module (they must agree; a 580.x without its own trial path runs 580 mode), `580` is 580.178.04 with the userspace
+of NVIDIA's package, `<release>` is exact, `<major>` the newest trial-ready release of that major. A release without
+a path is refused with the `add` command; one whose table row has `trial` no is refused with its status. Everything
+else follows the release's row: the insmod parameters (`runtime_engines=1 enable_resizable_bar=0 ga10x_gsp=1
+gsp_abi=580 [ga10x_gsp_rm=<profile>] driver_version=<release>`, the same bytes as before for 580.178.04 and
+615.71.09), the installed firmware checks (present, `.fwversion`, recorded digests), the release's own boot ucode
+(extracted in `prepare` from its `.run`, downloaded or put into the prepare directory by hand, or with
+`BOOT_UCODE_OGKM=<tree>`; installed only with the recorded digests, never overwriting), the userspace checks and the
+run's file names (`r615.txt` / `r<release>.txt`). The safety logic (offline gate, watchdog, taint and stuck-task
+stops, time budgets, the `YES` prompt with the release, its status and open items) is unchanged.
+
+The desktop boot (`tools/install_desktop_boot.sh`) maps the stock release the same way at boot; its display stack
+speaks the 580.178.04 NVKMS interface only (`nvkms-api.h` differs in 615.71.09, 620.85.02 and 621.73.03), so a
+non-580 stock release stops its boot script before anything is loaded.
 
 ## Adding a release
 

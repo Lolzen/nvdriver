@@ -4,6 +4,34 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-F. Branch `future-wip`: free choice of the installed release, 580 to 621 (2026-12-06 UTC, offline only)
+
+Nothing here has run on hardware or in a test suite; the checks run were fmt, clippy `-D warnings`,
+`make -C src/nvidia` + `check_kernel_module.py` (only `module_present` fails, as expected without `make modules`),
+`driver_profile.py generate --check`, `bash -n` and `py_compile`. Running log: `reports/future-wip-log.md`.
+
+- **One release table.** `python3 tools/driver_profile.py list [--json]` (native releases in
+  `analysis/driver-profiles/releases.json`, profiles from their data) and the generated `tools/nvrs_releases.sh`
+  (checked by `generate --check`). Rows: 580.178.04, 580.196.07 (not trial-ready: its boot ucode is not compared),
+  615.71.09, 620.73.04 (r620 path), 620.85.02, 621.73.03.
+- **AD102 boot ucode per profile.** 620.85.02 and 621.73.03 have their own `booter_load`/`booter_unload` (digests
+  from the ogkm bindata, `boot-ucode.json`); the profile names `nvidia/ad102/gsp/<part>-<release>.bin`, 615.71.09
+  keeps the `-580` files. Kernel: `ga10x_gsp.rs` loads the profile's names in GMC mode (no sec2 scrubber fallback);
+  profile auto-selection requires them; `nv_rs_profile_driver_version_fit` warns on a driver_version/profile mismatch.
+- **Strict client version check while a profile is selected** (stock `RmPerformVersionCheck`), commit 0dd6e016.
+- **Trial harness** `tools/ada_single_gpu_trial.sh`: `GSP_RM=auto|580|<release>|<major>` from the table; 580.178.04
+  and 615.71.09 keep the same insmod arguments, checks and file names; a release with its own booters gets them
+  extracted in `prepare` (its `.run` or `BOOT_UCODE_OGKM`) and installed only with the recorded digests.
+- **Desktop boot** (`install_desktop_boot.sh`, `verify_desktop_acceptance.sh`): stock modules found with modinfo,
+  release mapped through the installed table, libcuda/module consistency, a non-580 release refused because the
+  display stack speaks the 580.178.04 NVKMS interface only. Stock stays GRUB entry 0.
+- **620.85.02 report**: 7 more items closed (gmcapi vectors and dispatch, four new GMCAPI commands,
+  translateAllocFlagsToVASpaceFlags); `stage_gmc_request` has 620's `max_response_size` bound. Open: 17 (13 controls
+  nvdriver answers itself whose sizes changed, `nvGpuOpsRetainChannel`, `nvUvmInterfaceSessionCreate`,
+  `embeddedParamCopyIn`, `rpcRmApiControl_GSP`), inherited by 621.73.03.
+
+Before any hardware trial on this branch: the validation list at the end of `reports/future-wip-log.md`.
+
 ## 0-U. GMCAPI path upstreamed into master in eight PRs (2026-12-06 UTC)
 
 Sections 0-P and 0-615 below are the branch history (`nv615`, `nv615-renew`, `ada-profiles`); this is how that work
