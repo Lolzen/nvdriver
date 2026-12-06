@@ -3,6 +3,25 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 OUT="$ROOT/target/vm"
 FS="$OUT/root"
+mkdir -p "$OUT"
+# One build per output directory at a time, from the first change to the staging tree until the archive is
+# published: the tree is shared between builds (and links in it are replaced), so an overlapping build could archive
+# it half-updated. flock's lock ends with the process; without flock a lock directory is used, removed on exit.
+lock_dir=
+trap '[ -z "$lock_dir" ] || rmdir "$lock_dir"' 0
+trap 'exit 1' HUP INT TERM
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$OUT/.build.lock"
+    if ! flock -w 600 9; then
+        echo "error: another build_initramfs.sh still holds $OUT/.build.lock after 600 s" >&2
+        exit 1
+    fi
+elif mkdir "$OUT/.build.lock.d" 2>/dev/null; then
+    lock_dir="$OUT/.build.lock.d"
+else
+    echo "error: another build_initramfs.sh is running on $OUT (or a killed one left $OUT/.build.lock.d)" >&2
+    exit 1
+fi
 mkdir -p "$FS/bin" "$FS/dev" "$FS/proc" "$FS/sys" "$FS/tmp"
 
 # A static busybox needs nothing else in the initramfs: prefer it when installed (Void: busybox-static installs
@@ -163,8 +182,7 @@ chmod +x "$FS/init"
 # Check each writer before publishing the archive. A POSIX pipeline only
 # returns the last command's status, so gzip can hide a failed archive build.
 stage=$(mktemp -d "$OUT/.initramfs.XXXXXXXX")
-trap 'rm -f "$stage/files" "$stage/archive" "$stage/archive.gz"; rmdir "$stage"' 0
-trap 'exit 1' HUP INT TERM
+trap '[ -z "$lock_dir" ] || rmdir "$lock_dir"; rm -f "$stage/files" "$stage/archive" "$stage/archive.gz"; rmdir "$stage"' 0
 (
     cd "$FS"
     find . -print0 > "$stage/files"

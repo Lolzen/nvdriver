@@ -159,6 +159,16 @@ class ArchiveBuildTests(unittest.TestCase):
         self.assertFalse((guest_root / "usr/lib64").is_symlink())
         self.assertEqual(os.readlink(guest_root / "lib64"), "usr/lib")
 
+    def test_a_build_that_cannot_take_the_lock_changes_nothing(self):
+        # another build holds the output directory: nothing is staged or published
+        self.stub("flock", "exit 1")
+        self.stub("cpio", 'cat >/dev/null\nprintf "unexpected archive"')
+        result = self.build()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("another build_initramfs.sh", result.stderr)
+        self.assertFalse(self.output.exists())
+        self.assertFalse((self.root / "target/vm/root/init").exists())
+
     def test_static_busybox_is_preferred_when_installed(self):
         self.stub("busybox.static", "echo static-busybox")
         self.stub("busybox", "echo dynamic-busybox")
