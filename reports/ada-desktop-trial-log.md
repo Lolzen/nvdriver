@@ -103,6 +103,14 @@ In the session:
   context and context switches, TSG and semaphores, sparse memory and VMM, PRIME/dma-buf and flip timing.
 - `tools/gpu_fault_probe.py`: a deliberate MMU fault and the recovery of a fresh context (the acceptance's "GPU
   error caught, system recovers"), under its own `timeout`.
+- `tools/ada_gaming_bench.py`:
+  - `run --label ... --out DIR`: glmark2, vkmark and the Xonotic timedemo, each when installed, with the
+    renderer strings.
+  - `soak --minutes 60`: sustained glmark2/vkmark load, then the Xid lines the kernel log gained.
+  - `mangohud`: FPS, 1 % low and p99 frame times of the MangoHud CSVs of Steam/Proton games.
+  - `compare STOCK RS`: side by side, with the change in %.
+
+  The stock reference is recorded the same way in a normal boot on the stock driver.
 
 **Acceptance:** FPS and frame times against the stock driver; one hour of sustained load without an Xid; the
 deliberate fault is caught and the system recovers. The machine's stock driver is 615.71.09, not 580: the stock
