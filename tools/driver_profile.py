@@ -161,6 +161,21 @@ def check_generation(version: str):
             f"overlapping `add`); run `add` for it again")
 
 
+def published_generation_complete(version: str) -> bool:
+    """Whether the release's published tables and source records are those of its last completed `add`: both have
+    the digest its facts.json generation record gives them (a publication that stopped part way leaves them
+    unrecorded or recorded with other digests)."""
+    final = DATA / version
+    try:
+        record = json.loads((final / "facts.json").read_text()).get("generation")
+    except (OSError, ValueError):
+        return False
+    if not isinstance(record, dict):
+        return False
+    return all((final / n).is_file() and record.get(f"data/{n}") == sha256(final / n)
+               for n in ("rmapi-tables-open.json", "sources.json"))
+
+
 def load(version: str, name: str):
     return json.loads((DATA / version / name).read_text())
 
@@ -423,7 +438,10 @@ def cmd_add(args) -> int:
         # failed (re)run leaves no partial release that `releases()` or `generate` would pick up
         out = tmp / "data"
         out.mkdir()
-        if (final / "rmapi-tables-open.json").is_file():
+        # a re-extraction without a new source reuses the published tables and their provenance, but only those of a
+        # completed `add` (an interrupted one leaves records no generation vouches for: the inputs are needed again)
+        published = published_generation_complete(version)
+        if published:
             shutil.copy2(final / "rmapi-tables-open.json", out / "rmapi-tables-open.json")
         sources = {"version": version, "ogkm": f"open-gpu-kernel-modules@{version}"}
         firmware_dir = Path(args.firmware_dir) if args.firmware_dir else None
@@ -446,12 +464,14 @@ def cmd_add(args) -> int:
         elif args.rmapi_tables:
             shutil.copy(args.rmapi_tables, out / "rmapi-tables-open.json")
         elif not (out / "rmapi-tables-open.json").is_file():
-            die("need --run, --nv-kernel or --rmapi-tables for the RM API tables")
+            die("need --run, --nv-kernel or --rmapi-tables for the RM API tables"
+                + (" (the published ones are not those of a completed `add`)"
+                   if (final / "rmapi-tables-open.json").is_file() else ""))
         tables = json.loads((out / "rmapi-tables-open.json").read_text())
         print("  RM API tables against the tree's NVOC exports")
         check_tables_against_tree(tables, tree, tmp)
         sources["nv_kernel_sha256"] = tables.get("sha256", sources.get("nv_kernel_sha256"))
-        if obj is None and not args.rmapi_tables and (final / "sources.json").is_file():
+        if obj is None and not args.rmapi_tables and published:
             # a re-extraction from the tree on the tables already published: the installer and firmware they came
             # from are still theirs, when the published record names the same RM object
             prev = json.loads((final / "sources.json").read_text())
@@ -870,8 +890,9 @@ def open_items(version: str) -> list:
     fixed invariants.
 
     A report compares a release with its base only, so what is still open in the base (and, through its report, in
-    the base's base) is open in the release too: those items are added, each id once. A review closes an item in the
-    release whose report raised it."""
+    the base's base) is open in the release too: those items are added, each id once. A review closes an item only
+    in the `reviewed.json` of the release whose report raised it (the base's for an inherited item), as the report
+    says."""
     path = REPORTS / f"{version}.json"
     base = None
     if path.is_file():
@@ -1351,7 +1372,9 @@ def render_report(version: str, base: str, items: list) -> str:
              f"(AGENTS.md section 1: REA the reference, implement, check against the oracles). Close an item by adding "
              f"its id and evidence digest to `analysis/driver-profiles/{version}/reviewed.json` with what was done.", "",
              f"This report lists what changed since {base} only. Items still open in the report of {base} (and of "
-             f"its own base) are open in {version} as well and count in its `open_items`; they are closed there.",
+             f"its own base) are open in {version} as well and count in its `open_items`. Such an inherited item is "
+             f"closed in the `reviewed.json` of the release whose report lists it "
+             f"(`analysis/driver-profiles/{base}/reviewed.json` or further down), not in {version}'s.",
              ""]
     for key, title, what in SECTIONS:
         sec = [i for i in items if i["section"] == key]
