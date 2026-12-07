@@ -31,6 +31,9 @@ Diese Datei ist der Einstieg für die nächste Sitzung. Die ausführliche Histor
 
 | Commit | Inhalt |
 |--------|--------|
+| `6c02381e` | Hotplug-Warteschlange nur für `NV2080_NOTIFIERS_HOTPLUG` (1) statt 0x70 (`ECC_DBE`) |
+| `4c3a15ee` | Drei Test-Fixtures korrigiert (kein Treibercode) |
+| `d07f9fe0` | POST_EVENT nach `bNotifyList` verteilt, wie CPU-RM 580 bzw. 615+ (HANDOFF 0-H) |
 | `10ba7c06` | #27: Ledger-Begründung `UPDATE_BAR_PDE`, `DUMP_PROTOBUF_COMPONENT` |
 | `7cc7ef32` | 32c: Ledger `rpc:50` PORTED, `docs/GSP_EVENTS.md`, HANDOFF 0-F |
 | `521e3e87` | 32c: Access-Map beim Boot, Kernel-Handler für Control 0x20800122 |

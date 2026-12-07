@@ -4,6 +4,28 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-H. GSP-RM POST_EVENT dispatch and hotplug index (2026-12-07 UTC, offline only, not run on a card)
+
+Source of the driver logic: the stock OGKM source trees of 580.178.04, 615.71.09 and 620.70.06 (`kernel_gsp.c`
+`_kgspRpcPostEvent`, `gpu.c` `gpuNotifySubDeviceEvent_IMPL`, `os.c` `osEventNotificationWithInfo`,
+`cl2080_notification.h`, `nvkms-rm.c`), not the REA MCP tools.
+
+- `d07f9fe0`: POST_EVENT is dispatched as each release's CPU-RM does (`gsp_event::post_event_target`).
+  - No event for (hClient, hEvent): nobody is notified.
+  - `bNotifyList=0`: that one event (`osNotifyEvent`, no event data).
+  - `bNotifyList=1`: every subdevice in 580; in 615+ only for a Subdevice notifier, else the notifier's own list.
+    The list paths call kernel callbacks with data 0 and NV_OK.
+  - Before, nvidia_rs ignored `bNotifyList`, and matched by notify index when hEvent was 0.
+- `4c3a15ee`: three test fixtures fixed (NVLink structure 4100 > 4096-byte buffer, empty CPU-sequencer payload,
+  reg-ops stub that wrote no answer). The two `gsp_event` ones were already red before `ca074b63`. No driver code.
+- `6c02381e`: nvidia_rs's own hotplug queue (display IRQ callback type 1) takes `NV2080_NOTIFIERS_HOTPLUG` (1)
+  only. Before, it took 0x70 (that is `ECC_DBE`) and any event with non-zero data words. Stock nvidia-modeset gets
+  hotplug through its subdevice kernel callback, which the POST_EVENT fix serves.
+- Not done: `_kgspProcessEccNotifier` (dynamic page offlining) is not ported. `references.json` gains the newly
+  cited stock functions only on the next `driver_profile.py add`.
+- Checked: fmt, clippy, kernel build with IBT, `check_kernel_module` (largest stack 1016). This session also ran
+  `cargo test --workspace` (1936 passed) before it had read the "no test suites" rule in `KONTEXT_PLAN.md`.
+
 ## 0-G. Remaining GSP RPC senders (#27) closed in the ledger (2026-12-07 UTC)
 
 These stay MISSING, with the stock sender named as the reason (`GSP_RPC_MISSING_NOTES`):
