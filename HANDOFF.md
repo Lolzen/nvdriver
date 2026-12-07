@@ -4,6 +4,46 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-E. GSP-RM events per release (2026-12-07 UTC, offline only)
+
+Reference: `docs/GSP_EVENTS.md`.
+
+**The RPC interface is now part of every driver profile** (`tools/gsp_rpc_profile.py`, `gsp_event::RpcAbi`):
+
+- numbering;
+- the dispatch table, with a digest of each handler body;
+- structure layouts;
+- bug code strings;
+- recovery types.
+
+The kernel decodes each event by name for the active release.
+
+**Newly handled:**
+
+- `RC_TRIGGERED`, reaching the clients:
+  - the channel's error notifier (615+);
+  - context DMA and channel RC events;
+  - `NV2080_NOTIFIERS_RC_ERROR` with CPU-side notify actions.
+- `ECC_POSSIBLE_ERR_FAST_PATH` and the 580 fast path, through an async `ECC_NOTIFIER_WRITE_ACK`.
+- `PMU_HALTED` and `FORCED_DRIVER_SHUTDOWN` (`fatal`).
+- `TRIGGER_BUGCHECK`: kernel panic, as `os_bug_check` does.
+- `RECOVERY_ACTION`, `FECS_ERROR` and `UPDATE_GSP_TRACE`.
+
+**Fixed along the way:** the work-submit-token notifier now writes `nanoseconds[0]` = TimeHi
+(`notifyFillNvNotification`).
+
+**Ledger, `gsp_rm_rpcs`:**
+
+| Status | Count |
+|---|---|
+| PORTED | 25 |
+| PARTIAL | 7 |
+| MISSING | 27 |
+| INTENTIONALLY_EXCLUDED | 223 |
+
+**Hardware note:** a `TRIGGER_BUGCHECK` from GSP-RM now panics the kernel, as stock does. On geodd03 that restarts
+the machine, so run Ada trials in a VFIO VM.
+
 ## 0-D. Duplication cleanup on `series-cleanup` (2026-12-07 UTC, offline only)
 
 Report: `reports/dedup-audit-2026-12-07.md`. Changes:

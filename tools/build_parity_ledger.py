@@ -1115,6 +1115,92 @@ GSP_EVENT_EXCLUDED_NOTES: dict[str, str] = {
 }
 
 
+# Events the kernel decodes per release (src/nvidia/src/gpu/gsp_event.rs `decode`, by name through the release's
+# RpcAbi) and how far its handling matches stock's `_kgspProcessRpcEvent` handler (580.178.04, 615.71.09, 620.85.02,
+# 621.73.03 open-gpu-kernel-modules). A name gsp_event.rs lists as HANDLED but missing here stays MISSING.
+GSP_EVENT_TEST = "cargo test -p nv-rs-core gpu::gsp_event::tests"
+GSP_EVENT_DECISIONS: dict[str, tuple[str, str]] = {
+    "GSP_INIT_DONE": ("PORTED", "consumed by the boot wait (_kgspRpcRecvPoll), as stock"),
+    "GSP_RUN_CPU_SEQUENCER": ("PORTED", "580.178.04: _kgspRpcRunCpuSequencer; 615.71.09+ do not dispatch it"),
+    "POST_EVENT": ("PORTED", "_kgspRpcPostEvent: the client's event (hEvent or notify list) posted"),
+    "RC_TRIGGERED": (
+        "PARTIAL",
+        "_kgspRpcRCTriggered: channel by chid on the engine's runlist or (615.71.09+) by instance block; 580.178.04 "
+        "fast path acks with ECC_NOTIFIER_WRITE_ACK; 615.71.09+ krcErrorSetNotifier writes slot 0 (TSG scope); "
+        "ctxdma/channel RC events and NV2080_NOTIFIERS_RC_ERROR on subdevices with their notify action. Not done: "
+        "krcCheckBusError, the RC diagnostic journal, 620.85.02 _kgspCtxswDumpJournal, sysSetRecoveryOsRebootRequired "
+        "for UVM channels, subdevice SET_MEMORY_NOTIFIES memory, info32/info16 in OS-event data",
+    ),
+    "MMU_FAULT_QUEUED": (
+        "PARTIAL",
+        "580.178.04 _kgspRpcMMUFaultQueued -> nv_schedule_uvm_isr: logged; the GA10x path registers no UVM ISR "
+        "(615.71.09+ do not dispatch it)",
+    ),
+    "OS_ERROR_LOG": ("PARTIAL", "_kgspRpcOsErrorLog: the Xid text is logged; nvErrorLog's journal/notifiers are not"),
+    "UCODE_LIBOS_PRINT": ("PORTED", "_kgspRpcUcodeLibosPrint: the ucode's print buffer logged"),
+    "GSP_LOCKDOWN_NOTICE": ("PORTED", "_kgspRpcGspLockdownNotice: bInLockdown kept"),
+    "GSP_POST_NOCAT_RECORD": ("PARTIAL", "_kgspRpcGspPostNocatRecord: logged, no NOCAT journal (rcdbNocatInsertNocatError)"),
+    "ECC_POSSIBLE_ERR_FAST_PATH": ("PORTED", "_kgspRpcEccPossibleErrFastPath: ECC_NOTIFIER_WRITE_ACK sent async"),
+    "PMU_HALTED": ("PORTED", "_kgspRpcGspEventPmuHalted: bFatalError, every later RPC refused"),
+    "FORCED_DRIVER_SHUTDOWN": (
+        "PORTED",
+        "_kgspRpcGspForcedDriverShutdown: gpuMarkDeviceForReset (PBUS_SW_SCRATCH(30) bit 0 on TU10x..GH100) and "
+        "bFatalError; GB10x+ (gpuWritePBusScratch_GB100) only bFatalError",
+    ),
+    "TRIGGER_BUGCHECK": ("PORTED", "_kgspRpcGspTriggerBugcheck -> os_bug_check: panic with the release's bug code text"),
+    "RECOVERY_ACTION": (
+        "PARTIAL",
+        "_kgspRpcGspEventRecoveryAction: the type by the release's GPU_RECOVERY_EVENT_TYPE name, flags kept; "
+        "gpuRefreshRecoveryAction (nvidia-smi recovery action, Xid 154) not ported",
+    ),
+    "FECS_ERROR": ("PARTIAL", "_kgspRpcGspEventFecsError: no FECS trace buffer is bound, so nothing to reset"),
+    "UPDATE_GSP_TRACE": ("PARTIAL", "_kgspRpcGspUpdateTrace: no GSP trace event buffer (RATS) is bound"),
+    "SIM_READ": ("INTENTIONALLY_EXCLUDED", "_kgspRpcSimRead acts only under IS_SIMULATION"),
+    "SIM_WRITE": ("INTENTIONALLY_EXCLUDED", "_kgspRpcSimWrite acts only under IS_SIMULATION"),
+    "VGPU_GSP_PLUGIN_TRIGGERED": (
+        "INTENTIONALLY_EXCLUDED",
+        "_kgspRpcVgpuGspPluginTriggered returns NV_ERR_NOT_SUPPORTED unless IS_VGPU_GSP_PLUGIN_OFFLOAD_ENABLED",
+    ),
+    "VGPU_CONFIG": ("INTENTIONALLY_EXCLUDED", "vGPU host configuration (NVA081 objects)"),
+    "MIG_CI_CONFIG_UPDATE": ("INTENTIONALLY_EXCLUDED", "kmigmgrUpdateCiConfigForVgpu: MIG with vGPU only"),
+}
+# Dispatched by stock, received by nvidia_rs (gsp_event::Event::Absent, logged once) but not acted on.
+GSP_EVENT_MISSING_NOTES: dict[str, str] = {
+    "GPUACCT_PERFMON_UTIL_SAMPLES": "GPU accounting samples (GpuAccounting pSamplesParams) not implemented",
+    "PERF_GPU_BOOST_SYNC_LIMITS_CALLBACK": "SLI GPU boost sync (kperfDoSyncGpuBoostLimits) not implemented",
+    "PERF_BRIDGELESS_INFO_UPDATE": "SLI GPU boost sync (kPerfGpuBoostSyncBridgelessUpdateInfo) not implemented",
+    "SEMAPHORE_SCHEDULE_CALLBACK": (
+        "GF100_DISP_SW (0x9072) is allocatable on GA10x: dispswReleaseSemaphoreAndNotifierFill writes through "
+        "CliGetDmaMappingInfo(hVASpace, GPUVA); not done until the DMA mapping's offset into its memory is tracked"
+    ),
+    "TIMED_SEMAPHORE_RELEASE": "GF100_TIMED_SEMAPHORE_SW (tsemaRelease) not implemented",
+    "UPDATE_GRID_DISPLAYLESS_PARAMS": (
+        "620.85.02+ _kgspRpcGspUpdateGridDisplaylessParams (OBJGRIDDISPLAYLESS heads/max resolution, then "
+        "NV2080_NOTIFIERS_HOTPLUG on the subdevices) not implemented; boards without display heads"
+    ),
+    "EXTDEV_INTR_SERVICE": "external device / G-Sync board (OBJGSYNC) not implemented",
+    "PFM_REQ_HNDLR_STATE_SYNC_CALLBACK": "platform request handler (PlatformRequestHandler) not implemented",
+    "NVLINK_FAULT_UP": "KernelNvlink not implemented (AD10x has no NVLink: never sent on Ada)",
+    "NVLINK_INBAND_RECEIVED_DATA_256": "KernelNvlink not implemented (AD10x has no NVLink: never sent on Ada)",
+    "NVLINK_INBAND_RECEIVED_DATA_512": "KernelNvlink not implemented (AD10x has no NVLink: never sent on Ada)",
+    "NVLINK_INBAND_RECEIVED_DATA_1024": "KernelNvlink not implemented (AD10x has no NVLink: never sent on Ada)",
+    "NVLINK_INBAND_RECEIVED_DATA_2048": "KernelNvlink not implemented (AD10x has no NVLink: never sent on Ada)",
+    "NVLINK_INBAND_RECEIVED_DATA_4096": "KernelNvlink not implemented (AD10x has no NVLink: never sent on Ada)",
+    "NVLINK_FATAL_ERROR_RECOVERY": "KernelNvlink not implemented (AD10x has no NVLink: never sent on Ada)",
+    "NVLINK_IS_GPU_DEGRADED": "KernelNvlink not implemented (AD10x has no NVLink: never sent on Ada)",
+    "NVLINK_TRAFFIC_QUIESCE_NOTIFY": "KernelNvlink not implemented (AD10x has no NVLink: never sent on Ada)",
+    "NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE": "NVLink fabric not implemented (never sent on Ada)",
+    "GPU_GFM_STATE_CHANGE": "NVLink fabric manager not implemented (never sent on Ada)",
+}
+
+
+def gsp_event_handled() -> set[str]:
+    """`HANDLED` from src/nvidia/src/gpu/gsp_event.rs."""
+    text = (ROOT / "src" / "nvidia" / "src" / "gpu" / "gsp_event.rs").read_text()
+    m = re.search(r"pub const HANDLED: &\[&str\] = &\[(.*?)\];", text, re.S)
+    return set(re.findall(r'"(\w+)"', m.group(1))) if m else set()
+
+
 def audit_gsp_rm_rpcs(open_gpu_root: pathlib.Path) -> list[dict]:
     """Enumerate GSP-RM RPC functions and async events from rpc_global_enums.h under
     --open-gpu-root (tagging 620.x additions separately from 580.178.04), plus R620 framing."""
@@ -1149,6 +1235,9 @@ def audit_gsp_rm_rpcs(open_gpu_root: pathlib.Path) -> list[dict]:
     for val, name in declared_fn.items():
         if re.search(rf"\b(?:function|func)::{name}\b", our_gsp_txt):
             used_fn_ids[val] = name
+    # functions looked up by name in the release's RpcAbi (`abi.function("NAME")`)
+    used_fn_names = set(re.findall(r'\.function\("(\w+)"\)', our_gsp_txt))
+    handled_events = gsp_event_handled()
 
     declared_ev: dict[int, str] = {}
     for m_mod in re.finditer(r"pub mod event\s*\{([^}]+)\}", our_gsp_txt):
@@ -1175,6 +1264,11 @@ def audit_gsp_rm_rpcs(open_gpu_root: pathlib.Path) -> list[dict]:
             rust_loc = "src/nvidia/src/gpu/gsp_rpc.rs + src/nvidia/src/gpu/ga10x_gsp.rs"
             verif = "cargo test gpu::gsp_rpc::tests::pack_and_unpack_roundtrip_and_checksum_detects_corruption"
             note = f"GSP-RM RPC {val} ({name}) sent or dispatched by the driver ({used_fn_ids[val]})"
+        elif name in used_fn_names:
+            status = "PORTED"
+            rust_loc = "src/nvidia/kernel/ga10x_gsp.rs (numbered per release through gsp_event::RpcAbi)"
+            verif = GSP_EVENT_TEST
+            note = f"GSP-RM RPC {val} ({name}) sent by the driver, its number taken from the release's RpcAbi"
         elif name in GSP_RPC_EXCLUDED_NOTES:
             status = "INTENTIONALLY_EXCLUDED"
             rust_loc = None
@@ -1203,7 +1297,23 @@ def audit_gsp_rm_rpcs(open_gpu_root: pathlib.Path) -> list[dict]:
     ):
         val = int(val_s, 0)
         prefix = "r620_event" if val >= 0x1024 else "event"
-        if val in used_ev_ids:
+        if name in handled_events and name in GSP_EVENT_DECISIONS:
+            status, why = GSP_EVENT_DECISIONS[name]
+            excluded = status == "INTENTIONALLY_EXCLUDED"
+            rust_loc = None if excluded else (
+                "src/nvidia/src/gpu/gsp_event.rs + src/nvidia/kernel/ga10x_gsp.rs + src/nvidia/kernel/ga10x_objects.rs"
+            )
+            verif = None if excluded else GSP_EVENT_TEST
+            note = f"GSP-RM async event 0x{val:x} ({name}), numbered per release: {why}"
+        elif name in GSP_EVENT_MISSING_NOTES:
+            status = "MISSING"
+            rust_loc = None
+            verif = None
+            note = (
+                f"GSP-RM async event 0x{val:x} ({name}) received and logged, not acted on: "
+                f"{GSP_EVENT_MISSING_NOTES[name]}"
+            )
+        elif val in used_ev_ids:
             status = "PORTED"
             rust_loc = "src/nvidia/src/gpu/gsp_rpc.rs + src/nvidia/kernel/ga10x_gsp.rs"
             verif = "cargo test gpu::gsp_rpc::tests::pack_and_unpack_roundtrip_and_checksum_detects_corruption"

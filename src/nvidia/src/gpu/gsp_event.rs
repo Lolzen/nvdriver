@@ -55,6 +55,8 @@ pub struct RpcAbi {
     pub bootup_unlocked: &'static [u32],
     /// `OS_BUG_CHECK_BUGCODE_STR`: the text `osBugCheck` panics with, by bug code (`TRIGGER_BUGCHECK`).
     pub bugcodes: &'static [&'static str],
+    /// `GPU_RECOVERY_EVENT_TYPE` (name without the prefix, value): numbered per release.
+    pub recovery_types: &'static [(&'static str, u32)],
     pub layouts: &'static [Struct],
 }
 
@@ -98,6 +100,14 @@ impl RpcAbi {
     }
 
     /// `osBugCheck`: a code past the table is `OS_BUG_CHECK_BUGCODE_UNKNOWN` (0).
+    /// The `GPU_RECOVERY_EVENT_TYPE` member `value` names in this release.
+    pub fn recovery_type(&self, value: u32) -> Option<&'static str> {
+        self.recovery_types
+            .iter()
+            .find(|r| r.1 == value)
+            .map(|r| r.0)
+    }
+
     pub fn bugcode(&self, code: u32) -> &'static str {
         let i = if (code as usize) < self.bugcodes.len() {
             code as usize
@@ -234,7 +244,25 @@ pub fn unported(abi: &RpcAbi) -> Option<&'static str> {
         .iter()
         .map(|d| d.name)
         .find(|n| !HANDLED.contains(n))
+        .or_else(|| {
+            abi.recovery_types
+                .iter()
+                .map(|r| r.0)
+                .find(|n| !RECOVERY_TYPES.contains(n))
+        })
 }
+
+/// The `GPU_RECOVERY_EVENT_TYPE` members the kernel's `RECOVERY_ACTION` handler acts on, by name (every name any
+/// supported release uses). A release with another member is reported by [`unported`].
+pub const RECOVERY_TYPES: &[&str] = &[
+    "REFRESH",
+    "GPU_DRAIN_P2P",
+    "GPU_REBOOT",
+    "GPU_BUS_RESET",
+    "SYS_REBOOT",
+    "SYS_OS_REBOOT",
+    "SYS_SYSTEM_REBOOT",
+];
 
 /// The first field [`decode`] reads that `abi`'s structure lacks or sized differently: `(event, field)`.
 pub fn missing_field(abi: &RpcAbi) -> Option<(&'static str, &'static str)> {

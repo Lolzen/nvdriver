@@ -199,6 +199,30 @@ def bugcodes(tree: Path) -> list:
     return re.findall(r'"([^"]*)"', m.group(1))
 
 
+# Enumerations an event's handler switches on, by the name the RpcAbi carries them under. The members are numbered
+# per release (GPU_RECOVERY_EVENT_TYPE: 580.178.04 has SYS_REBOOT = 2, GPU_REBOOT = 3; 615.71.09 has SYS_OS_REBOOT = 2,
+# SYS_SYSTEM_REBOOT = 3, GPU_BUS_RESET = 4), so the kernel looks a value up by name.
+ENUM_VALUES = {"recovery_types": "GPU_RECOVERY_EVENT_TYPE"}
+
+
+def enum_values(tree: Path, typedef: str) -> list:
+    """The members of ``typedef enum { ... } <typedef>;`` in rpc_headers.h, prefix stripped, as ``[name, value]``."""
+    text = strip_comments((tree / "src/nvidia/inc/kernel/vgpu/rpc_headers.h").read_text(errors="replace"))
+    m = re.search(r"typedef enum\b[^{;]*\{([^}]*)\}\s*" + typedef + r"\s*;", text)
+    if not m:
+        die(f"rpc_headers.h: no enum {typedef}")
+    out, nxt = [], 0
+    for item in (i.strip() for i in m.group(1).split(",")):
+        if not item:
+            continue
+        name, _, val = (x.strip() for x in item.partition("="))
+        if val:
+            nxt = int(val.rstrip("uUlL"), 16 if val.lower().startswith("0x") else 10)
+        out.append([name.removeprefix(typedef + "_"), nxt])
+        nxt += 1
+    return out
+
+
 def extract(tree: Path) -> dict:
     fns, evs = enums(tree)
     disp, unlocked = dispatch(tree)
@@ -214,7 +238,8 @@ def extract(tree: Path) -> dict:
             sent[prefix] = names[-1]
             layouts[names[-1]] = lay.layout(names[-1])
     return {"functions": fns, "events": evs, "dispatch": disp, "bootup_unlocked": unlocked,
-            "sent": sent, "layouts": layouts, "bugcodes": bugcodes(tree)}
+            "sent": sent, "layouts": layouts, "bugcodes": bugcodes(tree),
+            **{k: enum_values(tree, t) for k, t in ENUM_VALUES.items()}}
 
 
 # ---- Rust rendering (shared with tools/driver_profile.py) ----
@@ -246,6 +271,9 @@ def render_abi(name: str, release: str, data: dict) -> str:
     lines += [f"        {ev[e]:#x}," for e in data["bootup_unlocked"]]
     lines += ["    ],", "    bugcodes: &["]
     lines += [f"        {rust_str(b)}," for b in data["bugcodes"]]
+    for key in ENUM_VALUES:
+        lines += ["    ],", f"    {key}: &["]
+        lines += [f"        ({rust_str(n)}, {v})," for n, v in data[key]]
     lines += ["    ],", "    layouts: &["]
     for sname, l in sorted(data["layouts"].items()):
         lines.append(f"        Struct {{ name: {rust_str(sname)}, bytes: {l['bytes']}, fields: &[")

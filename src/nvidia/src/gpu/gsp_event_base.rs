@@ -319,6 +319,12 @@ pub static BASE: RpcAbi = RpcAbi {
         "BSOD on Assert or Breakpoint",
         "Display Underflow",
     ],
+    recovery_types: &[
+        ("REFRESH", 0),
+        ("GPU_DRAIN_P2P", 1),
+        ("SYS_REBOOT", 2),
+        ("GPU_REBOOT", 3),
+    ],
     layouts: &[
         Struct { name: "rpc_dump_protobuf_component_v18_12", bytes: 16, fields: &[
             Field { name: "component", offset: 0, size: 2, count: 1 },

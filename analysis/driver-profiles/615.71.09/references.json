@@ -9,6 +9,11 @@
   "sha256": "d66dedcefa65b88e01a6b009018f0fc258eb1cb49e4ea56b704807f30d00c43b",
   "body_sha256": "d66dedcefa65b88e01a6b009018f0fc258eb1cb49e4ea56b704807f30d00c43b"
  },
+ "_issueRpcAsync": {
+  "file": "src/nvidia/src/kernel/vgpu/rpc.c",
+  "sha256": "7612637c7ae9fce08023475183ebe9c2bef84ae89f6996841fd075a56357013f",
+  "body_sha256": "7612637c7ae9fce08023475183ebe9c2bef84ae89f6996841fd075a56357013f"
+ },
  "_issueRpcLarge": {
   "file": "src/nvidia/src/kernel/vgpu/rpc.c",
   "sha256": "e24338112dbaaa4286457e99e5735b5baea85242b7884ea32e571963d8e069de",
@@ -163,6 +168,11 @@
   "file": "src/nvidia/src/libraries/msgq/msgq.c",
   "sha256": "c16dbc0a7de21d9c10aca4c3324d41b505405f7ff42fc74e4222d4b3b7634eef",
   "body_sha256": "c16dbc0a7de21d9c10aca4c3324d41b505405f7ff42fc74e4222d4b3b7634eef"
+ },
+ "notifyEvents": {
+  "file": "src/nvidia/src/kernel/rmapi/event_notification.c",
+  "sha256": "15ed8d182c6faaa50401db5e620a76760c11a1420a69ee62d1420096202ed103",
+  "body_sha256": "f24b97205b6a96277a072ef35e157567901c10e7c06052cc2e60ecbe45200685"
  },
  "nvGpuOpsAccessBitsBufAlloc": {
   "file": "src/nvidia/src/kernel/rmapi/nv_gpu_ops.c",
@@ -603,6 +613,11 @@
   "file": "src/nvidia/src/kernel/os/os_init.c",
   "sha256": "30b82c94c9360e9dcd80e0d78dd0f34d2f02ed65e4f721ece421aec1e304d6a2",
   "body_sha256": "30b82c94c9360e9dcd80e0d78dd0f34d2f02ed65e4f721ece421aec1e304d6a2"
+ },
+ "osQueueMMUFaultHandler": {
+  "file": "src/nvidia/arch/nvalloc/unix/src/os.c",
+  "sha256": "a874b351b93b4113febf84aaf8cf048c5ecee266eb41b1b9f3072ed3ab7abd35",
+  "body_sha256": "a874b351b93b4113febf84aaf8cf048c5ecee266eb41b1b9f3072ed3ab7abd35"
  },
  "rmControlValidateClientPrivilegeAccess": {
   "file": "src/nvidia/src/kernel/rmapi/control.c",

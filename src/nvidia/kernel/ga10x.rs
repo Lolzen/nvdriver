@@ -227,9 +227,33 @@ impl Ga10xGpu {
         }
     }
 
-    /// True if any decoded GSP `EVENT_POST_EVENT` records are queued for delivery.
+    /// True if any decoded GSP `EVENT_POST_EVENT` records (or `RC_TRIGGERED` records still to be turned into
+    /// notifications) are queued for delivery.
     pub(crate) fn has_posted_events(&self) -> bool {
-        !self.gsp.is_null() && unsafe { (*self.gsp).has_posted_events() }
+        !self.gsp.is_null() && unsafe { (*self.gsp).has_posted_events() || (*self.gsp).has_rc() }
+    }
+
+    /// Pops the next `RC_TRIGGERED` record for `ga10x_objects::rc_triggered`.
+    pub(crate) fn take_gsp_rc(&mut self) -> Option<ga10x_gsp::RcRecord> {
+        if self.gsp.is_null() {
+            None
+        } else {
+            unsafe { (&mut *self.gsp).take_rc() }
+        }
+    }
+
+    /// Queues a notification CPU-RM raises itself behind GSP-RM's own posted events.
+    pub(crate) fn gsp_post(&mut self, ev: ga10x_gsp::PostedEvent) {
+        if !self.gsp.is_null() && !unsafe { (&mut *self.gsp).post_local(ev) } {
+            ga10x_gsp::error(
+                self.pci,
+                b"posted_events FIFO full: CPU-RM notification dropped (client, object, index)\0",
+                u64::from(ev.client),
+                u64::from(ev.object),
+                u64::from(ev.notify_index),
+                0,
+            );
+        }
     }
 
     /// True if GSP-RM's message queue currently has unread pages.

@@ -1513,6 +1513,24 @@
    ]
   }
  },
+ "recovery_types": [
+  [
+   "REFRESH",
+   0
+  ],
+  [
+   "GPU_DRAIN_P2P",
+   1
+  ],
+  [
+   "SYS_REBOOT",
+   2
+  ],
+  [
+   "GPU_REBOOT",
+   3
+  ]
+ ],
  "sent": {
   "rpc_dump_protobuf_component": "rpc_dump_protobuf_component_v18_12",
   "rpc_gpu_exec_reg_ops": "rpc_gpu_exec_reg_ops_v12_01",

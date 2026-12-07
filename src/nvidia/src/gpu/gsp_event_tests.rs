@@ -212,6 +212,7 @@ fn synthetic_future_release() {
         ],
         bootup_unlocked: &[],
         bugcodes: &["Unknown Error"],
+        recovery_types: &[("REFRESH", 0), ("GPU_BUS_RESET", 1)],
         layouts: &[Struct {
             name: "rpc_trigger_bugcheck_v99_00",
             bytes: 8,
@@ -234,6 +235,54 @@ fn synthetic_future_release() {
         decode(&FUTURE, 0x1023, &[]),
         Event::Unexpected { name: None }
     );
+}
+
+#[test]
+fn recovery_types_by_name() {
+    // 580.178.04 and 615.71.09+ number the same request differently
+    let base = &base::BASE;
+    assert_eq!(base.recovery_type(2), Some("SYS_REBOOT"));
+    assert_eq!(base.recovery_type(3), Some("GPU_REBOOT"));
+    assert_eq!(base.recovery_type(4), None);
+    for abi in abis() {
+        assert_eq!(abi.recovery_type(0), Some("REFRESH"), "{}", abi.release);
+        for (name, value) in abi.recovery_types {
+            assert!(
+                RECOVERY_TYPES.contains(name),
+                "{}: {name} = {value}",
+                abi.release
+            );
+            assert_eq!(abi.recovery_type(*value), Some(*name));
+        }
+        if abi.release != "580.178.04" {
+            assert_eq!(
+                abi.recovery_type(2),
+                Some("SYS_OS_REBOOT"),
+                "{}",
+                abi.release
+            );
+            assert_eq!(
+                abi.recovery_type(4),
+                Some("GPU_BUS_RESET"),
+                "{}",
+                abi.release
+            );
+        }
+    }
+    // a release with a member the handler does not know is not ported
+    static NEW: RpcAbi = RpcAbi {
+        release: "999.2.0",
+        num_functions: 0,
+        num_events: 0x1000,
+        functions: &[],
+        events: &[],
+        dispatch: &[],
+        bootup_unlocked: &[],
+        bugcodes: &[],
+        recovery_types: &[("REFRESH", 0), ("GPU_REPLACE", 1)],
+        layouts: &[],
+    };
+    assert_eq!(unported(&NEW), Some("GPU_REPLACE"));
 }
 
 #[test]
