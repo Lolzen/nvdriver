@@ -20,6 +20,7 @@
 //! - `_nv054924rm`: `UNLOADING_GUEST_DRIVER` v1 (`0x2f`)
 use crate::{
     dma::LinuxDma,
+    firmware_pack::{self, RequestError, Requested},
     gpu::{GpuLease, LockedGpuRegisters},
 };
 use core::{ffi::c_void, mem, ptr, ptr::NonNull};
@@ -92,13 +93,6 @@ pub fn gsp_abi() -> GspAbiVersion {
 }
 
 unsafe extern "C" {
-    fn nv_rs_firmware_request(
-        pci: *mut c_void,
-        name: *const u8,
-        data: *mut *const u8,
-        size: *mut usize,
-        handle: *mut *mut c_void,
-    ) -> i32;
     fn nv_rs_firmware_release(handle: *mut c_void);
     fn nv_rs_clock_store_alloc(bytes: usize) -> *mut c_void;
     fn nv_rs_clock_store_free(pointer: *mut c_void) -> i32;
@@ -137,57 +131,20 @@ impl LoadedGspFirmware {
                 else {
                     continue;
                 };
-                let mut data = ptr::null();
-                let mut size = 0usize;
-                let mut handle = ptr::null_mut();
-                let err =
-                    nv_rs_firmware_request(pci, name.as_ptr(), &mut data, &mut size, &mut handle);
-                if err != 0 {
-                    last = err;
-                    continue;
+                match firmware_pack::request_cstr(pci, name.as_ptr()) {
+                    Ok(Requested { handle, data, size }) => return Ok(Self { handle, data, size }),
+                    Err(RequestError::NoData) => return Err(RequestError::NoData.errno()),
+                    Err(RequestError::Loader(err)) => last = err,
                 }
-                let (Some(handle), Some(data)) =
-                    (NonNull::new(handle), NonNull::new(data.cast_mut()))
-                else {
-                    if !handle.is_null() {
-                        nv_rs_firmware_release(handle);
-                    }
-                    return Err(-5);
-                };
-                return Ok(Self { handle, data, size });
             }
             Err(last)
         }
     }
 
-    #[inline(never)]
     unsafe fn request_path(pci: *mut c_void, path: &str) -> Result<Self, i32> {
-        let raw = path.as_bytes();
-        if raw.is_empty() || raw.len() >= 96 {
-            return Err(-22);
-        }
-        let mut buf = core::mem::MaybeUninit::<[u8; 96]>::uninit();
-        let dst = buf.as_mut_ptr().cast::<u8>();
-        for (i, &b) in raw.iter().enumerate() {
-            unsafe { ptr::write_volatile(dst.add(i), b) };
-        }
-        unsafe { ptr::write_volatile(dst.add(raw.len()), 0) };
-        let mut data = ptr::null();
-        let mut size = 0usize;
-        let mut handle = ptr::null_mut();
-        let err = unsafe {
-            nv_rs_firmware_request(pci, dst.cast_const(), &mut data, &mut size, &mut handle)
-        };
-        if err != 0 {
-            return Err(err);
-        }
-        let (Some(handle), Some(data)) = (NonNull::new(handle), NonNull::new(data.cast_mut()))
-        else {
-            if !handle.is_null() {
-                unsafe { nv_rs_firmware_release(handle) };
-            }
-            return Err(-5);
-        };
+        let Requested { handle, data, size } =
+            unsafe { firmware_pack::request_bytes(pci, path.as_bytes()) }
+                .map_err(RequestError::errno)?;
         Ok(Self { handle, data, size })
     }
 
