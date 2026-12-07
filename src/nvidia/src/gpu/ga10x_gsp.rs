@@ -1199,8 +1199,8 @@ pub const MAX_RPC_PAYLOAD: usize = MAX_ELEMENT_BYTES - ELEMENT_HEADER_BYTES - RP
 
 /// Builds one command-queue element in `buf` (zeroed first by the caller, at least the returned length): the RPC
 /// header with `payload_len` payload bytes already at `ELEMENT_HEADER_BYTES + RPC_HEADER_BYTES`, the element header
-/// with `elem_seq`, and the XOR checksum over the whole page-padded element. Returns the element length (pages x
-/// 4 KiB).
+/// with `elem_seq`, and the XOR checksum over the header and the RPC (`GspMsgQueueSendCommand`; the rest of the
+/// page-padded element is zero). Returns the element length (pages x 4 KiB).
 pub fn frame_element(
     buf: &mut [u8],
     function: u32,
@@ -1226,8 +1226,11 @@ pub fn frame_element(
     wr32(buf, 36, elem_seq)?;
     wr32(buf, 40, (len / GSP_PAGE as usize) as u32)?;
     wr32(buf, 44, 0)?;
+    // `_checkSum32(pSrc, msgLen)`: the qwords covering the header and the declared RPC; the rest of the page
+    // is zero in an ordinary element, and carries data the header does not count in a declared one
+    let msg_len = ELEMENT_HEADER_BYTES + rpc_len;
     let mut sum = 0u64;
-    for i in 0..len / 8 {
+    for i in 0..msg_len.div_ceil(8) {
         sum ^= rd64(buf, i * 8)?;
     }
     wr32(buf, 32, (sum >> 32) as u32 ^ sum as u32)?;
@@ -1292,6 +1295,35 @@ pub fn frame_element_abi(
             Ok(total)
         }
     }
+}
+
+/// A 580 element whose RPC header states `declared` payload bytes while `payload` carries more, which the whole
+/// pages of the element take along (`rpcGpuExecRegOps_v12_01`: the operations follow the request the header
+/// counts). As `GspMsgQueueSendCommand` does: `elemCount` and the checksum from the header and the declared RPC,
+/// the bytes up to the next 8-byte boundary after it zeroed, every page copied whole. `buf` is zeroed first;
+/// returns the element length. The payload must fit the pages the declared length takes.
+pub fn frame_element_declared(
+    buf: &mut [u8],
+    function: u32,
+    payload: &[u8],
+    declared: usize,
+    rpc_seq: u32,
+    elem_seq: u32,
+) -> Result<usize> {
+    let at = ELEMENT_HEADER_BYTES + RPC_HEADER_BYTES;
+    let msg_len = at.checked_add(declared).ok_or(Error::BadLayout)?;
+    let len = align_up(msg_len as u64, GSP_PAGE) as usize;
+    if declared > payload.len()
+        || at + payload.len() > len
+        || len > MAX_ELEMENT_BYTES
+        || buf.len() < len
+    {
+        return Err(Error::BadLayout);
+    }
+    zero(&mut buf[..len]);
+    copy(&mut buf[at..at + payload.len()], payload);
+    zero(&mut buf[msg_len..align_up(msg_len as u64, 8) as usize]);
+    frame_element(buf, function, declared, rpc_seq, elem_seq)
 }
 
 /// RPC header of a received element, read from the first byte of the element in the queue.
@@ -2313,6 +2345,37 @@ mod tests {
         let r = RpcReply::parse(&buf[ELEMENT_HEADER_BYTES..]).unwrap();
         assert_eq!((r.function, r.sequence, r.payload_len()), (76, 7, 0x10));
         assert!(frame_element(&mut buf, 76, MAX_RPC_PAYLOAD + 1, 0, 0).is_err());
+    }
+
+    #[test]
+    fn declared_element_carries_more_than_it_counts() {
+        let mut buf = vec![0xeeu8; 2 * 0x1000];
+        let payload: Vec<u8> = (0..56 + 3200).map(|i| (i % 251) as u8 + 1).collect();
+        let len = frame_element_declared(&mut buf, 50, &payload, 56, 9, 4).unwrap();
+        assert_eq!(len, 0x1000);
+        let r = RpcReply::parse(&buf[ELEMENT_HEADER_BYTES..]).unwrap();
+        assert_eq!((r.function, r.length, r.payload_len()), (50, 32 + 56, 56));
+        assert_eq!(rd32(&buf, 40).unwrap(), 1); // elemCount
+        let at = ELEMENT_HEADER_BYTES + RPC_HEADER_BYTES;
+        assert_eq!(&buf[at..at + payload.len()], &payload[..]);
+        assert!(buf[at + payload.len()..len].iter().all(|&b| b == 0));
+        // the checksum covers the header and the declared RPC only
+        let mut sum = 0u64;
+        for i in 0..(ELEMENT_HEADER_BYTES + 32 + 56) / 8 {
+            sum ^= rd64(&buf, i * 8).unwrap();
+        }
+        assert_eq!((sum >> 32) as u32 ^ sum as u32, 0);
+        // the operations must fit the pages the declared length takes
+        let big = vec![1u8; 0x1000];
+        assert!(frame_element_declared(&mut buf, 50, &big, 56, 0, 0).is_err());
+        assert!(frame_element_declared(&mut buf, 50, &payload[..40], 56, 0, 0).is_err());
+        // an ordinary element is the same either way
+        let mut a = vec![0u8; 0x1000];
+        let mut b = vec![0u8; 0x1000];
+        let p = [7u8; 0x23];
+        frame_element_declared(&mut a, 76, &p, p.len(), 1, 2).unwrap();
+        frame_element_abi(&mut b, 76, &p, 1, 2, GspAbiVersion::R580).unwrap();
+        assert_eq!(a, b);
     }
 
     #[test]

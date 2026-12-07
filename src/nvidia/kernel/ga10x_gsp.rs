@@ -694,6 +694,9 @@ pub(crate) struct Ga10xGsp {
     seq_mismatch: u32,
     /// `rpc_result_private` of the last reply [`Self::wait`] handed back (`RmRpcSetGuestSystemInfo` reads it).
     pub last_result_private: u32,
+    /// The bytes of the last received message in the element scratch (its RPC header and everything after it up to
+    /// the end of its last page; on the GMC framing from `ELEM_PAYLOAD`).
+    elem_len: usize,
     pub boot_id: nv_rs_core::gpu::chip_arch::BootId,
     pub fw_family: nv_rs_core::gpu::gsp_boot::GspFirmwareChipFamily,
     /// True when `NV_FUSE_STATUS_OPT_DISPLAY` (`0x21c04` Turing / `0x820c04` Ampere+) reports
@@ -2036,14 +2039,25 @@ impl Ga10xGsp {
 
     #[inline(never)]
     fn push(&mut self, function: u32, payload: &[u8], rpc_seq: u32) -> Result<(), i32> {
+        self.push_declared(function, payload, payload.len(), rpc_seq)
+    }
+
+    /// [`Self::push`] with an RPC header that counts `declared` of the payload bytes; the rest travels in the
+    /// element's pages (`fw::frame_element_declared`).
+    #[inline(never)]
+    fn push_declared(&mut self, function: u32, payload: &[u8], declared: usize, rpc_seq: u32) -> Result<(), i32> {
         // This path boots 580 firmware, which only accepts the legacy element header.
         let abi = RPC_ABI;
         if payload.len() > fw::max_rpc_payload(abi) {
             return Err(E2BIG);
         }
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
-        let len = fw::frame_element_abi(elem, function, payload, rpc_seq, self.cmdq_seq, abi)
-            .map_err(fw_errno)?;
+        let len = if declared == payload.len() {
+            fw::frame_element_abi(elem, function, payload, rpc_seq, self.cmdq_seq, abi)
+        } else {
+            fw::frame_element_declared(elem, function, payload, declared, rpc_seq, self.cmdq_seq)
+        }
+        .map_err(fw_errno)?;
         self.cmdq_seq = self.cmdq_seq.wrapping_add(1);
         let q = self.queues;
         let cnt = q.count;
@@ -2129,7 +2143,13 @@ impl Ga10xGsp {
         } else if !poll_sleep(1_000_000, || self.msgq_used() >= pages) {
             return self.drop_message(rptr, &head);
         }
-        let len = rpc.length as usize;
+        // `GspMsgQueueReceiveStatus` copies whole elements: what follows the declared RPC in its pages comes along
+        // (`rpcGpuExecRegOps_v12_01` reads its operations back from there)
+        let max_pages = (fw::MAX_ELEMENT_BYTES / GSP_PAGE as usize) as u32;
+        if pages > max_pages {
+            return self.drop_message(rptr, &head);
+        }
+        let len = pages as usize * GSP_PAGE as usize - hdr;
         let total = (q.count - rptr) as usize * GSP_PAGE as usize - hdr;
         let first = len.min(total);
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
@@ -2137,6 +2157,7 @@ impl Ga10xGsp {
         if first < len {
             self.shm_read(q.msgq_entry(0), &mut elem[first..len])?;
         }
+        self.elem_len = len;
         self.shm_wr32(q.msgq_read_ptr(), (rptr + pages) % q.count)?;
         Ok(Some(rpc))
     }
@@ -2746,7 +2767,7 @@ impl Ga10xGsp {
         }
         let tx_len = tx_len.min(buf.len());
         let r = if self.gmc {
-            self.rpc_gmc(function, buf, tx_len)
+            self.rpc_gmc(function, buf, tx_len, tx_len).map(|(r, n, _)| (r, n))
         } else {
             let seq = self.rpc_seq;
             self.rpc_seq = self.rpc_seq.wrapping_add(1);
@@ -2764,16 +2785,28 @@ impl Ga10xGsp {
     /// message buffer is zeroed before the header is written (`rpcWriteCommonHeader`), so the tail of the last queue
     /// element is zero. The reply payload replaces `buf` (up to its length): `(rpc_result, reply payload bytes)`.
     /// Errors carry whether the request was published, as [`Self::rpc_inplace_staged`]'s do.
+    ///
+    /// With `declared` short of `tx_len` the header counts only `declared` bytes while the rest goes along in the
+    /// record's elements (copied whole), and the answer is read back to `tx_len` bytes from the elements of its
+    /// record: `(rpc_result, tx_len, rpc_result_private)`.
     #[inline(never)]
     fn rpc_gmc(
         &mut self,
         function: u32,
         buf: &mut [u8],
+        declared: usize,
         tx_len: usize,
-    ) -> Result<(u32, usize), (i32, bool)> {
+    ) -> Result<(u32, usize, u32), (i32, bool)> {
         use nv_rs_core::gpu::gsp_rpc::{RpcHeader, NVDM_TYPE_RM_RPC, RPC_HEADER_BYTES};
         let max = gsp_gmc::gmc::max_rpc_size() as usize;
-        if tx_len + RPC_HEADER_BYTES > max {
+        if tx_len + RPC_HEADER_BYTES > max || declared > tx_len || tx_len > buf.len() {
+            return Err((E2BIG, false));
+        }
+        let room = |payload: usize| -> usize {
+            msgq_gmc::bytes_to_elements((ELEM_PAYLOAD + RPC_HEADER_BYTES + payload) as u32) as usize
+                * msgq_gmc::ELEMENT_SIZE_MIN as usize
+        };
+        if ELEM_PAYLOAD + RPC_HEADER_BYTES + tx_len > room(declared) {
             return Err((E2BIG, false));
         }
         // before the request is staged: the drain below uses the same element scratch
@@ -2783,7 +2816,7 @@ impl Ga10xGsp {
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
         let msg = &mut elem[ELEM_PAYLOAD..ELEM_PAYLOAD + max];
         fw::zero(msg);
-        RpcHeader::request(function, tx_len as u32, seq, 0)
+        RpcHeader::request(function, declared as u32, seq, 0)
             .encode(msg)
             .map_err(|_| (EINVAL, false))?;
         fw::copy(
@@ -2793,7 +2826,7 @@ impl Ga10xGsp {
         // the write pointer moves only in msgqTxSubmitBuffers: no room before it (ETIMEDOUT), a record too long
         // (E2BIG) or a failed copy into the queue (EFAULT) published nothing; any other failure is counted as
         // published (ambiguous)
-        self.send_gmc(NVDM_TYPE_RM_RPC, (RPC_HEADER_BYTES + tx_len) as u32)
+        self.send_gmc(NVDM_TYPE_RM_RPC, (RPC_HEADER_BYTES + declared) as u32)
             .map_err(|e| (e, e != ETIMEDOUT && e != E2BIG && e != EFAULT))?;
         let end = now_ns() + RPC_TIMEOUT_MS * 1_000_000;
         loop {
@@ -2825,10 +2858,68 @@ impl Ga10xGsp {
         let n = (m.length as usize)
             .saturating_sub(RPC_HEADER_BYTES)
             .min(max - RPC_HEADER_BYTES);
-        let c = n.min(buf.len());
         let from = ELEM_PAYLOAD + RPC_HEADER_BYTES;
+        if declared < tx_len {
+            // the record's elements were read whole (`GspMsgQueueReceiveStatus`): what follows the declared
+            // answer in them is the rest of the buffer
+            let record = u32::from_le_bytes([elem[4], elem[5], elem[6], elem[7]]);
+            let read = msgq_gmc::bytes_to_elements(record) as usize * msgq_gmc::ELEMENT_SIZE_MIN as usize;
+            if from + tx_len > read.min(elem.len()) {
+                return Err((EIO, true));
+            }
+            fw::copy(&mut buf[..tx_len], &elem[from..from + tx_len]);
+            return Ok((m.result, tx_len, m.result_private));
+        }
+        let c = n.min(buf.len());
         fw::copy(&mut buf[..c], &elem[from..from + c]);
-        Ok((m.result, n))
+        Ok((m.result, n, m.result_private))
+    }
+
+    /// One RPC whose header counts `declared` of the `total` request bytes in `buf`, the rest carried in the pages
+    /// of its queue elements, and whose answer is read back to `total` bytes from the elements of the reply
+    /// (`rpcGpuExecRegOps_v12_01` on `GspMsgQueueSendCommand` / `GspMsgQueueReceiveStatus`, which copy whole
+    /// elements). `(rpc_result, rpc_result_private)`; errors carry whether the request was published.
+    // the GPU_EXEC_REG_OPS control (32c) is its first caller
+    #[allow(dead_code)]
+    #[inline(never)]
+    pub fn rpc_declared(
+        &mut self,
+        function: u32,
+        buf: &mut [u8],
+        declared: usize,
+        total: usize,
+    ) -> Result<(u32, u32), (i32, bool)> {
+        if !self.running || self.fatal {
+            return Err((ENODEV, false));
+        }
+        if declared > total || total > buf.len() {
+            return Err((EINVAL, false));
+        }
+        let r = if self.gmc {
+            self.rpc_gmc(function, buf, declared, total).map(|(r, _, p)| (r, p))
+        } else {
+            let seq = self.rpc_seq;
+            self.rpc_seq = self.rpc_seq.wrapping_add(1);
+            match self.push_declared(function, &buf[..total], declared, seq) {
+                Err(e) => Err((e, false)),
+                Ok(()) => match self.wait(function, seq, &mut [], RPC_TIMEOUT_MS) {
+                    Err(e) => Err((e, true)),
+                    Ok((result, _)) => {
+                        // the reply is still in the element scratch (nothing is received or sent after `wait`)
+                        let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
+                        let from = fw::RPC_HEADER_BYTES;
+                        if from + total > self.elem_len {
+                            Err((EIO, true))
+                        } else {
+                            fw::copy(&mut buf[..total], &elem[from..from + total]);
+                            Ok((result, self.last_result_private))
+                        }
+                    }
+                },
+            }
+        };
+        self.flush_async();
+        r
     }
 
     /// Whether the DMA context is closed: GSP-RM and the falcons are stopped and their system memory freed.

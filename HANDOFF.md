@@ -50,9 +50,20 @@ file is the current entry point; go to the history file for detail on any item.
   - the last chunk's status wins.
 - Difference: stock sends later chunks from the buffer the previous reply left. We rebuild each chunk from the request; for a GSP-RM that echoes the request, the bytes are the same.
 
+**32b done:** transport with a declared length, as `GspMsgQueueSendCommand` / `GspMsgQueueReceiveStatus` do it.
+
+- **580:**
+  - `fw::frame_element_declared`: elemCount and checksum come from 48 + rpc.length, the bytes up to the 8-byte boundary are zeroed, and every page is copied whole.
+  - `frame_element` now checksums over `align8(msgLen)`, as stock does. For ordinary elements this is the same value, because the rest of the page is zero.
+  - `recv` reads the reply's whole pages; an element over 16 pages is dropped. `elem_len` holds the valid length.
+- **GMC (615+):** `rpc_gmc(function, buf, declared, tx_len)`.
+  - The header and `send_gmc` size count `declared`; the operations travel in the record's elements.
+  - The reply is read up to `tx_len` from the record's elements, which `receive_status` copies whole.
+- **`Ga10xGsp::rpc_declared`** returns (rpc_result, rpc_result_private) for both framings.
+- Check this in a VFIO VM before relying on it: every reply now reads whole pages instead of rpc.length bytes.
+
 **Still open for #32:**
 
-- **32b:** transport send with a declared length shorter than the copied data (580 checksum over align8(hdr+len), GMC), and a receive that reads whole elements.
 - **32c:** kernel side:
   - access map at boot via INTERNAL 0x20800a41 (a failure fails the boot);
   - the control handler plus a nested-plan entry for 0x2080_0122;
