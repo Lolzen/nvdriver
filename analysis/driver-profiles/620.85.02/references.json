@@ -619,6 +619,11 @@
   "sha256": "30b82c94c9360e9dcd80e0d78dd0f34d2f02ed65e4f721ece421aec1e304d6a2",
   "body_sha256": "30b82c94c9360e9dcd80e0d78dd0f34d2f02ed65e4f721ece421aec1e304d6a2"
  },
+ "osNotifyEvent": {
+  "file": "src/nvidia/arch/nvalloc/unix/src/os.c",
+  "sha256": "df26bc549e8eb2e13161c2887aa6fe8ecb36f63605a57d106eee6aecbd349fea",
+  "body_sha256": "df26bc549e8eb2e13161c2887aa6fe8ecb36f63605a57d106eee6aecbd349fea"
+ },
  "osQueueMMUFaultHandler": {
   "file": "src/nvidia/arch/nvalloc/unix/src/os.c",
   "sha256": "a874b351b93b4113febf84aaf8cf048c5ecee266eb41b1b9f3072ed3ab7abd35",
@@ -648,6 +653,16 @@
   "file": "src/nvidia/src/kernel/rmapi/rmapi_cache.c",
   "sha256": "28e428cfdcd7bd3881d8c99cb1eb6089eae1071b130762abc83b31f7bf8823d4",
   "body_sha256": "28e428cfdcd7bd3881d8c99cb1eb6089eae1071b130762abc83b31f7bf8823d4"
+ },
+ "rmapiParamsAcquire": {
+  "file": "src/nvidia/src/kernel/rmapi/param_copy.c",
+  "sha256": "870a6aee4997c4b6cfe6602290679c334bdde00401bf8a37db2f9ea6aff2f8aa",
+  "body_sha256": "870a6aee4997c4b6cfe6602290679c334bdde00401bf8a37db2f9ea6aff2f8aa"
+ },
+ "rpcGpuExecRegOps_v12_01": {
+  "file": "src/nvidia/src/kernel/vgpu/rpc.c",
+  "sha256": "8078343978e20ef6c637fe31a3c957bad599eaa979c42249f04cdb1ec7655fbe",
+  "body_sha256": "8078343978e20ef6c637fe31a3c957bad599eaa979c42249f04cdb1ec7655fbe"
  },
  "rpcIdleChannels_v03_00": {
   "file": "src/nvidia/src/kernel/vgpu/rpc.c",
@@ -713,6 +728,16 @@
   "file": "src/nvidia/src/kernel/gpu/mem_mgr/vaspace_api.c",
   "sha256": "b3b09b8a240154de143dcc51044dfc7e9537bc5047b0a7a0a27c859450540629",
   "body_sha256": "b3b09b8a240154de143dcc51044dfc7e9537bc5047b0a7a0a27c859450540629"
+ },
+ "utilGzGetData": {
+  "file": "src/nvidia/src/lib/zlib/inflate.c",
+  "sha256": "c4a5d961395b99083a76dcbe4361f096004615fc332c4def373507745f4996ca",
+  "body_sha256": "c4a5d961395b99083a76dcbe4361f096004615fc332c4def373507745f4996ca"
+ },
+ "utilGzInit": {
+  "file": "src/nvidia/src/lib/zlib/inflate.c",
+  "sha256": "6300cdc73bbd0f5d0f272a63c966b054560896cad3781bf30240f62bc279846e",
+  "body_sha256": "6300cdc73bbd0f5d0f272a63c966b054560896cad3781bf30240f62bc279846e"
  },
  "vgpuGspMakeBufferAddress": {
   "file": "src/nvidia/src/kernel/vgpu/rpc.c",
