@@ -328,3 +328,23 @@ fn active_follows_the_profile() {
     }
     crate::profile::set_thread_override(None);
 }
+
+#[test]
+fn post_event_target_follows_each_release() {
+    use PostEventTarget::*;
+    // (bNotifyList, notifier is a Subdevice) -> 580.178.04, 615.71.09+
+    let cases = [
+        ((false, false), Event, Event),
+        ((false, true), Event, Event),
+        ((true, true), Subdevices, Subdevices),
+        ((true, false), Subdevices, NotifierList),
+    ];
+    for ((list, sub), r580, r615) in cases {
+        assert_eq!(
+            post_event_target(list, sub, false),
+            r580,
+            "580 {list} {sub}"
+        );
+        assert_eq!(post_event_target(list, sub, true), r615, "615 {list} {sub}");
+    }
+}

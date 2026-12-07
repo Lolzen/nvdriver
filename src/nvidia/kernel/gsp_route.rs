@@ -6423,7 +6423,40 @@ pub unsafe extern "C" fn nv_rs_gpu_events(
                 if idx == 0x70 || pe.plug_mask != 0 || pe.unplug_mask != 0 {
                     g.ev.queue_hotplug(pe.plug_mask, pe.unplug_mask);
                 }
-                let _ = (pe.data, pe.info16, pe.notify_list);
+                let _ = pe.info16;
+                let mut pe = pe;
+                if pe.scope == crate::ga10x_gsp::SCOPE_GSP {
+                    // `_kgspRpcPostEvent`: `CliGetEventInfo(hClient, hEvent)`; no such event, nobody is notified
+                    let Some(ev) = events
+                        .events
+                        .iter()
+                        .flatten()
+                        .find(|e| e.client == pe.client && e.handle == pe.event)
+                    else {
+                        continue;
+                    };
+                    let on_subdevice = find(ev.client, ev.source).is_some_and(|m| m.class == 0x2080);
+                    match nv_rs_core::gpu::gsp_event::post_event_target(
+                        pe.notify_list,
+                        on_subdevice,
+                        g.gmc(),
+                    ) {
+                        nv_rs_core::gpu::gsp_event::PostEventTarget::Event => {}
+                        // the list paths (`osEventNotificationWithInfo`) call a kernel callback with data 0, NV_OK
+                        nv_rs_core::gpu::gsp_event::PostEventTarget::Subdevices => {
+                            pe.scope = crate::ga10x_gsp::SCOPE_SUBDEVICE;
+                            pe.data = 0;
+                            pe.status = 0;
+                        }
+                        nv_rs_core::gpu::gsp_event::PostEventTarget::NotifierList => {
+                            pe.scope = crate::ga10x_gsp::SCOPE_OBJECT;
+                            pe.client = ev.client;
+                            pe.object = ev.source;
+                            pe.data = 0;
+                            pe.status = 0;
+                        }
+                    }
+                }
                 for e in events.events.iter().flatten() {
                     let hit = match pe.scope {
                         // `notifyEvents` / `osEventNotificationWithInfo` on one object's list
@@ -6440,16 +6473,15 @@ pub unsafe extern "C" fn nv_rs_gpu_events(
                                     .is_some_and(|m| m.class == 0x2080 && m.gpu == gpu)
                                 && subdevice_action(e.client, e.source, idx) != 0
                         }
-                        _ => {
-                            (pe.event != 0 && e.client == pe.client && e.handle == pe.event)
-                                || (pe.event == 0
-                                    && e.client == pe.client
-                                    && (e.notify_index & 0xffff) == idx)
-                        }
+                        // `bNotifyList == 0`: `osNotifyEvent` on the one `hEvent`
+                        _ => e.client == pe.client && e.handle == pe.event,
                     };
                     if hit {
                         if e.callback_fn != 0 {
-                            let ev_words = if pe.plug_mask != 0 || pe.unplug_mask != 0 {
+                            // `osNotifyEvent` passes no event data; the list paths pass `eventData`
+                            let ev_words = if pe.scope != crate::ga10x_gsp::SCOPE_GSP
+                                && (pe.plug_mask != 0 || pe.unplug_mask != 0)
+                            {
                                 2
                             } else {
                                 0

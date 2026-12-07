@@ -46,7 +46,7 @@ nvidia_rs matches that.
 |-------|----------|---------------|-----------|
 | `GSP_INIT_DONE` | all | consumed by `_kgspRpcRecvPoll` at boot | same |
 | `GSP_RUN_CPU_SEQUENCER` | 580 (615+ do not dispatch it) | `_kgspRpcRunCpuSequencer` | CPU sequencer (`run_sequencer`) |
-| `POST_EVENT` | all | `_kgspRpcPostEvent`: the client's event by `hEvent` or notify list | queued, then posted to OS events and kernel callbacks |
+| `POST_EVENT` | all, list dispatch differs from 615 | `_kgspRpcPostEvent`: `bNotifyList=0` the one `hEvent`; `bNotifyList=1` every subdevice (`gpuNotifySubDeviceEvent`) in 580, in 615+ only when the event's notifier is a subdevice, else that notifier's own list (`osEventNotificationWithInfo`) | the same (`gsp_event::post_event_target`), queued, then posted to OS events and kernel callbacks; ECC_DBE page offlining not ported (PARTIAL) |
 | `RC_TRIGGERED` | all, layout grows in 615 | `_kgspRpcRCTriggered` | see "RC" below (PARTIAL) |
 | `MMU_FAULT_QUEUED` | 580 | `nv_schedule_uvm_isr` | logged; the GA10x path registers no UVM ISR (PARTIAL) |
 | `OS_ERROR_LOG` | all | `nvErrorLog`: Xid text | Xid text to the kernel log (PARTIAL: no journal) |

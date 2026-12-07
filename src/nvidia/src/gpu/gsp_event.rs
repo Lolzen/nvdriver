@@ -649,6 +649,41 @@ pub fn decode<'a>(abi: &RpcAbi, function: u32, p: &'a [u8]) -> Event<'a> {
     }
 }
 
+/// Whom CPU-RM's `_kgspRpcPostEvent` notifies for one `EVENT_POST_EVENT`, once `CliGetEventInfo(hClient, hEvent)`
+/// has found the event and with it the notifier whose list holds it (`pEvent->pNotifierShare`). With no such event
+/// the handler returns `NV_ERR_OBJECT_NOT_FOUND` and nobody is notified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostEventTarget {
+    /// `bNotifyList == 0`: `osNotifyEvent` on the one `hEvent` of the notifier's list, with the record's `data` and
+    /// `status` and no event data.
+    Event,
+    /// `gpuNotifySubDeviceEvent`: the events of the record's notify index on every subdevice of the GPU whose
+    /// notify action for that index is not DISABLE, then single-shot actions are reset.
+    Subdevices,
+    /// `osEventNotificationWithInfo` on the notifier's own list: every event on it with the record's notify index.
+    NotifierList,
+}
+
+/// `_kgspRpcPostEvent`'s choice for a record with `bNotifyList` = `notify_list`, whose event sits on a `Subdevice`
+/// (`notifier_is_subdevice`).
+///
+/// 580.178.04 sends every list notification to the subdevices, whatever the notifier. 615.71.09 and later
+/// (`by_notifier_class`) do that only for a `Subdevice` notifier and notify the notifier's own list otherwise
+/// (`kernel_gsp.c` of both releases' open CPU-RM; 620.70.06 is the same as 615.71.09).
+pub fn post_event_target(
+    notify_list: bool,
+    notifier_is_subdevice: bool,
+    by_notifier_class: bool,
+) -> PostEventTarget {
+    if !notify_list {
+        PostEventTarget::Event
+    } else if notifier_is_subdevice || !by_notifier_class {
+        PostEventTarget::Subdevices
+    } else {
+        PostEventTarget::NotifierList
+    }
+}
+
 #[cfg(test)]
 #[path = "gsp_event_tests.rs"]
 mod tests;
