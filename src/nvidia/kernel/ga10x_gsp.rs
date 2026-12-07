@@ -2386,7 +2386,8 @@ impl Ga10xGsp {
                 )
             }
             Event::PostEvent(pe) => {
-                // `_kgspRpcPostEvent`; the hotplug masks are the first two words of eventData
+                // `_kgspRpcPostEvent`; the first two words of eventData (`Nv2080HotplugNotification`'s plug and
+                // unplug masks for NV2080_NOTIFIERS_HOTPLUG, passed through as event data for other indices)
                 let w = |i: usize| -> u32 {
                     pe.event_data
                         .get(i * 4..i * 4 + 4)

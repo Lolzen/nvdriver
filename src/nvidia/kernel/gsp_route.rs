@@ -6384,6 +6384,9 @@ pub unsafe extern "C" fn nv_rs_gpu_events_dispatch_modeset(
     }
 }
 
+/// `NV2080_NOTIFIERS_HOTPLUG` (`cl2080_notification.h`, 1 in 580.178.04 and 615.71.09; 0x70 is `ECC_DBE`).
+const NV2080_NOTIFIERS_HOTPLUG: u32 = 1;
+
 /// The interrupts of nvdriver's GPU `gpu` whose slots are in `mask` happened:
 /// - Non-stall engine slots (GR0, CE0..9): every OS-event file registered for one of them on a subdevice of `gpu` is
 ///   posted (`engineNonStallIntrNotify` -> `nv_post_event`: dataless, the file's poll reports it).
@@ -6419,8 +6422,9 @@ pub unsafe extern "C" fn nv_rs_gpu_events(
                     break;
                 };
                 let idx = pe.notify_index & 0xffff;
-                // NV2080_NOTIFIERS_HOTPLUG (0x70) or explicit plug/unplug display masks.
-                if idx == 0x70 || pe.plug_mask != 0 || pe.unplug_mask != 0 {
+                // nvdriver's own display IRQ callback: only `NV2080_NOTIFIERS_HOTPLUG` carries an
+                // `Nv2080HotplugNotification` (plug, unplug display masks) as its event data
+                if pe.scope == crate::ga10x_gsp::SCOPE_GSP && idx == NV2080_NOTIFIERS_HOTPLUG {
                     g.ev.queue_hotplug(pe.plug_mask, pe.unplug_mask);
                 }
                 let _ = pe.info16;
