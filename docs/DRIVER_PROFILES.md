@@ -20,6 +20,7 @@ that procedure stays the same is a **driver profile** (`src/nvidia/src/profile.r
 | version, build identity, changelists | `version.mk`, `nvBldVer.h` (open-kernel build: `changelistNumber` 0) |
 | firmware names | `nvidia/<release>/gsp_ga10x.bin`, `ucodes_ga10x.bin` |
 | layouts: queue parameters, `GSP_ARGUMENTS_CACHED`, GMCAPI limits and errors, `GspLoadExecHsBinaryParams`, RM blocks the kernel side fills (`NV_CHANNEL_ALLOC_PARAMS`, KGR info, device info table, `GR_GET_INFO_V2`) | headers compiled with the tree's own Makefile flags (`tools/gmc_facts.py`) |
+| behaviour switches: the shape of `gpuSendGmcRpc_KERNEL` (`layout.gmc.context_send`: `GMCAPI_CONTEXT` from 620.85.02 on) | the function's signature in `gpu.c` (`tools/gmc_facts.py`, `PROFILE_SIGNATURE_FACTS`) |
 | NVKV keys, engine map, GMCAPI command table | `interface/gmcapi/*.h`, `gpu_engine_type.c`, `gmcapi_table.h` (`tools/gmc_keys.py`) |
 | RM API tables (methods, NVOC ancestry, resources) | the open-kernel `nv-kernel.o_binary` (`tools/decode_rmapi_tables.py`) |
 | CPU-RM class database per AD10x chip | `generated/g_gpu_class_list.c` (`tools/gmc_class_db.py`) |
@@ -124,7 +125,13 @@ driver warns when it is selected.
 A report compares a release with its base only. What is still open in the base's report (and, in turn, its base's)
 is open in the release as well: `open_items` adds those items, each id once, and they are closed in the
 `reviewed.json` of the release whose report raised them (for 621.73.03's inherited items, 620.85.02's), not in the
-release's own. 621.73.03 against 620.85.02 lists no item of its own, but carries the 24 still open in 620.85.02.
+release's own. 621.73.03 against 620.85.02 lists no item of its own; the 33 it inherited from 620.85.02 are closed
+in 620.85.02's `reviewed.json` (#28), so all three profiles have `open_items` 0.
+
+Oracle vectors are replayed under the profile they were recorded with: `gmcapi.rs` and `sysinfo.rs` per profile;
+the others (`hs_binary`, `msgq`, `msgq_elem`, `nvkv`, `static_info`) are identical in every profile so far
+(`profile_tests::shared_vectors_are_the_same_in_every_profile`) and replayed under each profile in turn. A
+release whose vectors differ there needs a replay of its own file before the test passes.
 
 Then: `python3 tools/driver_profile.py generate --check` (also run by `make check`; it reports a profile whose
 Rust files do not match its data and report, e.g. after a `report` or `add` that stopped before `generate` ended),

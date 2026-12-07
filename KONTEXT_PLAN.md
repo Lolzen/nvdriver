@@ -31,6 +31,9 @@ Diese Datei ist der Einstieg für die nächste Sitzung. Die ausführliche Histor
 
 | Commit | Inhalt |
 |--------|--------|
+| (dieser) | #28: `reviewed.json` 620 (33 Punkte), Vektor-Tests unter jedem Profil, Doku, HANDOFF 0-I |
+| `4c393387` | #28: SET_INTERLEAVE_LEVEL-Zugriff je Release (Tabellenzeile), Device-Info-Indizes aus dem Profil |
+| `f77e6f11` | #28: GMCAPI-Send in 620-Form (`layout.gmc.context_send`), Request-Replay für jedes Profil |
 | `6c02381e` | Hotplug-Warteschlange nur für `NV2080_NOTIFIERS_HOTPLUG` (1) statt 0x70 (`ECC_DBE`) |
 | `4c3a15ee` | Drei Test-Fixtures korrigiert (kein Treibercode) |
 | `d07f9fe0` | POST_EVENT nach `bNotifyList` verteilt, wie CPU-RM 580 bzw. 615+ (HANDOFF 0-H) |
@@ -81,7 +84,13 @@ Prüfstand des letzten Codes:
    - `DUMP_PROTOBUF_COMPONENT`: wird nur für NvDebug-Dumps gesendet, die nvdriver nicht hat.
 
    `LOG` war schon notiert. Ledger neu erzeugen mit `python3 /tmp/claude-0/s/724929551185/scratchpad/ledger/apply.py <ogkm-620.85.02>`.
-3. **#28:** die offenen Profilpunkte für 620/621 schließen (u. a. die reviewed items `rpc:reg_ops:*`) und Tests ergänzen, die die Release-Unabhängigkeit prüfen.
+3. **#28 erledigt** (HANDOFF 0-I): alle drei Profile haben `open_items` 0. Portiert wurden die 620-Form von
+   `gpuSendGmcRpc_KERNEL` und der Zugriff auf SET_INTERLEAVE_LEVEL; die übrigen 31 Punkte sind in
+   `analysis/driver-profiles/620.85.02/reviewed.json` begründet. Die gemeinsamen Oracle-Vektoren laufen unter jedem
+   Profil. Die Testsuite muss der Nutzer noch laufen lassen.
+   - Offen daraus: der Fehlerstatus von SET_INTERLEAVE_LEVEL unter 615 (Stock macht aus jedem GSP-Fehler
+     NOT_SUPPORTED, nvdriver gibt den GSP-Status weiter); ECC-DBE-Page-Offlining; die globale
+     Compute-Policy (GPUDB) für HIGH.
 4. **Nur Notizen, nicht jetzt:**
    - #18: arm64 `memcpy`/`memset`/`memmove`;
    - #19: alle Treiberprofile auf der Karte in einer VFIO-VM testen, 615 zuerst.

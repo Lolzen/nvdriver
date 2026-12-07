@@ -258,6 +258,16 @@ macro_rules! with_profiles {
 pub(crate) use with_profiles;
 // END profiles
 
+/// Runs `f` once under each profile in effect (the thread's override), then clears the override.
+#[cfg(test)]
+pub(crate) fn for_each_profile(mut f: impl FnMut(&'static DriverProfile)) {
+    for p in PROFILES {
+        set_thread_override(Some(Some(p)));
+        f(p);
+    }
+    set_thread_override(None);
+}
+
 /// 0: no profile (the 580.178.04 path); `i + 1`: `PROFILES[i]`.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 

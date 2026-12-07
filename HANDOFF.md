@@ -4,6 +4,33 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-I. #28 closed: 620.85.02 / 621.73.03 profile items (2026-12-07 UTC, offline only, not run on a card)
+
+Source of the driver logic: the stock OGKM source trees of 615.71.09 and 620.85.02, not the REA MCP tools. All three
+profiles now have `open_items` 0.
+
+- **Ported:**
+  - `f77e6f11`: `gpuSendGmcRpc_KERNEL` takes the `GMCAPI_CONTEXT` from 620.85.02 on. It refuses a `maxOutParamSize`
+    past the payload, returns GSP-RM's status and sets `outParamSize` only on success. The profile carries the shape
+    as `layout.gmc.context_send`, read by `tools/gmc_facts.py` (`PROFILE_SIGNATURE_FACTS`) from the function's
+    signature; `facts.json` of the three releases gained it (615: 0, 620/621: 1). `stage_gmc_request` applies the
+    new check, and `gmcapi_matches_every_profile` replays every step of each profile's `vectors/gmcapi.rs`.
+  - `4c393387`: SET_INTERLEAVE_LEVEL (`0xa06c0107`, `0xa06f0109`) drops `RS_ACCESS_NICE` from its row in 620.85.02
+    and checks it itself (`kfifoValidateInterleaveLevelAccess`): LOW/MEDIUM for anyone, HIGH with the right.
+    `server::interleave_level_needs_nice` reads the rule from the table row. `device_info` reads engineData at the
+    profile's indexes.
+- **Closed with a reason** in `analysis/driver-profiles/620.85.02/reviewed.json` (31 items): the event handlers
+  (hang-debug dump needs a buffer nvdriver does not hand GSP-RM; Xid text unchanged; NVLink only), the changed
+  reference functions, the control size/flag changes (sizes come from the tables on the GA10x path; the new NVLINK
+  flag is diagnostic), the four new GMCAPI commands (no CPU-RM caller).
+- **Tests:** the shared oracle vectors (`hs_binary`, `msgq`, `msgq_elem`, `nvkv`, `static_info`) are replayed under
+  every profile; `shared_vectors_are_the_same_in_every_profile` fails when a release records different ones.
+- **Not done:** SET_INTERLEAVE_LEVEL under 615 maps a GSP-RM failure to NOT_SUPPORTED in stock, nvdriver passes the
+  status on; ECC DBE page offlining; a global HIGH compute policy (GPUDB). `references.json` gains the newly cited
+  functions on the next `add`.
+- **Checked here:** fmt, clippy `-D warnings`, `cargo test --no-run`, kernel build with IBT, `check_kernel_module`,
+  `driver_profile.py generate --check`. The test suite was not run (KONTEXT_PLAN rule).
+
 ## 0-H. GSP-RM POST_EVENT dispatch and hotplug index (2026-12-07 UTC, offline only, not run on a card)
 
 Source of the driver logic: the stock OGKM source trees of 580.178.04, 615.71.09 and 620.70.06 (`kernel_gsp.c`
@@ -35,7 +62,7 @@ These stay MISSING, with the stock sender named as the reason (`GSP_RPC_MISSING_
 - `DUMP_PROTOBUF_COMPONENT`: sent only during NvDebug protobuf dumps, which nvidia_rs does not write.
 - `LOG`: sent only from vGPU and version-mismatch paths.
 
-Next: #28, the open 620/621 profile items (33 each) and the release-independence tests.
+#28 followed: see 0-I.
 
 ## 0-F. GPU_EXEC_REG_OPS ported (2026-12-07 UTC, offline only, not run on a card)
 

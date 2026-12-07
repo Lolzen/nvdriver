@@ -127,8 +127,14 @@ fn expected(rows: &[&[u64]]) -> Vec<Vec<u64>> {
     rows.iter().map(|r| r.to_vec()).collect()
 }
 
+/// Under every profile: the replay reads the release's layouts (`profile_tests` checks that every
+/// profile recorded the same vectors).
 #[test]
 fn encoder_matches_reference_words() {
+    crate::profile::for_each_profile(|_| encoder_matches_reference_words_replay());
+}
+
+fn encoder_matches_reference_words_replay() {
     let mut buf = [0u8; 256 * 8];
     let mut e = Encoder::new(&mut buf, 0);
     run(&mut e, SCRIPT);
@@ -150,8 +156,14 @@ fn overflow_writes_what_fits_and_still_counts() {
     assert!(buf[len..].iter().all(|&b| b == 0xa5));
 }
 
+/// Under every profile: the replay reads the release's layouts (`profile_tests` checks that every
+/// profile recorded the same vectors).
 #[test]
 fn decoder_matches_reference_calls() {
+    crate::profile::for_each_profile(|_| decoder_matches_reference_calls_replay());
+}
+
+fn decoder_matches_reference_calls_replay() {
     let kv = bytes(ENCODED);
     let n = ENCODED.len() as u64;
     assert_eq!(

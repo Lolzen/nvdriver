@@ -1,4 +1,112 @@
 {
+ "control:0x2b5b80:0xa06c0107": {
+  "evidence": "73a14759ece1d2e4",
+  "note": "4c393387: 620 drops RS_ACCESS_NICE and PRIVILEGED_IF_RS_ACCESS_DISABLED from the row and checks in kfifoValidateInterleaveLevelAccess (LOW/MEDIUM for anyone, HIGH with the right); server::interleave_level_needs_nice follows the table row, the GA10x handler applies it"
+ },
+ "control:0x4b01b3:0x20800102": {
+  "evidence": "61c37946546ec384",
+  "note": "size 580 -> 588 (list of 73): the GA10x path sizes it from the tables (gsp_param_size, validate) and patches the entries the reply holds; no fixed size on that path (gpu.rs bodies are the pre-GSP path)"
+ },
+ "control:0x4b01b3:0x2080012f": {
+  "evidence": "729c8adeda62c77f",
+  "note": "size 1664 -> 1824: forwarded to GSP-RM with the table size on the GA10x path; gpu.rs names it only for the pre-GSP path"
+ },
+ "control:0x4b01b3:0x20801112": {
+  "evidence": "d900b8e376435214",
+  "note": "4c393387: device_info sizes the table and its entries from the profile (3468, 108) and now reads RM_ENGINE_TYPE/RUNLIST at the profile's engineData indexes (2, 3 in all three releases)"
+ },
+ "control:0x4b01b3:0x20801303": {
+  "evidence": "76df97d3041b8f11",
+  "note": "620 adds RMCTRL_FLAGS_CACHEABLE_BY_INPUT; size unchanged (1028). nvdriver forwards every call (no control cache on the GA10x path; a 1028-byte reply would not fit rmapi::cache's 256-byte entries either), so answers are the same, uncached"
+ },
+ "control:0x4b01b3:0x20803001": {
+  "evidence": "da7a9a3bab9fb673",
+  "note": "NVLink control: 620 adds RMCTRL_FLAGS_NVLINK (control.h: extra NVLink dump when a GSP RPC times out, diagnostic only); size 48 -> 64, forwarded with the table size on the GA10x path; gpu.rs bodies are the pre-GSP (GV100) path; AD10x has no NVLink"
+ },
+ "control:0x4b01b3:0x20803002": {
+  "evidence": "9ffc787a39d7e12f",
+  "note": "NVLink control: 620 adds RMCTRL_FLAGS_NVLINK (control.h: extra NVLink dump when a GSP RPC times out, diagnostic only); size 13864 -> 27704, forwarded with the table size; gpu.rs bodies are the pre-GSP path"
+ },
+ "control:0x4b01b3:0x2080300c": {
+  "evidence": "666d21c84d3babb6",
+  "note": "NVLink control: 620 adds RMCTRL_FLAGS_NVLINK (control.h: extra NVLink dump when a GSP RPC times out, diagnostic only); size unchanged; gpu.rs bodies are the pre-GSP path"
+ },
+ "control:0x4b01b3:0x2080300e": {
+  "evidence": "c953155ca7fa1f29",
+  "note": "NVLink control: 620 adds RMCTRL_FLAGS_NVLINK (control.h: extra NVLink dump when a GSP RPC times out, diagnostic only); size unchanged; gpu.rs bodies are the pre-GSP path"
+ },
+ "control:0x4b01b3:0x20803023": {
+  "evidence": "cccef162a71297bf",
+  "note": "NVLink control: 620 adds RMCTRL_FLAGS_NVLINK (control.h: extra NVLink dump when a GSP RPC times out, diagnostic only); size unchanged; gpu.rs bodies are the pre-GSP path"
+ },
+ "control:0x4b01b3:0x2080303a": {
+  "evidence": "43eef299e6e48a39",
+  "note": "NVLink control: 620 adds RMCTRL_FLAGS_NVLINK (control.h: extra NVLink dump when a GSP RPC times out, diagnostic only); size unchanged; gpu.rs bodies are the pre-GSP path"
+ },
+ "control:0x4b01b3:0x20803083": {
+  "evidence": "42246ddac221cbdd",
+  "note": "NVLink control: 620 adds RMCTRL_FLAGS_NVLINK (control.h: extra NVLink dump when a GSP RPC times out, diagnostic only); size 39 -> 40, forwarded with the table size; gpu.rs bodies are the pre-GSP path"
+ },
+ "control:0x5d8d70:0xa06f0109": {
+  "evidence": "9e55272fd7bb7b81",
+  "note": "4c393387: as 0xa06c0107 (kchannelCtrlCmdSetInterleaveLevel calls the same kfifoValidateInterleaveLevelAccess)"
+ },
+ "function:_gpushareddataGetPollDataUnion": {
+  "evidence": "1056ab018322ac63",
+  "note": "same result (union of polledDataMask, minimum interval) over the GPU's RUSD object list instead of every client's descendants; rusd::Table aggregates per GPU already"
+ },
+ "function:_issueRpcLarge": {
+  "evidence": "7066a82f278f7f41",
+  "note": "logging plus a NO_MEMORY return when GSP-RM fails to reassemble a GSP_RM_CONTROL sent in continuation records; the GA10x path never fragments a request (refused E2BIG), vgpu_mediator.rs is the vGPU guest path"
+ },
+ "function:embeddedParamCopyIn": {
+  "evidence": "613819df306d95fe",
+  "note": "only NVD_GET_DUMP (0x602, 0x20802402) gains RMAPI_PARAM_COPY_FLAGS_PRIVILEGED_SIZE_LIMIT; nvdriver answers both itself (ctrl_ext7) without a parameter copy"
+ },
+ "function:gmcapiDispatch": {
+  "evidence": "d158600f7155a136",
+  "note": "f77e6f11: the forward now hands gpuSendGmcRpc the GMCAPI_CONTEXT; ported with the send's new shape (layout.gmc.context_send), see vectors:gmcapi.rs"
+ },
+ "function:nvGpuOpsRetainChannel": {
+  "evidence": "4185a9dc1a0b6879",
+  "note": "620 fills pWorkSubmissionToken for Hopper up to (not incl.) Blackwell only, NULL otherwise; nvdriver's GA10x/AD10x path leaves it NULL as 620 does on Ada"
+ },
+ "function:nvUvmInterfaceSessionCreate": {
+  "evidence": "e0ab6b58d1672f75",
+  "note": "UvmPlatformInfo gains tdispEnabled and cdmmEnabled reads NVreg_EnableNUMA: the cited code serves the 580.178.04 nvidia-uvm.ko bridge ABI only (uvm_bridge/nv_uvm_abi.h); GMCAPI releases use the integrated UVM"
+ },
+ "function:rpcInitGspTraceCrashBuffer_v03_00": {
+  "evidence": "73e00ee3a26e3cc7",
+  "note": "10a0e5a5: libosPa/libosSize (second, LIBOS buffer) ported (gsp_request::init_gsp_trace_crash_buffer, trace_crash_buffers by layout)"
+ },
+ "function:rpcRmApiControl_GSP": {
+  "evidence": "0573e784e00b6d0f",
+  "note": "error paths go to the common cleanup instead of returning (NV_ASSERT_OR_ELSE ... goto done) and free the serialize structures; statuses and the RPC are unchanged"
+ },
+ "function:translateAllocFlagsToVASpaceFlags": {
+  "evidence": "86bd390ff013ca0d",
+  "note": "IS_FLA no longer maps to VASPACE_FLAGS_FLA (nvdriver ignores it: index 4 FLA is NOT_SUPPORTED) and the ATS check is skipped only under RM test-only code with ENABLE_NVLINK_ATS_TEST (off in production): vaspace::flags_refused unchanged"
+ },
+ "function:vgpuGspSetupBuffers": {
+  "evidence": "674bfe9780795653",
+  "note": "vGPU guest setup (MCTP RPC, RPC path, MCTP events): vgpu_mediator.rs models the vGPU guest protocol, not the GSP client path; not ported here"
+ },
+ "gmcapi:0x30002": {
+  "evidence": "65d539dd7ac937a4",
+  "note": "no CPU-RM code of 620.85.02 issues SCHED_RC_DONE (only gmcapi_table.h names it); its table entry is carried by the profile and the event steps of vectors/gmcapi.rs replay it (gmcapi_matches_every_profile)"
+ },
+ "gmcapi:0x30003": {
+  "evidence": "d80ff28605208b9e",
+  "note": "no CPU-RM code of 620.85.02 issues SCHED_RC_RECOVER_RUNLIST (only gmcapi_table.h names it); table entry carried by the profile, event steps replayed (gmcapi_matches_every_profile)"
+ },
+ "gmcapi:0x50001": {
+  "evidence": "963785715861a12d",
+  "note": "no CPU-RM code of 620.85.02 issues GR_GET_GOLDEN_CTX_IMAGE_INFO (gmcapi_table.h, gmcapi_gr.h only); table entry carried by the profile, event steps replayed (gmcapi_matches_every_profile)"
+ },
+ "gmcapi:0x50002": {
+  "evidence": "f80e37692952b9a0",
+  "note": "no CPU-RM code of 620.85.02 issues GR_COPY_GOLDEN_CTX_IMAGE (gmcapi_table.h, gmcapi_gr.h only); table entry carried by the profile, event steps replayed (gmcapi_matches_every_profile)"
+ },
  "key:si:DEFAULT_TIMEOUT_US_COMPUTE_MODE": {
   "evidence": "9c4f1bae8392f7c9",
   "note": "d3742889: encode_system_info sends it as _kgspEncodeSystemInfo 620.85.02 does (kernel_gsp.c 6165-6168); values are the profile facts defaults.timeout_us_* from g_gpu_nvoc.h (third word of the SEQ32_3U)"
@@ -18,6 +126,30 @@
  "key:si:FEATURE_FLAGS_TDISP_ENABLED": {
   "evidence": "44be6f7ae9fb1787",
   "note": "d3742889: gpuIsTdispFeatureEnabled (gpu.c 6244) is the TdispMgr property, false without a TdispMgr; nvdriver has none, SystemInfo::tdisp_enabled stays false"
+ },
+ "rpc:dispatch:NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE": {
+  "evidence": "2323e55387666cf6",
+  "note": "lock flag only (bLockGpus -> bLockGpuGroupDevice); nvdriver does not handle the event (MISSING in docs/GSP_EVENTS.md, AD10x has no NVLink)"
+ },
+ "rpc:dispatch:OS_ERROR_LOG": {
+  "evidence": "54c1a6aded7bb57c",
+  "note": "adds XidContext.pChannelInfo, read by krcReportXid only when krcGetChannelInError is NULL, but the handler sets pPreviousChannelInError (what krcGetChannelInError_FWCLIENT returns) just before: the Xid text is unchanged"
+ },
+ "rpc:dispatch:POST_EVENT": {
+  "evidence": "ef3080e1375790bf",
+  "note": "d07f9fe0 dispatches by bNotifyList as 615/620 CPU-RM; the body change is _kgspProcessEccNotifier taking eventDataSize (ECC page offlining is not ported)"
+ },
+ "rpc:dispatch:RC_TRIGGERED": {
+  "evidence": "daeec2f92fc062cc",
+  "note": "620 journals a staged hang-debug dump (_kgspCtxswDumpJournal) from the buffer kgspAllocCtxswDumpBuf hands GSP-RM in ctxswDumpArgs; write_rm_args zeroes the arguments, so nvdriver hands none and stock returns NV_OK without one (as with RmGrCtxswTimeoutDump disabled); no RC journal in nvdriver"
+ },
+ "rpc:request:rpc_init_gsp_trace_crash_buffer": {
+  "evidence": "7be14a67662e7d85",
+  "note": "10a0e5a5: the request's libosPa/libosSize are sent (second RATS buffer for LIBOS)"
+ },
+ "vectors:gmcapi.rs": {
+  "evidence": "2793b85fca507834",
+  "note": "f77e6f11: gpuSendGmcRpc_KERNEL's GMCAPI_CONTEXT shape (maxOutParamSize check, GSP-RM's status returned, outParamSize on success only) ported under layout.gmc.context_send; gmcapi_matches_every_profile replays every step of each profile's vectors, request steps included"
  },
  "vectors:sysinfo.rs": {
   "evidence": "3fc6b6b1eebf844a",

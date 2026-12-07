@@ -400,8 +400,14 @@ impl HsFalconIo for HsLog {
     }
 }
 
+/// Under every profile: the replay reads the release's layouts (`profile_tests` checks that every
+/// profile recorded the same vectors).
 #[test]
 fn exec_hs_binary_matches_reference_trace() {
+    crate::profile::for_each_profile(|_| exec_hs_binary_matches_reference_trace_replay());
+}
+
+fn exec_hs_binary_matches_reference_trace_replay() {
     let mut io = HsLog {
         regs: std::vec![0; 0x4000],
         mode: "idle",

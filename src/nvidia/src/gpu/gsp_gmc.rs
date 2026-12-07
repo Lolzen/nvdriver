@@ -639,8 +639,14 @@ mod tests {
         format!("{v}")
     }
 
+    /// Under every profile: the replay reads the release's layouts (`profile_tests` checks that every
+    /// profile recorded the same vectors).
     #[test]
     fn static_info_matches_reference_key_handler() {
+        crate::profile::for_each_profile(|_| static_info_matches_reference_key_handler_replay());
+    }
+
+    fn static_info_matches_reference_key_handler_replay() {
         let mut o = std::boxed::Box::new(StaticInfo::ZERO);
         for &(case, words, status, fields) in static_vectors::CASES {
             let kv: std::vec::Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();

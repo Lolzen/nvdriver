@@ -70,8 +70,14 @@ fn offset(o: Option<u32>) -> String {
     o.map_or_else(|| String::from("null"), |v| format!("{v}"))
 }
 
+/// Under every profile: the replay reads the release's layouts (`profile_tests` checks that every
+/// profile recorded the same vectors).
 #[test]
 fn msgq_matches_reference_trace() {
+    crate::profile::for_each_profile(|_| msgq_matches_reference_trace_replay());
+}
+
+fn msgq_matches_reference_trace_replay() {
     let mut regs = LogRegs {
         values: [0; 0x100],
         log: Vec::new(),
@@ -252,8 +258,14 @@ fn status_of<T>(r: &Result<T, QueueError>) -> u32 {
     r.as_ref().map_or_else(|e| e.nv_status(), |_| 0)
 }
 
+/// Under every profile: the replay reads the release's layouts (`profile_tests` checks that every
+/// profile recorded the same vectors).
 #[test]
 fn element_framing_matches_reference_trace() {
+    crate::profile::for_each_profile(|_| element_framing_matches_reference_trace_replay());
+}
+
+fn element_framing_matches_reference_trace_replay() {
     use elem_vectors::{CMD_SIZE, SCRIPT, STAT_SIZE, TRACE};
     let mut regs = LogRegs {
         values: [0; 0x100],

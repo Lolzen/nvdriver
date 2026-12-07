@@ -214,3 +214,44 @@ fn the_615_profile_equals_the_former_constants() {
         b"nvidia/615.71.09/ucodes_ga10x.bin\0"
     );
 }
+
+/// The oracle vectors whose replay is not per release yet (`for_each_profile` runs it under every profile with the
+/// first profile's file): every profile must have recorded the same ones. A release whose reference behaves
+/// differently fails here and needs a replay of its own file under its profile, as `vectors/gmcapi.rs` and
+/// `vectors/sysinfo.rs` have.
+#[test]
+fn shared_vectors_are_the_same_in_every_profile() {
+    macro_rules! vector_files {
+        ($($m:ident),*) => {
+            const FILES: &[(&str, [&str; 5])] = &[$((
+                stringify!($m),
+                [
+                    include_str!(concat!("profile/", stringify!($m), "/vectors/hs_binary.rs")),
+                    include_str!(concat!("profile/", stringify!($m), "/vectors/msgq.rs")),
+                    include_str!(concat!("profile/", stringify!($m), "/vectors/msgq_elem.rs")),
+                    include_str!(concat!("profile/", stringify!($m), "/vectors/nvkv.rs")),
+                    include_str!(concat!("profile/", stringify!($m), "/vectors/static_info.rs")),
+                ],
+            )),*];
+        };
+    }
+    with_profiles!(vector_files);
+    // the recorded content, without the generated header and comments that name the release
+    let body = |t: &str| -> std::vec::Vec<std::string::String> {
+        t.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .map(std::string::String::from)
+            .collect()
+    };
+    let names = ["hs_binary", "msgq", "msgq_elem", "nvkv", "static_info"];
+    let (first, base) = FILES[0];
+    for &(module, files) in &FILES[1..] {
+        for i in 0..names.len() {
+            assert!(
+                body(files[i]) == body(base[i]),
+                "vectors/{}.rs of {module} differs from {first}'s",
+                names[i]
+            );
+        }
+    }
+}
