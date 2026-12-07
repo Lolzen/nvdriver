@@ -325,7 +325,7 @@ pub static BASE: RpcAbi = RpcAbi {
         ("SYS_REBOOT", 2),
         ("GPU_REBOOT", 3),
     ],
-    boot: Boot { guest_system_info: true, vgx_version: (0x2b, 0x13), trace_records: 50, trace_record_bytes: 32 },
+    boot: Boot { guest_system_info: true, vgx_version: (0x2b, 0x13), vgx_min_supported: (0x25, 0xe), trace_records: 50, trace_record_bytes: 32 },
     layouts: &[
         Struct { name: "idle_channel_list_v03_00", bytes: 12, fields: &[
             Field { name: "phClient", offset: 0, size: 4, count: 1 },

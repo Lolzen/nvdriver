@@ -39,7 +39,12 @@ The kernel decodes each event by name for the active release.
   - Before this, 0x00800290 was forwarded as a GSP_RM_CONTROL, which stock never sends.
 - `GPU_EXEC_REG_OPS` (0x20800122) is answered host-side. Until then its user pointer reached GSP-RM raw.
 - The profile now also records what `kgspInitRm` sends at boot (`gsp_event::Boot`).
-  - 580 sends `SET_GUEST_SYSTEM_INFO` on every GSP client. **nvidia_rs's 580 path does not yet: a boot difference.**
+  - 580 sends `SET_GUEST_SYSTEM_INFO` on every GSP client, before `GET_GSP_STATIC_INFO`. nvidia_rs's 580 GA10x
+    path now does too (`Ga10xGpu::guest_system_info`), with the driver identity and VGX 0x2B.0x13.
+    - A failed `rpc_result` or a refusal in `rpc_result_private` fails the boot, as stock does.
+    - Not ported: when GSP-RM asks for another VGX version, stock retries with it and switches its layouts
+      (`rpcSetIpVersion`). nvidia_rs fails the boot instead. LOG×3 below the minimum is not sent either.
+    - **This changes the 580 boot sequence: try it first in a VFIO VM** (`tools/vm/run_vfio_guest.py`).
   - Every release sends `INIT_GSP_TRACE_CRASH_BUFFER` (RATS); 620+ adds a LIBOS buffer. **Not sent yet.**
 - Ledger fix: `INIT_GSP_TRACE_CRASH_BUFFER` (228) is a 580 function, not an R620 addition.
 
@@ -48,8 +53,8 @@ The kernel decodes each event by name for the active release.
 | Status | Count |
 |---|---|
 | PORTED | 26 |
-| PARTIAL | 8 |
-| MISSING | 25 |
+| PARTIAL | 9 |
+| MISSING | 24 |
 | INTENTIONALLY_EXCLUDED | 223 |
 
 **Hardware note:** a `TRIGGER_BUGCHECK` from GSP-RM now panics the kernel, as stock does. On geodd03 that restarts

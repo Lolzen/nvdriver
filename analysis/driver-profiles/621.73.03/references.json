@@ -9,6 +9,11 @@
   "sha256": "d66dedcefa65b88e01a6b009018f0fc258eb1cb49e4ea56b704807f30d00c43b",
   "body_sha256": "d66dedcefa65b88e01a6b009018f0fc258eb1cb49e4ea56b704807f30d00c43b"
  },
+ "_issueRpcAndWait": {
+  "file": "src/nvidia/src/kernel/vgpu/rpc.c",
+  "sha256": "a559638dfa7934314a1a6627a84d8e0da91fad448d4bfa91564f138f388e92c9",
+  "body_sha256": "a559638dfa7934314a1a6627a84d8e0da91fad448d4bfa91564f138f388e92c9"
+ },
  "_issueRpcAsync": {
   "file": "src/nvidia/src/kernel/vgpu/rpc.c",
   "sha256": "7612637c7ae9fce08023475183ebe9c2bef84ae89f6996841fd075a56357013f",
@@ -678,6 +683,11 @@
   "file": "src/nvidia/src/kernel/vgpu/rpc.c",
   "sha256": "77ada1a2f924b50fb92eab37cc1c0ba9fc45082c1e6ab00a068a3ff4fe6a7aa8",
   "body_sha256": "77ada1a2f924b50fb92eab37cc1c0ba9fc45082c1e6ab00a068a3ff4fe6a7aa8"
+ },
+ "rpcSwitchToVga_v03_00": {
+  "file": "src/nvidia/src/kernel/vgpu/rpc.c",
+  "sha256": "011e699d10c6c0acf4774b0de2fbd5f386c6f9a3a2b8414e53a5a131f2943c7e",
+  "body_sha256": "011e699d10c6c0acf4774b0de2fbd5f386c6f9a3a2b8414e53a5a131f2943c7e"
  },
  "rpcWriteCommonHeader": {
   "file": "src/nvidia/src/kernel/rmapi/rpc_common.c",

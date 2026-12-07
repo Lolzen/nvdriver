@@ -267,6 +267,8 @@ def boot(tree: Path) -> dict:
 
     - ``guest_system_info``: NV_RM_RPC_SET_GUEST_SYSTEM_INFO, with the release's VGX version (vgpu_version.h).
       580.178.04 sends it on every GSP client; 615.71.09 and later only from the vGPU guest paths of rpc.c.
+    - ``vgx_min_supported``: NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL_MAJOR/MINOR (g_rpc-structures.h), the
+      oldest VGX version RmRpcSetGuestSystemInfo retries with when the other side asks for an older one.
     - ``trace_crash``: the RATS crash buffer (kgspInitGspTraceCrashBuffer / kgspInitRatsCrashBuffer) and
       INIT_GSP_TRACE_CRASH_BUFFER: on by default (RmGspTraceCrashLogging), the default number of records and the
       size of one; 0 records when the release does not send it.
@@ -280,8 +282,14 @@ def boot(tree: Path) -> dict:
     major, minor = _define(vgx, "VGX_MAJOR_VERSION_NUMBER"), _define(vgx, "VGX_MINOR_VERSION_NUMBER")
     if major is None or minor is None:
         die("vgpu_version.h: no VGX_MAJOR/MINOR_VERSION_NUMBER")
+    st = (tree / "src/nvidia/generated/g_rpc-structures.h").read_text(errors="replace")
+    min_major = _define(st, "NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL_MAJOR")
+    min_minor = _define(st, "NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL_MINOR")
+    if min_major is None or min_minor is None:
+        die("g_rpc-structures.h: no NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL_MAJOR/MINOR")
     out = {"guest_system_info": "NV_RM_RPC_SET_GUEST_SYSTEM_INFO(" in init,
-           "vgx_version": [_int(major), _int(minor)], "trace_records": 0, "trace_record_bytes": 0}
+           "vgx_version": [_int(major), _int(minor)],
+           "vgx_min_supported": [_int(min_major), _int(min_minor)], "trace_records": 0, "trace_record_bytes": 0}
     call = re.search(r"\b(kgspInit\w*CrashBuffer)\s*\(\s*pGpu", init)
     if call:
         fn = strip_comments(function_body(call.group(1), src) or die(f"kernel_gsp.c: no {call.group(1)}"))
@@ -355,6 +363,7 @@ def render_abi(name: str, release: str, data: dict) -> str:
     lines += ["    ],",
               f"    boot: Boot {{ guest_system_info: {str(b['guest_system_info']).lower()}, "
               f"vgx_version: ({b['vgx_version'][0]:#x}, {b['vgx_version'][1]:#x}), "
+              f"vgx_min_supported: ({b['vgx_min_supported'][0]:#x}, {b['vgx_min_supported'][1]:#x}), "
               f"trace_records: {b['trace_records']}, trace_record_bytes: {b['trace_record_bytes']} }},",
               "    layouts: &["]
     for sname, l in sorted(data["layouts"].items()):

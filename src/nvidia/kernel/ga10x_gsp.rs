@@ -684,6 +684,8 @@ pub(crate) struct Ga10xGsp {
     /// Saved GA100 factory HBM2e `HbmCoeff` when `ga100_hbm_ndiv` tuned the PLL (`0` = untouched).
     ga100_hbm_baseline: u32,
     seq_mismatch: u32,
+    /// `rpc_result_private` of the last reply [`Self::wait`] handed back (`RmRpcSetGuestSystemInfo` reads it).
+    pub last_result_private: u32,
     pub boot_id: nv_rs_core::gpu::chip_arch::BootId,
     pub fw_family: nv_rs_core::gpu::gsp_boot::GspFirmwareChipFamily,
     /// True when `NV_FUSE_STATUS_OPT_DISPLAY` (`0x21c04` Turing / `0x820c04` Ampere+) reports
@@ -2181,6 +2183,7 @@ impl Ga10xGsp {
                     &mut rx[..c],
                     &elem[fw::RPC_HEADER_BYTES..fw::RPC_HEADER_BYTES + c],
                 );
+                self.last_result_private = m.result_private;
                 return Ok((m.result, n));
             }
             if self.take_stale(m.function, m.sequence) {

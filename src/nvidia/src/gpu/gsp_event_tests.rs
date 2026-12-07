@@ -216,6 +216,7 @@ fn synthetic_future_release() {
         boot: Boot {
             guest_system_info: false,
             vgx_version: (0, 0),
+            vgx_min_supported: (0, 0),
             trace_records: 0,
             trace_record_bytes: 0,
         },
@@ -289,6 +290,7 @@ fn recovery_types_by_name() {
         boot: Boot {
             guest_system_info: false,
             vgx_version: (0, 0),
+            vgx_min_supported: (0, 0),
             trace_records: 0,
             trace_record_bytes: 0,
         },

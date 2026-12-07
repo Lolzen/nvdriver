@@ -3,6 +3,10 @@
   "guest_system_info": false,
   "trace_record_bytes": 32,
   "trace_records": 50,
+  "vgx_min_supported": [
+   37,
+   14
+  ],
   "vgx_version": [
    48,
    12

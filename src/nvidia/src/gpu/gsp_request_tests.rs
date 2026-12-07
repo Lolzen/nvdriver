@@ -217,6 +217,7 @@ fn changed_layout_is_refused() {
         boot: Boot {
             guest_system_info: false,
             vgx_version: (0, 0),
+            vgx_min_supported: (0, 0),
             trace_records: 0,
             trace_record_bytes: 0,
         },
@@ -233,4 +234,65 @@ fn changed_layout_is_refused() {
         changelist: 0,
     };
     assert_eq!(set_guest_system_info(&NEW, &id, &mut out), None);
+}
+
+/// `RmRpcSetGuestSystemInfo` after `_issueRpcAndWait`: agreed, retried with the version GSP-RM asks for when it is
+/// no older than `NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL` (0x25.0x0E in every release so far), refused
+/// otherwise.
+#[test]
+fn guest_system_info_answer() {
+    for abi in abis() {
+        assert_eq!(abi.boot.vgx_min_supported, (0x25, 0x0e), "{}", abi.release);
+    }
+    let abi = &base::BASE;
+    let s = abi.request("rpc_set_guest_system_info").unwrap();
+    let reply = |major: u32, minor: u32| {
+        let mut b = [0u8; 792];
+        b[off(s, "vgxVersionMajorNum")..][..4].copy_from_slice(&major.to_le_bytes());
+        b[off(s, "vgxVersionMinorNum")..][..4].copy_from_slice(&minor.to_le_bytes());
+        b
+    };
+    use GuestInfoVerdict::*;
+    assert_eq!(
+        guest_system_info_verdict(abi, 0, &reply(0x2b, 0x13)),
+        Some(Agreed((0x2b, 0x13)))
+    );
+    // NV_OK with other numbers: what the answer carries is what holds (rpcVgxVersion)
+    assert_eq!(
+        guest_system_info_verdict(abi, 0, &reply(0x2a, 0x01)),
+        Some(Agreed((0x2a, 0x01)))
+    );
+    // refused with the version sent: fails with rpc_result_private
+    assert_eq!(
+        guest_system_info_verdict(abi, 0x56, &reply(0x2b, 0x13)),
+        Some(Refused {
+            status: 0x56,
+            too_old: false
+        })
+    );
+    // an older version, at or above the minimum: sent again
+    assert_eq!(
+        guest_system_info_verdict(abi, 0x56, &reply(0x25, 0x0e)),
+        Some(Retry((0x25, 0x0e)))
+    );
+    // below the minimum (the minor number counts within the same major)
+    assert_eq!(
+        guest_system_info_verdict(abi, 0x56, &reply(0x25, 0x0d)),
+        Some(Refused {
+            status: 0x56,
+            too_old: true
+        })
+    );
+    // newer than ours is >= the minimum as well
+    assert_eq!(
+        guest_system_info_verdict(abi, 0x56, &reply(0x2c, 0x00)),
+        Some(Retry((0x2c, 0x00)))
+    );
+    assert_eq!(rpc_version(0x2b, 0x13), 0x2b13_0000);
+    // a reply that does not reach the fields is no answer
+    let r = reply(0x2b, 0x13);
+    assert_eq!(
+        guest_system_info_verdict(abi, 0, &r[..off(s, "vgxVersionMinorNum") + 3]),
+        None
+    );
 }

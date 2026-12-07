@@ -1023,6 +1023,93 @@ impl Ga10xGpu {
     }
 
     // ---- facts from GSP-RM at boot ----
+    /// `NV_RM_RPC_SET_GUEST_SYSTEM_INFO` where `kgspInitRm` sends it, once GSP-RM answers and before
+    /// `GET_GSP_STATIC_INFO` (`gsp_event::Boot::guest_system_info`: 580.178.04; later releases send it from their vGPU
+    /// guest paths only). `RmRpcSetGuestSystemInfo` (`rpc.c`): the driver's identity and the release's VGX version
+    /// (`gsp_request::set_guest_system_info`); a failed RPC or a refusal (`rpc_result_private`) fails the boot, as
+    /// `kgspInitRm`'s "SET_GUEST_SYSTEM_INFO failed" does.
+    ///
+    /// Where nvidia_rs stops short of stock (`docs/GSP_EVENTS.md`): when GSP-RM asks for another VGX version, stock
+    /// sends the request again with it (no older than `NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL`) and switches
+    /// its RPC layouts to it (`rpcSetIpVersion`), or, below the minimum, sends three `NV_RM_RPC_LOG` lines. The
+    /// request layouts here are the release's own, so any version other than the release's fails the boot before
+    /// anything more is sent. `SET_GUEST_SYSTEM_INFO_EXT` is vGPU-only (`GPU_GET_VGPU_RPC`) and not sent.
+    #[inline(never)]
+    fn guest_system_info(&mut self) -> Result<(), i32> {
+        use nv_rs_core::gpu::gsp_request::{self as req, GuestInfoVerdict};
+        let abi = nv_rs_core::gpu::gsp_event::active();
+        if !abi.boot.guest_system_info {
+            return Ok(());
+        }
+        let ident = nv_rs_core::rmapi::abi::identity(nv_rs_core::rmapi::abi::current());
+        let id = req::GuestIdentity {
+            driver_version: ident.driver_version,
+            version: ident.version,
+            title: ident.title,
+            changelist: ident.changelist,
+        };
+        let failed = |pci, result: u32, private: u32, v: (u32, u32)| {
+            ga10x_gsp::error(
+                pci,
+                b"SET_GUEST_SYSTEM_INFO failed (rpc_result, rpc_result_private, VGX major, minor)\0",
+                u64::from(result),
+                u64::from(private),
+                u64::from(v.0),
+                u64::from(v.1),
+            );
+            Err(EIO)
+        };
+        let f = match abi.function("SET_GUEST_SYSTEM_INFO") {
+            Some(f) => f,
+            None => return failed(self.pci, 0, 0, abi.boot.vgx_version),
+        };
+        let len = abi
+            .request("rpc_set_guest_system_info")
+            .map_or(0, |s| s.bytes as usize);
+        let b = self.scratch(len)?;
+        let n = match req::set_guest_system_info(abi, &id, b) {
+            Some(n) => n,
+            None => return failed(self.pci, 0, 0, abi.boot.vgx_version),
+        };
+        let (res, m) = self.rpc_scratch(f, n)?;
+        // _issueRpcAndWait: a failed rpc_result is the call's status; rpc_result_private is looked at only after it
+        if res != 0 {
+            return failed(self.pci, res, 0, abi.boot.vgx_version);
+        }
+        let private = unsafe { (*self.gsp).last_result_private };
+        let reply = unsafe { core::slice::from_raw_parts(self.scratch, m.min(n)) };
+        let verdict = req::guest_system_info_verdict(abi, private, reply);
+        match verdict {
+            Some(GuestInfoVerdict::Agreed(v)) if v == abi.boot.vgx_version => {
+                ga10x_gsp::note(
+                    self.pci,
+                    b"SET_GUEST_SYSTEM_INFO: VGX version agreed (major, minor)\0",
+                    u64::from(v.0),
+                    u64::from(v.1),
+                    0,
+                    0,
+                );
+                Ok(())
+            }
+            Some(GuestInfoVerdict::Agreed(v) | GuestInfoVerdict::Retry(v)) => {
+                // stock: rpcSetIpVersion to v (after sending again for Retry); the layouts here are the release's
+                ga10x_gsp::error(
+                    self.pci,
+                    b"SET_GUEST_SYSTEM_INFO: GSP-RM wants another VGX version (wanted major, minor, ours major, minor)\0",
+                    u64::from(v.0),
+                    u64::from(v.1),
+                    u64::from(abi.boot.vgx_version.0),
+                    u64::from(abi.boot.vgx_version.1),
+                );
+                failed(self.pci, res, private, v)
+            }
+            Some(GuestInfoVerdict::Refused { .. }) | None => {
+                let v = req::guest_system_info_vgx(abi, reply).unwrap_or((0, 0));
+                failed(self.pci, res, private, v)
+            }
+        }
+    }
+
     #[inline(never)]
     fn static_info(&mut self) -> Result<fw::StaticInfo, i32> {
         if self.gmc() {
@@ -1046,6 +1133,8 @@ impl Ga10xGpu {
             );
             return Ok(s);
         }
+        // kgspInitRm: "at this point we should be able to exchange RPCs with RM offload task"
+        self.guest_system_info()?;
         let b = self.scratch(fw::static_info::BYTES)?;
         let _ = b;
         let (res, n) = self.rpc_scratch(function::GET_GSP_STATIC_INFO, fw::static_info::BYTES)?;

@@ -69,6 +69,9 @@ pub struct Boot {
     pub guest_system_info: bool,
     /// `VGX_MAJOR_VERSION_NUMBER`, `VGX_MINOR_VERSION_NUMBER` (`vgpu_version.h`).
     pub vgx_version: (u32, u32),
+    /// `NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL_MAJOR`/`_MINOR` (`g_rpc-structures.h`): the oldest VGX version
+    /// `RmRpcSetGuestSystemInfo` retries with when GSP-RM answers with another one.
+    pub vgx_min_supported: (u32, u32),
     /// `INIT_GSP_TRACE_CRASH_BUFFER`: records per RATS buffer (`RmGspTraceCrashLoggingBufferSize` default); 0 when
     /// the release does not send it.
     pub trace_records: u32,

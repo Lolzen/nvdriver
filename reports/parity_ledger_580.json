@@ -94,8 +94,8 @@
     },
     "gsp_rm_rpcs": {
       "PORTED": 26,
-      "PARTIAL": 8,
-      "MISSING": 25,
+      "PARTIAL": 9,
+      "MISSING": 24,
       "INTENTIONALLY_EXCLUDED": 223
     },
     "uvm_ioctls": {
@@ -149,8 +149,8 @@
   },
   "totals": {
     "PORTED": 2850,
-    "PARTIAL": 8,
-    "MISSING": 25,
+    "PARTIAL": 9,
+    "MISSING": 24,
     "INTENTIONALLY_EXCLUDED": 223
   },
   "entries": [
@@ -43088,18 +43088,18 @@
     {
       "id": "rpc:1:NV_VGPU_MSG_FUNCTION_SET_GUEST_SYSTEM_INFO",
       "domain": "gsp_rm_rpcs",
-      "status": "MISSING",
+      "status": "PARTIAL",
       "stock_evidence": "open-gpu-kernel-modules/src/nvidia/inc/kernel/vgpu/rpc_global_enums.h (X(RM, SET_GUEST_SYSTEM_INFO, 1))",
-      "rust_location": null,
-      "verification": null,
-      "note": "GSP-RM RPC 1 (SET_GUEST_SYSTEM_INFO) not sent: 580.178.04 kgspInitRm_IMPL sends RmRpcSetGuestSystemInfo on every GSP client before GET_GSP_STATIC_INFO (gsp_event::Boot::guest_system_info); 615.71.09 and later only from the vGPU guest paths of rpc.c",
+      "rust_location": "src/nvidia/src/gpu/gsp_request.rs + src/nvidia/kernel/ga10x.rs + src/nvidia/kernel/gsp_route.rs",
+      "verification": "cargo test -p nv-rs-core gpu::gsp_request",
+      "note": "GSP-RM RPC 1 (SET_GUEST_SYSTEM_INFO), numbered and laid out per release: 580.178.04 kgspInitRm_IMPL: RmRpcSetGuestSystemInfo before GET_GSP_STATIC_INFO on every GSP client (gsp_event::Boot::guest_system_info; 615.71.09 and later only from vGPU guest paths): the driver identity and the release's VGX version; a failed rpc_result or a refusal in rpc_result_private fails the boot. Not ported: the retry with an older VGX version GSP-RM asks for and rpcSetIpVersion to it, and the three LOG lines below NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL (the request layouts are the release's own, so another version fails the boot; gsp_request::guest_system_info_verdict decides as stock)",
       "op_id": "rpc:1",
       "name": "NV_VGPU_MSG_FUNCTION_SET_GUEST_SYSTEM_INFO",
       "subsystem": "gsp_rm_rpcs",
       "binary_handler": "open-gpu-kernel-modules/src/nvidia/inc/kernel/vgpu/rpc_global_enums.h (X(RM, SET_GUEST_SYSTEM_INFO, 1))",
-      "port_status": "missing",
-      "rust_impl": null,
-      "oracle_test": null
+      "port_status": "partial",
+      "rust_impl": "src/nvidia/src/gpu/gsp_request.rs + src/nvidia/kernel/ga10x.rs + src/nvidia/kernel/gsp_route.rs",
+      "oracle_test": "cargo test -p nv-rs-core gpu::gsp_request"
     },
     {
       "id": "rpc:2:NV_VGPU_MSG_FUNCTION_ALLOC_ROOT",

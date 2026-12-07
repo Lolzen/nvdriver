@@ -1420,7 +1420,7 @@ def rpc_items(version: str, base: str) -> list:
     for key in sorted(set(ba) | set(bb)):
         if ba.get(key) != bb.get(key):
             items.append(item("rpc", f"rpc:boot:{key}", f"kgspInitRm `{key}`: {ba.get(key)} -> {bb.get(key)}",
-                              key != "vgx_version", evidence={"base": [base, ba.get(key)], "release": bb.get(key)}))
+                              key not in ("vgx_version", "vgx_min_supported"), evidence={"base": [base, ba.get(key)], "release": bb.get(key)}))
     return items
 
 

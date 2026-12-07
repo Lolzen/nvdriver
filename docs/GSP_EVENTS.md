@@ -147,7 +147,7 @@ Besides `GSP_RM_CONTROL`, `GSP_RM_ALLOC` and `FREE`, stock CPU-RM sends some req
 |---------|--------------|-----------|
 | `IDLE_CHANNELS` | `NV_ESC_RM_IDLE_CHANNELS` → `RmIdleChannels` → `rpcIdleChannels_v03_00` | `NVOS30_FLAGS_CHANNEL_SINGLE` on a mirrored device or subdevice (PARTIAL, see below) |
 | `SWITCH_TO_VGA` | control `0x00800290` (`deviceCtrlCmdGpuVirtualizationSwitchToVga_IMPL`, not ROUTE_TO_PHYSICAL) | the RPC, no payload; its result is the control's status |
-| `SET_GUEST_SYSTEM_INFO` | 580.178.04 `kgspInitRm` before `GET_GSP_STATIC_INFO`; 615.71.09+ vGPU only | not sent yet (MISSING) |
+| `SET_GUEST_SYSTEM_INFO` | 580.178.04 `kgspInitRm` before `GET_GSP_STATIC_INFO`; 615.71.09+ vGPU only | sent at the same point where `Boot::guest_system_info` says so; another VGX version fails the boot (PARTIAL, see below) |
 | `INIT_GSP_TRACE_CRASH_BUFFER` | `kgspInitGspTraceCrashBuffer` / `kgspInitRatsCrashBuffer`, on by default; 620.85.02+ add a LIBOS buffer | not sent yet (MISSING) |
 | `GPU_EXEC_REG_OPS` | control `0x20800122`: offsets checked against the user register access map, operations sent inline | answered host-side with `NOT_SUPPORTED`; its user pointer never reaches GSP-RM (MISSING) |
 
@@ -158,6 +158,22 @@ Besides `GSP_RM_CONTROL`, `GSP_RM_ALLOC` and `FREE`, stock CPU-RM sends some req
 - **What GSP-RM does.** It checks the channel and waits with the caller's timeout.
 - **Not covered: `CHANNEL_LIST` with entries.** It stays `NOT_SUPPORTED` because its three handle arrays are user
   pointers the adapter does not copy. An empty list is `NV_OK`, as in stock.
+
+`SET_GUEST_SYSTEM_INFO` in detail (`RmRpcSetGuestSystemInfo`, `Ga10xGpu::guest_system_info`):
+
+- **Request.** The driver identity (`NV_VERSION_STRING`, `NV_BUILD_BRANCH_VERSION`, `NV_DISPLAY_DRIVER_TITLE`,
+  `NV_BUILD_CHANGELIST_NUM`), each string buffer length 256, and the release's VGX version.
+- **Answer.** `_issueRpcAndWait` fails on `rpc_result`. After that, `rpc_result_private` is the version verdict.
+  The transport keeps it as `Ga10xGsp::last_result_private`, and `gsp_request::guest_system_info_verdict` decides
+  as stock does:
+  - agreed;
+  - retry with the version GSP-RM asks for, if it is not below `NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL`
+    (`Boot::vgx_min_supported`, 0x25.0x0E);
+  - refused.
+- **Not ported: a version other than the release's.** Stock sends the request again and switches its RPC layouts
+  (`rpcSetIpVersion`). Below the minimum it sends three `LOG` lines. nvidia_rs's layouts are the release's own, so any
+  other version fails the boot before anything more is sent.
+- **Not sent: `SET_GUEST_SYSTEM_INFO_EXT`.** It is vGPU-only (`GPU_GET_VGPU_RPC`).
 
 ## Known gap: `SEMAPHORE_SCHEDULE_CALLBACK`
 

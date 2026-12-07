@@ -1117,14 +1117,19 @@ GSP_RPC_DECISIONS: dict[str, tuple[str, str]] = {
         "deviceCtrlCmdGpuVirtualizationSwitchToVga_IMPL (device_ctrl.c, control 0x00800290, flags 0x8): "
         "rpcSwitchToVga_v03_00 without payload, its result as the control's status",
     ),
+    "SET_GUEST_SYSTEM_INFO": (
+        "PARTIAL",
+        "580.178.04 kgspInitRm_IMPL: RmRpcSetGuestSystemInfo before GET_GSP_STATIC_INFO on every GSP client "
+        "(gsp_event::Boot::guest_system_info; 615.71.09 and later only from vGPU guest paths): the driver identity "
+        "and the release's VGX version; a failed rpc_result or a refusal in rpc_result_private fails the boot. Not "
+        "ported: the retry with an older VGX version GSP-RM asks for and rpcSetIpVersion to it, and the three LOG "
+        "lines below NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL (the request layouts are the release's own, so "
+        "another version fails the boot; gsp_request::guest_system_info_verdict decides as stock)",
+    ),
 }
 
 # Requests the stock kernel RM sends on a GSP client that nvidia_rs does not send yet.
 GSP_RPC_MISSING_NOTES: dict[str, str] = {
-    "SET_GUEST_SYSTEM_INFO": (
-        "580.178.04 kgspInitRm_IMPL sends RmRpcSetGuestSystemInfo on every GSP client before GET_GSP_STATIC_INFO "
-        "(gsp_event::Boot::guest_system_info); 615.71.09 and later only from the vGPU guest paths of rpc.c"
-    ),
     "LOG": (
         "sent by RmRpcSetGuestSystemInfo only when the host's VGX version is below the minimum, and by "
         "kernel_fifo.c under IS_VIRTUAL"

@@ -174,6 +174,74 @@ pub fn set_guest_system_info(abi: &RpcAbi, id: &GuestIdentity, out: &mut [u8]) -
     Some(s.bytes as usize)
 }
 
+/// `RPC_VERSION_FROM_VGX_VERSION(major, minor)` (`vgpu_version.h`): `NV_RPC_VERSION_NUMBER_MAJOR` 31:24,
+/// `_MINOR` 23:16.
+pub fn rpc_version(major: u32, minor: u32) -> u32 {
+    ((major & 0xff) << 24) | ((minor & 0xff) << 16)
+}
+
+/// What `RmRpcSetGuestSystemInfo` makes of GSP-RM's answer to `SET_GUEST_SYSTEM_INFO` that `_issueRpcAndWait`
+/// passed (`rpc_result` success).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestInfoVerdict {
+    /// `rpc_result_private` `NV_OK`: the VGX version the answer carries is the one in effect (`rpcVgxVersion`,
+    /// `rpcSetIpVersion`).
+    Agreed((u32, u32)),
+    /// GSP-RM refused (`rpc_result_private`) and asks for another VGX version no older than
+    /// `NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL`: the answer, as it stands, is sent again and the status of
+    /// that second `_issueRpcAndWait` decides (its `rpc_result_private` is not looked at).
+    Retry((u32, u32)),
+    /// GSP-RM refused with the same VGX version, or asks for one older than the minimum (stock then sends three
+    /// `NV_RM_RPC_LOG` lines, `too_old`): the call fails with `rpc_result_private`.
+    Refused { status: u32, too_old: bool },
+}
+
+/// The VGX version GSP-RM's answer carries (`vgxVersionMajorNum`, `vgxVersionMinorNum`, at the release's offsets).
+pub fn guest_system_info_vgx(abi: &RpcAbi, reply: &[u8]) -> Option<(u32, u32)> {
+    let s = abi.request("rpc_set_guest_system_info")?;
+    let rd = |name: &str| -> Option<u32> {
+        let f = s.field(name)?;
+        if f.size != 4 || f.count != 1 {
+            return None;
+        }
+        let off = f.offset as usize;
+        // a reply too short to hold the field is no answer, not version 0
+        reply.get(off..off.checked_add(4)?)?;
+        Some(crate::le::u32(reply, off))
+    };
+    Some((rd("vgxVersionMajorNum")?, rd("vgxVersionMinorNum")?))
+}
+
+/// `RmRpcSetGuestSystemInfo` after the first `_issueRpcAndWait` returned `NV_OK`: `result_private` is the answer's
+/// `rpc_result_private`, `reply` its payload (the request buffer GSP-RM wrote back).
+pub fn guest_system_info_verdict(
+    abi: &RpcAbi,
+    result_private: u32,
+    reply: &[u8],
+) -> Option<GuestInfoVerdict> {
+    let got = guest_system_info_vgx(abi, reply)?;
+    if result_private == 0 {
+        return Some(GuestInfoVerdict::Agreed(got));
+    }
+    if got == abi.boot.vgx_version {
+        return Some(GuestInfoVerdict::Refused {
+            status: result_private,
+            too_old: false,
+        });
+    }
+    let (min_major, min_minor) = abi.boot.vgx_min_supported;
+    Some(
+        if rpc_version(got.0, got.1) >= rpc_version(min_major, min_minor) {
+            GuestInfoVerdict::Retry(got)
+        } else {
+            GuestInfoVerdict::Refused {
+                status: result_private,
+                too_old: true,
+            }
+        },
+    )
+}
+
 #[cfg(test)]
 #[path = "gsp_request_tests.rs"]
 mod tests;
