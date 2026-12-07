@@ -4,7 +4,7 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
-## 0-F. GPU_EXEC_REG_OPS port in progress (2026-12-07 UTC, offline only, not wired into the kernel yet)
+## 0-F. GPU_EXEC_REG_OPS ported (2026-12-07 UTC, offline only, not run on a card)
 
 **Done in this commit (32a, partial):**
 
@@ -62,16 +62,25 @@ file is the current entry point; go to the history file for detail on any item.
 - **`Ga10xGsp::rpc_declared`** returns (rpc_result, rpc_result_private) for both framings.
 - Check this in a VFIO VM before relying on it: every reply now reads whole pages instead of rpc.length bytes.
 
-**Still open for #32:**
+**32c done:** the kernel side (reference: `docs/GSP_EVENTS.md`, "GPU_EXEC_REG_OPS in detail").
 
-- **32c:** kernel side:
-  - access map at boot via INTERNAL 0x20800a41 (a failure fails the boot);
-  - the control handler plus a nested-plan entry for 0x2080_0122;
-  - admin from `nv_rs_os_capable_admin`;
-  - profiling privilege from `unpriv_profiling`;
-  - remove 0x2080_0122 from `gsp_host_side_control` (and its server test);
-  - ledger and docs.
-- Every boot change: try it in a VFIO VM first.
+- `Ga10xGpu::user_register_access_map` runs in `boot_rm` right after `mem.init`:
+  - it sends INTERNAL 0x20800a41, inflates the map and denies the profiling ranges unless `unpriv_profiling=1`;
+  - a failure fails the boot;
+  - the map is freed in `teardown`.
+- `gsp_route::exec_reg_ops` checks, in stock order:
+  1. the parameters are 48 bytes;
+  2. `regops::param_copy` (also `nested_plan`);
+  3. `validate` (the control's flags);
+  4. `regops::exec_checks`, with BAR0 from `PciInfo::bar_len[0]` and admin from `nv_rs_os_capable_admin`.
+
+  Then it calls `Ga10xGpu::exec_reg_ops`, which uses `exec_reg_ops_run` + `rpc_declared`. A transport failure gives `INVALID_STATE`.
+- 0x2080_0122 left `gsp_host_side_control`. The ledger now has `rpc:50` PORTED.
+- **Correction:** `CHECK_PARAMS_OR_RETURN` comes before `RMAPI_PARAM_COPY_INIT` (`embedded_param_copy.c`). An earlier
+  note had the size check after the copy.
+- **Before relying on it:**
+  1. Boot it in a VFIO VM: the boot has one more internal control, and every GSP reply now reads whole pages.
+  2. Then try `GPU_EXEC_REG_OPS` as non-admin and as admin, inside and outside the map, with more than 100 operations.
 
 ## 0-E. GSP-RM events per release (2026-12-07 UTC, offline only)
 
@@ -106,7 +115,8 @@ The kernel decodes each event by name for the active release.
 - Each request is encoded by field name per release.
 - `IDLE_CHANNELS` (SINGLE) and `SWITCH_TO_VGA` (0x00800290) go to GSP-RM as their own RPCs, as stock does.
   - Before this, 0x00800290 was forwarded as a GSP_RM_CONTROL, which stock never sends.
-- `GPU_EXEC_REG_OPS` (0x20800122) is answered host-side. Until then its user pointer reached GSP-RM raw.
+- `GPU_EXEC_REG_OPS` (0x20800122) was answered host-side here; section 0-F ports it, and its user pointer never
+  reaches GSP-RM.
 - The profile now also records what `kgspInitRm` sends at boot (`gsp_event::Boot`).
   - 580 sends `SET_GUEST_SYSTEM_INFO` on every GSP client, before `GET_GSP_STATIC_INFO`. nvidia_rs's 580 GA10x
     path now does too (`Ga10xGpu::guest_system_info`), with the driver identity and VGX 0x2B.0x13.

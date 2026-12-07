@@ -1135,6 +1135,17 @@ GSP_RPC_DECISIONS: dict[str, tuple[str, str]] = {
         "timeout as raw record words. Not ported: the RmGspTraceCrashLogging* registry keys (defaults used), the "
         "per-release record decoding and 620.85.02's oldest-first ordering in the log",
     ),
+    "GPU_EXEC_REG_OPS": (
+        "PORTED",
+        "control 0x20800122 (subdeviceCtrlCmdGpuExecRegOps_cmn) in stock order: CHECK_PARAMS_OR_RETURN and "
+        "rmapiParamsAcquire's size checks on the regOps copy (gpu::regops::param_copy, rmapi::node::nested_plan), the "
+        "control's flags, the list checks, initRegStatus, gpuValidateRegOps (BAR0 length; for a non-administrator the "
+        "user register access map GSP-RM returns for NV2080_CTRL_CMD_INTERNAL_GPU_GET_USER_REGISTER_ACCESS_MAP at "
+        "boot, gzip-inflated by gpu::gz_inflate against stock inflate.c vectors, profiling ranges denied unless "
+        "unpriv_profiling=1), then rpcGpuExecRegOps_v12_01: chunks of VGPU_MAX_REGOPS_PER_RPC sent inline with the "
+        "declared length of GspMsgQueueSendCommand / the GMC record, results copied back per chunk. Each chunk is "
+        "rebuilt from the request (stock reuses the echoed reply buffer). Offline only: not run on a card yet",
+    ),
 }
 
 # Requests the stock kernel RM sends on a GSP client that nvidia_rs does not send yet.
@@ -1142,11 +1153,6 @@ GSP_RPC_MISSING_NOTES: dict[str, str] = {
     "LOG": (
         "sent by RmRpcSetGuestSystemInfo only when the host's VGX version is below the minimum, and by "
         "kernel_fifo.c under IS_VIRTUAL"
-    ),
-    "GPU_EXEC_REG_OPS": (
-        "subdeviceCtrlCmdGpuExecRegOps_cmn validates every offset (gpuValidateRegOps: BAR0 size, the user register "
-        "access map from NV2080_CTRL_CMD_INTERNAL_GPU_GET_USER_REGISTER_ACCESS_MAP, gzip-inflated) and sends the "
-        "operations inline; nvidia_rs answers 0x20800122 host-side (NOT_SUPPORTED) and never forwards its user pointer"
     ),
 }
 

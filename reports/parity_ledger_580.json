@@ -93,9 +93,9 @@
       "INTENTIONALLY_EXCLUDED": 0
     },
     "gsp_rm_rpcs": {
-      "PORTED": 26,
+      "PORTED": 27,
       "PARTIAL": 10,
-      "MISSING": 23,
+      "MISSING": 22,
       "INTENTIONALLY_EXCLUDED": 223
     },
     "uvm_ioctls": {
@@ -148,9 +148,9 @@
     }
   },
   "totals": {
-    "PORTED": 2850,
+    "PORTED": 2851,
     "PARTIAL": 10,
-    "MISSING": 23,
+    "MISSING": 22,
     "INTENTIONALLY_EXCLUDED": 223
   },
   "entries": [
@@ -43872,18 +43872,18 @@
     {
       "id": "rpc:50:NV_VGPU_MSG_FUNCTION_GPU_EXEC_REG_OPS",
       "domain": "gsp_rm_rpcs",
-      "status": "MISSING",
+      "status": "PORTED",
       "stock_evidence": "open-gpu-kernel-modules/src/nvidia/inc/kernel/vgpu/rpc_global_enums.h (X(RM, GPU_EXEC_REG_OPS, 50))",
-      "rust_location": null,
-      "verification": null,
-      "note": "GSP-RM RPC 50 (GPU_EXEC_REG_OPS) not sent: subdeviceCtrlCmdGpuExecRegOps_cmn validates every offset (gpuValidateRegOps: BAR0 size, the user register access map from NV2080_CTRL_CMD_INTERNAL_GPU_GET_USER_REGISTER_ACCESS_MAP, gzip-inflated) and sends the operations inline; nvidia_rs answers 0x20800122 host-side (NOT_SUPPORTED) and never forwards its user pointer",
+      "rust_location": "src/nvidia/src/gpu/gsp_request.rs + src/nvidia/kernel/ga10x.rs + src/nvidia/kernel/gsp_route.rs",
+      "verification": "cargo test -p nv-rs-core gpu::gsp_request",
+      "note": "GSP-RM RPC 50 (GPU_EXEC_REG_OPS), numbered and laid out per release: control 0x20800122 (subdeviceCtrlCmdGpuExecRegOps_cmn) in stock order: CHECK_PARAMS_OR_RETURN and rmapiParamsAcquire's size checks on the regOps copy (gpu::regops::param_copy, rmapi::node::nested_plan), the control's flags, the list checks, initRegStatus, gpuValidateRegOps (BAR0 length; for a non-administrator the user register access map GSP-RM returns for NV2080_CTRL_CMD_INTERNAL_GPU_GET_USER_REGISTER_ACCESS_MAP at boot, gzip-inflated by gpu::gz_inflate against stock inflate.c vectors, profiling ranges denied unless unpriv_profiling=1), then rpcGpuExecRegOps_v12_01: chunks of VGPU_MAX_REGOPS_PER_RPC sent inline with the declared length of GspMsgQueueSendCommand / the GMC record, results copied back per chunk. Each chunk is rebuilt from the request (stock reuses the echoed reply buffer). Offline only: not run on a card yet",
       "op_id": "rpc:50",
       "name": "NV_VGPU_MSG_FUNCTION_GPU_EXEC_REG_OPS",
       "subsystem": "gsp_rm_rpcs",
       "binary_handler": "open-gpu-kernel-modules/src/nvidia/inc/kernel/vgpu/rpc_global_enums.h (X(RM, GPU_EXEC_REG_OPS, 50))",
-      "port_status": "missing",
-      "rust_impl": null,
-      "oracle_test": null
+      "port_status": "ported",
+      "rust_impl": "src/nvidia/src/gpu/gsp_request.rs + src/nvidia/kernel/ga10x.rs + src/nvidia/kernel/gsp_route.rs",
+      "oracle_test": "cargo test -p nv-rs-core gpu::gsp_request"
     },
     {
       "id": "rpc:51:NV_VGPU_MSG_FUNCTION_GET_STATIC_INFO",

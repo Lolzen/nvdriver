@@ -149,7 +149,7 @@ Besides `GSP_RM_CONTROL`, `GSP_RM_ALLOC` and `FREE`, stock CPU-RM sends some req
 | `SWITCH_TO_VGA` | control `0x00800290` (`deviceCtrlCmdGpuVirtualizationSwitchToVga_IMPL`, not ROUTE_TO_PHYSICAL) | the RPC, no payload; its result is the control's status |
 | `SET_GUEST_SYSTEM_INFO` | 580.178.04 `kgspInitRm` before `GET_GSP_STATIC_INFO`; 615.71.09+ vGPU only | sent at the same point where `Boot::guest_system_info` says so; another VGX version fails the boot (PARTIAL, see below) |
 | `INIT_GSP_TRACE_CRASH_BUFFER` | `kgspInitGspTraceCrashBuffer` / `kgspInitRatsCrashBuffer`, on by default; 620.85.02+ add a LIBOS buffer | sent at the same point with the release's buffers; logged raw at the first RPC timeout (PARTIAL, see below) |
-| `GPU_EXEC_REG_OPS` | control `0x20800122`: offsets checked against the user register access map, operations sent inline | answered host-side with `NOT_SUPPORTED`; its user pointer never reaches GSP-RM (MISSING) |
+| `GPU_EXEC_REG_OPS` | control `0x20800122`: offsets checked against the user register access map, operations sent inline | the same checks in the same order; the operations go inline in chunks of 100 and the user pointer never reaches GSP-RM (see below) |
 
 `IDLE_CHANNELS` in detail:
 
@@ -190,6 +190,39 @@ Besides `GSP_RM_CONTROL`, `GSP_RM_ALLOC` and `FREE`, stock CPU-RM sends some req
   ordering is not applied.
 - **Not ported.** The registry keys `RmGspTraceCrashLogging` and `RmGspTraceCrashLoggingBufferSize` (the defaults
   apply), and the Confidential Computing exclusion.
+
+`GPU_EXEC_REG_OPS` in detail (`gsp_route::exec_reg_ops`, `gpu::regops`, `Ga10xGpu::exec_reg_ops`):
+
+- **Same in every release.** The control path, `gpuValidateRegOps` and `rpcGpuExecRegOps_v12_01` are unchanged from
+  580.178.04 to 621.73.03. Only the access map's compressed buffer grows, from 4096 to 16384 bytes in 615.71.09
+  (`RegOps::access_map_compressed_max` in the profile).
+- **Access map at boot.** `gpuStatePreInit` → `gpuConstructUserRegisterAccessMap` asks GSP-RM with
+  `NV2080_CTRL_CMD_INTERNAL_GPU_GET_USER_REGISTER_ACCESS_MAP` (0x20800a41). nvidia_rs does this in `boot_rm` right
+  after the memory setup:
+  - Size 0 means the chip has no map, and none is kept.
+  - No compressed data means everything is allowed.
+  - Otherwise the map is inflated with `gpu::gz_inflate`, which follows stock `inflate.c` (oracle vectors from all
+    four releases).
+  - Unless `unpriv_profiling=1` (`RmProfilingAdminOnly` 0), the profiling ranges are then denied.
+  - A failure fails the boot, as in stock.
+- **The control, in stock order.**
+  1. `CHECK_PARAMS_OR_RETURN`: the parameters must be 48 bytes.
+  2. `rmapiParamsAcquire` on `regOps`: `regOpCount` × 32 must fit in `NvU32`, there must be no size without a pointer
+     and no pointer without a size, and the size must be at most 1 MiB. The C side copies the list in through
+     `nested_plan` (a fault is `INVALID_ADDRESS`) and out again whatever the status.
+  3. The control's flags.
+  4. `_cmn`: the list checks, `initRegStatus`, then `gpuValidateRegOps`. That checks offsets against the BAR0 length
+     and, for a caller without `CAP_SYS_ADMIN`, against the map.
+  5. The RPC.
+- **RPC.**
+  - The operations go inline after the 56-byte request.
+  - The header declares only the request; the operations travel in the element's pages. On 580 that is
+    `GspMsgQueueSendCommand`'s whole-element copy; on 615+ it is the GMC record.
+  - Chunks of 100; a chunk that fails is skipped, and the last chunk's status is the control's.
+  - The difference: stock sends later chunks from the reply buffer GSP-RM echoed, while nvidia_rs rebuilds each chunk
+    from the request. For an echoing GSP-RM the bytes are the same.
+- **Not yet run on a card.** The first test belongs in a VFIO VM. Every GSP reply now reads whole pages, and the boot
+  makes one more internal control call.
 
 ## Known gap: `SEMAPHORE_SCHEDULE_CALLBACK`
 
