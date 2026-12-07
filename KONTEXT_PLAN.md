@@ -1,0 +1,102 @@
+# Kontext und Plan (Stand 2026-12-07)
+
+Diese Datei ist der Einstieg für die nächste Sitzung. Die ausführliche Historie steht in `HANDOFF.md` (Abschnitte 0-E, 0-F). Die Regeln stehen in `AGENTS.md` und `CLAUDE.md`.
+
+## Arbeitsregeln (vom Nutzer, gelten weiter)
+
+- Antworten auf Deutsch.
+- **Keine Testsuiten ausführen**, das macht der Nutzer selbst. Erlaubt sind:
+  - Builds (`make -C src/nvidia`);
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --all-targets -- -D warnings`;
+  - `cargo test --workspace --no-run`;
+  - `python3 tools/check_kernel_module.py`, danach `git checkout -- reports/kernel-module-codegen-validation.json`;
+  - Generatoren mit `--check`.
+- **Kein Neustart:** nie `reboot`, `shutdown` oder `poweroff`.
+- **Kein GPU-Reset**, weder über sysfs noch mit `setpci`.
+- **Kein mmiotrace** des Originaltreibers.
+- Vor allem, was `/dev/nvidia*` öffnet: die Health-Checks aus AGENTS.md §2 laufen lassen und dem Befehl einen eigenen `timeout` geben.
+- **Pushen:** auf `series-cleanup` ohne Rückfrage; auf andere Branches nur nach ausdrücklichem „push“; Force-Push nur mit ausdrücklichem OK.
+- Kein PR ohne Auftrag. Nie mergen ohne CodeRabbit-Approval.
+- **CodeRabbit-Findings:** jedes prüfen, kurz auf Englisch kommentieren (mit dem Claude-Code-Footer) und die gültigen lokal fixen.
+- **Commit-Trailer:**
+  - `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
+  - `Claude-Session: https://claude.ai/code/session_01CNU9FbpqNwTHfYcYeCib3H`
+- Keine Modell-IDs in Commits. Die E-Mail-Adresse des Nutzers bleibt privat.
+- **Quelle der Treiberlogik:** Ohne REA MCP kommt sie aus dem Stock-OGKM-Quellcode; das offen so sagen. Die OGKM-Bäume liegen in `/tmp/claude-0/s/724929551185/scratchpad/ogkm/ogkm-{580.178.04,615.71.09,620.85.02,621.73.03}`. Der Scratchpad kann verschwinden; dann neu holen.
+- arm64 ist dem Nutzer egal.
+- Der Nutzer will Teil-Commits mit Push als Checkpoints und den Stand jeweils in `HANDOFF.md`.
+
+## Branch und letzte Commits (`series-cleanup`, gepusht)
+
+| Commit | Inhalt |
+|--------|--------|
+| `7cc7ef32` | 32c: Ledger `rpc:50` PORTED, `docs/GSP_EVENTS.md`, HANDOFF 0-F |
+| `521e3e87` | 32c: Access-Map beim Boot, Kernel-Handler für Control 0x20800122 |
+| `ff301eb2` | 32b: GSP-RPCs mit deklarierter Länge (580: `frame_element_declared`; GMC: `rpc_gmc`; `rpc_declared`) |
+| `5fe3da9e` | 32a: `gsp_request::exec_reg_ops*`, Chunks zu 100 nach Release-Layout |
+| `ca074b63` | 32a: `gpu::gz_inflate` (Stock `inflate.c`, Oracle-Vektoren), `gpu::regops` |
+| `10a0e5a5` | #31 `INIT_GSP_TRACE_CRASH_BUFFER` |
+| `8434054f` | #29 `SET_GUEST_SYSTEM_INFO` |
+| `1d893604` | #30 `IDLE_CHANNELS` / `SWITCH_TO_VGA` |
+
+Prüfstand des letzten Codes:
+- fmt und clippy sind sauber, `cargo test --no-run` baut.
+- `check_kernel_module` ist grün außer `module_present`: das war schon vorher so, weil hier kein Kernel-Build läuft. Größter Stack 1016 Byte, kein `memcpy`.
+- **Nichts davon lief auf einer Karte.**
+
+## Erledigt: #32 GPU_EXEC_REG_OPS (vollständig, nur offline geprüft)
+
+- **Boot:** `Ga10xGpu::user_register_access_map` (in `src/nvidia/kernel/ga10x.rs`) läuft in `boot_rm` nach `mem.init`.
+  - Es schickt INTERNAL 0x20800a41, entpackt die Map mit `gz_inflate` und sperrt die Profiling-Ranges, wenn `unpriv_profiling=0` ist.
+  - Ein Fehler lässt den Boot scheitern; die Map wird in `teardown` freigegeben.
+- **Control:** `gsp_route::exec_reg_ops` prüft in Stock-Reihenfolge:
+  1. Parameter genau 48 Byte (`CHECK_PARAMS_OR_RETURN`);
+  2. `regops::param_copy` (`rmapiParamsAcquire`);
+  3. `validate` (Control-Flags);
+  4. `regops::exec_checks` (BAR0-Länge; für Nicht-Admins zusätzlich die Map).
+
+  Danach ruft er `Ga10xGpu::exec_reg_ops` auf, also `exec_reg_ops_run` über `rpc_declared`.
+- **Nested Copy:** `rmapi::node::nested_plan` kopiert die `regOps`-Liste herein und immer wieder hinaus.
+- **Host-Seite:** 0x2080_0122 ist aus `gsp_host_side_control` entfernt (`server_tests` angepasst).
+- **Bewusste Abweichung:** Stock schickt spätere Chunks aus dem echoten Antwortpuffer; wir bauen jeden Chunk neu aus dem Request.
+
+## Offen / Plan
+
+1. **Test von #32 auf der Karte (zuerst VFIO-VM, nie Bare-Metal-Rebind).**
+   - Boot prüfen. Neu sind ein zusätzlicher interner Control beim Boot und das Lesen jeder GSP-Antwort als ganze Seiten (Transport-Änderung aus 32b).
+   - Danach `GPU_EXEC_REG_OPS` testen:
+     - als Nicht-Admin und als Admin;
+     - Offsets innerhalb und außerhalb der Map, sowie jenseits von BAR0;
+     - transaktional und nicht-transaktional;
+     - mit mehr als 100 Operationen;
+     - mit `count`/Zeiger-Fehlern (INVALID_ARGUMENT, INVALID_PARAM_STRUCT).
+   - Befehl: `sudo python3 tools/vm/run_vfio_guest.py --bdf <bdf> --driver rust`. Vorher `tools/validate_all.sh` (durch den Nutzer) und HANDOFF aktualisieren.
+2. **#27, Rest:** Ledger-Notizen für die zwei verbleibenden fehlenden RPCs.
+   - `UPDATE_BAR_PDE` (rpc 70) und `DUMP_PROTOBUF_COMPONENT` (rpc 78): im OGKM-Quellbaum nachsehen, wer sie auf einem GSP-Client sendet.
+   - Danach entweder portieren oder in `GSP_RPC_MISSING_NOTES` bzw. `GSP_RPC_EXCLUDED_NOTES` in `tools/build_parity_ledger.py` begründen.
+   - `LOG` (rpc 11) ist schon notiert.
+   - Den Ledger neu erzeugen mit `python3 /tmp/claude-0/s/724929551185/scratchpad/ledger/apply.py <ogkm-620.85.02>`. `--check` geht hier nicht, weil es die Stock-Pfade von geodd03 braucht.
+3. **#28:** die offenen Profilpunkte für 620/621 schließen (u. a. die reviewed items `rpc:reg_ops:*`) und Tests ergänzen, die die Release-Unabhängigkeit prüfen.
+4. **Nur Notizen, nicht jetzt:**
+   - #18: arm64 `memcpy`/`memset`/`memmove`;
+   - #19: alle Treiberprofile auf der Karte in einer VFIO-VM testen, 615 zuerst.
+
+## Wichtige Fakten für die Fortsetzung
+
+- **Ledger-Erkennung:** Der Ledger erkennt gesendete RPCs an `.function("NAME")` und `rpc_request("NAME", …)` in den Kernel-Dateien. Ein neuer Sender muss den Namen deshalb in dieser Form nutzen.
+- **Exports:** Ein neuer `#[no_mangle] nv_rs_*`-Export muss in die `-u`-Liste in `src/nvidia/Makefile`.
+- **Kernel-Code:**
+  - keine großen Strukturen auf dem Stack (Grenze 1024 Byte);
+  - kein Floating Point;
+  - großer Zustand über `Heap::<T>::zeroed()` oder `ga10x_gsp::alloc_zeroed`.
+- **Stock-Status-Codes:**
+
+  | Status | Wert |
+  |--------|------|
+  | INVALID_ARGUMENT | 0x1f |
+  | INVALID_PARAM_STRUCT | 0x3a |
+  | INVALID_STATE | 0x40 |
+  | NOT_SUPPORTED | 0x56 |
+  | INSUFFICIENT_PERMISSIONS | 0x1b |
+  | INFLATE_COMPRESSED_DATA_FAILED | 0x18 |
