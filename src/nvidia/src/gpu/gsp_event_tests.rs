@@ -220,6 +220,11 @@ fn synthetic_future_release() {
             trace_records: 0,
             trace_record_bytes: 0,
         },
+        reg_ops: RegOps {
+            max_per_rpc: 0,
+            access_map_compressed_max: 0,
+            access_map_ranges_max: 0,
+        },
         layouts: &[Struct {
             name: "rpc_trigger_bugcheck_v99_00",
             bytes: 8,
@@ -293,6 +298,11 @@ fn recovery_types_by_name() {
             vgx_min_supported: (0, 0),
             trace_records: 0,
             trace_record_bytes: 0,
+        },
+        reg_ops: RegOps {
+            max_per_rpc: 0,
+            access_map_compressed_max: 0,
+            access_map_ranges_max: 0,
         },
         layouts: &[],
     };

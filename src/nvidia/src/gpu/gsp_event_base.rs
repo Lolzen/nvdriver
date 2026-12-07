@@ -2,7 +2,7 @@
 //! The GSP-RM RPC interface of 580.178.04, the release nvidia_rs runs without a driver profile
 //! (`crate::gpu::gsp_event`).
 
-use crate::gpu::gsp_event::{Boot, Dispatch, Field, RpcAbi, Struct};
+use crate::gpu::gsp_event::{Boot, Dispatch, Field, RegOps, RpcAbi, Struct};
 
 #[rustfmt::skip]
 pub static BASE: RpcAbi = RpcAbi {
@@ -326,7 +326,37 @@ pub static BASE: RpcAbi = RpcAbi {
         ("GPU_REBOOT", 3),
     ],
     boot: Boot { guest_system_info: true, vgx_version: (0x2b, 0x13), vgx_min_supported: (0x25, 0xe), trace_records: 50, trace_record_bytes: 32 },
+    reg_ops: RegOps { max_per_rpc: 100, access_map_compressed_max: 4096, access_map_ranges_max: 4096 },
     layouts: &[
+        Struct { name: "NV2080_CTRL_GPU_EXEC_REG_OPS_PARAMS_v12_01", bytes: 48, fields: &[
+            Field { name: "hClientTarget", offset: 0, size: 4, count: 1 },
+            Field { name: "hChannelTarget", offset: 4, size: 4, count: 1 },
+            Field { name: "reserved00", offset: 8, size: 4, count: 3 },
+            Field { name: "regOpCount", offset: 20, size: 4, count: 1 },
+            Field { name: "grRouteInfo", offset: 24, size: 16, count: 1 },
+            Field { name: "regOps", offset: 40, size: 8, count: 1 },
+        ] },
+        Struct { name: "NV2080_CTRL_GPU_REG_OP_v03_00", bytes: 32, fields: &[
+            Field { name: "regOp", offset: 0, size: 1, count: 1 },
+            Field { name: "regType", offset: 1, size: 1, count: 1 },
+            Field { name: "regStatus", offset: 2, size: 1, count: 1 },
+            Field { name: "regQuad", offset: 3, size: 1, count: 1 },
+            Field { name: "regGroupMask", offset: 4, size: 4, count: 1 },
+            Field { name: "regSubGroupMask", offset: 8, size: 4, count: 1 },
+            Field { name: "regOffset", offset: 12, size: 4, count: 1 },
+            Field { name: "regValueHi", offset: 16, size: 4, count: 1 },
+            Field { name: "regValueLo", offset: 20, size: 4, count: 1 },
+            Field { name: "regAndNMaskHi", offset: 24, size: 4, count: 1 },
+            Field { name: "regAndNMaskLo", offset: 28, size: 4, count: 1 },
+        ] },
+        Struct { name: "NV2080_CTRL_GR_ROUTE_INFO_v12_01", bytes: 16, fields: &[
+            Field { name: "flags", offset: 0, size: 4, count: 1 },
+            Field { name: "route", offset: 8, size: 8, count: 1 },
+        ] },
+        Struct { name: "gpu_exec_reg_ops_v12_01", bytes: 48, fields: &[
+            Field { name: "reg_op_params", offset: 0, size: 48, count: 1 },
+            Field { name: "operations", offset: 48, size: 32, count: 0 },
+        ] },
         Struct { name: "idle_channel_list_v03_00", bytes: 12, fields: &[
             Field { name: "phClient", offset: 0, size: 4, count: 1 },
             Field { name: "phDevice", offset: 4, size: 4, count: 1 },

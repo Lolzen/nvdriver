@@ -59,7 +59,20 @@ pub struct RpcAbi {
     pub recovery_types: &'static [(&'static str, u32)],
     /// What `kgspInitRm` sends once GSP-RM answers.
     pub boot: Boot,
+    /// The limits of `NV2080_CTRL_CMD_GPU_EXEC_REG_OPS` (`crate::gpu::regops`).
+    pub reg_ops: RegOps,
     pub layouts: &'static [Struct],
+}
+
+/// The limits of `NV2080_CTRL_CMD_GPU_EXEC_REG_OPS` on a GSP client (`tools/gsp_rpc_profile.py`, `reg_ops`).
+pub struct RegOps {
+    /// `VGPU_MAX_REGOPS_PER_RPC` (`rpc_headers.h`): operations per `GPU_EXEC_REG_OPS` RPC.
+    pub max_per_rpc: u32,
+    /// `NV2080_CTRL_INTERNAL_GPU_USER_REGISTER_ACCESS_MAP_MAX_COMPRESSED_SIZE` (4096 in 580.178.04, 16384 from
+    /// 615.71.09 on).
+    pub access_map_compressed_max: u32,
+    /// `NV2080_CTRL_INTERNAL_GPU_USER_REGISTER_ACCESS_MAP_MAX_PROFILING_RANGES`.
+    pub access_map_ranges_max: u32,
 }
 
 /// What `kgspInitRm` sends once GSP-RM answers, with its default values (`tools/gsp_rpc_profile.py`).

@@ -3,6 +3,8 @@ use nv_rs_abi::NvStatus;
 
 pub const OK: NvStatus = NvStatus(0);
 pub const BUFFER_TOO_SMALL: NvStatus = NvStatus(0x02);
+/// `gpuInitRegisterAccessMap`: the access map did not inflate to its stated size.
+pub const INFLATE_COMPRESSED_DATA_FAILED: NvStatus = NvStatus(0x18);
 pub const INSERT_DUPLICATE_NAME: NvStatus = NvStatus(0x19);
 pub const INSUFFICIENT_RESOURCES: NvStatus = NvStatus(0x1a);
 pub const INSUFFICIENT_PERMISSIONS: NvStatus = NvStatus(0x1b);

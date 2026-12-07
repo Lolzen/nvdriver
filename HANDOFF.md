@@ -4,6 +4,57 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-F. GPU_EXEC_REG_OPS port in progress (2026-12-07 UTC, offline only, not wired into the kernel yet)
+
+**Done in this commit (32a, partial):**
+
+- `gpu::gz_inflate`: stock `src/lib/zlib/inflate.c` semantics, i.e. the `utilGzGetData(0, size)` that
+  `gpuInitRegisterAccessMap` runs:
+  - window-flush stopping point;
+  - zeroed window;
+  - fixed-code invalid codes;
+  - a 1-bit incomplete set accepted;
+  - a repeat before the first length repeats length 0.
+- Stock faults on some streams (cases documented in the module):
+  - NULL tables;
+  - double or interior free after a failed dynamic block;
+  - an uninitialized `v[]`, because stock lacks gzip's `n = x[g]`.
+
+  Here those streams are refused.
+- Oracle vectors:
+  - `tools/generate_gz_inflate_vectors.py --ogkm <tree>...` compiles stock `inflate.c` (`NVGZ_USER`) on the host for 580/615/620/621.
+  - All four releases agree on all 23 streams (`analysis/gz-inflate/streams.json`) → `gz_inflate_vectors.rs`.
+- `gpu::regops`:
+  - access map construction (`gpuConstructUserRegisterAccessMap`, profiling ranges);
+  - `gpuSet/GetUserRegisterAccessPermissions[InBulk]`;
+  - `_cmn` checks;
+  - `initRegStatus`, `gpuValidateRegOps` / `gpuValidateRegOffset`;
+  - the embedded-copy limit.
+- Release profile facts `rpc.reg_ops`:
+  - `VGPU_MAX_REGOPS_PER_RPC` = 100;
+  - access map compressed max: 4096 (580), 16384 (615+);
+  - ranges: 4096.
+
+  The v12_01 RPC layouts are in every profile.
+- `le::idx::fill`, `rmapi::status::INFLATE_COMPRESSED_DATA_FAILED`.
+
+**Still open for #32:**
+
+- **32a rest:** RPC chunk encoder/decoder in `gpu::gsp_request` (`rpcGpuExecRegOps_v12_01`):
+  - header length = sizeof(rpc) = 56, operations after it;
+  - chunks of 100;
+  - copy back regStatus/ValueHi/ValueLo only on `rpc_result_private` OK;
+  - the last chunk's status wins.
+- **32b:** transport send with a declared length shorter than the copied data (580 checksum over align8(hdr+len), GMC), and a receive that reads whole elements.
+- **32c:** kernel side:
+  - access map at boot via INTERNAL 0x20800a41 (a failure fails the boot);
+  - the control handler plus a nested-plan entry for 0x2080_0122;
+  - admin from `nv_rs_os_capable_admin`;
+  - profiling privilege from `unpriv_profiling`;
+  - remove 0x2080_0122 from `gsp_host_side_control` (and its server test);
+  - ledger and docs.
+- Every boot change: try it in a VFIO VM first.
+
 ## 0-E. GSP-RM events per release (2026-12-07 UTC, offline only)
 
 Reference: `docs/GSP_EVENTS.md`.

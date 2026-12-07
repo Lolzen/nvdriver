@@ -1002,7 +1002,7 @@ def render_profile(version: str) -> str:
 
 def render_rpc(version: str, data: dict) -> str:
     return (GENERATED.format(version) + "\n//! The GSP-RM RPC interface of this release (`crate::gpu::gsp_event`).\n\n"
-            "use crate::gpu::gsp_event::{Boot, Dispatch, Field, RpcAbi, Struct};\n\n"
+            "use crate::gpu::gsp_event::{Boot, Dispatch, Field, RegOps, RpcAbi, Struct};\n\n"
             + gsp_rpc_profile.render_abi("RPC", version, data))
 
 
@@ -1421,6 +1421,12 @@ def rpc_items(version: str, base: str) -> list:
         if ba.get(key) != bb.get(key):
             items.append(item("rpc", f"rpc:boot:{key}", f"kgspInitRm `{key}`: {ba.get(key)} -> {bb.get(key)}",
                               key not in ("vgx_version", "vgx_min_supported"), evidence={"base": [base, ba.get(key)], "release": bb.get(key)}))
+    # the limits of GPU_EXEC_REG_OPS (gsp_event::RegOps): gpu::regops reads them from the profile
+    ra, rb = old.get("reg_ops", {}), new.get("reg_ops", {})
+    for key in sorted(set(ra) | set(rb)):
+        if ra.get(key) != rb.get(key):
+            items.append(item("rpc", f"rpc:reg_ops:{key}", f"GPU_EXEC_REG_OPS `{key}`: {ra.get(key)} -> {rb.get(key)}",
+                              False, evidence={"base": [base, ra.get(key)], "release": rb.get(key)}))
     return items
 
 

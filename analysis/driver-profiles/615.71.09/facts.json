@@ -162,7 +162,7 @@
   "data/keys.json": "71677d0bfadd69f57a18c39686bacf30c74944478686c0a6f209908fad5d84f3",
   "data/references.json": "7f737e65b5a47a22bb9ff6ab78c166ee17576f04fe60ea65c3c6307edc90e508",
   "data/rmapi-tables-open.json": "2731946e86f7fa5db0303832c49c2e8e95e86a53884f552d7e452b886f194fe1",
-  "data/rpc.json": "5915f78366fc7d7d5158ff4278ee988b853ed9336e792eef9fa0791ec1d68b02",
+  "data/rpc.json": "67b7e529a00a21c88fe1d682feb68748b8ee2d5048c477e331054956fb1b6b83",
   "data/sources.json": "a8d710b1bee51489c356f416e895ca3fbf8c19958e63354c9d06a300fbf5ca7c",
   "data/uvm.json": "73ccc525826d94d874741a844cd1e57e70103da317c3552e1ddcb633a8c75c67",
   "vectors/gmcapi.rs": "cea3ed5174ead249f45fc664598ebedae4f2e2afb440b0e220a74645e2bc41d6",

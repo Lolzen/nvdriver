@@ -522,6 +522,178 @@
   "VGPU_PF_REG_READ32": 63
  },
  "layouts": {
+  "NV2080_CTRL_GPU_EXEC_REG_OPS_PARAMS_v12_01": {
+   "align": 8,
+   "bytes": 48,
+   "fields": [
+    {
+     "count": 1,
+     "name": "hClientTarget",
+     "offset": 0,
+     "size": 4,
+     "type": "NvHandle"
+    },
+    {
+     "count": 1,
+     "name": "hChannelTarget",
+     "offset": 4,
+     "size": 4,
+     "type": "NvHandle"
+    },
+    {
+     "count": 3,
+     "name": "reserved00",
+     "offset": 8,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "regOpCount",
+     "offset": 20,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "grRouteInfo",
+     "offset": 24,
+     "size": 16,
+     "type": "NV2080_CTRL_GR_ROUTE_INFO_v12_01"
+    },
+    {
+     "count": 1,
+     "name": "regOps",
+     "offset": 40,
+     "size": 8,
+     "type": "NvP64"
+    }
+   ]
+  },
+  "NV2080_CTRL_GPU_REG_OP_v03_00": {
+   "align": 4,
+   "bytes": 32,
+   "fields": [
+    {
+     "count": 1,
+     "name": "regOp",
+     "offset": 0,
+     "size": 1,
+     "type": "NvU8"
+    },
+    {
+     "count": 1,
+     "name": "regType",
+     "offset": 1,
+     "size": 1,
+     "type": "NvU8"
+    },
+    {
+     "count": 1,
+     "name": "regStatus",
+     "offset": 2,
+     "size": 1,
+     "type": "NvU8"
+    },
+    {
+     "count": 1,
+     "name": "regQuad",
+     "offset": 3,
+     "size": 1,
+     "type": "NvU8"
+    },
+    {
+     "count": 1,
+     "name": "regGroupMask",
+     "offset": 4,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "regSubGroupMask",
+     "offset": 8,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "regOffset",
+     "offset": 12,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "regValueHi",
+     "offset": 16,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "regValueLo",
+     "offset": 20,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "regAndNMaskHi",
+     "offset": 24,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "regAndNMaskLo",
+     "offset": 28,
+     "size": 4,
+     "type": "NvU32"
+    }
+   ]
+  },
+  "NV2080_CTRL_GR_ROUTE_INFO_v12_01": {
+   "align": 8,
+   "bytes": 16,
+   "fields": [
+    {
+     "count": 1,
+     "name": "flags",
+     "offset": 0,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "route",
+     "offset": 8,
+     "size": 8,
+     "type": "NvU64"
+    }
+   ]
+  },
+  "gpu_exec_reg_ops_v12_01": {
+   "align": 8,
+   "bytes": 48,
+   "fields": [
+    {
+     "count": 1,
+     "name": "reg_op_params",
+     "offset": 0,
+     "size": 48,
+     "type": "NV2080_CTRL_GPU_EXEC_REG_OPS_PARAMS_v12_01"
+    },
+    {
+     "count": 0,
+     "flexible": true,
+     "name": "operations",
+     "offset": 48,
+     "size": 32,
+     "type": "NV2080_CTRL_GPU_REG_OP_v03_00"
+    }
+   ]
+  },
   "idle_channel_list_v03_00": {
    "align": 4,
    "bytes": 12,
@@ -1673,7 +1845,16 @@
    4
   ]
  ],
+ "reg_ops": {
+  "access_map_compressed_max": 16384,
+  "access_map_ranges_max": 4096,
+  "max_per_rpc": 100
+ },
  "sent": {
+  "NV2080_CTRL_GPU_EXEC_REG_OPS_PARAMS": "NV2080_CTRL_GPU_EXEC_REG_OPS_PARAMS_v12_01",
+  "NV2080_CTRL_GPU_REG_OP": "NV2080_CTRL_GPU_REG_OP_v03_00",
+  "NV2080_CTRL_GR_ROUTE_INFO": "NV2080_CTRL_GR_ROUTE_INFO_v12_01",
+  "gpu_exec_reg_ops": "gpu_exec_reg_ops_v12_01",
   "idle_channel_list": "idle_channel_list_v03_00",
   "rpc_dump_protobuf_component": "rpc_dump_protobuf_component_v18_12",
   "rpc_gpu_exec_reg_ops": "rpc_gpu_exec_reg_ops_v12_01",

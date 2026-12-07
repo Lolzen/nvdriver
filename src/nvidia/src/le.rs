@@ -99,9 +99,15 @@ pub mod idx {
     /// Zero every byte of `dst`.
     #[inline]
     pub fn zero(dst: &mut [u8]) {
+        fill(dst, 0);
+    }
+
+    /// Set every byte of `dst` to `v`.
+    #[inline]
+    pub fn fill(dst: &mut [u8], v: u8) {
         let mut i = 0usize;
         while i < dst.len() {
-            dst[i] = core::hint::black_box(0);
+            dst[i] = core::hint::black_box(v);
             i += 1;
         }
     }

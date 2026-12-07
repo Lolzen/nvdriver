@@ -1,7 +1,7 @@
 //! `gsp_request`: every release can encode every request nvidia_rs sends, at the release's own offsets.
 
 use super::*;
-use crate::gpu::gsp_event::{base, Boot, Field, RpcAbi, Struct};
+use crate::gpu::gsp_event::{base, Boot, Field, RegOps, RpcAbi, Struct};
 
 fn abis() -> impl Iterator<Item = &'static RpcAbi> {
     core::iter::once(&base::BASE).chain(crate::profile::PROFILES.iter().map(|p| p.rpc))
@@ -220,6 +220,11 @@ fn changed_layout_is_refused() {
             vgx_min_supported: (0, 0),
             trace_records: 0,
             trace_record_bytes: 0,
+        },
+        reg_ops: RegOps {
+            max_per_rpc: 0,
+            access_map_compressed_max: 0,
+            access_map_ranges_max: 0,
         },
         layouts: &IDLE,
     };
