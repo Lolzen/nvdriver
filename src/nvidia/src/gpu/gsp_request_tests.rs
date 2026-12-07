@@ -392,11 +392,16 @@ fn exec_reg_ops_chunks_every_release() {
             &exec_params(count),
             &mut ops,
             &mut buf,
-            |_, _, _| {
+            |b, _, _| {
                 calls += 1;
                 if calls == 1 {
                     Err(0x65)
                 } else {
+                    // GSP-RM's answer for the second chunk: every operation succeeded
+                    let n = rd32(b, 8 + 20) as usize;
+                    for i in 0..n {
+                        b[56 + i * 32 + 2] = 0;
+                    }
                     Ok(0)
                 }
             },

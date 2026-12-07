@@ -24,7 +24,8 @@ fn every_release_is_ported() {
         // every dispatched event decodes to its own handling, given a payload of its structure's size
         for d in abi.dispatch {
             let size = abi.layout(d.structure).map_or(0, |s| s.bytes as usize);
-            let zero = [0u8; 4096];
+            // the largest structure is rpc_nvlink_inband_received_data_4096_v17_00 (4100 bytes)
+            let zero = [0u8; 8192];
             let e = decode(abi, d.event, &zero[..size.min(zero.len())]);
             assert!(
                 !matches!(e, Event::Unexpected { .. } | Event::Truncated { .. }),
@@ -80,7 +81,11 @@ fn numbering_is_per_release() {
         );
         assert!(matches!(decode(abi, 0x1005, &[]), Event::Unexpected { .. }));
     }
-    assert_eq!(decode(base, 0x1002, &[]), Event::RunCpuSequencer);
+    let seq = base.layout("rpc_run_cpu_sequencer_v17_00").unwrap().bytes as usize;
+    assert_eq!(
+        decode(base, 0x1002, &[0u8; 64][..seq]),
+        Event::RunCpuSequencer
+    );
     assert_eq!(decode(base, 0x1005, &[]), Event::MmuFaultQueued);
 }
 
