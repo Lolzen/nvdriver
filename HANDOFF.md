@@ -45,7 +45,11 @@ The kernel decodes each event by name for the active release.
     - Not ported: when GSP-RM asks for another VGX version, stock retries with it and switches its layouts
       (`rpcSetIpVersion`). nvidia_rs fails the boot instead. LOG×3 below the minimum is not sent either.
     - **This changes the 580 boot sequence: try it first in a VFIO VM** (`tools/vm/run_vfio_guest.py`).
-  - Every release sends `INIT_GSP_TRACE_CRASH_BUFFER` (RATS); 620+ adds a LIBOS buffer. **Not sent yet.**
+  - Every release sends `INIT_GSP_TRACE_CRASH_BUFFER` (RATS); 620+ adds a LIBOS buffer. nvidia_rs now sends it too
+    (`Ga10xGpu::trace_crash_buffer`), right after `static_info()`, with 50×32-byte zeroed coherent buffers.
+    - A failure fails the boot.
+    - At the first RPC timeout the records are logged as raw words.
+    - **This changes the boot sequence of every GA10x path (580 and profiles): try it first in a VFIO VM.**
 - Ledger fix: `INIT_GSP_TRACE_CRASH_BUFFER` (228) is a 580 function, not an R620 addition.
 
 **Ledger, `gsp_rm_rpcs`:**
@@ -53,8 +57,8 @@ The kernel decodes each event by name for the active release.
 | Status | Count |
 |---|---|
 | PORTED | 26 |
-| PARTIAL | 9 |
-| MISSING | 24 |
+| PARTIAL | 10 |
+| MISSING | 23 |
 | INTENTIONALLY_EXCLUDED | 223 |
 
 **Hardware note:** a `TRIGGER_BUGCHECK` from GSP-RM now panics the kernel, as stock does. On geodd03 that restarts

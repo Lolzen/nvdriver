@@ -1110,6 +1110,65 @@ impl Ga10xGpu {
         }
     }
 
+    /// The RATS crash buffers `kgspInitRm` hands GSP-RM, on by default (`RmGspTraceCrashLogging`):
+    /// `kgspInitGspTraceCrashBuffer` (580.178.04, after `GET_GSP_STATIC_INFO`) or `kgspInitRatsCrashBuffer`
+    /// (615.71.09+, first after boot; from 620.85.02 a second buffer for LIBOS). The number of buffers, records and
+    /// record size are the release's (`gsp_event::Boot`, `gsp_request::trace_crash_buffers`); a release that does not
+    /// send it has 0 records. `INIT_GSP_TRACE_CRASH_BUFFER` failing fails the boot, as `NV_ASSERT_OK_OR_GOTO` does.
+    /// The buffers are logged at the first RPC timeout (`Ga10xGsp::log_rats`) and freed with the GSP state.
+    ///
+    /// Not ported: the registry keys (`RmGspTraceCrashLogging`, `RmGspTraceCrashLoggingBufferSize`; nvidia_rs uses
+    /// the defaults) and the Confidential Computing exclusion (nvidia_rs does not boot CC).
+    #[inline(never)]
+    fn trace_crash_buffer(&mut self) -> Result<(), i32> {
+        use nv_rs_core::gpu::gsp_request as req;
+        let abi = nv_rs_core::gpu::gsp_event::active();
+        let count = req::trace_crash_buffers(abi);
+        let (records, record_bytes) = (abi.boot.trace_records, abi.boot.trace_record_bytes);
+        if count == 0 || records == 0 {
+            return Ok(());
+        }
+        let mut bufs = [(0u64, 0u32); 2];
+        if let Err(e) = unsafe { (*self.gsp).alloc_rats(count, records, record_bytes, &mut bufs) } {
+            ga10x_gsp::error(
+                self.pci,
+                b"GSP trace crash buffer: allocation failed (errno, buffers, records, record bytes)\0",
+                e as u64,
+                count as u64,
+                u64::from(records),
+                u64::from(record_bytes),
+            );
+            return Err(e);
+        }
+        let st = self.rpc_request("INIT_GSP_TRACE_CRASH_BUFFER", 64, |abi, b| {
+            req::init_gsp_trace_crash_buffer(abi, &bufs[..count], b)
+        });
+        match st {
+            Ok(0) => {
+                ga10x_gsp::note(
+                    self.pci,
+                    b"INIT_GSP_TRACE_CRASH_BUFFER (RM buffer, bytes, LIBOS buffer, bytes)\0",
+                    bufs[0].0,
+                    u64::from(bufs[0].1),
+                    bufs[1].0,
+                    u64::from(bufs[1].1),
+                );
+                Ok(())
+            }
+            r => {
+                ga10x_gsp::error(
+                    self.pci,
+                    b"INIT_GSP_TRACE_CRASH_BUFFER failed (rpc_result, errno)\0",
+                    r.map_or(0, u64::from),
+                    r.err().map_or(0, |e| e as u64),
+                    0,
+                    0,
+                );
+                Err(r.err().unwrap_or(EIO))
+            }
+        }
+    }
+
     #[inline(never)]
     fn static_info(&mut self) -> Result<fw::StaticInfo, i32> {
         if self.gmc() {
@@ -1320,6 +1379,8 @@ impl Ga10xGpu {
     #[inline(never)]
     fn boot_rm(&mut self) -> Result<(), i32> {
         let info = self.static_info()?;
+        // kgspInitRm: right after GET_GSP_STATIC_INFO (580.178.04), first after boot (615.71.09+)
+        self.trace_crash_buffer()?;
         let mut pci = PciInfo::default();
         if unsafe { nv_rs_ga10x_pci_info(self.pci, &mut pci) } != 0 {
             return Err(ENODEV);

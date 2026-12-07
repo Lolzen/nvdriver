@@ -658,6 +658,14 @@ pub(crate) struct Ga10xGsp {
     logs: [DmaBuf; 8],
     /// 615: `kgspAllocRmStateMonitorBuffer` (4 KiB, `GSP_ARGUMENTS_CACHED.rmStateMonitorBufferArgs`).
     rm_state_monitor: DmaBuf,
+    /// The RATS crash buffers `INIT_GSP_TRACE_CRASH_BUFFER` hands GSP-RM (`kgspInitGspTraceCrashBuffer` 580.178.04,
+    /// `kgspInitRatsCrashBuffer` 615.71.09+): the GSP-RM task's, and from 620.85.02 on LIBOS's. `rats_count` live.
+    rats: [DmaBuf; 2],
+    rats_count: u8,
+    rats_records: u32,
+    rats_record_bytes: u32,
+    /// The buffers were logged at an RPC timeout (stock: the first one only, `pRpc->timeoutCount == 1`).
+    rats_logged: bool,
     rmargs: DmaBuf,
     shm: DmaBuf,
     /// Direct coherent CPU mapping of `shm` for lockless CMDQ/MSGQ polling and element copies.
@@ -1880,6 +1888,71 @@ impl Ga10xGsp {
         Ok(())
     }
 
+    /// `kgspInitGspTraceCrashBuffer` / `_kgspAllocRatsCrashBufferRaw`: `count` buffers of `records` RATS records
+    /// of `record_bytes` each, zeroed (stock: contiguous uncached system memory, `RM_PAGE_SIZE` aligned). Their
+    /// device addresses and sizes (`memdescGetPhysAddr(AT_GPU)`, `memdescGetSize`) go to `out`. A buffer that
+    /// could not be allocated leaves the earlier ones to [`Self::free_all`], as the boot then fails.
+    #[inline(never)]
+    pub fn alloc_rats(
+        &mut self,
+        count: usize,
+        records: u32,
+        record_bytes: u32,
+        out: &mut [(u64, u32); 2],
+    ) -> Result<(), i32> {
+        let bytes = records.checked_mul(record_bytes).ok_or(EINVAL)?;
+        if count > self.rats.len() || self.rats_count != 0 || bytes == 0 || bytes % 4 != 0 {
+            return Err(EINVAL);
+        }
+        for (i, slot) in out.iter_mut().enumerate().take(count) {
+            self.rats[i].alloc_into(&mut self.dma, bytes.into())?;
+            // portMemSet(pBuffer, 0, bufferSizeBytes)
+            for off in (0..u64::from(bytes)).step_by(4) {
+                self.rats[i].wr32(&self.dma, off, 0)?;
+            }
+            *slot = (self.rats[i].addr(), bytes);
+        }
+        self.rats_count = count as u8;
+        self.rats_records = records;
+        self.rats_record_bytes = record_bytes;
+        Ok(())
+    }
+
+    /// `_kgspLogGspTraceCrashBuffer` (580.178.04) / `_kgspLogRatsCrashBuffer` (615.71.09+) at the first RPC timeout:
+    /// every record of every buffer. Logged as the record's raw 64-bit words: the record layout differs between
+    /// releases (`NV_RATS_GSP_TRACE_RECORD_V1`, `NV_RATS_RECORD_V2`), and 620.85.02's oldest-first ordering
+    /// (`_kgspFindRatsCrashBufferStart`) is not applied.
+    #[inline(never)]
+    fn log_rats(&mut self) {
+        if self.rats_logged || self.rats_count == 0 {
+            return;
+        }
+        self.rats_logged = true;
+        let words = (self.rats_record_bytes / 8) as u64;
+        for i in 0..usize::from(self.rats_count) {
+            self.error(
+                b"Gsp Trace Crash Buffer (buffer, device address, records, record bytes)\0",
+                i as u64,
+                self.rats[i].addr(),
+                u64::from(self.rats_records),
+                u64::from(self.rats_record_bytes),
+            );
+            for r in 0..u64::from(self.rats_records) {
+                let base = r * u64::from(self.rats_record_bytes);
+                let q = |k: u64| -> u64 {
+                    if k >= words {
+                        return 0;
+                    }
+                    let lo = self.rats[i].rd32(&self.dma, base + 8 * k);
+                    let hi = self.rats[i].rd32(&self.dma, base + 8 * k + 4);
+                    u64::from(lo) | (u64::from(hi) << 32)
+                };
+                let (a, b, c, d) = (q(0), q(1), q(2), q(3));
+                self.error(b"rats record (raw words 0..3)\0", a, b, c, d);
+            }
+        }
+    }
+
     // ---- RPC transport (nouveau r535/rpc.c) ----
 
     #[inline]
@@ -2146,6 +2219,7 @@ impl Ga10xGsp {
                     (msg_r << 32) | msg_w,
                 );
                 self.dump(b"rpc timeout regs\0");
+                self.log_rats();
                 self.mark_stale(function, seq);
                 return Err(ETIMEDOUT);
             }
@@ -4089,6 +4163,10 @@ impl Ga10xGsp {
         }
         self.ucodes_radix3.free(dma);
         self.rm_state_monitor.free(dma);
+        for b in self.rats.iter_mut() {
+            b.free(dma);
+        }
+        self.rats_count = 0;
         for b in self.ucodes.iter_mut() {
             b.free(dma);
         }

@@ -1126,6 +1126,15 @@ GSP_RPC_DECISIONS: dict[str, tuple[str, str]] = {
         "lines below NV_VGPU_GRIDSW_VERSION_MIN_SUPPORTED_INTERNAL (the request layouts are the release's own, so "
         "another version fails the boot; gsp_request::guest_system_info_verdict decides as stock)",
     ),
+    "INIT_GSP_TRACE_CRASH_BUFFER": (
+        "PARTIAL",
+        "kgspInitGspTraceCrashBuffer (580.178.04, after GET_GSP_STATIC_INFO) / kgspInitRatsCrashBuffer (615.71.09+, "
+        "first after boot): the release's RATS buffers (gsp_event::Boot, 50 records of 32 bytes; a second LIBOS "
+        "buffer from 620.85.02, gsp_request::trace_crash_buffers), zeroed coherent system memory, their device "
+        "addresses and sizes in the release's request layout; a failure fails the boot. Logged at the first RPC "
+        "timeout as raw record words. Not ported: the RmGspTraceCrashLogging* registry keys (defaults used), the "
+        "per-release record decoding and 620.85.02's oldest-first ordering in the log",
+    ),
 }
 
 # Requests the stock kernel RM sends on a GSP client that nvidia_rs does not send yet.
@@ -1133,10 +1142,6 @@ GSP_RPC_MISSING_NOTES: dict[str, str] = {
     "LOG": (
         "sent by RmRpcSetGuestSystemInfo only when the host's VGX version is below the minimum, and by "
         "kernel_fifo.c under IS_VIRTUAL"
-    ),
-    "INIT_GSP_TRACE_CRASH_BUFFER": (
-        "kgspInitGspTraceCrashBuffer (580.178.04) / kgspInitRatsCrashBuffer (615.71.09+), on by default: 50 RATS "
-        "records of 32 bytes in system memory, a second LIBOS buffer from 620.85.02 (gsp_request::trace_crash_buffers)"
     ),
     "GPU_EXEC_REG_OPS": (
         "subdeviceCtrlCmdGpuExecRegOps_cmn validates every offset (gpuValidateRegOps: BAR0 size, the user register "

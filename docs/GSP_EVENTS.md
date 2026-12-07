@@ -148,7 +148,7 @@ Besides `GSP_RM_CONTROL`, `GSP_RM_ALLOC` and `FREE`, stock CPU-RM sends some req
 | `IDLE_CHANNELS` | `NV_ESC_RM_IDLE_CHANNELS` → `RmIdleChannels` → `rpcIdleChannels_v03_00` | `NVOS30_FLAGS_CHANNEL_SINGLE` on a mirrored device or subdevice (PARTIAL, see below) |
 | `SWITCH_TO_VGA` | control `0x00800290` (`deviceCtrlCmdGpuVirtualizationSwitchToVga_IMPL`, not ROUTE_TO_PHYSICAL) | the RPC, no payload; its result is the control's status |
 | `SET_GUEST_SYSTEM_INFO` | 580.178.04 `kgspInitRm` before `GET_GSP_STATIC_INFO`; 615.71.09+ vGPU only | sent at the same point where `Boot::guest_system_info` says so; another VGX version fails the boot (PARTIAL, see below) |
-| `INIT_GSP_TRACE_CRASH_BUFFER` | `kgspInitGspTraceCrashBuffer` / `kgspInitRatsCrashBuffer`, on by default; 620.85.02+ add a LIBOS buffer | not sent yet (MISSING) |
+| `INIT_GSP_TRACE_CRASH_BUFFER` | `kgspInitGspTraceCrashBuffer` / `kgspInitRatsCrashBuffer`, on by default; 620.85.02+ add a LIBOS buffer | sent at the same point with the release's buffers; logged raw at the first RPC timeout (PARTIAL, see below) |
 | `GPU_EXEC_REG_OPS` | control `0x20800122`: offsets checked against the user register access map, operations sent inline | answered host-side with `NOT_SUPPORTED`; its user pointer never reaches GSP-RM (MISSING) |
 
 `IDLE_CHANNELS` in detail:
@@ -174,6 +174,22 @@ Besides `GSP_RM_CONTROL`, `GSP_RM_ALLOC` and `FREE`, stock CPU-RM sends some req
   (`rpcSetIpVersion`). Below the minimum it sends three `LOG` lines. nvidia_rs's layouts are the release's own, so any
   other version fails the boot before anything more is sent.
 - **Not sent: `SET_GUEST_SYSTEM_INFO_EXT`.** It is vGPU-only (`GPU_GET_VGPU_RPC`).
+
+`INIT_GSP_TRACE_CRASH_BUFFER` in detail (`Ga10xGpu::trace_crash_buffer`, `Ga10xGsp::alloc_rats`):
+
+- **When.** 580.178.04 sends it right after `GET_GSP_STATIC_INFO`. 615.71.09 and later send it first after boot.
+  nvidia_rs sends it right after `static_info()` on both paths.
+- **Buffers.** `Boot::trace_records` × `Boot::trace_record_bytes` (50 × 32 in every release so far), zeroed coherent
+  system memory. 620.85.02 and later have a second buffer for LIBOS (`libosPa`, `libosSize`;
+  `gsp_request::trace_crash_buffers`). A release whose default turns it off has 0 records and sends nothing.
+- **Failure.** If the RPC fails, the boot fails, as stock's `NV_ASSERT_OK_OR_GOTO` does. The buffers are freed with
+  the GSP state.
+- **Log.** At the first RPC timeout every record is logged, as `_kgspLogGspTraceCrashBuffer` /
+  `_kgspLogRatsCrashBuffer` do. The difference: nvidia_rs logs each record as its four raw 64-bit words. The record
+  layout differs between releases (`NV_RATS_GSP_TRACE_RECORD_V1`, `NV_RATS_RECORD_V2`), and 620.85.02's oldest-first
+  ordering is not applied.
+- **Not ported.** The registry keys `RmGspTraceCrashLogging` and `RmGspTraceCrashLoggingBufferSize` (the defaults
+  apply), and the Confidential Computing exclusion.
 
 ## Known gap: `SEMAPHORE_SCHEDULE_CALLBACK`
 
