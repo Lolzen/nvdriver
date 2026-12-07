@@ -979,6 +979,142 @@ def audit_rm_classes() -> list[dict]:
     return entries
 
 
+# Per-item decisions for the gsp_rm_rpcs domain. Every RPC function and async event that the
+# driver neither sends nor handles was checked one by one against the stock OpenRM sources:
+# open-gpu-kernel-modules 580.178.04 for function ids < 228 and events < 0x1024, 620.85.02 for
+# the r620 additions. INTENTIONALLY_EXCLUDED means the stock kernel RM never sends (or never
+# acts on) the item on a bare-metal GSP client; each note names the guard. An item that is
+# neither referenced by the driver nor listed here stays MISSING.
+
+# 580.178.04 names NV_VGPU_MSG_FUNCTION_<X> only in rpc_global_enums.h: no sender exists, and any
+# NV_RM_RPC_<X> caller left in the tree is an empty inline stub (inc/kernel/vgpu/rpc_vgpu.h).
+GSP_RPC_NO_SENDER_580 = (
+    "ALLOC_CTX_DMA", "ALLOC_DEVICE", "ALLOC_DISP_CHANNEL", "ALLOC_DISP_OBJECT",
+    "ALLOC_DYNAMIC_MEMORY", "ALLOC_VIDMEM", "ALLOC_VIRTMEM", "BIND_ARBITRARY_CTX_DMA",
+    "BIND_CTX_DMA", "CREATE_FB_SEGMENT", "CTRL_CIPHER_AES_ENCRYPT", "CTRL_CIPHER_SESSION_KEY",
+    "CTRL_CIPHER_SESSION_KEY_STATUS", "CTRL_CLK_GET_EXTENDED_INFO", "CTRL_EVENT_BUFFER_UPDATE_GET",
+    "CTRL_FIFO_CLEAR_FAULTED_BIT", "CTRL_FLCN_GET_CTX_BUFFER_INFO",
+    "CTRL_FLCN_GET_CTX_BUFFER_SIZE", "CTRL_GET_LATEST_ECC_ADDRESSES",
+    "CTRL_GET_NVLINK_PEER_ID_MASK", "CTRL_GPU_QUERY_ECC_STATUS", "CTRL_GR_GET_CTX_BUFFER_INFO",
+    "CTRL_KGR_GET_CTX_BUFFER_PTES", "CTRL_NVFBC_SW_SESSION_UPDATE_INFO",
+    "CTRL_PERF_LIMITS_SET_STATUS_V2", "CTRL_PERF_VPSTATES_GET_CONTROL", "DEFERRED_API_CONTROL",
+    "DESTROY_FB_SEGMENT", "DMA_CONTROL", "DMA_FILL_PTE_MEM", "FREE_VIDMEM_VIRT",
+    "GET_CONSOLIDATED_STATIC_INFO", "GET_EDID", "GET_PLCABLE_ADDRESS_KIND", "GET_STATIC_INFO",
+    "GET_STATIC_INFO2", "GET_STATIC_PSTATE_INFO", "GMMU_REGISTER_CLIENT_SHADOW_FAULT_BUFFER",
+    "GMMU_REGISTER_FAULT_BUFFER", "GMMU_UNREGISTER_CLIENT_SHADOW_FAULT_BUFFER",
+    "GMMU_UNREGISTER_FAULT_BUFFER", "MANAGE_HW_RESOURCE", "MAP_MEMORY", "MAP_SEMA_MEMORY", "NOP",
+    "PERF_GET_PERFMON_SAMPLE", "PERF_GET_PSTATE_INFO", "PERF_GET_VIRTUAL_PSTATE_INFO",
+    "PMA_SCRUBBER_SHARED_BUFFER_GUEST_PAGES_OPERATION", "REGISTER_VIRTUAL_EVENT_BUFFER",
+    "REMAPPER_CONTROL", "REMOVE_DEFERRED_API", "RESERVED_0", "RESERVED_190", "RESERVED_208",
+    "RESERVED_57", "RESERVED_58", "RMFS_CLEANUP", "RMFS_CLOSE_QUEUE", "RMFS_INIT", "RMFS_TEST",
+    "SEND_EVENT", "SET_SEMA_MEM_VALIDATION_STATE", "SIM_ESCAPE_READ", "SIM_ESCAPE_WRITE",
+    "SIM_MANAGE_DISPLAY_CONTEXT_DMA", "SUBDEV_EVENT_SET_NOTIFICATION", "TDR_SET_TIMEOUT_STATE",
+    "TRANSLATE_GUEST_GPU_PTES", "UNMAP_MEMORY", "UNMAP_SEMA_MEMORY", "UPDATE_GPU_PDES",
+    "UPDATE_PDE_2", "UVM_METHOD_STREAM_GUEST_PAGES_OPERATION", "UVM_PAGING_CHANNEL_ALLOCATE",
+    "UVM_PAGING_CHANNEL_DESTROY", "UVM_PAGING_CHANNEL_MAP", "UVM_PAGING_CHANNEL_PUSH_STREAM",
+    "UVM_PAGING_CHANNEL_SET_HANDLES", "UVM_PAGING_CHANNEL_UNMAP", "VGPU_PF_REG_READ32",
+)
+
+# 580.178.04 sends these only from rpcDmaControl_wrapper (rpc.c), which NV_RM_RPC_CONTROL
+# (inc/kernel/vgpu/rpc.h) calls only when !IS_FW_CLIENT; a GSP client forwards the same control
+# to GSP-RM as GSP_RM_CONTROL through GPU_GET_PHYSICAL_RMAPI.
+GSP_RPC_CONTROL_WRAPPER_ONLY = (
+    "CTRL_ALLOC_PMA_STREAM", "CTRL_B0CC_EXEC_REG_OPS", "CTRL_BIND_PM_RESOURCES",
+    "CTRL_BUS_SET_P2P_MAPPING", "CTRL_BUS_UNSET_P2P_MAPPING",
+    "CTRL_CMD_GET_CHIPLET_HS_CREDIT_POOL", "CTRL_CMD_GET_HS_CREDITS_MAPPING",
+    "CTRL_CMD_INTERNAL_CONTROL_GSP_TRACE", "CTRL_CMD_INTERNAL_GPU_CHECK_CTS_ID_VALID",
+    "CTRL_CMD_INTERNAL_GPU_START_FABRIC_PROBE", "CTRL_CMD_NVLINK_INBAND_SEND_DATA",
+    "CTRL_DBG_CLEAR_ALL_SM_ERROR_STATES", "CTRL_DBG_CLEAR_SINGLE_SM_ERROR_STATE",
+    "CTRL_DBG_EXEC_REG_OPS", "CTRL_DBG_GET_MODE_MMU_DEBUG", "CTRL_DBG_GET_MODE_MMU_GCC_DEBUG",
+    "CTRL_DBG_READ_ALL_SM_ERROR_STATES", "CTRL_DBG_READ_SINGLE_SM_ERROR_STATE",
+    "CTRL_DBG_RESUME_CONTEXT", "CTRL_DBG_SET_EXCEPTION_MASK", "CTRL_DBG_SET_MODE_ERRBAR_DEBUG",
+    "CTRL_DBG_SET_MODE_MMU_DEBUG", "CTRL_DBG_SET_MODE_MMU_GCC_DEBUG",
+    "CTRL_DBG_SET_NEXT_STOP_TRIGGER_TYPE", "CTRL_DBG_SET_SINGLE_SM_SINGLE_STEP",
+    "CTRL_DBG_SUSPEND_CONTEXT", "CTRL_DMA_SET_DEFAULT_VASPACE", "CTRL_EXEC_PARTITIONS_CREATE",
+    "CTRL_EXEC_PARTITIONS_DELETE", "CTRL_EXEC_PARTITIONS_EXPORT", "CTRL_FABRIC_MEMORY_DESCRIBE",
+    "CTRL_FABRIC_MEM_STATS", "CTRL_FB_GET_FS_INFO", "CTRL_FB_GET_INFO_V2",
+    "CTRL_FIFO_DISABLE_CHANNELS", "CTRL_FIFO_SETUP_VF_ZOMBIE_SUBCTX_PDB",
+    "CTRL_FIFO_SET_CHANNEL_PROPERTIES", "CTRL_FLA_SETUP_INSTANCE_MEM_BLOCK",
+    "CTRL_FREE_PMA_STREAM", "CTRL_GET_CE_PCE_MASK", "CTRL_GET_HS_CREDITS",
+    "CTRL_GET_MMU_DEBUG_MODE", "CTRL_GET_NVLINK_STATUS", "CTRL_GET_P2P_CAPS",
+    "CTRL_GET_P2P_CAPS_MATRIX", "CTRL_GET_P2P_CAPS_V2", "CTRL_GET_TOTAL_HS_CREDITS",
+    "CTRL_GET_ZBC_CLEAR_TABLE", "CTRL_GET_ZBC_CLEAR_TABLE_ENTRY",
+    "CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN", "CTRL_GPFIFO_SCHEDULE",
+    "CTRL_GPFIFO_SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX", "CTRL_GPU_EVICT_CTX", "CTRL_GPU_GET_INFO_V2",
+    "CTRL_GPU_HANDLE_VF_PRI_FAULT", "CTRL_GPU_INITIALIZE_CTX", "CTRL_GPU_MIGRATABLE_OPS",
+    "CTRL_GPU_PROMOTE_CTX", "CTRL_GRMGR_GET_GR_FS_INFO", "CTRL_GR_CTXSW_PREEMPTION_BIND",
+    "CTRL_GR_CTXSW_ZCULL_BIND", "CTRL_GR_GET_TPC_PARTITION_MODE", "CTRL_GR_PC_SAMPLING_MODE",
+    "CTRL_GR_SET_CTXSW_PREEMPTION_MODE", "CTRL_GR_SET_TPC_PARTITION_MODE",
+    "CTRL_INTERNAL_MEMSYS_SET_ZBC_REFERENCED", "CTRL_INTERNAL_PROMOTE_FAULT_METHOD_BUFFERS",
+    "CTRL_INTERNAL_QUIESCE_PMA_CHANNEL", "CTRL_INTERNAL_SRIOV_PROMOTE_PMA_STREAM",
+    "CTRL_MASTER_GET_VIRTUAL_FUNCTION_ERROR_CONT_INTR_MASK", "CTRL_MC_SERVICE_INTERRUPTS",
+    "CTRL_NVENC_SW_SESSION_UPDATE_INFO", "CTRL_PERF_BOOST", "CTRL_PERF_RATED_TDP_SET_CONTROL",
+    "CTRL_PMA_STREAM_UPDATE_GET_PUT", "CTRL_PM_AREA_PC_SAMPLER", "CTRL_PREEMPT",
+    "CTRL_RELEASE_CCU_PROF", "CTRL_RELEASE_HES", "CTRL_RESERVE_CCU_PROF", "CTRL_RESERVE_HES",
+    "CTRL_RESERVE_HWPM_LEGACY", "CTRL_RESERVE_PM_AREA_SMPC", "CTRL_RESET_CHANNEL",
+    "CTRL_RESET_ISOLATED_CHANNEL", "CTRL_SET_CHANNEL_INTERLEAVE_LEVEL", "CTRL_SET_HS_CREDITS",
+    "CTRL_SET_TIMESLICE", "CTRL_SET_TSG_INTERLEAVE_LEVEL", "CTRL_SET_VGPU_FB_USAGE",
+    "CTRL_SET_ZBC_COLOR_CLEAR", "CTRL_SET_ZBC_DEPTH_CLEAR", "CTRL_SET_ZBC_STENCIL_CLEAR",
+    "CTRL_STOP_CHANNEL", "CTRL_SUBDEVICE_GET_LIBOS_HEAP_STATS", "CTRL_SUBDEVICE_GET_P2P_CAPS",
+    "CTRL_SUBDEVICE_GET_VGPU_HEAP_STATS", "CTRL_TIMER_SET_GR_TICK_FREQ",
+    "CTRL_VASPACE_COPY_SERVER_RESERVED_PDES", "DISABLE_CHANNELS", "GET_BRAND_CAPS",
+    "SET_PAGE_DIRECTORY", "UNSET_PAGE_DIRECTORY",
+)
+
+GSP_RPC_EXCLUDED_NOTES: dict[str, str] = {
+    "NUM_FUNCTIONS": "enum sentinel (rpc_global_enums.h), not an RPC",
+    # NV_RM_RPC_ALLOC_* (inc/kernel/vgpu/rpc.h): on IS_FW_CLIENT the macro calls
+    # GPU_GET_PHYSICAL_RMAPI(pGpu)->AllocWithHandle, i.e. GSP_RM_ALLOC, never this function id.
+    "ALLOC_CHANNEL_DMA": "NV_RM_RPC_ALLOC_CHANNEL (rpc.h) uses GSP_RM_ALLOC on IS_FW_CLIENT; this id is the vGPU-guest branch",
+    "ALLOC_OBJECT": "NV_RM_RPC_ALLOC_OBJECT (rpc.h) uses GSP_RM_ALLOC on IS_FW_CLIENT; this id is the vGPU-guest branch",
+    "ALLOC_SUBDEVICE": "NV_RM_RPC_ALLOC_SUBDEVICE (rpc.h) uses GSP_RM_ALLOC on IS_FW_CLIENT; this id is the vGPU-guest branch",
+    "ALLOC_EVENT": "NV_RM_RPC_ALLOC_EVENT (rpc.h) uses GSP_RM_ALLOC on IS_FW_CLIENT; this id is the vGPU-guest branch",
+    "ALLOC_SHARE_DEVICE": "NV_RM_RPC_ALLOC_SHARE_DEVICE (rpc.h) uses NV_RM_RPC_ALLOC_SHARE_DEVICE_FWCLIENT (GSP_RM_ALLOC) on IS_FW_CLIENT",
+    "UNMAP_MEMORY_DMA": "NV_RM_RPC_UNMAP_MEMORY_DMA (rpc.h) sends only when !gpuIsSplitVasManagementServerClientRmEnabled, which gpu_registry.c sets for IS_GSP_CLIENT",
+    "INVALIDATE_TLB": "kgmmuInvalidateTlb_GM107 (kern_gmmu_gm107.c) sends it only with bDoVgpuRpc, set for a vGPU VF invalidate trap",
+    "SET_GUEST_SYSTEM_INFO_EXT": "NV_RM_RPC_SET_GUEST_SYSTEM_INFO_EXT (rpc_vgpu.h) uses GPU_GET_VGPU_RPC: vGPU guest only",
+    "PERF_GET_LEVEL_INFO": "sent only by subdeviceCtrlCmdPerfGetLevelInfo_V2_VF, bound for RmVariantHal VF only (g_subdevice_nvoc.c)",
+    "GET_ENGINE_UTILIZATION": "sent only under IS_VIRTUAL (client_resource.c) or from the VF-only _VF control bodies (kern_perf_ctrl.c)",
+    "GET_ENCODER_CAPACITY": "subdeviceCtrlCmdGpuGetEncoderCapacity_IMPL sends it only under IS_VIRTUAL",
+    "SET_SURFACE_PROPERTIES": "sent from VgpuApi controls (vgpuapiConstruct refuses !IS_VIRTUAL) and the vGPU guest event service",
+    "CLEANUP_SURFACE": "sent from a VgpuApi control; vgpuapiConstruct_IMPL refuses !IS_VIRTUAL",
+    "GET_STATIC_DATA": "sent from vgpuCreateObject, called only under IS_VIRTUAL (gpu.c)",
+    "GET_CONSOLIDATED_GR_STATIC_INFO": "sent from rpcGetStaticData_* (vGPU guest static data) and the rpcDmaControl_wrapper EXEC_PARTITIONS_CREATE path",
+    "CTRL_NVLINK_GET_INBAND_RECEIVED_DATA": "sent only by vgpuServiceEventInbandResponse (vgpu_events.c), the vGPU guest event service",
+    "SAVE_HIBERNATION_DATA": "gpuStateUnload sends it only under IS_VIRTUAL_WITH_FULL_SRIOV (gpu.c)",
+    "RESTORE_HIBERNATION_DATA": "gpuStateLoad sends it only under IS_VIRTUAL_WITH_FULL_SRIOV (gpu.c)",
+    "SETUP_HIBERNATION_BUFFER": "sent only inside the save/restore hibernation helpers, reached under IS_VIRTUAL_WITH_FULL_SRIOV",
+    "RM_API_CONTROL": "binapiControl_IMPL (binary_api.c) sends it only under IS_VIRTUAL",
+    "UPDATE_GPM_GUEST_BUFFER_INFO": "sent only when the vGPU static info reports GPM caps (kernel_mig_manager.c), i.e. in a vGPU guest",
+    "DCE_RM_INIT": "sent only by the DCE (Tegra display) client, dceclientDceRmInit_IMPL",
+    "CTRL_PERF_RATED_TDP_GET_STATUS": "rpcCtrlPerfRatedTdpGetStatus_v1A_1F (rpc.c) has no caller in 580.178.04",
+    "CTRL_GPU_SET_MIGRATION_BLOCK": "620.85.02 sends it only from rpcDmaControl_wrapper (!IS_FW_CLIENT); not in 580.178.04",
+    "CTRL_FIFO_VGPU_SWRUNLIST_SUBMIT": "620.85.02 sends it only from rpcDmaControl_wrapper (!IS_FW_CLIENT); not in 580.178.04",
+    "CTRL_FIFO_VGPU_SWRUNLIST_CHANNEL_UPDATE": "620.85.02 sends it only from rpcDmaControl_wrapper (!IS_FW_CLIENT); not in 580.178.04",
+    "SEND_GUEST_STUN_COMPLETION": "620.85.02 sends it only from the vGPU guest event service (vgpu_events.c); not in 580.178.04",
+}
+for _n in GSP_RPC_NO_SENDER_580:
+    GSP_RPC_EXCLUDED_NOTES[_n] = "580.178.04 has no sender: the id appears only in rpc_global_enums.h"
+for _n in GSP_RPC_CONTROL_WRAPPER_ONLY:
+    GSP_RPC_EXCLUDED_NOTES[_n] = (
+        "sent only from rpcDmaControl_wrapper, the !IS_FW_CLIENT branch of NV_RM_RPC_CONTROL; "
+        "a GSP client sends the control as GSP_RM_CONTROL"
+    )
+
+# Async events the stock kernel RM never acts on for a bare-metal GSP client.
+GSP_EVENT_EXCLUDED_NOTES: dict[str, str] = {
+    "RG_LINE_INTR": "handled only by the DCE (Tegra display) client, dce_client_rpc.c",
+    "DISPLAY_MODESET": "handled only by the DCE (Tegra display) client, dce_client_rpc.c",
+    "SIM_READ": "_kgspRpcSimRead (kernel_gsp.c) acts only under IS_SIMULATION",
+    "SIM_WRITE": "_kgspRpcSimWrite (kernel_gsp.c) acts only under IS_SIMULATION",
+    "VGPU_GSP_PLUGIN_TRIGGERED": "_kgspRpcVgpuGspPluginTriggered returns NV_ERR_NOT_SUPPORTED unless IS_VGPU_GSP_PLUGIN_OFFLOAD_ENABLED",
+    "BIND_BAR2": "no receiver in 580.178.04 or 620.85.02 kernel RM",
+    "GSP_LOAD_EXEC_GENERIC_BOOTLOADER": "no receiver in 580.178.04 or 620.85.02 kernel RM",
+    "GSP_LOAD_EXEC_HS_BINARY": "no receiver in 580.178.04 or 620.85.02 kernel RM",
+    "NUM_EVENTS": "enum sentinel (rpc_global_enums.h), not an event",
+}
+
+
 def audit_gsp_rm_rpcs(open_gpu_root: pathlib.Path) -> list[dict]:
     """Enumerate GSP-RM RPC functions and async events from rpc_global_enums.h under
     --open-gpu-root (tagging 620.x additions separately from 580.178.04), plus R620 framing."""
@@ -987,36 +1123,13 @@ def audit_gsp_rm_rpcs(open_gpu_root: pathlib.Path) -> list[dict]:
         raise RuntimeError(f"Missing rpc_global_enums.h under --open-gpu-root: {rpc_h_path}")
     rpc_h = rpc_h_path.read_text()
 
-    # Collect bare-metal GSP-RM (IS_GSP_CLIENT) RPC names from OpenRM rpc.c + kernel_gsp*.c
-    rpc_c_path = open_gpu_root / "src" / "nvidia" / "src" / "kernel" / "vgpu" / "rpc.c"
-    gsp_dir = open_gpu_root / "src" / "nvidia" / "src" / "kernel" / "gpu" / "gsp"
-    if not rpc_c_path.exists() or not gsp_dir.exists():
-        raise RuntimeError(
-            f"Missing OpenRM GSP RPC sources under --open-gpu-root: {rpc_c_path}, {gsp_dir}"
-        )
-    rpc_c = rpc_c_path.read_text(errors="ignore")
-    gsp_client_rpcs: set[str] = set()
-    for fn in re.split(r"\n(?=NV_STATUS\s+rpc\w+)", rpc_c):
-        m_all = re.findall(r"NV_VGPU_MSG_FUNCTION_(\w+)", fn)
-        if not m_all:
-            continue
-        if (
-            "IS_GSP_CLIENT" in fn
-            or "GSP_SET_SYSTEM_INFO" in fn
-            or "GSP_RM_" in fn
-            or "GET_GSP_STATIC_INFO" in fn
-        ):
-            gsp_client_rpcs.update(m_all)
-    for p in gsp_dir.rglob("*.c"):
-        for name in re.findall(r"NV_VGPU_MSG_FUNCTION_(\w+)", p.read_text(errors="ignore")):
-            if name not in ("NUM_FUNCTIONS", "NOP"):
-                gsp_client_rpcs.add(name)
-
     our_gsp_files = [
         ROOT / "src" / "nvidia" / "src" / "gpu" / "ga10x_gsp.rs",
         ROOT / "src" / "nvidia" / "src" / "gpu" / "gsp_rpc.rs",
-        ROOT / "src" / "nvidia" / "src" / "gpu" / "gsp_rpc_codec.rs",
         ROOT / "src" / "nvidia" / "src" / "gpu" / "gsp_transport.rs",
+        ROOT / "src" / "nvidia" / "src" / "gpu" / "gsp_gmc.rs",
+        ROOT / "src" / "nvidia" / "src" / "gpu" / "msgq_gmc.rs",
+        ROOT / "src" / "nvidia" / "kernel" / "ga10x.rs",
         ROOT / "src" / "nvidia" / "kernel" / "ga10x_gsp.rs",
         ROOT / "src" / "nvidia" / "kernel" / "gsp_bringup.rs",
         ROOT / "src" / "nvidia" / "kernel" / "gsp_route.rs",
@@ -1059,14 +1172,19 @@ def audit_gsp_rm_rpcs(open_gpu_root: pathlib.Path) -> list[dict]:
         prefix = "r620_rpc" if val >= 228 else "rpc"
         if val in used_fn_ids:
             status = "PORTED"
-            rust_loc = "src/nvidia/src/gpu/gsp_rpc_codec.rs + src/nvidia/src/gpu/ga10x_gsp.rs"
-            verif = "cargo test gpu::gsp_rpc_codec::tests::all_rpc_functions_encode_decode_roundtrip"
-            note = f"GSP-RM RPC {val} ({name}) wired in wire codec + dispatch ({used_fn_ids[val]})"
+            rust_loc = "src/nvidia/src/gpu/gsp_rpc.rs + src/nvidia/src/gpu/ga10x_gsp.rs"
+            verif = "cargo test gpu::gsp_rpc::tests::pack_and_unpack_roundtrip_and_checksum_detects_corruption"
+            note = f"GSP-RM RPC {val} ({name}) sent or dispatched by the driver ({used_fn_ids[val]})"
+        elif name in GSP_RPC_EXCLUDED_NOTES:
+            status = "INTENTIONALLY_EXCLUDED"
+            rust_loc = None
+            verif = None
+            note = f"GSP-RM RPC {val} ({name}) not sent on a GSP client: {GSP_RPC_EXCLUDED_NOTES[name]}"
         else:
             status = "MISSING"
             rust_loc = None
             verif = None
-            note = f"GSP-RM RPC {val} ({name}) missing from gsp_rpc_codec.rs"
+            note = f"GSP-RM RPC {val} ({name}) not sent or dispatched by the driver"
         entries.append(
             {
                 "id": f"{prefix}:{val}:NV_VGPU_MSG_FUNCTION_{name}",
@@ -1087,14 +1205,22 @@ def audit_gsp_rm_rpcs(open_gpu_root: pathlib.Path) -> list[dict]:
         prefix = "r620_event" if val >= 0x1024 else "event"
         if val in used_ev_ids:
             status = "PORTED"
-            rust_loc = "src/nvidia/src/gpu/gsp_rpc_codec.rs + src/nvidia/src/gpu/ga10x_gsp.rs"
-            verif = "cargo test gpu::gsp_rpc_codec::tests::all_async_events_decode_and_classify"
-            note = f"GSP-RM async event 0x{val:x} ({name}) decoded in gsp_rpc_codec::decode_async_event"
+            rust_loc = "src/nvidia/src/gpu/gsp_rpc.rs + src/nvidia/kernel/ga10x_gsp.rs"
+            verif = "cargo test gpu::gsp_rpc::tests::pack_and_unpack_roundtrip_and_checksum_detects_corruption"
+            note = f"GSP-RM async event 0x{val:x} ({name}) handled by the driver"
+        elif name in GSP_EVENT_EXCLUDED_NOTES:
+            status = "INTENTIONALLY_EXCLUDED"
+            rust_loc = None
+            verif = None
+            note = (
+                f"GSP-RM async event 0x{val:x} ({name}) not acted on for a GSP client: "
+                f"{GSP_EVENT_EXCLUDED_NOTES[name]}"
+            )
         else:
             status = "MISSING"
             rust_loc = None
             verif = None
-            note = f"GSP-RM async event 0x{val:x} ({name}) missing from gsp_rpc_codec.rs"
+            note = f"GSP-RM async event 0x{val:x} ({name}) not handled by the driver"
         entries.append(
             {
                 "id": f"{prefix}:0x{val:x}:NV_VGPU_MSG_EVENT_{name}",

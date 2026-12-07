@@ -1145,7 +1145,7 @@ pub mod sc_present {
     pub const INTERNAL_SUBDEVICE: u32 = 1 << 16;
     pub const FB_REGION_COUNT: u32 = 1 << 17;
 
-    /// Minimum fields required before `gsp_msgq` / boot state installs a decoded static config.
+    /// Minimum fields required before boot state installs a decoded static config.
     pub const REQUIRED_FOR_INSTALL: u32 =
         FB_LENGTH | INTERNAL_CLIENT | INTERNAL_DEVICE | INTERNAL_SUBDEVICE | FB_REGION_COUNT;
 }
@@ -1224,7 +1224,7 @@ impl R620GspStaticConfig {
     }
 
     /// Validates that a sparsely decoded static configuration is complete enough to install
-    /// into live `gsp_msgq` / boot state without replacing an active configuration with
+    /// into live boot state without replacing an active configuration with
     /// omitted zero defaults or missing declared framebuffer region bounds.
     pub fn validate_for_install(&self) -> Result<(), NvStatus> {
         if !self.has_fields(sc_present::REQUIRED_FOR_INSTALL) {
