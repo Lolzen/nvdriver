@@ -1,0 +1,594 @@
+//! The GSP-RM RPC interface per release, and the decoding of GSP-RM's events
+//! (`_kgspProcessRpcEvent`, `kernel_gsp.c`).
+//!
+//! Function and event numbers, the set of events stock kernel RM dispatches, and the C layout of every
+//! structure a handler reads differ between releases, under the same names: 580.178.04 numbers
+//! `NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE` 0x1023, 615.71.09 and later give 0x1023 to `TRIGGER_BUGCHECK`;
+//! `rpc_rc_triggered_v17_02` grew `rcChannelInfoType`/`instblk*` in 615.71.09 and `bHangDebugDumpStaged` in
+//! 620.85.02. None of that is written here: [`RpcAbi`] is extracted from the release's sources by
+//! `tools/gsp_rpc_profile.py` (580.178.04: [`base::BASE`]; a driver profile: its `rpc`), and [`decode`] reads
+//! every field by its name in the release's layout. What stays here is what does not change with a release: the
+//! name of each event and what nvidia_rs does on it (the kernel's `Ga10xGsp::event`).
+//!
+//! A release whose `_kgspProcessRpcEvent` dispatches an event not in [`HANDLED`], or whose structure lost a field
+//! [`decode`] reads ([`REQUIRED`]), fails `gsp_event_tests` (and is reported by `tools/driver_profile.py`): it is
+//! ported, not guessed (AGENTS.md section 1).
+
+#[path = "gsp_event_base.rs"]
+pub mod base;
+
+/// One member of a C structure (`offset`/`size` in bytes; `count` 0 for a flexible array).
+pub struct Field {
+    pub name: &'static str,
+    pub offset: u32,
+    pub size: u32,
+    pub count: u32,
+}
+
+/// A C structure of the release (`sizeof` is `bytes`).
+pub struct Struct {
+    pub name: &'static str,
+    pub bytes: u32,
+    pub fields: &'static [Field],
+}
+
+/// One `case` of `_kgspProcessRpcEvent`: the event, the handler it calls and the structure the handler reads
+/// (`""`: none; `handler` `""`: listed without a handler, e.g. `GSP_INIT_DONE` handled by `_kgspRpcRecvPoll`).
+pub struct Dispatch {
+    pub event: u32,
+    pub name: &'static str,
+    pub handler: &'static str,
+    pub structure: &'static str,
+}
+
+/// The GSP-RM RPC interface of one release (`tools/gsp_rpc_profile.py`).
+pub struct RpcAbi {
+    pub release: &'static str,
+    pub num_functions: u32,
+    pub num_events: u32,
+    /// `NV_VGPU_MSG_FUNCTION_*` (name without the prefix, number).
+    pub functions: &'static [(&'static str, u32)],
+    /// `NV_VGPU_MSG_EVENT_*`.
+    pub events: &'static [(&'static str, u32)],
+    pub dispatch: &'static [Dispatch],
+    /// The events `_kgspProcessRpcEvent` processes while polling at boot without the API lock.
+    pub bootup_unlocked: &'static [u32],
+    /// `OS_BUG_CHECK_BUGCODE_STR`: the text `osBugCheck` panics with, by bug code (`TRIGGER_BUGCHECK`).
+    pub bugcodes: &'static [&'static str],
+    pub layouts: &'static [Struct],
+}
+
+impl Struct {
+    pub fn field(&self, name: &str) -> Option<&'static Field> {
+        self.fields.iter().find(|f| f.name == name)
+    }
+}
+
+impl RpcAbi {
+    pub fn function(&self, name: &str) -> Option<u32> {
+        self.functions.iter().find(|f| f.0 == name).map(|f| f.1)
+    }
+
+    pub fn event(&self, name: &str) -> Option<u32> {
+        self.events.iter().find(|e| e.0 == name).map(|e| e.1)
+    }
+
+    /// The event's name (`NV_VGPU_MSG_EVENT_<name>`) in this release.
+    pub fn event_name(&self, id: u32) -> Option<&'static str> {
+        self.events.iter().find(|e| e.1 == id).map(|e| e.0)
+    }
+
+    /// The `_kgspProcessRpcEvent` case of event `id`; `None`: stock logs it as unexpected and ignores it.
+    pub fn dispatched(&self, id: u32) -> Option<&'static Dispatch> {
+        self.dispatch.iter().find(|d| d.event == id)
+    }
+
+    pub fn layout(&self, name: &str) -> Option<&'static Struct> {
+        self.layouts.iter().find(|s| s.name == name)
+    }
+
+    /// The request structure `rpc_<prefix>_v*` of this release.
+    pub fn request(&self, prefix: &str) -> Option<&'static Struct> {
+        // the extraction keeps one version per request structure (the newest the release defines)
+        self.layouts.iter().find(|s| {
+            s.name.len() > prefix.len() + 2
+                && s.name.starts_with(prefix)
+                && s.name.as_bytes()[prefix.len()..].starts_with(b"_v")
+        })
+    }
+
+    /// `osBugCheck`: a code past the table is `OS_BUG_CHECK_BUGCODE_UNKNOWN` (0).
+    pub fn bugcode(&self, code: u32) -> &'static str {
+        let i = if (code as usize) < self.bugcodes.len() {
+            code as usize
+        } else {
+            0
+        };
+        self.bugcodes.get(i).copied().unwrap_or("Unknown Error")
+    }
+
+    pub fn is_bootup_unlocked(&self, id: u32) -> bool {
+        self.bootup_unlocked.contains(&id)
+    }
+}
+
+/// The RPC interface in effect: the active driver profile's, else 580.178.04's.
+pub fn active() -> &'static RpcAbi {
+    match crate::profile::active() {
+        Some(p) => p.rpc,
+        None => &base::BASE,
+    }
+}
+
+/// The events nvidia_rs decodes and acts on, by their stock name. Every event any release dispatches from
+/// `_kgspProcessRpcEvent` must be here (`gsp_event_tests`).
+pub const HANDLED: &[&str] = &[
+    "GSP_INIT_DONE",
+    "GSP_RUN_CPU_SEQUENCER",
+    "POST_EVENT",
+    "RC_TRIGGERED",
+    "MMU_FAULT_QUEUED",
+    "SIM_READ",
+    "SIM_WRITE",
+    "OS_ERROR_LOG",
+    "GPUACCT_PERFMON_UTIL_SAMPLES",
+    "PERF_GPU_BOOST_SYNC_LIMITS_CALLBACK",
+    "PERF_BRIDGELESS_INFO_UPDATE",
+    "SEMAPHORE_SCHEDULE_CALLBACK",
+    "TIMED_SEMAPHORE_RELEASE",
+    "NVLINK_FAULT_UP",
+    "NVLINK_INBAND_RECEIVED_DATA_256",
+    "NVLINK_INBAND_RECEIVED_DATA_512",
+    "NVLINK_INBAND_RECEIVED_DATA_1024",
+    "NVLINK_INBAND_RECEIVED_DATA_2048",
+    "NVLINK_INBAND_RECEIVED_DATA_4096",
+    "NVLINK_FATAL_ERROR_RECOVERY",
+    "NVLINK_IS_GPU_DEGRADED",
+    "NVLINK_TRAFFIC_QUIESCE_NOTIFY",
+    "NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE",
+    "GPU_GFM_STATE_CHANGE",
+    "UCODE_LIBOS_PRINT",
+    "VGPU_GSP_PLUGIN_TRIGGERED",
+    "VGPU_CONFIG",
+    "EXTDEV_INTR_SERVICE",
+    "PFM_REQ_HNDLR_STATE_SYNC_CALLBACK",
+    "MIG_CI_CONFIG_UPDATE",
+    "GSP_LOCKDOWN_NOTICE",
+    "UPDATE_GSP_TRACE",
+    "GSP_POST_NOCAT_RECORD",
+    "FECS_ERROR",
+    "RECOVERY_ACTION",
+    "ECC_POSSIBLE_ERR_FAST_PATH",
+    "PMU_HALTED",
+    "TRIGGER_BUGCHECK",
+    "UPDATE_GRID_DISPLAYLESS_PARAMS",
+    "FORCED_DRIVER_SHUTDOWN",
+];
+
+/// The structure fields [`decode`] reads, per event (fields marked optional may be absent in a release).
+pub const REQUIRED: &[(&str, &[(&str, u32, bool)])] = &[
+    (
+        "POST_EVENT",
+        &[
+            ("hClient", 4, false),
+            ("hEvent", 4, false),
+            ("notifyIndex", 4, false),
+            ("data", 4, false),
+            ("info16", 2, false),
+            ("status", 4, false),
+            ("eventDataSize", 4, false),
+            ("bNotifyList", 1, false),
+            ("eventData", 1, false),
+        ],
+    ),
+    (
+        "RC_TRIGGERED",
+        &[
+            ("nv2080EngineType", 4, false),
+            ("chid", 4, false),
+            ("gfid", 4, false),
+            ("exceptLevel", 4, false),
+            ("exceptType", 4, false),
+            ("scope", 4, false),
+            ("partitionAttributionId", 2, false),
+            ("mmuFaultAddrLo", 4, false),
+            ("mmuFaultAddrHi", 4, false),
+            ("rcChannelInfoType", 4, true),
+            ("instblkAddrLo", 4, true),
+            ("instblkAddrHi", 4, true),
+            ("instblkAperture", 4, true),
+            ("bHangDebugDumpStaged", 1, true),
+            ("rcJournalBufferSize", 4, false),
+        ],
+    ),
+    (
+        "OS_ERROR_LOG",
+        &[
+            ("exceptType", 4, false),
+            ("runlistId", 4, false),
+            ("chid", 4, false),
+            ("errString", 1, false),
+        ],
+    ),
+    ("GSP_LOCKDOWN_NOTICE", &[("bLockdownEngaging", 1, false)]),
+    (
+        "RECOVERY_ACTION",
+        &[("type", 4, false), ("value", 1, false)],
+    ),
+    ("TRIGGER_BUGCHECK", &[("bugCode", 4, false)]),
+    (
+        "FECS_ERROR",
+        &[("grIdx", 4, false), ("error_type", 1, false)],
+    ),
+    ("UPDATE_GSP_TRACE", &[("records", 4, false)]),
+    (
+        "UCODE_LIBOS_PRINT",
+        &[("ucodeEngDesc", 4, false), ("libosPrintBufSize", 4, false)],
+    ),
+];
+
+/// The first event `abi`'s `_kgspProcessRpcEvent` dispatches that nvidia_rs has no handling for (a release that
+/// added one is not ported yet).
+pub fn unported(abi: &RpcAbi) -> Option<&'static str> {
+    abi.dispatch
+        .iter()
+        .map(|d| d.name)
+        .find(|n| !HANDLED.contains(n))
+}
+
+/// The first field [`decode`] reads that `abi`'s structure lacks or sized differently: `(event, field)`.
+pub fn missing_field(abi: &RpcAbi) -> Option<(&'static str, &'static str)> {
+    for (event, fields) in REQUIRED {
+        let Some(d) = abi.dispatch.iter().find(|d| d.name == *event) else {
+            continue;
+        };
+        let st = abi.layout(d.structure);
+        for (name, size, optional) in fields.iter() {
+            let ok = match st.and_then(|s| s.field(name)) {
+                Some(f) => f.size == *size,
+                None => *optional,
+            };
+            if !ok {
+                return Some((event, name));
+            }
+        }
+    }
+    None
+}
+
+/// `RC_CHANNEL_INFO_TYPE_CHANNEL_INFO` (`rc_channel_info.h`, 615.71.09+): `chid` names the channel; otherwise its instance block.
+pub const RC_CHANNEL_INFO_TYPE_CHANNEL_INFO: u32 = 0;
+/// `ROBUST_CHANNEL_FAST_PATH_ERROR` (`nverror.h`): 580.178.04's RC_TRIGGERED that asks for `ECC_NOTIFIER_WRITE_ACK`.
+pub const ROBUST_CHANNEL_FAST_PATH_ERROR: u32 = 141;
+
+/// The `rpc_rc_triggered_v17_02` of the release, the fields 615.71.09 added `None` before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RcTriggered {
+    pub nv2080_engine: u32,
+    pub chid: u32,
+    pub gfid: u32,
+    pub except_level: u32,
+    pub except_type: u32,
+    pub scope: u32,
+    pub partition_attribution_id: u16,
+    pub mmu_fault_addr: u64,
+    pub channel_info_type: Option<u32>,
+    pub instblk_addr: Option<u64>,
+    pub instblk_aperture: Option<u32>,
+    pub hang_debug_dump_staged: Option<bool>,
+    pub journal_bytes: u32,
+}
+
+/// `rpc_post_event_v17_00`; `event_data` is what the record holds of `eventData[eventDataSize]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PostEvent<'a> {
+    pub client: u32,
+    pub event: u32,
+    pub notify_index: u32,
+    pub data: u32,
+    pub info16: u16,
+    pub status: u32,
+    pub event_data_size: u32,
+    pub notify_list: bool,
+    pub event_data: &'a [u8],
+}
+
+/// A GSP-RM event as this release's `_kgspProcessRpcEvent` sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event<'a> {
+    /// Not a case of this release's switch: stock logs "Unexpected RPC event" and drops it.
+    Unexpected {
+        name: Option<&'static str>,
+    },
+    /// Shorter than the structure its handler reads (stock does not check; nvidia_rs drops it).
+    Truncated {
+        name: &'static str,
+        need: u32,
+        have: u32,
+    },
+    InitDone,
+    RunCpuSequencer,
+    PostEvent(PostEvent<'a>),
+    RcTriggered(RcTriggered),
+    MmuFaultQueued,
+    OsErrorLog {
+        except_type: u32,
+        runlist: u32,
+        chid: u32,
+        text: &'a [u8],
+    },
+    LockdownNotice {
+        engaging: bool,
+    },
+    LibosPrint {
+        engine: u32,
+        text: &'a [u8],
+    },
+    NocatRecord,
+    EccPossibleErrFastPath,
+    PmuHalted,
+    ForcedDriverShutdown,
+    TriggerBugcheck {
+        code: u32,
+    },
+    RecoveryAction {
+        kind: u32,
+        value: bool,
+    },
+    FecsError {
+        gr_idx: u32,
+        error_type: u8,
+    },
+    UpdateGspTrace {
+        records: u32,
+    },
+    /// An event whose stock handler acts on a subsystem nvidia_rs does not construct (`Absent::subsystem`).
+    Absent(Absent),
+}
+
+/// What stock does with an event whose subsystem nvidia_rs does not have, and why that is nothing here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Absent {
+    pub name: &'static str,
+    pub handler: &'static str,
+    pub subsystem: &'static str,
+}
+
+/// The subsystem each remaining stock handler acts on; nvidia_rs constructs none of them (see
+/// `docs/GSP_EVENTS.md` for the stock condition under which GSP-RM sends each event).
+pub const ABSENT: &[(&str, &str)] = &[
+    ("SIM_READ", "simulation (IS_SIMULATION)"),
+    ("SIM_WRITE", "simulation (IS_SIMULATION)"),
+    (
+        "GPUACCT_PERFMON_UTIL_SAMPLES",
+        "GPU accounting samples (pSamplesParams)",
+    ),
+    (
+        "PERF_GPU_BOOST_SYNC_LIMITS_CALLBACK",
+        "SLI GPU boost sync groups (OBJGPUBOOSTMGR)",
+    ),
+    (
+        "PERF_BRIDGELESS_INFO_UPDATE",
+        "SLI GPU boost sync groups (OBJGPUBOOSTMGR)",
+    ),
+    ("VGPU_CONFIG", "vGPU host configuration (NVA081 objects)"),
+    (
+        "SEMAPHORE_SCHEDULE_CALLBACK",
+        "GF100_DISP_SW semaphores (DispSwObject)",
+    ),
+    (
+        "TIMED_SEMAPHORE_RELEASE",
+        "GF100_TIMED_SEMAPHORE_SW (TimedSemaSwObject)",
+    ),
+    ("NVLINK_FAULT_UP", "NVLink (KernelNvlink)"),
+    ("NVLINK_INBAND_RECEIVED_DATA_256", "NVLink (KernelNvlink)"),
+    ("NVLINK_INBAND_RECEIVED_DATA_512", "NVLink (KernelNvlink)"),
+    ("NVLINK_INBAND_RECEIVED_DATA_1024", "NVLink (KernelNvlink)"),
+    ("NVLINK_INBAND_RECEIVED_DATA_2048", "NVLink (KernelNvlink)"),
+    ("NVLINK_INBAND_RECEIVED_DATA_4096", "NVLink (KernelNvlink)"),
+    ("NVLINK_FATAL_ERROR_RECOVERY", "NVLink (KernelNvlink)"),
+    ("NVLINK_IS_GPU_DEGRADED", "NVLink (KernelNvlink)"),
+    ("NVLINK_TRAFFIC_QUIESCE_NOTIFY", "NVLink (KernelNvlink)"),
+    (
+        "NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE",
+        "NVLink fabric (KernelNvlink)",
+    ),
+    (
+        "GPU_GFM_STATE_CHANGE",
+        "NVLink fabric manager (KernelNvlink)",
+    ),
+    ("VGPU_GSP_PLUGIN_TRIGGERED", "vGPU GSP plugin offload"),
+    ("EXTDEV_INTR_SERVICE", "external device / G-Sync (OBJGSYNC)"),
+    (
+        "PFM_REQ_HNDLR_STATE_SYNC_CALLBACK",
+        "platform request handler (PlatformRequestHandler)",
+    ),
+    (
+        "MIG_CI_CONFIG_UPDATE",
+        "MIG compute instances (KernelMIGManager)",
+    ),
+    (
+        "UPDATE_GRID_DISPLAYLESS_PARAMS",
+        "GRID displayless (OBJGRIDDISPLAYLESS)",
+    ),
+];
+
+fn read(p: &[u8], f: &Field) -> u64 {
+    let o = f.offset as usize;
+    let mut v = 0u64;
+    let n = (f.size as usize).min(8);
+    let mut i = 0;
+    while i < n {
+        v |= u64::from(p[o + i]) << (8 * i);
+        i += 1;
+    }
+    v
+}
+
+/// Reads fields of one structure from a payload already checked to hold `sizeof` of it.
+#[derive(Clone, Copy)]
+struct Reader<'p> {
+    p: &'p [u8],
+    s: &'static Struct,
+}
+
+impl<'p> Reader<'p> {
+    fn opt(&self, name: &str) -> Option<u64> {
+        self.s
+            .field(name)
+            .filter(|f| f.count == 1)
+            .map(|f| read(self.p, f))
+    }
+
+    /// A field [`REQUIRED`] lists as always present (a release without it fails `gsp_event_tests`; read as 0).
+    fn u(&self, name: &str) -> u64 {
+        self.opt(name).unwrap_or(0)
+    }
+
+    /// The bytes of array member `name` the payload holds (at most `max`).
+    fn tail(&self, name: &str, max: usize) -> &'p [u8] {
+        match self.s.field(name) {
+            Some(f) if (f.offset as usize) <= self.p.len() => {
+                let start = f.offset as usize;
+                let len = if f.count == 0 {
+                    self.p.len() - start
+                } else {
+                    (f.size as usize * f.count as usize).min(self.p.len() - start)
+                };
+                &self.p[start..start + len.min(max)]
+            }
+            _ => &[],
+        }
+    }
+}
+
+/// Up to the first NUL.
+fn cstr(b: &[u8]) -> &[u8] {
+    let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    &b[..n]
+}
+
+/// Decodes event `function` with payload `p` (the bytes after the RPC message header) as `abi`'s release
+/// dispatches it.
+pub fn decode<'a>(abi: &RpcAbi, function: u32, p: &'a [u8]) -> Event<'a> {
+    let Some(d) = abi.dispatched(function) else {
+        return Event::Unexpected {
+            name: abi.event_name(function),
+        };
+    };
+    let name = d.name;
+    let st = if d.structure.is_empty() {
+        None
+    } else {
+        abi.layout(d.structure)
+    };
+    let r = match st {
+        Some(s) => {
+            // a flexible array member counts with its offset only (`sizeof` stops before it)
+            if (p.len() as u64) < u64::from(s.bytes) {
+                return Event::Truncated {
+                    name,
+                    need: s.bytes,
+                    have: p.len() as u32,
+                };
+            }
+            Some(Reader { p, s })
+        }
+        None => None,
+    };
+    let u = |f: &str| r.map_or(0, |r| r.u(f));
+    match name {
+        "GSP_INIT_DONE" => Event::InitDone,
+        "GSP_RUN_CPU_SEQUENCER" => Event::RunCpuSequencer,
+        "MMU_FAULT_QUEUED" => Event::MmuFaultQueued,
+        "ECC_POSSIBLE_ERR_FAST_PATH" => Event::EccPossibleErrFastPath,
+        "PMU_HALTED" => Event::PmuHalted,
+        "FORCED_DRIVER_SHUTDOWN" => Event::ForcedDriverShutdown,
+        "GSP_POST_NOCAT_RECORD" => Event::NocatRecord,
+        "POST_EVENT" => {
+            let Some(r) = r else {
+                return Event::Unexpected { name: Some(name) };
+            };
+            let size = u("eventDataSize") as u32;
+            Event::PostEvent(PostEvent {
+                client: u("hClient") as u32,
+                event: u("hEvent") as u32,
+                notify_index: u("notifyIndex") as u32,
+                data: u("data") as u32,
+                info16: u("info16") as u16,
+                status: u("status") as u32,
+                event_data_size: size,
+                notify_list: u("bNotifyList") != 0,
+                event_data: r.tail("eventData", size as usize),
+            })
+        }
+        "RC_TRIGGERED" => {
+            let Some(r) = r else {
+                return Event::Unexpected { name: Some(name) };
+            };
+            let instblk = match (r.opt("instblkAddrLo"), r.opt("instblkAddrHi")) {
+                (Some(lo), Some(hi)) => Some(hi << 32 | lo),
+                _ => None,
+            };
+            Event::RcTriggered(RcTriggered {
+                nv2080_engine: u("nv2080EngineType") as u32,
+                chid: u("chid") as u32,
+                gfid: u("gfid") as u32,
+                except_level: u("exceptLevel") as u32,
+                except_type: u("exceptType") as u32,
+                scope: u("scope") as u32,
+                partition_attribution_id: u("partitionAttributionId") as u16,
+                mmu_fault_addr: u("mmuFaultAddrHi") << 32 | u("mmuFaultAddrLo"),
+                channel_info_type: r.opt("rcChannelInfoType").map(|v| v as u32),
+                instblk_addr: instblk,
+                instblk_aperture: r.opt("instblkAperture").map(|v| v as u32),
+                hang_debug_dump_staged: r.opt("bHangDebugDumpStaged").map(|v| v != 0),
+                journal_bytes: u("rcJournalBufferSize") as u32,
+            })
+        }
+        "OS_ERROR_LOG" => Event::OsErrorLog {
+            except_type: u("exceptType") as u32,
+            runlist: u("runlistId") as u32,
+            chid: u("chid") as u32,
+            text: r.map_or(&[][..], |r| cstr(r.tail("errString", 256))),
+        },
+        "UCODE_LIBOS_PRINT" => {
+            let size = u("libosPrintBufSize") as usize;
+            Event::LibosPrint {
+                engine: u("ucodeEngDesc") as u32,
+                text: r.map_or(&[][..], |r| r.tail("libosPrintBuf", size)),
+            }
+        }
+        "GSP_LOCKDOWN_NOTICE" => Event::LockdownNotice {
+            engaging: u("bLockdownEngaging") != 0,
+        },
+        "TRIGGER_BUGCHECK" => Event::TriggerBugcheck {
+            code: u("bugCode") as u32,
+        },
+        "RECOVERY_ACTION" => Event::RecoveryAction {
+            kind: u("type") as u32,
+            value: u("value") != 0,
+        },
+        "FECS_ERROR" => Event::FecsError {
+            gr_idx: u("grIdx") as u32,
+            error_type: u("error_type") as u8,
+        },
+        "UPDATE_GSP_TRACE" => Event::UpdateGspTrace {
+            records: u("records") as u32,
+        },
+        _ => match ABSENT.iter().find(|a| a.0 == name) {
+            Some(a) => Event::Absent(Absent {
+                name,
+                handler: d.handler,
+                subsystem: a.1,
+            }),
+            // not reached while gsp_event_tests pass (every dispatched name is in HANDLED, every HANDLED name is
+            // decoded above or in ABSENT)
+            None => Event::Unexpected { name: Some(name) },
+        },
+    }
+}
+
+#[cfg(test)]
+#[path = "gsp_event_tests.rs"]
+mod tests;
