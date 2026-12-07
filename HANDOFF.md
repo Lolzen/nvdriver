@@ -4,6 +4,19 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-J. nvidia_rs.ko without GOT relocations (2026-12-07 UTC)
+
+`make modules` on the user's kernel (7.3.1, IBT) failed the module gate on 39 `R_X86_64_GOTPCREL` against `memcmp`
+in the Rust object: name lookups with `==` / string `match` (gsp_event, the recovery-type match in
+`Ga10xGsp::event`) become a `memcmp` libcall that goes through the GOT (the precompiled `core` sets it; `-Z plt=yes`
+does not help). `ec8a2bac`: `gsp_event::name_eq` compares byte by byte everywhere instead; `check_kernel_module.py`
+also checks the Rust object (`no_GOT_relocations_in_Rust_object`). The user's `make modules` then passed the gate
+(0 GOT, largest stack 1016). Kernel code must not compare `&str`/byte slices with `==` or `match` on string
+literals: use `name_eq`.
+
+The user re-extracted 615/620/621 (`4ff5370e`): `context_send` comes out as written (0/1/1), every profile has
+`open_items` 0, and `cargo test --workspace` passed (1919 in nv-rs-core).
+
 ## 0-I. #28 closed: 620.85.02 / 621.73.03 profile items (2026-12-07 UTC, offline only, not run on a card)
 
 Source of the driver logic: the stock OGKM source trees of 615.71.09 and 620.85.02, not the REA MCP tools. All three

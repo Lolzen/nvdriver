@@ -31,7 +31,9 @@ Diese Datei ist der Einstieg für die nächste Sitzung. Die ausführliche Histor
 
 | Commit | Inhalt |
 |--------|--------|
-| (dieser) | #28: `reviewed.json` 620 (33 Punkte), Vektor-Tests unter jedem Profil, Doku, HANDOFF 0-I |
+| `ec8a2bac` | `name_eq` statt `==`/String-`match`: keine GOT-Relokationen (memcmp) im `.ko`; Gate prüft das Rust-Objekt (HANDOFF 0-J) |
+| `4ff5370e` | Nutzer: Profile 615/620/621 neu extrahiert (`references.json`) |
+| `e8a1b6a9` | #28: `reviewed.json` 620 (33 Punkte), Vektor-Tests unter jedem Profil, Doku, HANDOFF 0-I |
 | `4c393387` | #28: SET_INTERLEAVE_LEVEL-Zugriff je Release (Tabellenzeile), Device-Info-Indizes aus dem Profil |
 | `f77e6f11` | #28: GMCAPI-Send in 620-Form (`layout.gmc.context_send`), Request-Replay für jedes Profil |
 | `6c02381e` | Hotplug-Warteschlange nur für `NV2080_NOTIFIERS_HOTPLUG` (1) statt 0x70 (`ECC_DBE`) |
@@ -98,6 +100,7 @@ Prüfstand des letzten Codes:
 ## Wichtige Fakten für die Fortsetzung
 
 - **Ledger-Erkennung:** Der Ledger erkennt gesendete RPCs an `.function("NAME")` und `rpc_request("NAME", …)` in den Kernel-Dateien. Ein neuer Sender muss den Namen deshalb in dieser Form nutzen.
+- **Keine String-Vergleiche im Kernel-Code:** `==` auf `&str`/Byte-Slices und `match` auf String-Literale werden zu `memcmp` über die GOT; das Modul lädt dann nicht. `gsp_event::name_eq` nutzen.
 - **Exports:** Ein neuer `#[no_mangle] nv_rs_*`-Export muss in die `-u`-Liste in `src/nvidia/Makefile`.
 - **Kernel-Code:**
   - keine großen Strukturen auf dem Stack (Grenze 1024 Byte);
