@@ -1936,7 +1936,8 @@ pub(crate) fn pre(
             return Some(0);
         }
         // NV2080_CTRL_CMD_GPU_GET_INFO (0x20800101): embedded user pointer `gpuInfoList`.
-        // Translate to inline V2 (`0x20800102`: 564 bytes on 580, 580 on 615).
+        // Translate to inline V2 (`0x20800102`: the release's size from the tables; 564 bytes on 580, 580 on 615,
+        // 588 on 620.85.02).
         0x2080_0101 if params.len() >= 16 => {
             let n = rd(params, 0) as usize;
             let bytes = gsp_param_size(0x2080_0102);
@@ -2035,7 +2036,13 @@ pub(crate) fn pre(
                 has_nice_cap,
             )
             .unwrap_or(req_level);
-            if !has_nice_cap && (eff_level != 2 || !can_unpriv_high) {
+            // RS_ACCESS_NICE: for every level where the release's table row carries it, for HIGH only where the
+            // control checks it itself (620.85.02 on, `kfifoValidateInterleaveLevelAccess`); the desktop boost lets
+            // an allowlisted compositor have HIGH without it
+            if !has_nice_cap
+                && nv_rs_core::rmapi::server::interleave_level_needs_nice(cmd, eff_level)
+                && (eff_level != 2 || !can_unpriv_high)
+            {
                 wr(top, 28, ST_INSUFFICIENT_PERMISSIONS);
                 return Some(0);
             }

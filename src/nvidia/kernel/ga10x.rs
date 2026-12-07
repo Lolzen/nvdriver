@@ -1403,7 +1403,7 @@ impl Ga10xGpu {
     #[inline(never)]
     fn device_info(&mut self) -> Result<(), i32> {
         use nv_rs_core::gpu::gsp_gmc::rm_layout;
-        // NV2080_CTRL_FIFO_DEVICE_ENTRY: 100 bytes on 580, 104 on 615 (engineData 16 -> 17)
+        // NV2080_CTRL_FIFO_DEVICE_ENTRY: 100 bytes on 580, the profile's from 615 on (104; 108 on 620.85.02)
         let (len, stride) = if self.gmc() {
             (
                 rm_layout::device_info_table_bytes(),
@@ -1422,8 +1422,17 @@ impl Ga10xGpu {
             let n = fw::rd32(b, 4).unwrap_or(0).min(32);
             for i in 0..n as usize {
                 let e = 0xc + stride * i;
-                let t = fw::rd32(b, e + 8).unwrap_or(u32::MAX) as usize;
-                let rl = fw::rd32(b, e + 12).unwrap_or(0);
+                // engineData[] indexes of the release (ENGINE_INFO_TYPE_RM_ENGINE_TYPE, ENGINE_INFO_TYPE_RUNLIST)
+                let (ty, run) = if self.gmc() {
+                    (
+                        rm_layout::engine_info_type_rm_engine_type(),
+                        rm_layout::engine_info_type_runlist(),
+                    )
+                } else {
+                    (2, 3)
+                };
+                let t = fw::rd32(b, e + 4 * ty).unwrap_or(u32::MAX) as usize;
+                let rl = fw::rd32(b, e + 4 * run).unwrap_or(0);
                 if t < self.runlist.len() {
                     self.runlist[t] = rl as u8;
                     self.runlist_valid[t] = true;

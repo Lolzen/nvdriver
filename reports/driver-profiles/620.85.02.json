@@ -28,6 +28,14 @@
   },
   {
    "section": "data",
+   "id": "data:layout.gmc.context_send",
+   "text": "`layout.gmc.context_send`: 0 -> 1",
+   "blocking": false,
+   "detail": "",
+   "evidence": "29aa93888fd77c02"
+  },
+  {
+   "section": "data",
    "id": "data:layout.queue.status_queue_bytes",
    "text": "`layout.queue.status_queue_bytes`: 262144 -> 524288",
    "blocking": false,
@@ -365,7 +373,7 @@
   {
    "section": "functions",
    "id": "function:embeddedParamCopyIn",
-   "text": "`embeddedParamCopyIn` body changed (src/nvidia/src/kernel/rmapi/embedded_param_copy.c); cited in src/nvidia/src/gpu/gsp_pointer_controls.rs",
+   "text": "`embeddedParamCopyIn` body changed (src/nvidia/src/kernel/rmapi/embedded_param_copy.c); cited in src/nvidia/kernel/gsp_route.rs, src/nvidia/src/gpu/gsp_pointer_controls.rs",
    "blocking": true,
    "detail": "",
    "evidence": "613819df306d95fe"

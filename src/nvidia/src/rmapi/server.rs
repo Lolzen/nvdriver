@@ -525,6 +525,15 @@ pub fn control_info(cmd: u32) -> Option<&'static ControlMethod> {
     control_info_in(abi::current(), cmd)
 }
 
+/// Whether `SET_INTERLEAVE_LEVEL` (`0xa06c0107` on a channel group, `0xa06f0109` on a channel) at `level` needs
+/// `RS_ACCESS_NICE`, as the current tables tell. Where the table row carries the access right (580.178.04,
+/// 615.71.09) the resource server checks it before the control runs, for every level. Where it does not
+/// (620.85.02 on) the control checks it itself (`kfifoValidateInterleaveLevelAccess`): for `HIGH` (2) only, which a
+/// global HIGH compute policy would also allow (nvdriver keeps none).
+pub fn interleave_level_needs_nice(cmd: u32, level: u32) -> bool {
+    control_info(cmd).is_some_and(|m| m.access_right != 0) || level == 2
+}
+
 /// [`control_info`] in the tables of `abi`. The synthetic entries are commands the original
 /// answers outside its export tables (the deprecated-command converters); `0x3d0f` is in
 /// the 615.71.09 table itself.

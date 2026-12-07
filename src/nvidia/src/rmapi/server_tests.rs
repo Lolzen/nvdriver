@@ -768,3 +768,42 @@ fn gss_legacy_controls_are_not_sized_by_an_exported_row_under_615() {
     assert_eq!(gss, ControlPlan::Copy(7));
     assert_eq!(ordinary, ControlPlan::Done(status::INVALID_ARGUMENT));
 }
+
+#[test]
+fn interleave_level_access_follows_each_release() {
+    use crate::rmapi::abi::{self, Abi};
+    for profile in crate::profile::PROFILES {
+        crate::profile::set_thread_override(Some(Some(profile)));
+        abi::set_thread_override(Some(Abi::Gmc));
+        for cmd in [0xa06c_0107u32, 0xa06f_0109] {
+            let access = control_info(cmd).map(|m| m.access_right);
+            for level in 0..3 {
+                // a row with the access right: every level needs it; without: HIGH only
+                let want = access != Some(0) || level == 2;
+                assert_eq!(
+                    interleave_level_needs_nice(cmd, level),
+                    want,
+                    "{} {cmd:#x} level {level}",
+                    profile.version
+                );
+            }
+        }
+        abi::set_thread_override(None);
+    }
+    crate::profile::set_thread_override(None);
+    // the releases this was ported from: 615.71.09 carries RS_ACCESS_NICE (2), 620.85.02 none
+    let access = |version: &str| {
+        let p = crate::profile::PROFILES
+            .iter()
+            .find(|p| p.version == version)
+            .unwrap();
+        crate::profile::set_thread_override(Some(Some(*p)));
+        abi::set_thread_override(Some(Abi::Gmc));
+        let a = control_info(0xa06c_0107).map(|m| m.access_right);
+        abi::set_thread_override(None);
+        crate::profile::set_thread_override(None);
+        a
+    };
+    assert_eq!(access("615.71.09"), Some(2));
+    assert_eq!(access("620.85.02"), Some(0));
+}
