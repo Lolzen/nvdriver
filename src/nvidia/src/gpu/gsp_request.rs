@@ -8,6 +8,8 @@
 //! Every function names the stock sender it encodes (`src/kernel/vgpu/rpc.c` unless noted).
 
 use super::gsp_event::{RpcAbi, Struct};
+// byte loops LLVM does not turn into memset/memcpy calls (tools/check_kernel_module.py)
+use crate::le::idx::{copy, zero};
 
 fn put(s: &Struct, name: &str, base: usize, out: &mut [u8], v: u64) -> Option<()> {
     let f = s.field(name)?;
@@ -34,14 +36,14 @@ fn put_str(s: &Struct, name: &str, out: &mut [u8], src: &[u8]) -> Option<()> {
     let dst = out.get_mut(off..off.checked_add(f.count as usize)?)?;
     let len = src.iter().position(|&b| b == 0).unwrap_or(src.len());
     let n = len.min(dst.len() - 1);
-    dst[..n].copy_from_slice(&src[..n]);
+    copy(&mut dst[..n], &src[..n]);
     dst[n] = 0;
     Some(())
 }
 
 fn zeroed(out: &mut [u8], len: usize) -> Option<&mut [u8]> {
     let b = out.get_mut(..len)?;
-    b.fill(0);
+    zero(b);
     Some(b)
 }
 

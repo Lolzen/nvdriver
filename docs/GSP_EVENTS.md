@@ -131,6 +131,34 @@ Step by step:
 - `ECC_NOTIFIER_WRITE_ACK` has no payload, and its number comes from the release's `RpcAbi`.
 - It goes out once the message that asked for it has been handled: after a drain pass, and after each RPC reply.
 
+## Requests CPU-RM sends on its own
+
+Besides `GSP_RM_CONTROL`, `GSP_RM_ALLOC` and `FREE`, stock CPU-RM sends some requests of its own.
+
+- **Encoding.** `gpu::gsp_request` encodes each one by field name in the release's layout. `tools/gsp_rpc_profile.py`
+  (`SENT`) extracts these layouts.
+- **Sending.** `Ga10xGpu::rpc_request` takes the function number from the release's `RpcAbi`.
+- **Missing function or field.** A release without the function, or whose layout lacks a field nvidia_rs writes, gets
+  `NV_ERR_NOT_SUPPORTED` rather than a request at old offsets.
+- **New release.** `driver_profile.py` reports a request layout that changed (`rpc:request:*`) and a change in what
+  `kgspInitRm` sends (`rpc:boot:*`).
+
+| Request | Stock sender | nvidia_rs |
+|---------|--------------|-----------|
+| `IDLE_CHANNELS` | `NV_ESC_RM_IDLE_CHANNELS` → `RmIdleChannels` → `rpcIdleChannels_v03_00` | `NVOS30_FLAGS_CHANNEL_SINGLE` on a mirrored device or subdevice (PARTIAL, see below) |
+| `SWITCH_TO_VGA` | control `0x00800290` (`deviceCtrlCmdGpuVirtualizationSwitchToVga_IMPL`, not ROUTE_TO_PHYSICAL) | the RPC, no payload; its result is the control's status |
+| `SET_GUEST_SYSTEM_INFO` | 580.178.04 `kgspInitRm` before `GET_GSP_STATIC_INFO`; 615.71.09+ vGPU only | not sent yet (MISSING) |
+| `INIT_GSP_TRACE_CRASH_BUFFER` | `kgspInitGspTraceCrashBuffer` / `kgspInitRatsCrashBuffer`, on by default; 620.85.02+ add a LIBOS buffer | not sent yet (MISSING) |
+| `GPU_EXEC_REG_OPS` | control `0x20800122`: offsets checked against the user register access map, operations sent inline | answered host-side with `NOT_SUPPORTED`; its user pointer never reaches GSP-RM (MISSING) |
+
+`IDLE_CHANNELS` in detail:
+
+- **Same in every release.** `RmIdleChannels` is the same in all four releases.
+- **Device and subdevice.** A subdevice is replaced by its device. Any other class is `NV_ERR_INVALID_OBJECT_HANDLE`.
+- **What GSP-RM does.** It checks the channel and waits with the caller's timeout.
+- **Not covered: `CHANNEL_LIST` with entries.** It stays `NOT_SUPPORTED` because its three handle arrays are user
+  pointers the adapter does not copy. An empty list is `NV_OK`, as in stock.
+
 ## Known gap: `SEMAPHORE_SCHEDULE_CALLBACK`
 
 `GF100_DISP_SW` (0x9072) can be allocated on GA10x/AD10x and is forwarded to GSP-RM, so this event can arrive.

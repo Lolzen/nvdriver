@@ -1101,6 +1101,45 @@ for _n in GSP_RPC_CONTROL_WRAPPER_ONLY:
         "a GSP client sends the control as GSP_RM_CONTROL"
     )
 
+GSP_REQUEST_TEST = "cargo test -p nv-rs-core gpu::gsp_request"
+
+# Requests the stock kernel RM sends on its own on a GSP client, where nvidia_rs's port is partial.
+GSP_RPC_DECISIONS: dict[str, tuple[str, str]] = {
+    "IDLE_CHANNELS": (
+        "PARTIAL",
+        "NV_ESC_RM_IDLE_CHANNELS -> RmIdleChannels (kernel_idle_channels.c) -> rpcIdleChannels_v03_00 for "
+        "NVOS30_FLAGS_CHANNEL_SINGLE on a device or subdevice (subdevice replaced by its device, another class "
+        "INVALID_OBJECT_HANDLE, the RPC's result as status). CHANNEL_LIST with entries is NOT_SUPPORTED: its three "
+        "handle arrays are user pointers the adapter does not copy (an empty list is NV_OK, as stock)",
+    ),
+    "SWITCH_TO_VGA": (
+        "PORTED",
+        "deviceCtrlCmdGpuVirtualizationSwitchToVga_IMPL (device_ctrl.c, control 0x00800290, flags 0x8): "
+        "rpcSwitchToVga_v03_00 without payload, its result as the control's status",
+    ),
+}
+
+# Requests the stock kernel RM sends on a GSP client that nvidia_rs does not send yet.
+GSP_RPC_MISSING_NOTES: dict[str, str] = {
+    "SET_GUEST_SYSTEM_INFO": (
+        "580.178.04 kgspInitRm_IMPL sends RmRpcSetGuestSystemInfo on every GSP client before GET_GSP_STATIC_INFO "
+        "(gsp_event::Boot::guest_system_info); 615.71.09 and later only from the vGPU guest paths of rpc.c"
+    ),
+    "LOG": (
+        "sent by RmRpcSetGuestSystemInfo only when the host's VGX version is below the minimum, and by "
+        "kernel_fifo.c under IS_VIRTUAL"
+    ),
+    "INIT_GSP_TRACE_CRASH_BUFFER": (
+        "kgspInitGspTraceCrashBuffer (580.178.04) / kgspInitRatsCrashBuffer (615.71.09+), on by default: 50 RATS "
+        "records of 32 bytes in system memory, a second LIBOS buffer from 620.85.02 (gsp_request::trace_crash_buffers)"
+    ),
+    "GPU_EXEC_REG_OPS": (
+        "subdeviceCtrlCmdGpuExecRegOps_cmn validates every offset (gpuValidateRegOps: BAR0 size, the user register "
+        "access map from NV2080_CTRL_CMD_INTERNAL_GPU_GET_USER_REGISTER_ACCESS_MAP, gzip-inflated) and sends the "
+        "operations inline; nvidia_rs answers 0x20800122 host-side (NOT_SUPPORTED) and never forwards its user pointer"
+    ),
+}
+
 # Async events the stock kernel RM never acts on for a bare-metal GSP client.
 GSP_EVENT_EXCLUDED_NOTES: dict[str, str] = {
     "RG_LINE_INTR": "handled only by the DCE (Tegra display) client, dce_client_rpc.c",
@@ -1236,7 +1275,9 @@ def audit_gsp_rm_rpcs(open_gpu_root: pathlib.Path) -> list[dict]:
         if re.search(rf"\b(?:function|func)::{name}\b", our_gsp_txt):
             used_fn_ids[val] = name
     # functions looked up by name in the release's RpcAbi (`abi.function("NAME")`)
+    # and requests sent by name through `Ga10xGpu::rpc_request("NAME", ...)` (crate::gpu::gsp_request)
     used_fn_names = set(re.findall(r'\.function\("(\w+)"\)', our_gsp_txt))
+    used_fn_names |= set(re.findall(r'\brpc_request\(\s*"(\w+)"', our_gsp_txt))
     handled_events = gsp_event_handled()
 
     declared_ev: dict[int, str] = {}
@@ -1253,13 +1294,27 @@ def audit_gsp_rm_rpcs(open_gpu_root: pathlib.Path) -> list[dict]:
             used_ev_ids[val] = name
 
     entries = []
-    # 1. All X(UNIT, RPC, VAL) functions (580.178.04: 0..=227; 620.x additions: >= 228)
+    base_num_functions = json.loads(
+        (ROOT / "analysis" / "gsp-rpc" / "580.178.04.json").read_text()
+    )["functions"]["NUM_FUNCTIONS"]
+    # 1. All X(UNIT, RPC, VAL) functions (580.178.04: 0..=228; 620.x additions: >= 229)
     for unit, name, val_s, tail in re.findall(
         r"^\s*X\s*\(\s*(\w+)\s*,\s*(\w+)\s*,\s*(\d+)\s*\)(.*)$", rpc_h, re.M
     ):
         val = int(val_s)
-        prefix = "r620_rpc" if val >= 228 else "rpc"
-        if val in used_fn_ids:
+        # ids 580.178.04 does not number (analysis/gsp-rpc/580.178.04.json: NUM_FUNCTIONS 229, so 0..=228)
+        prefix = "r620_rpc" if val >= base_num_functions else "rpc"
+        if name in GSP_RPC_DECISIONS and name in used_fn_names:
+            status, why = GSP_RPC_DECISIONS[name]
+            rust_loc = "src/nvidia/src/gpu/gsp_request.rs + src/nvidia/kernel/ga10x.rs + src/nvidia/kernel/gsp_route.rs"
+            verif = GSP_REQUEST_TEST
+            note = f"GSP-RM RPC {val} ({name}), numbered and laid out per release: {why}"
+        elif name in GSP_RPC_MISSING_NOTES and name not in used_fn_names:
+            status = "MISSING"
+            rust_loc = None
+            verif = None
+            note = f"GSP-RM RPC {val} ({name}) not sent: {GSP_RPC_MISSING_NOTES[name]}"
+        elif val in used_fn_ids:
             status = "PORTED"
             rust_loc = "src/nvidia/src/gpu/gsp_rpc.rs + src/nvidia/src/gpu/ga10x_gsp.rs"
             verif = "cargo test gpu::gsp_rpc::tests::pack_and_unpack_roundtrip_and_checksum_detects_corruption"

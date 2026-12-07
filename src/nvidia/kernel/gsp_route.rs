@@ -210,6 +210,16 @@ fn status(r: Result<u32, i32>) -> u32 {
     }
 }
 
+/// The status of a request CPU-RM sends on its own (`Ga10xGpu::rpc_request`): a release that has no such function, or
+/// whose layout lacks a field nvidia_rs writes, is NOT_SUPPORTED (ported, not guessed); a transport failure as
+/// [`status`].
+fn request_status(r: Result<u32, i32>) -> u32 {
+    match r {
+        Err(crate::ga10x_gsp::EOPNOTSUPP) => ST_NOT_SUPPORTED,
+        r => status(r),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Mirror {
     used: bool,
@@ -915,6 +925,49 @@ fn validate(
     Ok(())
 }
 
+/// `NV_ESC_RM_IDLE_CHANNELS` with `NVOS30_FLAGS_CHANNEL_SINGLE` on a device or subdevice of a GSP-RM GPU: stock
+/// `RmDeprecatedIdleChannels` makes it `NV0000_CTRL_CMD_IDLE_CHANNELS`, and `RmIdleChannels` (kernel_idle_channels.c,
+/// the same in 580.178.04 through 621.73.03) takes the device or subdevice (`gpuresGetByDeviceOrSubdeviceHandle`: an
+/// object of another class is `NV_ERR_INVALID_OBJECT_HANDLE`), replaces a subdevice by its device, and
+/// `kfifoIdleChannelsPerDevice_KERNEL` sends `NV_RM_RPC_IDLE_CHANNELS` (`rpcIdleChannels_v03_00`: one entry, the RPC's
+/// result is the status). GSP-RM checks the channel and waits for it with the caller's timeout.
+///
+/// `None` leaves the escape to `Node::idle_channels`: a client the caller does not own, a handle that is not mirrored
+/// to GSP-RM (another GPU's, or none), `CHANNEL_LIST` (its handle arrays are user pointers the adapter does not copy;
+/// an empty list is `NV_OK` there as in stock) and invalid flags.
+fn idle_channels_gsp(owner: u64, top: &[u8]) -> Option<u32> {
+    const NVOS30_FLAGS_CHANNEL_SINGLE: u32 = 1;
+    const CLASS_DEVICE: u32 = 0x80;
+    const CLASS_SUBDEVICE: u32 = 0x2080;
+    let (client, device, channel) = (rd(top, 0), rd(top, 4), rd(top, 8));
+    let (flags, timeout) = (rd(top, 40), rd(top, 44));
+    if (flags >> 4) & 0xf != NVOS30_FLAGS_CHANNEL_SINGLE {
+        return None;
+    }
+    let m = find(client, device)?;
+    if find_root(m.gpu, client).map(|r| r.owner) != Some(owner) {
+        return None;
+    }
+    let g = ga10x::get(m.gpu)?;
+    let device = match m.class {
+        CLASS_DEVICE => device,
+        CLASS_SUBDEVICE => m.parent,
+        _ => return Some(nv_rs_core::rmapi::status::INVALID_OBJECT_HANDLE.0),
+    };
+    let r = g.rpc_request("IDLE_CHANNELS", 64, |abi, b| {
+        nv_rs_core::gpu::gsp_request::idle_channels(abi, flags, timeout, &[(client, device, channel)], b)
+    });
+    let st = request_status(r);
+    trace(
+        b"IDLE_CHANNELS (device, channel, timeout, status)\0",
+        device,
+        channel,
+        timeout,
+        st,
+    );
+    Some(st)
+}
+
 /// Before native execution: a control aimed at a mirrored object goes to GSP-RM, or is answered here when it is the
 /// kernel side's own. `Some(ioctl result)` when handled.
 #[inline(never)]
@@ -992,6 +1045,12 @@ pub(crate) fn pre(
             }
         }
         return None;
+    }
+    if escape == 0x41 && top.len() >= 0x34 {
+        // NV_ESC_RM_IDLE_CHANNELS (NVOS30_PARAMETERS, status at +0x30)
+        let st = idle_channels_gsp(owner, top)?;
+        wr(top, 0x30, st);
+        return Some(0);
     }
     if escape != 0x2a || top.len() < 32 {
         return None;
@@ -1455,6 +1514,16 @@ pub(crate) fn pre(
             let t = objs::ptimer(g);
             let _ = fw::wr64(params, 0, t);
             wr(top, 28, 0);
+            return Some(0);
+        }
+        // NV0080_CTRL_CMD_GPU_VIRTUALIZATION_SWITCH_TO_VGA (flags 0x8, not ROUTE_TO_PHYSICAL in 580.178.04 through
+        // 621.73.03): CPU-RM's `deviceCtrlCmdGpuVirtualizationSwitchToVga_IMPL` sends `NV_RM_RPC_SWITCH_TO_VGA`
+        // (`rpcSwitchToVga_v03_00`, no payload; `pVgpu` is NULL on a GSP client, so always sent) and returns its
+        // result. It is not a control GSP-RM takes.
+        0x0080_0290 if m.class == 0x80 => {
+            let st = request_status(g.rpc_request("SWITCH_TO_VGA", 0, |_, _| Some(0)));
+            trace(b"SWITCH_TO_VGA (object, status)\0", object, st, 0, 0);
+            wr(top, 28, st);
             return Some(0);
         }
         // NV2080_CTRL_CMD_TIMER_GET_GPU_CPU_TIME_CORRELATION_INFO: GSP-RM cannot read the CPU's clocks

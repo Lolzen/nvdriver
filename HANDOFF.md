@@ -32,13 +32,24 @@ The kernel decodes each event by name for the active release.
 **Fixed along the way:** the work-submit-token notifier now writes `nanoseconds[0]` = TimeHi
 (`notifyFillNvNotification`).
 
+**Requests CPU-RM sends on its own** (`gpu::gsp_request`, `Ga10xGpu::rpc_request`):
+
+- Each request is encoded by field name per release.
+- `IDLE_CHANNELS` (SINGLE) and `SWITCH_TO_VGA` (0x00800290) go to GSP-RM as their own RPCs, as stock does.
+  - Before this, 0x00800290 was forwarded as a GSP_RM_CONTROL, which stock never sends.
+- `GPU_EXEC_REG_OPS` (0x20800122) is answered host-side. Until then its user pointer reached GSP-RM raw.
+- The profile now also records what `kgspInitRm` sends at boot (`gsp_event::Boot`).
+  - 580 sends `SET_GUEST_SYSTEM_INFO` on every GSP client. **nvidia_rs's 580 path does not yet: a boot difference.**
+  - Every release sends `INIT_GSP_TRACE_CRASH_BUFFER` (RATS); 620+ adds a LIBOS buffer. **Not sent yet.**
+- Ledger fix: `INIT_GSP_TRACE_CRASH_BUFFER` (228) is a 580 function, not an R620 addition.
+
 **Ledger, `gsp_rm_rpcs`:**
 
 | Status | Count |
 |---|---|
-| PORTED | 25 |
-| PARTIAL | 7 |
-| MISSING | 27 |
+| PORTED | 26 |
+| PARTIAL | 8 |
+| MISSING | 25 |
 | INTENTIONALLY_EXCLUDED | 223 |
 
 **Hardware note:** a `TRIGGER_BUGCHECK` from GSP-RM now panics the kernel, as stock does. On geodd03 that restarts

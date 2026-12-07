@@ -518,6 +518,24 @@ impl Ga10xGpu {
         }
     }
 
+    /// A request CPU-RM sends to GSP-RM on its own, by the release's function name (`gsp_event::active`): `encode`
+    /// writes the payload into the zeroed `len`-byte scratch (`nv_rs_core::gpu::gsp_request`) and returns its length,
+    /// `None` when the release's layout lacks a field it writes. The RPC's result (`_issueRpcAndWait`).
+    #[inline(never)]
+    pub fn rpc_request(
+        &mut self,
+        name: &str,
+        len: usize,
+        encode: impl FnOnce(&nv_rs_core::gpu::gsp_event::RpcAbi, &mut [u8]) -> Option<usize>,
+    ) -> Result<u32, i32> {
+        let abi = nv_rs_core::gpu::gsp_event::active();
+        let f = abi.function(name).ok_or(ga10x_gsp::EOPNOTSUPP)?;
+        let b = self.scratch(len)?;
+        let n = encode(abi, b).ok_or(ga10x_gsp::EOPNOTSUPP)?;
+        let (res, _) = self.rpc_scratch(f, n)?;
+        Ok(res)
+    }
+
     /// `ALLOC_MEMORY` (`rpc_alloc_memory_v13_01`, `func::ALLOC_MEMORY = 0x04`): registers a
     /// contiguous physical/DMA memory descriptor with GSP-RM, returning the RM status.
     #[inline(never)]
