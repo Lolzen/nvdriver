@@ -46,6 +46,7 @@ use nv_rs_core::{
         registers::RegisterIo,
     },
 };
+use nv_rs_core::le::idx;
 
 const GSP_RING_PAGES: u32 = 4;
 const GSP_RING_BYTES: usize = (GSP_RING_PAGES as usize) * MSG_PAGE_BYTES;
@@ -116,63 +117,6 @@ unsafe extern "C" {
     fn nv_rs_os_capable_admin() -> bool;
     #[cfg(not(nv_rs_edu_guest))]
     fn nv_rs_os_capable_nice() -> bool;
-}
-
-#[inline]
-fn zero_bytes_novec(dst: &mut [u8]) {
-    let mut i = 0usize;
-    while i < dst.len() {
-        dst[i] = core::hint::black_box(0);
-        i += 1;
-    }
-}
-
-#[inline]
-fn copy_bytes_novec(dst: &mut [u8], src: &[u8]) {
-    let n = dst.len().min(src.len());
-    let mut i = 0usize;
-    while i < n {
-        dst[i] = core::hint::black_box(src[i]);
-        i += 1;
-    }
-}
-
-#[inline]
-fn rd_u32_le(buf: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
-}
-
-#[inline]
-fn rd_u64_le(buf: &[u8], off: usize) -> u64 {
-    u64::from_le_bytes([
-        buf[off],
-        buf[off + 1],
-        buf[off + 2],
-        buf[off + 3],
-        buf[off + 4],
-        buf[off + 5],
-        buf[off + 6],
-        buf[off + 7],
-    ])
-}
-
-#[inline]
-fn wr_u32_le(buf: &mut [u8], off: usize, val: u32) {
-    let b = val.to_le_bytes();
-    buf[off] = b[0];
-    buf[off + 1] = b[1];
-    buf[off + 2] = b[2];
-    buf[off + 3] = b[3];
-}
-
-#[inline]
-fn wr_u64_le(buf: &mut [u8], off: usize, val: u64) {
-    let b = val.to_le_bytes();
-    let mut i = 0usize;
-    while i < 8 {
-        buf[off + i] = b[i];
-        i += 1;
-    }
 }
 
 struct LoadedGspFirmware {
@@ -1383,11 +1327,11 @@ impl GspRpcEngine {
         if tx_buf.len() < ALLOC_ROOT_PAYLOAD_BYTES {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
-        zero_bytes_novec(&mut tx_buf[..ALLOC_ROOT_PAYLOAD_BYTES]);
-        wr_u32_le(tx_buf, 0x00, client);
-        wr_u32_le(tx_buf, 0x04, process_id);
+        idx::zero(&mut tx_buf[..ALLOC_ROOT_PAYLOAD_BYTES]);
+        idx::put_u32(tx_buf, 0x00, client);
+        idx::put_u32(tx_buf, 0x04, process_id);
         let copy_len = name.len().min(99);
-        copy_bytes_novec(&mut tx_buf[0x08..0x08 + copy_len], &name[..copy_len]);
+        idx::copy(&mut tx_buf[0x08..0x08 + copy_len], &name[..copy_len]);
         let (st, _) = self.rpc_call(
             host,
             cmdq,
@@ -1425,13 +1369,13 @@ impl GspRpcEngine {
         if total > tx_buf.len() || total > rx_buf.len() {
             return Err((NvStatus::INVALID_ARGUMENT, false));
         }
-        zero_bytes_novec(&mut tx_buf[..RM_CONTROL_HEADER_BYTES]);
-        wr_u32_le(tx_buf, 0x00, client);
-        wr_u32_le(tx_buf, 0x04, object);
-        wr_u32_le(tx_buf, 0x08, cmd);
-        wr_u32_le(tx_buf, 0x0c, 0);
-        wr_u32_le(tx_buf, 0x10, params.len() as u32);
-        copy_bytes_novec(&mut tx_buf[RM_CONTROL_HEADER_BYTES..total], params);
+        idx::zero(&mut tx_buf[..RM_CONTROL_HEADER_BYTES]);
+        idx::put_u32(tx_buf, 0x00, client);
+        idx::put_u32(tx_buf, 0x04, object);
+        idx::put_u32(tx_buf, 0x08, cmd);
+        idx::put_u32(tx_buf, 0x0c, 0);
+        idx::put_u32(tx_buf, 0x10, params.len() as u32);
+        idx::copy(&mut tx_buf[RM_CONTROL_HEADER_BYTES..total], params);
         let (st, rx_len) = self.rpc_call_with_abi_staged(
             host,
             cmdq,
@@ -1446,7 +1390,7 @@ impl GspRpcEngine {
         if rx_len >= RM_CONTROL_HEADER_BYTES {
             if let Ok((_out_hdr, out_params)) = RmControlHeader::decode(&rx_buf[..rx_len]) {
                 let n = out_params.len().min(params.len());
-                copy_bytes_novec(&mut params[..n], &out_params[..n]);
+                idx::copy(&mut params[..n], &out_params[..n]);
             }
         }
         Ok(st)
@@ -1475,13 +1419,13 @@ impl GspRpcEngine {
         if total > tx_buf.len() || total > rx_buf.len() {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
-        zero_bytes_novec(&mut tx_buf[..RM_CONTROL_HEADER_BYTES]);
-        wr_u32_le(tx_buf, 0x00, client);
-        wr_u32_le(tx_buf, 0x04, object);
-        wr_u32_le(tx_buf, 0x08, cmd);
-        wr_u32_le(tx_buf, 0x0c, 0);
-        wr_u32_le(tx_buf, 0x10, params.len() as u32);
-        copy_bytes_novec(&mut tx_buf[RM_CONTROL_HEADER_BYTES..total], params);
+        idx::zero(&mut tx_buf[..RM_CONTROL_HEADER_BYTES]);
+        idx::put_u32(tx_buf, 0x00, client);
+        idx::put_u32(tx_buf, 0x04, object);
+        idx::put_u32(tx_buf, 0x08, cmd);
+        idx::put_u32(tx_buf, 0x0c, 0);
+        idx::put_u32(tx_buf, 0x10, params.len() as u32);
+        idx::copy(&mut tx_buf[RM_CONTROL_HEADER_BYTES..total], params);
         let (st, rx_len) = self
             .rpc_call_with_abi_staged(
                 host,
@@ -1499,7 +1443,7 @@ impl GspRpcEngine {
         if st == NvStatus::OK && rx_len >= RM_CONTROL_HEADER_BYTES {
             if let Ok((_out_hdr, out_params)) = RmControlHeader::decode(&rx_buf[..rx_len]) {
                 copied_back = out_params.len().min(params.len());
-                copy_bytes_novec(&mut params[..copied_back], &out_params[..copied_back]);
+                idx::copy(&mut params[..copied_back], &out_params[..copied_back]);
             }
         }
         Ok((st, copied_back))
@@ -1551,14 +1495,14 @@ impl GspRpcEngine {
         if total > tx_buf.len() || total > rx_buf.len() {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
-        zero_bytes_novec(&mut tx_buf[..RM_ALLOC_HEADER_BYTES]);
-        wr_u32_le(tx_buf, 0x00, client);
-        wr_u32_le(tx_buf, 0x04, parent);
-        wr_u32_le(tx_buf, 0x08, object);
-        wr_u32_le(tx_buf, 0x0c, class);
-        wr_u32_le(tx_buf, 0x10, 0);
-        wr_u32_le(tx_buf, 0x14, params.len() as u32);
-        copy_bytes_novec(&mut tx_buf[RM_ALLOC_HEADER_BYTES..total], params);
+        idx::zero(&mut tx_buf[..RM_ALLOC_HEADER_BYTES]);
+        idx::put_u32(tx_buf, 0x00, client);
+        idx::put_u32(tx_buf, 0x04, parent);
+        idx::put_u32(tx_buf, 0x08, object);
+        idx::put_u32(tx_buf, 0x0c, class);
+        idx::put_u32(tx_buf, 0x10, 0);
+        idx::put_u32(tx_buf, 0x14, params.len() as u32);
+        idx::copy(&mut tx_buf[RM_ALLOC_HEADER_BYTES..total], params);
         let (st, rx_len) = self.rpc_call(
             host,
             cmdq,
@@ -1573,7 +1517,7 @@ impl GspRpcEngine {
         if st == NvStatus::OK && rx_len >= RM_ALLOC_HEADER_BYTES {
             if let Ok((_out_hdr, out_params)) = RmAllocHeader::decode(&rx_buf[..rx_len]) {
                 copied_back = out_params.len().min(params.len());
-                copy_bytes_novec(&mut params[..copied_back], &out_params[..copied_back]);
+                idx::copy(&mut params[..copied_back], &out_params[..copied_back]);
             }
         }
         Ok((st, copied_back))
@@ -1602,14 +1546,14 @@ impl GspRpcEngine {
         if total > tx_buf.len() || total > rx_buf.len() {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
-        zero_bytes_novec(&mut tx_buf[..RM_ALLOC_HEADER_BYTES]);
-        wr_u32_le(tx_buf, 0x00, client);
-        wr_u32_le(tx_buf, 0x04, parent);
-        wr_u32_le(tx_buf, 0x08, object);
-        wr_u32_le(tx_buf, 0x0c, class);
-        wr_u32_le(tx_buf, 0x10, 0);
-        wr_u32_le(tx_buf, 0x14, params.len() as u32);
-        copy_bytes_novec(&mut tx_buf[RM_ALLOC_HEADER_BYTES..total], params);
+        idx::zero(&mut tx_buf[..RM_ALLOC_HEADER_BYTES]);
+        idx::put_u32(tx_buf, 0x00, client);
+        idx::put_u32(tx_buf, 0x04, parent);
+        idx::put_u32(tx_buf, 0x08, object);
+        idx::put_u32(tx_buf, 0x0c, class);
+        idx::put_u32(tx_buf, 0x10, 0);
+        idx::put_u32(tx_buf, 0x14, params.len() as u32);
+        idx::copy(&mut tx_buf[RM_ALLOC_HEADER_BYTES..total], params);
         let (st, rx_len) = self.rpc_call(
             host,
             cmdq,
@@ -1622,7 +1566,7 @@ impl GspRpcEngine {
         )?;
         if rx_len >= RM_ALLOC_HEADER_BYTES {
             if let Ok((_out_hdr, out_params)) = RmAllocHeader::decode(&rx_buf[..rx_len]) {
-                copy_bytes_novec(params, out_params);
+                idx::copy(params, out_params);
             }
         }
         Ok(st)
@@ -2261,7 +2205,7 @@ pub(crate) fn access_bits_buf_alloc(
     let ws = unsafe { &mut *session.workspace };
     let alloc_params =
         unsafe { &mut (&mut *ptr::addr_of_mut!(ACCESS_BITS_DUMP_SCRATCH))[..NV_VIDMEM_ACCESS_BIT_ALLOC_BYTES] };
-    zero_bytes_novec(alloc_params);
+    idx::zero(alloc_params);
     session.access_bits_owners[owner_slot] = (handle, client);
     let (st, copied_back) = match session.engine.rm_alloc_with_copyback(
         &mut host,
@@ -2462,9 +2406,9 @@ pub(crate) fn access_bits_buf_dump(
     };
     let ws = unsafe { &mut *session.workspace };
     let params = unsafe { &mut *ptr::addr_of_mut!(ACCESS_BITS_DUMP_SCRATCH) };
-    zero_bytes_novec(params);
+    idx::zero(params);
     // `ctrlc763.h`: +0x00 bMetadata (0), +0x04 op_enum (mode).
-    wr_u32_le(params, 0x04, mode);
+    idx::put_u32(params, 0x04, mode);
     let (st, copied_back) = session.engine.rm_control_with_copyback(
         &mut host,
         &mut ws.cmdq,
@@ -2772,7 +2716,7 @@ fn apply_tsg_policy_with_host<H: SequencerHost>(
             if preempt_wait {
                 pr[0] = 1; // bWait = NV_TRUE
                 pr[1] = 1; // bManualTimeout = NV_TRUE
-                wr_u32_le(&mut pr, 4, 5_000);
+                idx::put_u32(&mut pr, 4, 5_000);
             }
             let r_pr = engine.rm_control_staged(
                 host,
@@ -2881,9 +2825,9 @@ fn apply_channel_preempt_mode_with_host<H: SequencerHost>(
         )
     {
         let mut p = [0u8; 32];
-        wr_u32_le(&mut p, 0, 1); // CILP_SET
-        wr_u32_le(&mut p, 4, channel_handle);
-        wr_u32_le(&mut p, 12, policy.compute_preempt_mode as u32);
+        idx::put_u32(&mut p, 0, 1); // CILP_SET
+        idx::put_u32(&mut p, 4, channel_handle);
+        idx::put_u32(&mut p, 12, policy.compute_preempt_mode as u32);
         let r = engine.rm_control_staged(
             host,
             cmdq,
@@ -2931,9 +2875,9 @@ fn apply_channel_preempt_mode_with_host<H: SequencerHost>(
         || nv_rs_core::gpu_nice::needs_gfx_preempt_write(applied_gfx, policy.gfx_preempt_mode)
     {
         let mut p = [0u8; 32];
-        wr_u32_le(&mut p, 0, 2); // GFXP_SET
-        wr_u32_le(&mut p, 4, channel_handle);
-        wr_u32_le(&mut p, 8, policy.gfx_preempt_mode as u32);
+        idx::put_u32(&mut p, 0, 2); // GFXP_SET
+        idx::put_u32(&mut p, 4, channel_handle);
+        idx::put_u32(&mut p, 8, policy.gfx_preempt_mode as u32);
         let r = engine.rm_control_staged(
             host,
             cmdq,
@@ -3256,8 +3200,8 @@ pub fn forward_escape(
     let status = match escape {
         // NV_ESC_RM_FREE (0x29, 0x10 bytes: hRoot, hObjectParent, hObjectOld, status)
         0x29 if top.len() >= 0x10 => {
-            let client = rd_u32_le(top, 0);
-            let object = rd_u32_le(top, 8);
+            let client = idx::u32(top, 0);
+            let object = idx::u32(top, 8);
             let rpc_res = session.engine.rm_free_staged(
                 &mut host,
                 &mut ws.cmdq,
@@ -3300,16 +3244,16 @@ pub fn forward_escape(
                 _ => {}
             }
             let st = rpc_res.unwrap_or_else(|(e, _)| e);
-            wr_u32_le(top, 12, st.0);
+            idx::put_u32(top, 12, st.0);
             Some(st)
         }
         // NV_ESC_RM_CONTROL (0x2a, 0x20 bytes: hClient, hObject, cmd, flags, params_ptr, params_size, status)
         0x2a if top.len() >= 0x20 => {
-            let client = rd_u32_le(top, 0);
-            let object = rd_u32_le(top, 4);
-            let cmd = rd_u32_le(top, 8);
+            let client = idx::u32(top, 0);
+            let object = idx::u32(top, 4);
+            let cmd = idx::u32(top, 8);
             let st = if matches!(cmd, 0xa06c_0107 | 0xa06f_0109) && params.len() >= 4 {
-                let req_level = rd_u32_le(params, 0);
+                let req_level = idx::u32(params, 0);
                 if req_level > 2 {
                     NvStatus::INVALID_ARGUMENT
                 } else {
@@ -3382,7 +3326,7 @@ pub fn forward_escape(
                 }
             } else if cmd == 0xa06c_0103 && params.len() >= 8 {
                 let written_us =
-                    u64::from(rd_u32_le(params, 0)) | (u64::from(rd_u32_le(params, 4)) << 32);
+                    u64::from(idx::u32(params, 0)) | (u64::from(idx::u32(params, 4)) << 32);
                 #[cfg(not(nv_rs_edu_guest))]
                 let st = {
                     let rpc_res = session.engine.rm_control_staged(
@@ -3435,10 +3379,10 @@ pub fn forward_escape(
             } else if cmd == 0x2080_1210 && params.len() >= 32 {
                 #[cfg(not(nv_rs_edu_guest))]
                 let st = {
-                    let flags = rd_u32_le(params, 0);
-                    let h_channel = rd_u32_le(params, 4);
-                    let gfxp_mode = rd_u32_le(params, 8);
-                    let cilp_mode = rd_u32_le(params, 12);
+                    let flags = idx::u32(params, 0);
+                    let h_channel = idx::u32(params, 4);
+                    let gfxp_mode = idx::u32(params, 8);
+                    let cilp_mode = idx::u32(params, 12);
                     let rpc_res = session.engine.rm_control_staged(
                         &mut host,
                         &mut ws.cmdq,
@@ -3514,15 +3458,15 @@ pub fn forward_escape(
                     )
                     .unwrap_or_else(|e| e)
             };
-            wr_u32_le(top, 28, st.0);
+            idx::put_u32(top, 28, st.0);
             Some(st)
         }
         // NV_ESC_RM_ALLOC (0x2b, 0x20 or 0x30 bytes: hRoot, hObjectParent, hObjectNew, hClass, ...)
         0x2b if top.len() >= 0x20 => {
-            let client = rd_u32_le(top, 0);
-            let parent = rd_u32_le(top, 4);
-            let object = rd_u32_le(top, 8);
-            let class = rd_u32_le(top, 12);
+            let client = idx::u32(top, 0);
+            let parent = idx::u32(top, 4);
+            let object = idx::u32(top, 8);
+            let class = idx::u32(top, 12);
             let status_off = if top.len() >= 0x30 { 40 } else { 28 };
             let st = if class == 0x0000 || class == 0x0041 {
                 session
@@ -3543,7 +3487,7 @@ pub fn forward_escape(
                 #[cfg(not(nv_rs_edu_guest))]
                 if !ws.legacy_objects.has_slot_for(client, object) {
                     let st = nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES;
-                    wr_u32_le(top, status_off, st.0);
+                    idx::put_u32(top, status_off, st.0);
                     return Some(st);
                 }
                 // When an R580 GSP-RM session receives a 376-byte R620 `NV_CHANNEL_ALLOC_PARAMS`,
@@ -3607,7 +3551,7 @@ pub fn forward_escape(
                 if st == NvStatus::OK {
                     let _ = ws.legacy_objects.record(client, parent, object, class);
                     let h_client_share = if class == 0x0080 && params.len() >= 8 {
-                        rd_u32_le(params, 4)
+                        idx::u32(params, 4)
                     } else {
                         0
                     };
@@ -3625,7 +3569,7 @@ pub fn forward_escape(
                         session.record_subdevice(client, object);
                     } else if class == 0xa06c {
                         let eng_type = if params.len() >= 16 {
-                            rd_u32_le(params, 12)
+                            idx::u32(params, 12)
                         } else {
                             1
                         };
@@ -3710,18 +3654,18 @@ pub fn forward_escape(
                 }
                 st
             };
-            wr_u32_le(top, status_off, st.0);
+            idx::put_u32(top, status_off, st.0);
             Some(st)
         }
         // NV_ESC_RM_DUP_OBJECT (0x34, 0x1c bytes)
         0x34 if top.len() >= 0x1c => {
             let payload = DupObjectPayload {
-                client: rd_u32_le(top, 0),
-                parent: rd_u32_le(top, 4),
-                object: rd_u32_le(top, 8),
-                client_src: rd_u32_le(top, 12),
-                object_src: rd_u32_le(top, 16),
-                flags: rd_u32_le(top, 20),
+                client: idx::u32(top, 0),
+                parent: idx::u32(top, 4),
+                object: idx::u32(top, 8),
+                client_src: idx::u32(top, 12),
+                object_src: idx::u32(top, 16),
+                flags: idx::u32(top, 20),
                 status: 0,
             };
             #[cfg(not(nv_rs_edu_guest))]
@@ -3730,7 +3674,7 @@ pub fn forward_escape(
                 .has_slot_for(payload.client, payload.object)
             {
                 let st = nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES;
-                wr_u32_le(top, 24, st.0);
+                idx::put_u32(top, 24, st.0);
                 return Some(st);
             }
             let st = session
@@ -3761,20 +3705,20 @@ pub fn forward_escape(
                     );
                 }
             }
-            wr_u32_le(top, 24, st.0);
+            idx::put_u32(top, 24, st.0);
             Some(st)
         }
         // NV_ESC_RM_MAP_MEMORY_DMA (0x57, 0x40 bytes: hClient, hDevice, hDma, hMemory, offset, length, flags, dmaOffset, status)
         0x57 if top.len() >= 0x40 => {
             let mut payload = MapMemoryDmaPayload {
-                client: rd_u32_le(top, 0x00),
-                device: rd_u32_le(top, 0x04),
-                dma: rd_u32_le(top, 0x08),
-                memory: rd_u32_le(top, 0x0c),
-                offset: rd_u64_le(top, 0x10),
-                length: rd_u64_le(top, 0x18),
-                flags: rd_u32_le(top, 0x20),
-                dma_offset: rd_u64_le(top, 0x28),
+                client: idx::u32(top, 0x00),
+                device: idx::u32(top, 0x04),
+                dma: idx::u32(top, 0x08),
+                memory: idx::u32(top, 0x0c),
+                offset: idx::u64(top, 0x10),
+                length: idx::u64(top, 0x18),
+                flags: idx::u32(top, 0x20),
+                dma_offset: idx::u64(top, 0x28),
             };
             let st = session
                 .engine
@@ -3789,9 +3733,9 @@ pub fn forward_escape(
                 )
                 .unwrap_or_else(|e| e);
             if st == NvStatus::OK {
-                wr_u64_le(top, 0x28, payload.dma_offset);
+                idx::put_u64(top, 0x28, payload.dma_offset);
             }
-            wr_u32_le(top, 0x38, st.0);
+            idx::put_u32(top, 0x38, st.0);
             Some(st)
         }
         _ => None,
