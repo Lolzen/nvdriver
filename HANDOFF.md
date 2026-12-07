@@ -4,6 +4,26 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-D. Duplication cleanup on `series-cleanup` (2026-12-07 UTC, offline only)
+
+Report: `reports/dedup-audit-2026-12-07.md`. Changes:
+
+- Removed four GSP core modules that never reached `nv-rust.o_binary`: `gsp_msgq`, `gsp_hs_falcon`,
+  `gsp_rpc_codec` and `gsp_live`.
+- Shared the GSP/Ada little-endian byte helpers as `nv_rs_core::le::idx`.
+- Shared the firmware-loader request between both GSP stacks as `firmware_pack::request_cstr` /
+  `request_bytes`.
+- The `ga10x_gsp=0` fallback stack is kept on purpose.
+
+**Ledger impact:** the `gsp_rm_rpcs` domain now counts what the driver really sends or handles, with every
+other RPC and event checked against the stock sources one by one:
+
+- 24 PORTED;
+- 221 INTENTIONALLY_EXCLUDED, each with the stock guard in its note;
+- 37 MISSING: real gaps, so `test_ledger_integrity` reports them by design.
+
+Nothing here has run on hardware.
+
 ## 0-U. GMCAPI path upstreamed into master in eight PRs (2026-12-06 UTC)
 
 Sections 0-P and 0-615 below are the branch history (`nv615`, `nv615-renew`, `ada-profiles`); this is how that work
