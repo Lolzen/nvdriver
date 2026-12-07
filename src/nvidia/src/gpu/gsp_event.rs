@@ -57,7 +57,23 @@ pub struct RpcAbi {
     pub bugcodes: &'static [&'static str],
     /// `GPU_RECOVERY_EVENT_TYPE` (name without the prefix, value): numbered per release.
     pub recovery_types: &'static [(&'static str, u32)],
+    /// What `kgspInitRm` sends once GSP-RM answers.
+    pub boot: Boot,
     pub layouts: &'static [Struct],
+}
+
+/// What `kgspInitRm` sends once GSP-RM answers, with its default values (`tools/gsp_rpc_profile.py`).
+pub struct Boot {
+    /// `NV_RM_RPC_SET_GUEST_SYSTEM_INFO` before `GET_GSP_STATIC_INFO` (580.178.04 on every GSP client; 615.71.09
+    /// and later from the vGPU guest paths only).
+    pub guest_system_info: bool,
+    /// `VGX_MAJOR_VERSION_NUMBER`, `VGX_MINOR_VERSION_NUMBER` (`vgpu_version.h`).
+    pub vgx_version: (u32, u32),
+    /// `INIT_GSP_TRACE_CRASH_BUFFER`: records per RATS buffer (`RmGspTraceCrashLoggingBufferSize` default); 0 when
+    /// the release does not send it.
+    pub trace_records: u32,
+    /// `sizeof` one RATS record.
+    pub trace_record_bytes: u32,
 }
 
 impl Struct {

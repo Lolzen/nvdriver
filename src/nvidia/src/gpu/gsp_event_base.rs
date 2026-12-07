@@ -2,7 +2,7 @@
 //! The GSP-RM RPC interface of 580.178.04, the release nvidia_rs runs without a driver profile
 //! (`crate::gpu::gsp_event`).
 
-use crate::gpu::gsp_event::{Dispatch, Field, RpcAbi, Struct};
+use crate::gpu::gsp_event::{Boot, Dispatch, Field, RpcAbi, Struct};
 
 #[rustfmt::skip]
 pub static BASE: RpcAbi = RpcAbi {
@@ -325,7 +325,13 @@ pub static BASE: RpcAbi = RpcAbi {
         ("SYS_REBOOT", 2),
         ("GPU_REBOOT", 3),
     ],
+    boot: Boot { guest_system_info: true, vgx_version: (0x2b, 0x13), trace_records: 50, trace_record_bytes: 32 },
     layouts: &[
+        Struct { name: "idle_channel_list_v03_00", bytes: 12, fields: &[
+            Field { name: "phClient", offset: 0, size: 4, count: 1 },
+            Field { name: "phDevice", offset: 4, size: 4, count: 1 },
+            Field { name: "phChannel", offset: 8, size: 4, count: 1 },
+        ] },
         Struct { name: "rpc_dump_protobuf_component_v18_12", bytes: 16, fields: &[
             Field { name: "component", offset: 0, size: 2, count: 1 },
             Field { name: "nvDumpType", offset: 2, size: 1, count: 1 },

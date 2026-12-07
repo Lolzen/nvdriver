@@ -213,6 +213,12 @@ fn synthetic_future_release() {
         bootup_unlocked: &[],
         bugcodes: &["Unknown Error"],
         recovery_types: &[("REFRESH", 0), ("GPU_BUS_RESET", 1)],
+        boot: Boot {
+            guest_system_info: false,
+            vgx_version: (0, 0),
+            trace_records: 0,
+            trace_record_bytes: 0,
+        },
         layouts: &[Struct {
             name: "rpc_trigger_bugcheck_v99_00",
             bytes: 8,
@@ -280,6 +286,12 @@ fn recovery_types_by_name() {
         bootup_unlocked: &[],
         bugcodes: &[],
         recovery_types: &[("REFRESH", 0), ("GPU_REPLACE", 1)],
+        boot: Boot {
+            guest_system_info: false,
+            vgx_version: (0, 0),
+            trace_records: 0,
+            trace_record_bytes: 0,
+        },
         layouts: &[],
     };
     assert_eq!(unported(&NEW), Some("GPU_REPLACE"));

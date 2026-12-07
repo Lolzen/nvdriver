@@ -100,6 +100,7 @@ pub mod gsp_event;
 pub mod gsp_gmc;
 pub mod gsp_image;
 pub mod gsp_pointer_controls;
+pub mod gsp_request;
 pub mod gsp_rpc;
 pub mod gsp_sequencer;
 pub mod gsp_split_turing;

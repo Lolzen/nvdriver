@@ -34,7 +34,9 @@ BASE_RS = ROOT / "src/nvidia/src/gpu/gsp_event_base.rs"
 # request structures nvidia_rs fills (the senders in rpc.c name them; looked up by prefix, newest version)
 SENT = ("rpc_ecc_notifier_write_ack", "rpc_set_guest_system_info", "rpc_idle_channels", "rpc_update_bar_pde",
         "rpc_switch_to_vga", "rpc_log", "rpc_init_gsp_trace_crash_buffer", "rpc_gpu_exec_reg_ops",
-        "rpc_dump_protobuf_component")
+        "rpc_dump_protobuf_component",
+        # the element of rpc_idle_channels' channel_list
+        "idle_channel_list")
 
 SCALARS = {"NvU8": 1, "NvS8": 1, "NvBool": 1, "char": 1, "NvU16": 2, "NvS16": 2, "NvU32": 4, "NvS32": 4,
            "NvV32": 4, "NvHandle": 4, "NV_STATUS": 4, "NvU64": 8, "NvS64": 8, "NvP64": 8, "RmPhysAddr": 8}
@@ -223,6 +225,81 @@ def enum_values(tree: Path, typedef: str) -> list:
     return out
 
 
+def _define(text: str, name: str):
+    m = re.search(r"(?m)^\s*#\s*define\s+" + re.escape(name) + r"\s+(\S+)", text)
+    return m.group(1) if m else None
+
+
+def _int(v: str) -> int:
+    v = v.strip("()").rstrip("uUlL")
+    return int(v, 16) if v.lower().startswith("0x") else int(v, 10)
+
+
+def rats_record_bytes(tree: Path, name: str) -> int:
+    """`sizeof(name)` for the RATS record types of cl90cdtrace.h: a `#define`/`typedef` alias chain ending in
+    `NV_RATS_RECORD_SIZE_<suffix>` (a record with a union states its size there) or in a structure of scalars."""
+    text = strip_comments((tree / "src/common/sdk/nvidia/inc/class/cl90cdtrace.h").read_text(errors="replace"))
+    for _ in range(8):
+        alias = _define(text, name)
+        td = re.search(r"typedef\s+(\w+)\s+" + re.escape(name) + r"\s*;", text)
+        if alias:
+            name = alias
+        elif td:
+            name = td.group(1)
+        else:
+            break
+    suffix = re.search(r"_(V\d+)$", name)
+    stated = suffix and _define(text, "NV_RATS_RECORD_SIZE_" + suffix.group(1))
+    if stated:
+        return _int(stated)
+    m = re.search(r"typedef struct " + re.escape(name) + r"\s*\{([^{}]*)\}\s*" + re.escape(name) + r"\s*;", text)
+    if not m:
+        die(f"cl90cdtrace.h: no size for {name}")
+    off = 0
+    for t, _n in re.findall(r"(\w+)\s+(\w+)\s*;", m.group(1)):
+        sz = SCALARS.get(t) or die(f"cl90cdtrace.h: {name}: type {t}")
+        off = (off + sz - 1) // sz * sz + sz
+    return (off + 7) // 8 * 8
+
+
+def boot(tree: Path) -> dict:
+    """What kgspInitRm (kernel_gsp.c) sends once GSP-RM answers, with the values it sends by default.
+
+    - ``guest_system_info``: NV_RM_RPC_SET_GUEST_SYSTEM_INFO, with the release's VGX version (vgpu_version.h).
+      580.178.04 sends it on every GSP client; 615.71.09 and later only from the vGPU guest paths of rpc.c.
+    - ``trace_crash``: the RATS crash buffer (kgspInitGspTraceCrashBuffer / kgspInitRatsCrashBuffer) and
+      INIT_GSP_TRACE_CRASH_BUFFER: on by default (RmGspTraceCrashLogging), the default number of records and the
+      size of one; 0 records when the release does not send it.
+    """
+    src = (tree / "src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c").read_text(errors="replace")
+    init = function_body("kgspInitRm_IMPL", src)
+    if init is None:
+        die("kernel_gsp.c: no kgspInitRm_IMPL")
+    init = strip_comments(init)
+    vgx = (tree / "src/nvidia/inc/kernel/vgpu/vgpu_version.h").read_text(errors="replace")
+    major, minor = _define(vgx, "VGX_MAJOR_VERSION_NUMBER"), _define(vgx, "VGX_MINOR_VERSION_NUMBER")
+    if major is None or minor is None:
+        die("vgpu_version.h: no VGX_MAJOR/MINOR_VERSION_NUMBER")
+    out = {"guest_system_info": "NV_RM_RPC_SET_GUEST_SYSTEM_INFO(" in init,
+           "vgx_version": [_int(major), _int(minor)], "trace_records": 0, "trace_record_bytes": 0}
+    call = re.search(r"\b(kgspInit\w*CrashBuffer)\s*\(\s*pGpu", init)
+    if call:
+        fn = strip_comments(function_body(call.group(1), src) or die(f"kernel_gsp.c: no {call.group(1)}"))
+        macro = (tree / "src/nvidia/inc/kernel/gpu/gsp/gsp_trace_rats_macro.h").read_text(errors="replace")
+        reg = strip_comments((tree / "src/nvidia/interface/nvrm_registry.h").read_text(errors="replace"))
+        on = (_define(macro, "KERNEL_GSP_TRACING_RATS_ENABLED") == "1"
+              and _define(reg, "NV_REG_STR_RM_GSP_TRACE_CRASH_LOGGING_DEFAULT")
+              == "NV_REG_STR_RM_GSP_TRACE_CRASH_LOGGING_ENABLE"
+              and "NV_RM_RPC_INIT_GSP_TRACE_CRASH_BUFFER" in fn)
+        rec = re.search(r"bufferSizeBytes\s*=\s*sizeof\((\w+)\)\s*\*\s*bufferSize", strip_comments(src))
+        if on:
+            if not rec:
+                die("kernel_gsp.c: no RATS record size")
+            out["trace_records"] = _int(_define(reg, "NV_REG_STR_RM_GSP_TRACE_CRASH_LOGGING_BUFFER_SIZE_DEFAULT"))
+            out["trace_record_bytes"] = rats_record_bytes(tree, rec.group(1))
+    return out
+
+
 def extract(tree: Path) -> dict:
     fns, evs = enums(tree)
     disp, unlocked = dispatch(tree)
@@ -238,7 +315,7 @@ def extract(tree: Path) -> dict:
             sent[prefix] = names[-1]
             layouts[names[-1]] = lay.layout(names[-1])
     return {"functions": fns, "events": evs, "dispatch": disp, "bootup_unlocked": unlocked,
-            "sent": sent, "layouts": layouts, "bugcodes": bugcodes(tree),
+            "sent": sent, "layouts": layouts, "bugcodes": bugcodes(tree), "boot": boot(tree),
             **{k: enum_values(tree, t) for k, t in ENUM_VALUES.items()}}
 
 
@@ -274,7 +351,12 @@ def render_abi(name: str, release: str, data: dict) -> str:
     for key in ENUM_VALUES:
         lines += ["    ],", f"    {key}: &["]
         lines += [f"        ({rust_str(n)}, {v})," for n, v in data[key]]
-    lines += ["    ],", "    layouts: &["]
+    b = data["boot"]
+    lines += ["    ],",
+              f"    boot: Boot {{ guest_system_info: {str(b['guest_system_info']).lower()}, "
+              f"vgx_version: ({b['vgx_version'][0]:#x}, {b['vgx_version'][1]:#x}), "
+              f"trace_records: {b['trace_records']}, trace_record_bytes: {b['trace_record_bytes']} }},",
+              "    layouts: &["]
     for sname, l in sorted(data["layouts"].items()):
         lines.append(f"        Struct {{ name: {rust_str(sname)}, bytes: {l['bytes']}, fields: &[")
         for f in l["fields"]:
@@ -289,7 +371,7 @@ def render_base(data: dict) -> str:
     head = ("// Generated by tools/gsp_rpc_profile.py --base from analysis/gsp-rpc/580.178.04.json; do not edit.\n"
             "//! The GSP-RM RPC interface of 580.178.04, the release nvidia_rs runs without a driver profile\n"
             "//! (`crate::gpu::gsp_event`).\n\n"
-            "use crate::gpu::gsp_event::{Dispatch, Field, RpcAbi, Struct};\n\n")
+            "use crate::gpu::gsp_event::{Boot, Dispatch, Field, RpcAbi, Struct};\n\n")
     return head + render_abi("BASE", "580.178.04", data)
 
 

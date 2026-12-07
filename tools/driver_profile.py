@@ -1002,7 +1002,7 @@ def render_profile(version: str) -> str:
 
 def render_rpc(version: str, data: dict) -> str:
     return (GENERATED.format(version) + "\n//! The GSP-RM RPC interface of this release (`crate::gpu::gsp_event`).\n\n"
-            "use crate::gpu::gsp_event::{Dispatch, Field, RpcAbi, Struct};\n\n"
+            "use crate::gpu::gsp_event::{Boot, Dispatch, Field, RpcAbi, Struct};\n\n"
             + gsp_rpc_profile.render_abi("RPC", version, data))
 
 
@@ -1405,6 +1405,22 @@ def rpc_items(version: str, base: str) -> list:
             items.append(item("rpc", f"rpc:layout:{name}", f"`{d['structure']}` lacks or resized "
                               f"{', '.join(lost)}, which gsp_event::decode reads", True,
                               evidence={"release": lay}))
+    # the requests nvidia_rs fills (gsp_request, by field name): a field added or moved is ported, not guessed
+    for prefix in sorted(set(old.get("sent", {})) | set(new.get("sent", {}))):
+        sa, sb = old.get("sent", {}).get(prefix), new.get("sent", {}).get(prefix)
+        la = old["layouts"].get(sa) if sa else None
+        lb = new["layouts"].get(sb) if sb else None
+        if la == lb:
+            continue
+        what = "removed" if lb is None else "new" if la is None else f"layout changed ({sa} -> {sb})"
+        items.append(item("rpc", f"rpc:request:{prefix}", f"request `{prefix}` {what} (crate::gpu::gsp_request)",
+                          True, evidence={"base": [base, la], "release": lb}))
+    # what kgspInitRm sends once GSP-RM answers (gsp_event::Boot)
+    ba, bb = old.get("boot", {}), new.get("boot", {})
+    for key in sorted(set(ba) | set(bb)):
+        if ba.get(key) != bb.get(key):
+            items.append(item("rpc", f"rpc:boot:{key}", f"kgspInitRm `{key}`: {ba.get(key)} -> {bb.get(key)}",
+                              key != "vgx_version", evidence={"base": [base, ba.get(key)], "release": bb.get(key)}))
     return items
 
 

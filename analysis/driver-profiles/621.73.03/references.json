@@ -644,6 +644,16 @@
   "sha256": "28e428cfdcd7bd3881d8c99cb1eb6089eae1071b130762abc83b31f7bf8823d4",
   "body_sha256": "28e428cfdcd7bd3881d8c99cb1eb6089eae1071b130762abc83b31f7bf8823d4"
  },
+ "rpcIdleChannels_v03_00": {
+  "file": "src/nvidia/src/kernel/vgpu/rpc.c",
+  "sha256": "dab6a47df8cffafc2b6e6325adc68865e459306f9e68d1605e4b92639a089851",
+  "body_sha256": "dab6a47df8cffafc2b6e6325adc68865e459306f9e68d1605e4b92639a089851"
+ },
+ "rpcInitGspTraceCrashBuffer_v03_00": {
+  "file": "src/nvidia/src/kernel/vgpu/rpc.c",
+  "sha256": "d80d811165e0b618b9f53b79db50d6b87ebcb1473b8d1c855b0970a9abaf0925",
+  "body_sha256": "d80d811165e0b618b9f53b79db50d6b87ebcb1473b8d1c855b0970a9abaf0925"
+ },
  "rpcRmApiAlloc_GSP": {
   "file": "src/nvidia/src/kernel/vgpu/rpc.c",
   "sha256": "c82e9d058a23503fb4f5bbbdb7a400ef5b4fbd9abbfcfdcbc132ccc942e55eab",

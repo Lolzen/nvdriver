@@ -1,4 +1,13 @@
 {
+ "boot": {
+  "guest_system_info": false,
+  "trace_record_bytes": 32,
+  "trace_records": 50,
+  "vgx_version": [
+   48,
+   12
+  ]
+ },
  "bootup_unlocked": [
   "UCODE_LIBOS_PRINT",
   "GSP_LOCKDOWN_NOTICE",
@@ -509,6 +518,33 @@
   "VGPU_PF_REG_READ32": 63
  },
  "layouts": {
+  "idle_channel_list_v03_00": {
+   "align": 4,
+   "bytes": 12,
+   "fields": [
+    {
+     "count": 1,
+     "name": "phClient",
+     "offset": 0,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "phDevice",
+     "offset": 4,
+     "size": 4,
+     "type": "NvU32"
+    },
+    {
+     "count": 1,
+     "name": "phChannel",
+     "offset": 8,
+     "size": 4,
+     "type": "NvU32"
+    }
+   ]
+  },
   "rpc_dump_protobuf_component_v18_12": {
    "align": 4,
    "bytes": 16,
@@ -1634,6 +1670,7 @@
   ]
  ],
  "sent": {
+  "idle_channel_list": "idle_channel_list_v03_00",
   "rpc_dump_protobuf_component": "rpc_dump_protobuf_component_v18_12",
   "rpc_gpu_exec_reg_ops": "rpc_gpu_exec_reg_ops_v12_01",
   "rpc_idle_channels": "rpc_idle_channels_v03_00",
