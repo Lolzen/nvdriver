@@ -90,36 +90,17 @@ fn gmcapi_matches_reference_trace() {
                 max_response,
                 status,
                 answer_size,
-            } => {
-                log.push(format!("request {command:#x} {sequence} {size}"));
-                // the caller places the request data behind the header (`portMemCopy(pRpcHdr->data, ...)`)
-                let n = (size as usize).min(buf.len() - GMCAPI_HEADER_BYTES);
-                buf[GMCAPI_HEADER_BYTES..GMCAPI_HEADER_BYTES + n].copy_from_slice(&data[..n]);
-                match stage_gmc_request(&mut buf, command, sequence, size, max_response) {
-                    Err(s) => {
-                        log.push(String::from("ASSERT"));
-                        log.push(format!("-> {s} {max_response} {size} 0"));
-                    }
-                    Ok(len) => {
-                        log.push(format!("SEND 38 {len} 1 {}", fnv(&buf[..len as usize])));
-                        // GSP-RM's answer, as the fake kgspSendRpc writes it
-                        GmcApiHeader::response(command, answer_size, u64::from(sequence), status)
-                            .encode(&mut buf)
-                            .unwrap();
-                        match finish_gmc_response(&buf, max_response) {
-                            Err(s) => {
-                                log.push(String::from("ASSERT"));
-                                log.push(format!("-> {s} {max_response} {size} {sequence}"));
-                            }
-                            Ok((st, sz)) => {
-                                assert_eq!(st, status);
-                                assert_eq!(sz, if status == 0 { answer_size } else { 0 });
-                                log.push(format!("-> 0 {st} {answer_size} {sequence}"));
-                            }
-                        }
-                    }
-                }
-            }
+            } => replay_request(
+                &mut log,
+                &mut buf,
+                &data,
+                command,
+                sequence,
+                size,
+                max_response,
+                status,
+                answer_size,
+            ),
             GmcStep::Drain {
                 nvdm_type,
                 word,
@@ -140,6 +121,67 @@ fn gmcapi_matches_reference_trace() {
     assert_eq!(log.len(), vectors::TRACE.len(), "trace length");
     for (i, (got, want)) in log.iter().zip(vectors::TRACE.iter()).enumerate() {
         assert_eq!(got, want, "trace line {i}");
+    }
+}
+
+/// One `GmcStep::Request` (`gpuSendGmcRpc_KERNEL` with a scripted answer) as the reference harness logs it. The 615
+/// shape logs `-> <return> <status> <size> <sequence>` of the caller's `GMCAPI_HEADER` (whose `max_response_size`
+/// shares the word with `status`); the `GMCAPI_CONTEXT` shape ([`gmc::context_send`]) logs
+/// `-> <return> <outParamSize> <status> <size> <sequence>` of the message buffer's header, cleared before the step.
+#[allow(clippy::too_many_arguments)]
+fn replay_request(
+    log: &mut Vec<String>,
+    buf: &mut [u8],
+    data: &[u8],
+    command: u32,
+    sequence: u32,
+    size: u32,
+    max_response: u32,
+    status: u32,
+    answer_size: u32,
+) {
+    let ctx = gmc::context_send();
+    log.push(format!("request {command:#x} {sequence} {size}"));
+    // the caller places the request data behind the header (`portMemCopy(pRpcHdr->data, ...)`)
+    let n = (size as usize).min(buf.len() - GMCAPI_HEADER_BYTES);
+    buf[GMCAPI_HEADER_BYTES..GMCAPI_HEADER_BYTES + n].copy_from_slice(&data[..n]);
+    match stage_gmc_request(buf, command, sequence, size, max_response) {
+        Err(s) => {
+            log.push(String::from("ASSERT"));
+            log.push(if ctx {
+                format!("-> {s} 0 0 0 0")
+            } else {
+                format!("-> {s} {max_response} {size} 0")
+            });
+        }
+        Ok(len) => {
+            log.push(format!("SEND 38 {len} 1 {}", fnv(&buf[..len as usize])));
+            // GSP-RM's answer, as the fake kgspSendRpc writes it
+            GmcApiHeader::response(command, answer_size, u64::from(sequence), status)
+                .encode(buf)
+                .unwrap();
+            match finish_gmc_response(buf, max_response) {
+                Err(s) => {
+                    log.push(String::from("ASSERT"));
+                    log.push(if ctx {
+                        format!("-> {s} 0 {status} {answer_size} {sequence}")
+                    } else {
+                        format!("-> {s} {max_response} {size} {sequence}")
+                    });
+                }
+                Ok((st, sz)) => {
+                    assert_eq!(st, status);
+                    assert_eq!(sz, if status == 0 { answer_size } else { 0 });
+                    // 615: gpuSendGmcRpc returns NV_OK and its caller reads the status from the header; from 620 on
+                    // it returns GSP-RM's status and sets outParamSize only for an answer that succeeded
+                    log.push(if ctx {
+                        format!("-> {st} {sz} {status} {answer_size} {sequence}")
+                    } else {
+                        format!("-> 0 {st} {answer_size} {sequence}")
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -195,11 +237,10 @@ fn replay_drain(
     log.push(format!("-> {r}"));
 }
 
-/// The event and drain steps of every profile's `vectors/gmcapi.rs`, replayed under that profile (its GMCAPI table
-/// and NVKV keys). The request steps are replayed for 615.71.09 only (`gmcapi_matches_reference_trace`): 620.85.02
-/// changed `gpuSendGmcRpc_KERNEL` (`GMCAPI_CONTEXT`, the large-RPC limit), an open item of its report until ported.
+/// Every step of every profile's `vectors/gmcapi.rs`, replayed under that profile (its GMCAPI table, NVKV keys and
+/// `gpuSendGmcRpc_KERNEL` shape).
 #[test]
-fn gmcapi_events_and_drains_match_every_profile() {
+fn gmcapi_matches_every_profile() {
     macro_rules! gmcapi_vectors {
         ($($m:ident),*) => {
             $(mod $m {
@@ -252,7 +293,24 @@ fn gmcapi_events_and_drains_match_every_profile() {
                     expected_func,
                     expected_sequence,
                 ),
-                GmcStep::Request { .. } => continue,
+                GmcStep::Request {
+                    command,
+                    sequence,
+                    size,
+                    max_response,
+                    status,
+                    answer_size,
+                } => replay_request(
+                    &mut log,
+                    &mut buf,
+                    &data,
+                    command,
+                    sequence,
+                    size,
+                    max_response,
+                    status,
+                    answer_size,
+                ),
             }
             assert_eq!(log, *want, "{}: step {i}", profile.version);
         }

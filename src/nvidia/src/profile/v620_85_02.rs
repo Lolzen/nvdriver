@@ -48,6 +48,7 @@ pub static PROFILE: DriverProfile = DriverProfile {
     },
     layout: Layout {
         gmc: Gmc {
+            context_send: 0x1,
             err_internal_rm_error: 0x9e,
             err_invalid_command_id: 0x92,
             err_max_response_size_too_small: 0x95,

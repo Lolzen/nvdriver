@@ -115,6 +115,9 @@ pub struct RmArgs {
 
 /// GMCAPI over the RM queue: limits and status codes.
 pub struct Gmc {
+    /// `gpuSendGmcRpc_KERNEL` takes the `GMCAPI_CONTEXT` (1, 620.85.02 on): it also refuses a `maxOutParamSize`
+    /// past the payload and returns GSP-RM's status. 0: it takes a `GMCAPI_HEADER` and the caller's buffers.
+    pub context_send: u32,
     /// `gspMsgQueueGetMaxRpcSize` for the queue's maximum element
     pub max_rpc_size: u32,
     /// `maxStaticInfoDataSize` of `kgspSendGspInit`

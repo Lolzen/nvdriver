@@ -359,6 +359,16 @@ PROFILE_SOURCE_EXPR = {
 }
 
 
+# Behaviour told by a function's signature: profile field -> (file under the tree root, function, {parameter type:
+# value}). The definition must be found once and name exactly one of the types.
+PROFILE_SIGNATURE_FACTS = {
+    # gpuSendGmcRpc_KERNEL taking the GMCAPI_CONTEXT (620.85.02 on) also refuses a maxOutParamSize past the payload
+    # and returns GSP-RM's status; 615.71.09's takes a GMCAPI_HEADER and the caller's buffers
+    "layout.gmc.context_send": ("src/nvidia/src/kernel/gpu/gpu.c", "gpuSendGmcRpc_KERNEL",
+                                {"GMCAPI_CONTEXT": 1, "GMCAPI_HEADER": 0}),
+}
+
+
 def _live_source(path: Path) -> str:
     """The file without its C comments, so a commented-out assignment is not taken for the live one."""
     return re.sub(r"/\*.*?\*/|//[^\n]*", " ", path.read_text(), flags=re.S)
@@ -401,6 +411,16 @@ def profile_values(root: Path, facts: dict) -> tuple:
             values[field] = int(found[0], base)
         else:
             missing[field] = f"{rel}: /{pattern}/ matches {len(found)} times ({found}), used in {use_rel}"
+    for field, (rel, fn, shapes) in PROFILE_SIGNATURE_FACTS.items():
+        path = root / rel
+        heads = ([m.group(1) for m in re.finditer(rf"(?m)^{re.escape(fn)}\s*\(([^{{;]*)\)\s*\{{", _live_source(path))]
+                 if path.is_file() else [])
+        hits = {v for h in heads for k, v in shapes.items() if re.search(rf"\b{k}\b", h)}
+        if len(heads) == 1 and len(hits) == 1:
+            values[field] = hits.pop()
+        else:
+            missing[field] = (f"{rel}: {fn} defined {len(heads)} times, its parameters name "
+                              f"{len(hits)} of {sorted(shapes)}")
     for field, (rel, pattern, expr) in PROFILE_SOURCE_EXPR.items():
         path = root / rel
         n = len(re.findall(pattern, _live_source(path))) if path.is_file() else 0

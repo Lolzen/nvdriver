@@ -1607,8 +1607,13 @@ pub mod gmc {
         &crate::profile::current().layout.gmc
     }
     /// `pRpc->maxRpcSize` = `gspMsgQueueGetMaxRpcSize(queueElementSizeMax, queueElementHdrSize)` (`kernel_gsp.c:3550`).
+    /// On a GSP client `largeRpcSize` is the same (`kgspInitRm`).
     pub fn max_rpc_size() -> u32 {
         p().max_rpc_size
+    }
+    /// The release's `gpuSendGmcRpc_KERNEL` takes the `GMCAPI_CONTEXT` (`crate::profile::Gmc::context_send`).
+    pub fn context_send() -> bool {
+        p().context_send != 0
     }
     /// `maxStaticInfoDataSize` of `kgspSendInitRpcs_IMPL`: the `max_response_size` of `GSP_INIT`.
     pub fn gsp_init_max_response() -> u32 {
@@ -1634,7 +1639,9 @@ pub mod gmc {
 /// `gpuSendGmcRpc_KERNEL` up to `kgspSendRpc`: writes the `GMCAPI_HEADER` (command, request size, `sequence`
 /// from the RPC sequence counter, `max_response_size`, reserved words zero) at the start of `payload` (the queue
 /// element's `noEncryption.payload`). The request data must already be at `payload[GMCAPI_HEADER_BYTES..]`.
-/// Returns the NVDM payload size to send (`size + sizeof(GMCAPI_HEADER)`) or an `NV_STATUS`.
+/// Returns the NVDM payload size to send (`size + sizeof(GMCAPI_HEADER)`) or an `NV_STATUS`. A release whose send
+/// takes the `GMCAPI_CONTEXT` ([`gmc::context_send`], 620.85.02 on) refuses a `max_response_size` past the payload
+/// as well, before anything is staged.
 pub fn stage_gmc_request(
     payload: &mut [u8],
     command: u32,
@@ -1643,7 +1650,8 @@ pub fn stage_gmc_request(
     max_response_size: u32,
 ) -> core::result::Result<u32, u32> {
     use crate::gpu::gsp_rpc::{GmcApiHeader, GMCAPI_HEADER_BYTES};
-    if request_size > gmc::max_rpc_size() - GMCAPI_HEADER_BYTES as u32 {
+    let max_payload = gmc::max_rpc_size() - GMCAPI_HEADER_BYTES as u32;
+    if request_size > max_payload || (gmc::context_send() && max_response_size > max_payload) {
         return Err(gmc::err_request_size_too_large());
     }
     GmcApiHeader::request(
