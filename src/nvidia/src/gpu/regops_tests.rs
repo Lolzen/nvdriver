@@ -114,7 +114,14 @@ fn exec_checks_in_stock_order() {
         Ok(())
     );
     assert_eq!((ops[2], ops[34]), (0, op_status::INVALID_OFFSET));
-    assert_eq!(ops_copy_bytes(0), Ok(0));
-    assert_eq!(ops_copy_bytes(32768), Ok(1 << 20));
-    assert_eq!(ops_copy_bytes(32769), Err(status::INVALID_ARGUMENT));
+    assert_eq!(param_copy(0, 0), Ok(0));
+    assert_eq!(param_copy(0, 0x1000), Err(status::INVALID_ARGUMENT));
+    assert_eq!(param_copy(1, 0), Err(status::INVALID_ARGUMENT));
+    assert_eq!(param_copy(32768, 0x1000), Ok(1 << 20));
+    assert_eq!(param_copy(32769, 0x1000), Err(status::INVALID_ARGUMENT));
+    // regOpCount x 32 past NvU32: an invalid size, not a small one
+    assert_eq!(
+        param_copy(0x0800_0001, 0x1000),
+        Err(status::INVALID_ARGUMENT)
+    );
 }

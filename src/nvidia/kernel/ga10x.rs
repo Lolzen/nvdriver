@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn nv_rs_rm_api_unlock();
     fn nv_rs_rmapi_node_lock();
     fn nv_rs_rmapi_node_unlock();
+    fn nv_rs_unpriv_profiling() -> bool;
 }
 
 const MAX_GPUS: usize = 8;
@@ -197,6 +198,12 @@ pub(crate) struct Ga10xGpu {
     /// GSP-RM 615 accepted the RUSD buffer (`NV2080_CTRL_CMD_INTERNAL_INIT_USER_SHARED_DATA`, `gsp_route::rusd_link`):
     /// unlinked again before GSP-RM unloads.
     pub rusd_linked: bool,
+    /// `pGpu->userRegisterAccessMap` (`gpuConstructUserRegisterAccessMap`): a bit per 32-bit BAR0 word a
+    /// non-admin `GPU_EXEC_REG_OPS` may touch; null when GSP-RM reports no map.
+    access_map: *mut u8,
+    access_map_len: usize,
+    /// `deviceMappings[0].gpuNvLength`: the BAR0 length `gpuValidateRegOffset` bounds offsets with.
+    pub bar0_len: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -516,6 +523,96 @@ impl Ga10xGpu {
         } else {
             Ok((st, None))
         }
+    }
+
+    /// `gpuConstructUserRegisterAccessMap`: `NV2080_CTRL_CMD_INTERNAL_GPU_GET_USER_REGISTER_ACCESS_MAP`, then
+    /// the map inflated from its gzip stream (all allowed without one) and, with profiling privileged
+    /// (`RmProfilingAdminOnly`, our `unpriv_profiling=0`), the profiling ranges denied. A size of 0 keeps no map.
+    #[inline(never)]
+    fn user_register_access_map(&mut self) -> Result<(), i32> {
+        use nv_rs_core::gpu::{gz_inflate, regops};
+        let r = &nv_rs_core::gpu::gsp_event::active().reg_ops;
+        let mut p = crate::ga10x_mem::params(regops::access_map_params_bytes(r))?;
+        self.internal_control(regops::CMD_INTERNAL_GET_USER_REGISTER_ACCESS_MAP, p.get())?;
+        let len = regops::access_map_bytes(p.get());
+        if len == 0 {
+            ga10x_gsp::note(self.pci, b"user register access map: none\0", 0, 0, 0, 0);
+            return Ok(());
+        }
+        let map = ga10x_gsp::alloc_zeroed(len);
+        if map.is_null() {
+            return Err(ENOMEM);
+        }
+        // Safety: gz_inflate::Scratch is valid all-zero (integer arrays).
+        let Some(mut scratch) = (unsafe { Heap::<gz_inflate::Scratch>::zeroed() }) else {
+            ga10x_gsp::free(map);
+            return Err(ENOMEM);
+        };
+        let privileged = !unsafe { nv_rs_unpriv_profiling() };
+        let m = unsafe { core::slice::from_raw_parts_mut(map, len) };
+        if let Err(st) = regops::build_access_map(r, p.get(), m, privileged, scratch.get()) {
+            ga10x_gsp::error(
+                self.pci,
+                b"user register access map failed (status, size, compressed)\0",
+                u64::from(st.0),
+                len as u64,
+                u64::from(fw::rd32(p.get(), 4).unwrap_or(0)),
+                0,
+            );
+            ga10x_gsp::free(map);
+            return Err(EIO);
+        }
+        self.access_map = map;
+        self.access_map_len = len;
+        ga10x_gsp::note(
+            self.pci,
+            b"user register access map (bytes, compressed, profiling privileged)\0",
+            len as u64,
+            u64::from(fw::rd32(p.get(), 4).unwrap_or(0)),
+            u64::from(privileged),
+            0,
+        );
+        Ok(())
+    }
+
+    /// `pGpu->userRegisterAccessMap`, `None` when GSP-RM reported none.
+    pub(crate) fn access_map(&self) -> Option<&[u8]> {
+        (!self.access_map.is_null())
+            .then(|| unsafe { core::slice::from_raw_parts(self.access_map, self.access_map_len) })
+    }
+
+    /// `rpcGpuExecRegOps_v12_01` for a validated `GPU_EXEC_REG_OPS` (`gsp_route`): `ops` the copied-in operations,
+    /// their results written back. The control status; a transport failure is `NV_ERR_INVALID_STATE`.
+    #[inline(never)]
+    pub(crate) fn exec_reg_ops(
+        &mut self,
+        client: u32,
+        object: u32,
+        p: &nv_rs_core::gpu::regops::ExecParams,
+        ops: &mut [u8],
+    ) -> u32 {
+        let abi = nv_rs_core::gpu::gsp_event::active();
+        let Some(f) = abi.function("GPU_EXEC_REG_OPS") else {
+            return nv_rs_core::rmapi::status::NOT_SUPPORTED.0;
+        };
+        if self.gsp.is_null() || self.scratch.is_null() {
+            return nv_rs_core::rmapi::status::INVALID_STATE.0;
+        }
+        let buf = unsafe { core::slice::from_raw_parts_mut(self.scratch, SCRATCH_BYTES) };
+        let gsp = unsafe { &mut *self.gsp };
+        nv_rs_core::gpu::gsp_request::exec_reg_ops_run(
+            abi,
+            client,
+            object,
+            p,
+            ops,
+            buf,
+            |b, d, t| match gsp.rpc_declared(f, b, d, t) {
+                Ok((0, private)) => Ok(private),
+                Ok((res, _)) => Err(res),
+                Err(_) => Err(nv_rs_core::rmapi::status::INVALID_STATE.0),
+            },
+        )
     }
 
     /// A request CPU-RM sends to GSP-RM on its own, by the release's function name (`gsp_event::active`): `encode`
@@ -1386,6 +1483,9 @@ impl Ga10xGpu {
             return Err(ENODEV);
         }
         self.mem.init(self.pci, info, pci.bar[1], pci.bar_len[1])?;
+        self.bar0_len = pci.bar_len[0];
+        // gpuStatePreInit: gpuConstructUserRegisterAccessMap once the internal objects are up (a failure fails it)
+        self.user_register_access_map()?;
         self.mem.v3 = self.boot_id().arch_family().map(|f| f.mmu_format())
             == Some(nv_rs_core::gpu::chip_arch::MmuFormat::Ver3);
         self.mem.ce_class_db = matches!(
@@ -1743,6 +1843,9 @@ impl Ga10xGpu {
         }
         ga10x_gsp::free(self.scratch);
         self.scratch = ptr::null_mut();
+        ga10x_gsp::free(self.access_map);
+        self.access_map = ptr::null_mut();
+        self.access_map_len = 0;
         (dma_leaked, pending_hbm_baseline)
     }
 }

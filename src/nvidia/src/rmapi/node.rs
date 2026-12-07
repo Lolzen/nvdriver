@@ -893,6 +893,21 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 len: 8 * count as usize,
             });
         }
+        if cmd == crate::gpu::regops::CMD_GPU_EXEC_REG_OPS
+            && params.len() == crate::gpu::regops::PARAMS_BYTES
+        {
+            // NV2080_CTRL_CMD_GPU_EXEC_REG_OPS: regOpCount x NV2080_CTRL_GPU_REG_OP at regOps, copied in and out
+            // whatever the status (`embedded_param_copy.c`); a count the copy refuses is answered by the handler
+            let p = crate::gpu::regops::ExecParams::parse(params)?;
+            return match crate::gpu::regops::param_copy(p.count, p.ops) {
+                Ok(len) if len != 0 => Some(Nested {
+                    input: p.ops,
+                    output: p.ops,
+                    len,
+                }),
+                _ => None,
+            };
+        }
         if cmd == 0x2080_0123 && params.len() == 16 {
             // NV2080_CTRL_CMD_GPU_GET_ENGINES: { u32 engineCount; u32 pad; NvP64 engineList; }
             let count = word(params, 0);

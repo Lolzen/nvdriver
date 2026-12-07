@@ -98,16 +98,18 @@ impl ExecParams {
     }
 }
 
-/// The embedded parameter copy of `regOps` (`embedded_param_copy.c`): `count` operations of
-/// [`REG_OP_BYTES`], none to copy for 0, `INVALID_ARGUMENT` past [`MAX_REG_OPS_BYTES`].
-pub fn ops_copy_bytes(count: u32) -> Result<usize, NvStatus> {
-    let n = (count as usize)
-        .checked_mul(REG_OP_BYTES)
+/// The embedded parameter copy of `regOps` (`embedded_param_copy.c`, `RMAPI_PARAM_COPY_INIT` and
+/// `rmapiParamsAcquire`): `regOpCount` x [`REG_OP_BYTES`] in `NvU32` (an overflow is an invalid size), a size
+/// without a pointer or a pointer without a size, and a size past [`MAX_REG_OPS_BYTES`], are `INVALID_ARGUMENT`;
+/// the bytes to copy in otherwise (0: none, the handler sees a NULL list).
+pub fn param_copy(count: u32, ptr: u64) -> Result<usize, NvStatus> {
+    let size = count
+        .checked_mul(REG_OP_BYTES as u32)
         .ok_or(status::INVALID_ARGUMENT)?;
-    if n > MAX_REG_OPS_BYTES {
+    if (size != 0) != (ptr != 0) || size as usize > MAX_REG_OPS_BYTES {
         return Err(status::INVALID_ARGUMENT);
     }
-    Ok(n)
+    Ok(size as usize)
 }
 
 /// `subdeviceCtrlCmdGpuExecRegOps_cmn` up to the RPC: the list checks, `initRegStatus`, `gpuValidateRegOps`.

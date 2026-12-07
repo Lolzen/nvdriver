@@ -724,8 +724,8 @@ fn gsp_host_side_controls_keep_cpu_rm_compute_policy_off_gsp_rm() {
     }
     let flags = control_info(0x2080_0195).unwrap().flags;
     assert_eq!(flags & 0x40, 0, "no ROUTE_TO_PHYSICAL");
-    // GPU_EXEC_REG_OPS: a user pointer never goes to GSP-RM
-    assert!(gsp_host_side_control(0x2080_0122));
+    // GPU_EXEC_REG_OPS: run by the kernel side (`gsp_route`), the operations inline in the RPC
+    assert!(!gsp_host_side_control(0x2080_0122));
     assert!(!gsp_host_side_control(0x2080_1303));
     assert!(!gsp_host_side_control(0x90e6_0102));
 }

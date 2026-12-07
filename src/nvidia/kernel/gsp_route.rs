@@ -15,6 +15,7 @@ use crate::ga10x_objects as objs;
 use crate::rmapi_node::Node;
 use nv_rs_core::gpu::cpu_rm_info;
 use nv_rs_core::gpu::ga10x_gsp as fw;
+use nv_rs_core::gpu::regops;
 use nv_rs_core::rmapi::pid_info as pi;
 use nv_rs_core::rmapi::rusd;
 
@@ -97,12 +98,7 @@ pub(crate) fn take_pre_unmapped_dma(
         let len = PRE_UNMAPPED_DMA_LEN;
         for i in 0..len {
             let (rgpu, rroot, rsid, rva, rsize) = PRE_UNMAPPED_DMA[i];
-            if rgpu == gpu
-                && rroot == root
-                && rsid == space_id
-                && rva == va
-                && rsize == size
-            {
+            if rgpu == gpu && rroot == root && rsid == space_id && rva == va && rsize == size {
                 PRE_UNMAPPED_DMA[i] = PRE_UNMAPPED_DMA[len - 1];
                 PRE_UNMAPPED_DMA_LEN = len - 1;
                 return true;
@@ -884,6 +880,59 @@ fn gr_info_v2_layout() -> (usize, usize, usize) {
     )
 }
 
+/// `NV2080_CTRL_CMD_GPU_EXEC_REG_OPS` on a GSP-RM subdevice, in stock's order: `embeddedParamCopyIn`
+/// (`CHECK_PARAMS_OR_RETURN`, then `rmapiParamsAcquire`'s size checks; the C side has copied `nested` in per
+/// `rmapi::node::nested_plan` and copies it out whatever the status), the control's flags ([`validate`]),
+/// `subdeviceCtrlCmdGpuExecRegOps_cmn` (`regops::exec_checks`: the list, `gpuValidateRegOps` against BAR0 and the
+/// user register access map unless the caller is an administrator), then `rpcGpuExecRegOps_v12_01`.
+#[inline(never)]
+fn exec_reg_ops(
+    g: &mut Ga10xGpu,
+    owner: u64,
+    client: u32,
+    object: u32,
+    params: &[u8],
+    nested: &mut [u8],
+) -> u32 {
+    if params.len() != regops::PARAMS_BYTES {
+        return ST_INVALID_ARGUMENT;
+    }
+    let Some(p) = regops::ExecParams::parse(params) else {
+        return ST_INVALID_ARGUMENT;
+    };
+    let len = match regops::param_copy(p.count, p.ops) {
+        Ok(len) => len,
+        Err(st) => return st.0,
+    };
+    if nested.len() != len {
+        // the C side copies exactly what `nested_plan` asked for: anything else is a plan this does not know
+        return ST_INVALID_STATE;
+    }
+    if let Err(st) = validate(
+        regops::CMD_GPU_EXEC_REG_OPS,
+        params.len(),
+        owner == KERNEL_MODESET_OWNER,
+        false,
+    ) {
+        return st;
+    }
+    let ops = (len != 0).then_some(&mut *nested);
+    let admin = unsafe { nv_rs_os_capable_admin() };
+    match ops {
+        Some(ops) => {
+            if let Err(st) =
+                regops::exec_checks(&p, Some(&mut *ops), g.bar0_len, admin, g.access_map())
+            {
+                return st.0;
+            }
+            g.exec_reg_ops(client, object, &p, ops)
+        }
+        None => regops::exec_checks(&p, None, g.bar0_len, admin, g.access_map())
+            .err()
+            .map_or(ST_INVALID_STATE, |st| st.0),
+    }
+}
+
 /// NVIDIA's kernel-side checks for a control before it goes to GSP-RM. `Err(status)` to answer with.
 #[inline(never)]
 fn validate(
@@ -955,7 +1004,13 @@ fn idle_channels_gsp(owner: u64, top: &[u8]) -> Option<u32> {
         _ => return Some(nv_rs_core::rmapi::status::INVALID_OBJECT_HANDLE.0),
     };
     let r = g.rpc_request("IDLE_CHANNELS", 64, |abi, b| {
-        nv_rs_core::gpu::gsp_request::idle_channels(abi, flags, timeout, &[(client, device, channel)], b)
+        nv_rs_core::gpu::gsp_request::idle_channels(
+            abi,
+            flags,
+            timeout,
+            &[(client, device, channel)],
+            b,
+        )
     });
     let st = request_status(r);
     trace(
@@ -1117,6 +1172,24 @@ pub(crate) fn pre(
         return None;
     }
     let g = ga10x::get(m.gpu)?;
+    // NV2080_CTRL_CMD_GPU_EXEC_REG_OPS: the CPU-RM's `subdeviceCtrlCmdGpuExecRegOps_cmn`, on every release (the list
+    // is a user pointer GSP-RM must never see; the operations go inline in GPU_EXEC_REG_OPS)
+    if cmd == regops::CMD_GPU_EXEC_REG_OPS && m.class == 0x2080 {
+        let st = exec_reg_ops(g, owner, client, object, params, nested);
+        wr(top, 28, st);
+        trace(
+            b"kernel-side: GPU_EXEC_REG_OPS (object, count, status)\0",
+            object,
+            if params.len() >= 24 {
+                rd(params, 20)
+            } else {
+                0
+            },
+            st,
+            0,
+        );
+        return Some(0);
+    }
     // the host-only controls below (`gsp_host_side_control`) stay on nvdriver's host Node on the GMCAPI path too:
     // 0x2080_8165 has bit 15 set, so the GSS-legacy rule of `pass_through_gmc` would otherwise send it to GSP-RM
     if g.gmc() && !nv_rs_core::rmapi::server::gsp_host_side_control(cmd) {
@@ -2066,7 +2139,8 @@ pub(crate) fn pre(
     }
     // the R620 translations target 580 GSP-RM; 615 GSP-RM takes the 615 interface's own sizes
     if !g.gmc() {
-        if nv_rs_core::rmapi::r620_translate::is_unsupported_r620_control_on_580(cmd, params.len()) {
+        if nv_rs_core::rmapi::r620_translate::is_unsupported_r620_control_on_580(cmd, params.len())
+        {
             wr(top, 28, ST_NOT_SUPPORTED);
             return Some(0);
         }
@@ -3140,8 +3214,10 @@ fn map_dma_ga10x_no_flush(
     kind_override: u32,
     raw_va: u64,
     committed_size: Option<u64>,
-) -> Result<Option<(Ga10xMapSpaceBinding, u64, bool)>, (u32, Option<Ga10xMapSpaceBinding>, bool, bool)>
-{
+) -> Result<
+    Option<(Ga10xMapSpaceBinding, u64, bool)>,
+    (u32, Option<Ga10xMapSpaceBinding>, bool, bool),
+> {
     let (resolved_mem, ctx_off) = node.classes.resolve_memory_with_offset(client, h_mem);
     let Some(mem_offset) = mem_offset.checked_add(ctx_off) else {
         return Err((ST_INVALID_ARGUMENT, None, false, true));
@@ -3253,15 +3329,17 @@ fn map_dma_ga10x_no_flush(
     let mut written_pages = 0u64;
     let res: Result<(), u32> = match mem.backing {
         nv_rs_core::rmapi::memory::Backing::Video { pte_kind, .. } => {
-            let Ok((kind, read_only, volatile)) = nv_rs_core::rmapi::memory::resolve_mapping_pte_attrs(
-                true,
-                flags,
-                kind_override,
-                false,
-                true,
-                pte_kind,
-                dma_pte_kind,
-            ) else {
+            let Ok((kind, read_only, volatile)) =
+                nv_rs_core::rmapi::memory::resolve_mapping_pte_attrs(
+                    true,
+                    flags,
+                    kind_override,
+                    false,
+                    true,
+                    pte_kind,
+                    dma_pte_kind,
+                )
+            else {
                 return Err((ST_INVALID_ARGUMENT, Some(binding), false, true));
             };
             let visit_res = node.classes.memory.visit_video_range(
@@ -3298,15 +3376,17 @@ fn map_dma_ga10x_no_flush(
             shared,
             ..
         } => {
-            let Ok((kind, read_only, volatile)) = nv_rs_core::rmapi::memory::resolve_mapping_pte_attrs(
-                true,
-                flags,
-                kind_override,
-                true,
-                gpu_cacheable,
-                0,
-                dma_pte_kind,
-            ) else {
+            let Ok((kind, read_only, volatile)) =
+                nv_rs_core::rmapi::memory::resolve_mapping_pte_attrs(
+                    true,
+                    flags,
+                    kind_override,
+                    true,
+                    gpu_cacheable,
+                    0,
+                    dma_pte_kind,
+                )
+            else {
                 return Err((ST_INVALID_ARGUMENT, Some(binding), false, true));
             };
             // shared pages and a GPU's RUSD buffer (written by GSP-RM, read by every 0xde object) map read-only
@@ -3343,15 +3423,17 @@ fn map_dma_ga10x_no_flush(
             r
         }
         nv_rs_core::rmapi::memory::Backing::UserPages { pages, .. } => {
-            let Ok((kind, read_only, volatile)) = nv_rs_core::rmapi::memory::resolve_mapping_pte_attrs(
-                true,
-                flags,
-                kind_override,
-                true,
-                false,
-                0,
-                dma_pte_kind,
-            ) else {
+            let Ok((kind, read_only, volatile)) =
+                nv_rs_core::rmapi::memory::resolve_mapping_pte_attrs(
+                    true,
+                    flags,
+                    kind_override,
+                    true,
+                    false,
+                    0,
+                    dma_pte_kind,
+                )
+            else {
                 return Err((ST_INVALID_ARGUMENT, Some(binding), false, true));
             };
             let start_pg = aligned_off >> 12;
@@ -3515,8 +3597,14 @@ fn post_map_memory_dma(
             if let Some(st) = node.commit_pending_post_dma_map(os, engine, root, space_id) {
                 Some(st.0)
             } else {
-                node.classes
-                    .bind_dma_map_space(client, h_dma, h_mem, raw_va & !0xfff, root, space_id);
+                node.classes.bind_dma_map_space(
+                    client,
+                    h_dma,
+                    h_mem,
+                    raw_va & !0xfff,
+                    root,
+                    space_id,
+                );
                 Some(0)
             }
         }
@@ -4777,7 +4865,11 @@ fn post_alloc(
         // the server's class flags before this), Display RM classes (0x0073 DispCommon, NvDisplay *70, DispSfUser *71,
         // DispCapabilities *73, Core/Window/WindowImm/CursorImm channels, DispSw, AnyChannel),
         // and ZBC (0x9096).
-        c if c == 0x2081 || c == 0x2082 || is_gsp_display_class(c) || is_gsp_sync_export_class(c) => {
+        c if c == 0x2081
+            || c == 0x2082
+            || is_gsp_display_class(c)
+            || is_gsp_sync_export_class(c) =>
+        {
             let par = find(client, parent)?;
             let g = ga10x::get(par.gpu)?;
             if is_disp_channel_class(class) {
@@ -6668,10 +6760,7 @@ pub(crate) fn ga10x_unmap_root(
             while done < total_pages {
                 let chunk = (total_pages - done).min(MAX_UNMAP_CHUNK);
                 let cur_va = va + (done << 12);
-                if g.mem
-                    .unmap4k_range_opt(root, cur_va, chunk, true)
-                    .is_err()
-                {
+                if g.mem.unmap4k_range_opt(root, cur_va, chunk, true).is_err() {
                     let _ = g.mem.fb_flush();
                     let _ = g.mem.tlb_invalidate(root);
                     return Some(nv_rs_core::rmapi::status::NO_MEMORY);
