@@ -1,7 +1,9 @@
 //! `gsp_request`: every release can encode every request nvidia_rs sends, at the release's own offsets.
 
+extern crate std;
 use super::*;
 use crate::gpu::gsp_event::{base, Boot, Field, RegOps, RpcAbi, Struct};
+use std::{vec, vec::Vec};
 
 fn abis() -> impl Iterator<Item = &'static RpcAbi> {
     core::iter::once(&base::BASE).chain(crate::profile::PROFILES.iter().map(|p| p.rpc))
@@ -300,4 +302,136 @@ fn guest_system_info_answer() {
         guest_system_info_verdict(abi, 0, &r[..off(s, "vgxVersionMinorNum") + 3]),
         None
     );
+}
+
+fn reg_op(offset: u32, value: u32) -> [u8; REG_OP_BYTES] {
+    let mut o = [0u8; REG_OP_BYTES];
+    o[0] = 1; // NV2080_CTRL_GPU_REG_OP_WRITE_32
+    o[2] = 0x5a; // stale status: sent as it stands
+    o[4..8].copy_from_slice(&0x11u32.to_le_bytes());
+    o[12..16].copy_from_slice(&offset.to_le_bytes());
+    o[20..24].copy_from_slice(&value.to_le_bytes());
+    o[28..32].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+    o
+}
+
+fn exec_params(count: u32) -> ExecParams {
+    ExecParams {
+        h_client_target: 0xc1,
+        h_channel_target: 0xc2,
+        non_transactional: true,
+        count,
+        ops: 0x7fff_0000,
+        route_flags: 2,
+        route: 0x1_0000_0003,
+    }
+}
+
+#[test]
+fn exec_reg_ops_chunks_every_release() {
+    for abi in abis() {
+        let r = abi.reg_ops.max_per_rpc as usize;
+        assert_eq!(r, 100, "{}", abi.release);
+        let rpc = abi.request("rpc_gpu_exec_reg_ops").unwrap();
+        assert_eq!(rpc.bytes, 56, "{}", abi.release);
+        let need = exec_reg_ops_max_payload(abi).unwrap();
+        assert_eq!(need, 56 + 100 * 32);
+        let count = 150u32;
+        let mut ops: Vec<u8> = (0..count).flat_map(|i| reg_op(i * 4, i)).collect();
+        let mut buf = vec![0u8; need];
+        let mut sent = Vec::new();
+        let st = exec_reg_ops_run(
+            abi,
+            0xa1,
+            0xa2,
+            &exec_params(count),
+            &mut ops,
+            &mut buf,
+            |b, declared, total| {
+                let n = rd32(b, 8 + 20) as usize;
+                sent.push((declared, total, n));
+                assert_eq!((rd32(b, 0), rd32(b, 4)), (0xa1, 0xa2));
+                assert_eq!((rd32(b, 8), rd32(b, 12)), (0xc1, 0xc2));
+                // reserved00 (where the control has bNonTransactional) and regOps stay zero
+                assert_eq!((rd32(b, 16), rd64(b, 8 + 40)), (0, 0));
+                assert_eq!((rd32(b, 8 + 24), rd64(b, 8 + 32)), (2, 0x1_0000_0003));
+                let first = rd32(b, 56 + 12) / 4;
+                for i in 0..n {
+                    let at = 56 + i * 32;
+                    assert_eq!((b[at], b[at + 2], rd32(b, at + 4)), (1, 0x5a, 0x11));
+                    assert_eq!(rd32(b, at + 12), (first + i as u32) * 4);
+                    assert_eq!(rd32(b, at + 28), 0xffff_ffff);
+                    // GSP-RM's answer
+                    b[at + 2] = 0;
+                    let lo = rd32(b, at + 20) ^ 0xffff;
+                    b[at + 20..at + 24].copy_from_slice(&lo.to_le_bytes());
+                    b[at + 16..at + 20].copy_from_slice(&7u32.to_le_bytes());
+                }
+                // the second chunk is refused by GSP-RM: skipped, and its status is the call's
+                Ok(if first == 0 { 0 } else { 0x1f })
+            },
+        );
+        assert_eq!(st, 0x1f, "{}", abi.release);
+        assert_eq!(sent, vec![(56, 56 + 3200, 100), (56, 56 + 1600, 50)]);
+        for i in 0..count as usize {
+            let o = &ops[i * 32..i * 32 + 32];
+            if i < 100 {
+                assert_eq!((o[2], rd32(o, 16), rd32(o, 20)), (0, 7, i as u32 ^ 0xffff));
+            } else {
+                assert_eq!((o[2], rd32(o, 16), rd32(o, 20)), (0x5a, 0, i as u32));
+            }
+        }
+
+        // a failed transport on the first chunk does not stop the second, whose status wins
+        let mut ops: Vec<u8> = (0..count).flat_map(|i| reg_op(i * 4, i)).collect();
+        let mut calls = 0;
+        let st = exec_reg_ops_run(
+            abi,
+            1,
+            2,
+            &exec_params(count),
+            &mut ops,
+            &mut buf,
+            |_, _, _| {
+                calls += 1;
+                if calls == 1 {
+                    Err(0x65)
+                } else {
+                    Ok(0)
+                }
+            },
+        );
+        assert_eq!((st, calls), (0, 2));
+        assert_eq!(ops[2], 0x5a, "chunk 1 results not copied");
+        assert_eq!(ops[100 * 32 + 2], 0, "chunk 2 results copied");
+
+        assert_eq!(
+            exec_reg_ops_run(
+                abi,
+                1,
+                2,
+                &exec_params(0),
+                &mut ops,
+                &mut buf,
+                |_, _, _| unreachable!()
+            ),
+            0x1f // NV_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            exec_reg_ops_run(
+                abi,
+                1,
+                2,
+                &exec_params(1),
+                &mut ops,
+                &mut buf[..need - 1],
+                |_, _, _| unreachable!()
+            ),
+            0x02 // NV_ERR_BUFFER_TOO_SMALL
+        );
+        assert_eq!(
+            exec_reg_ops(abi, 1, 2, &exec_params(101), &ops[..101 * 32], &mut buf),
+            None
+        );
+    }
 }

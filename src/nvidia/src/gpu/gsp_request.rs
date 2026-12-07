@@ -8,6 +8,8 @@
 //! Every function names the stock sender it encodes (`src/kernel/vgpu/rpc.c` unless noted).
 
 use super::gsp_event::{RpcAbi, Struct};
+use super::regops::{ExecParams, REG_OP_BYTES, REG_OP_FIELDS};
+use crate::rmapi::status;
 // byte loops LLVM does not turn into memset/memcpy calls (tools/check_kernel_module.py)
 use crate::le::idx::{copy, zero};
 
@@ -39,6 +41,17 @@ fn put_str(s: &Struct, name: &str, out: &mut [u8], src: &[u8]) -> Option<()> {
     copy(&mut dst[..n], &src[..n]);
     dst[n] = 0;
     Some(())
+}
+
+fn get(s: &Struct, name: &str, base: usize, b: &[u8]) -> Option<u64> {
+    let f = s.field(name)?;
+    let off = base.checked_add(f.offset as usize)?;
+    let n = f.size as usize;
+    if f.count != 1 || n > 8 {
+        return None;
+    }
+    let src = b.get(off..off.checked_add(n)?)?;
+    Some(src.iter().rev().fold(0u64, |v, &x| (v << 8) | u64::from(x)))
 }
 
 fn zeroed(out: &mut [u8], len: usize) -> Option<&mut [u8]> {
@@ -240,6 +253,168 @@ pub fn guest_system_info_verdict(
             }
         },
     )
+}
+
+/// The `GPU_EXEC_REG_OPS` layouts of this release: `rpc_gpu_exec_reg_ops` (`hClient`, `hObject`, `params`),
+/// `gpu_exec_reg_ops` (`reg_op_params`, `operations[]`), `NV2080_CTRL_GPU_EXEC_REG_OPS_PARAMS`,
+/// `NV2080_CTRL_GR_ROUTE_INFO` and `NV2080_CTRL_GPU_REG_OP` in their RPC versions.
+struct RegOpsLayout {
+    rpc: &'static Struct,
+    op: &'static Struct,
+    route: &'static Struct,
+    params: &'static Struct,
+    /// `reg_op_params` and `operations[0]` from the start of the payload.
+    reg_op_params: usize,
+    operations: usize,
+}
+
+fn reg_ops_layout(abi: &RpcAbi) -> Option<RegOpsLayout> {
+    let rpc = abi.request("rpc_gpu_exec_reg_ops")?;
+    let body = abi.request("gpu_exec_reg_ops")?;
+    let params = abi.request("NV2080_CTRL_GPU_EXEC_REG_OPS_PARAMS")?;
+    let route = abi.request("NV2080_CTRL_GR_ROUTE_INFO")?;
+    let op = abi.request("NV2080_CTRL_GPU_REG_OP")?;
+    let base = rpc.field("params")?.offset as usize;
+    let ops = body.field("operations")?;
+    if ops.count != 0 || ops.size != op.bytes || op.bytes as usize != REG_OP_BYTES {
+        return None;
+    }
+    let operations = base + ops.offset as usize;
+    // the operations follow the request (`rpcWriteCommonHeader` states only `sizeof(rpc_gpu_exec_reg_ops)`)
+    if operations != rpc.bytes as usize {
+        return None;
+    }
+    Some(RegOpsLayout {
+        rpc,
+        op,
+        route,
+        params,
+        reg_op_params: base + body.field("reg_op_params")?.offset as usize,
+        operations,
+    })
+}
+
+/// The payload one `GPU_EXEC_REG_OPS` RPC needs at most: `sizeof(rpc_gpu_exec_reg_ops)` and
+/// `VGPU_MAX_REGOPS_PER_RPC` operations (`rpcGpuExecRegOps_v12_01` refuses a smaller message buffer).
+pub fn exec_reg_ops_max_payload(abi: &RpcAbi) -> Option<usize> {
+    let l = reg_ops_layout(abi)?;
+    Some(l.operations + abi.reg_ops.max_per_rpc as usize * l.op.bytes as usize)
+}
+
+/// One `GPU_EXEC_REG_OPS` RPC of `rpcGpuExecRegOps_v12_01`: `hClient`, `hObject`, of the control parameters
+/// `hClientTarget`, `hChannelTarget`, `grRouteInfo` (not `bNonTransactional`), `regOpCount` the number of
+/// operations in `ops` (control `NV2080_CTRL_GPU_REG_OP`s, at most `VGPU_MAX_REGOPS_PER_RPC`), and the
+/// operations field by field after the request. `(declared, total)`: the length the RPC header states (the
+/// request without its operations) and the bytes written.
+pub fn exec_reg_ops(
+    abi: &RpcAbi,
+    h_client: u32,
+    h_object: u32,
+    p: &ExecParams,
+    ops: &[u8],
+    out: &mut [u8],
+) -> Option<(usize, usize)> {
+    let l = reg_ops_layout(abi)?;
+    let n = ops.len() / REG_OP_BYTES;
+    if !ops.len().is_multiple_of(REG_OP_BYTES) || n > abi.reg_ops.max_per_rpc as usize {
+        return None;
+    }
+    let total = l.operations + n * REG_OP_BYTES;
+    let b = zeroed(out, total)?;
+    put(l.rpc, "hClient", 0, b, h_client.into())?;
+    put(l.rpc, "hObject", 0, b, h_object.into())?;
+    let rp = l.reg_op_params;
+    put(l.params, "hClientTarget", rp, b, p.h_client_target.into())?;
+    put(l.params, "hChannelTarget", rp, b, p.h_channel_target.into())?;
+    put(l.params, "regOpCount", rp, b, n as u64)?;
+    let route = rp + l.params.field("grRouteInfo")?.offset as usize;
+    put(l.route, "flags", route, b, p.route_flags.into())?;
+    put(l.route, "route", route, b, p.route)?;
+    for (i, op) in ops.as_chunks::<REG_OP_BYTES>().0.iter().enumerate() {
+        let at = l.operations + i * REG_OP_BYTES;
+        for &(name, off, size) in REG_OP_FIELDS.iter() {
+            let mut v = 0u64;
+            for (k, &x) in op[off..off + size].iter().enumerate() {
+                v |= u64::from(x) << (8 * k);
+            }
+            put(l.op, name, at, b, v)?;
+        }
+    }
+    Some((l.operations, total))
+}
+
+/// What `rpcGpuExecRegOps_v12_01` takes from a successful answer (`rpc_result_private` `NV_OK`): `regStatus`,
+/// `regValueHi` and `regValueLo` of each operation in `ops` (the chunk the RPC carried) from the reply payload.
+pub fn exec_reg_ops_reply(abi: &RpcAbi, reply: &[u8], ops: &mut [u8]) -> Option<()> {
+    let l = reg_ops_layout(abi)?;
+    for (i, op) in ops.as_chunks_mut::<REG_OP_BYTES>().0.iter_mut().enumerate() {
+        let at = l.operations + i * REG_OP_BYTES;
+        for &(name, off, size) in REG_OP_FIELDS.iter() {
+            if !matches!(name, "regStatus" | "regValueHi" | "regValueLo") {
+                continue;
+            }
+            let v = get(l.op, name, at, reply)?;
+            for (k, x) in op[off..off + size].iter_mut().enumerate() {
+                *x = (v >> (8 * k)) as u8;
+            }
+        }
+    }
+    Some(())
+}
+
+/// How one `_issueRpcAndWait` of `GPU_EXEC_REG_OPS` ended: `Ok(rpc_result_private)` with the reply payload back in
+/// the buffer, or `Err(status)` when the transport or `rpc_result` failed.
+pub type RegOpsIssue = Result<u32, u32>;
+
+/// `rpcGpuExecRegOps_v12_01`: send `ops` (the control's `regOpCount` operations) in RPCs of at most
+/// `VGPU_MAX_REGOPS_PER_RPC`, each built in `buf` (the payload area of the message buffer) and handed to `issue`
+/// with its `(declared, total)` length. A chunk answered `NV_OK` copies its results back; one that is not is
+/// skipped and the next is sent all the same. The status is the last chunk's.
+///
+/// Stock builds the header once and sends each later chunk from the buffer the previous answer left (GSP-RM echoes
+/// the request); this builds each chunk afresh from the request, the same bytes for an echoing GSP-RM.
+pub fn exec_reg_ops_run<F>(
+    abi: &RpcAbi,
+    h_client: u32,
+    h_object: u32,
+    p: &ExecParams,
+    ops: &mut [u8],
+    buf: &mut [u8],
+    mut issue: F,
+) -> u32
+where
+    F: FnMut(&mut [u8], usize, usize) -> RegOpsIssue,
+{
+    if p.count == 0 {
+        return status::INVALID_ARGUMENT.0;
+    }
+    let need = match exec_reg_ops_max_payload(abi) {
+        Some(n) if abi.reg_ops.max_per_rpc != 0 => n,
+        _ => return status::NOT_SUPPORTED.0,
+    };
+    if buf.len() < need {
+        return status::BUFFER_TOO_SMALL.0;
+    }
+    let n = p.count as usize * REG_OP_BYTES;
+    let Some(ops) = ops.get_mut(..n) else {
+        return status::INVALID_ARGUMENT.0;
+    };
+    let chunk = abi.reg_ops.max_per_rpc as usize * REG_OP_BYTES;
+    let mut result = status::OK.0;
+    for part in ops.chunks_mut(chunk) {
+        let Some((declared, total)) = exec_reg_ops(abi, h_client, h_object, p, part, buf) else {
+            return status::INVALID_ARGUMENT.0;
+        };
+        result = match issue(buf, declared, total) {
+            Ok(0) => match exec_reg_ops_reply(abi, buf, part) {
+                Some(()) => 0,
+                None => status::INVALID_ARGUMENT.0,
+            },
+            Ok(private) => private,
+            Err(s) => s,
+        };
+    }
+    result
 }
 
 #[cfg(test)]

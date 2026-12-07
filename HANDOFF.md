@@ -38,13 +38,20 @@ file is the current entry point; go to the history file for detail on any item.
   The v12_01 RPC layouts are in every profile.
 - `le::idx::fill`, `rmapi::status::INFLATE_COMPRESSED_DATA_FAILED`.
 
+**32a done:** RPC chunk encoder and loop in `gpu::gsp_request`, by release layout (`rpcGpuExecRegOps_v12_01`):
+
+- `exec_reg_ops` writes hClient, hObject, hClientTarget, hChannelTarget, regOpCount and grRouteInfo, then the operations after the request. The declared length is sizeof(rpc) = 56; `bNonTransactional` is not sent.
+- `exec_reg_ops_reply` copies regStatus, ValueHi and ValueLo back.
+- `exec_reg_ops_run` handles the stock rules:
+  - count 0 → INVALID_ARGUMENT;
+  - a buffer < 56 + 100×32 → BUFFER_TOO_SMALL;
+  - chunks of 100;
+  - a chunk that is not OK is skipped and the loop goes on;
+  - the last chunk's status wins.
+- Difference: stock sends later chunks from the buffer the previous reply left. We rebuild each chunk from the request; for a GSP-RM that echoes the request, the bytes are the same.
+
 **Still open for #32:**
 
-- **32a rest:** RPC chunk encoder/decoder in `gpu::gsp_request` (`rpcGpuExecRegOps_v12_01`):
-  - header length = sizeof(rpc) = 56, operations after it;
-  - chunks of 100;
-  - copy back regStatus/ValueHi/ValueLo only on `rpc_result_private` OK;
-  - the last chunk's status wins.
 - **32b:** transport send with a declared length shorter than the copied data (580 checksum over align8(hdr+len), GMC), and a receive that reads whole elements.
 - **32c:** kernel side:
   - access map at boot via INTERNAL 0x20800a41 (a failure fails the boot);
