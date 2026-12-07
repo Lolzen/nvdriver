@@ -4,6 +4,17 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
+## 0-G. Remaining GSP RPC senders (#27) closed in the ledger (2026-12-07 UTC)
+
+These stay MISSING, with the stock sender named as the reason (`GSP_RPC_MISSING_NOTES`):
+
+- `UPDATE_BAR_PDE`: only `kbusPatchBar2Pdb_GSPCLIENT` sends it, to merge CPU-RM's own BAR2 page table. nvidia_rs
+  builds none; it uses the BAR0 window and BAR1.
+- `DUMP_PROTOBUF_COMPONENT`: sent only during NvDebug protobuf dumps, which nvidia_rs does not write.
+- `LOG`: sent only from vGPU and version-mismatch paths.
+
+Next: #28, the open 620/621 profile items (33 each) and the release-independence tests.
+
 ## 0-F. GPU_EXEC_REG_OPS ported (2026-12-07 UTC, offline only, not run on a card)
 
 **Done in this commit (32a, partial):**

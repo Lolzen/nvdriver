@@ -31,6 +31,7 @@ Diese Datei ist der Einstieg für die nächste Sitzung. Die ausführliche Histor
 
 | Commit | Inhalt |
 |--------|--------|
+| `10ba7c06` | #27: Ledger-Begründung `UPDATE_BAR_PDE`, `DUMP_PROTOBUF_COMPONENT` |
 | `7cc7ef32` | 32c: Ledger `rpc:50` PORTED, `docs/GSP_EVENTS.md`, HANDOFF 0-F |
 | `521e3e87` | 32c: Access-Map beim Boot, Kernel-Handler für Control 0x20800122 |
 | `ff301eb2` | 32b: GSP-RPCs mit deklarierter Länge (580: `frame_element_declared`; GMC: `rpc_gmc`; `rpc_declared`) |
@@ -72,11 +73,11 @@ Prüfstand des letzten Codes:
      - mit mehr als 100 Operationen;
      - mit `count`/Zeiger-Fehlern (INVALID_ARGUMENT, INVALID_PARAM_STRUCT).
    - Befehl: `sudo python3 tools/vm/run_vfio_guest.py --bdf <bdf> --driver rust`. Vorher `tools/validate_all.sh` (durch den Nutzer) und HANDOFF aktualisieren.
-2. **#27, Rest:** Ledger-Notizen für die zwei verbleibenden fehlenden RPCs.
-   - `UPDATE_BAR_PDE` (rpc 70) und `DUMP_PROTOBUF_COMPONENT` (rpc 78): im OGKM-Quellbaum nachsehen, wer sie auf einem GSP-Client sendet.
-   - Danach entweder portieren oder in `GSP_RPC_MISSING_NOTES` bzw. `GSP_RPC_EXCLUDED_NOTES` in `tools/build_parity_ledger.py` begründen.
-   - `LOG` (rpc 11) ist schon notiert.
-   - Den Ledger neu erzeugen mit `python3 /tmp/claude-0/s/724929551185/scratchpad/ledger/apply.py <ogkm-620.85.02>`. `--check` geht hier nicht, weil es die Stock-Pfade von geodd03 braucht.
+2. **#27 erledigt** (`10ba7c06`). Beide fehlenden RPCs sind im Ledger jetzt begründet als MISSING vermerkt:
+   - `UPDATE_BAR_PDE`: nvdriver baut keine CPU-RM-BAR2-Seitentabelle, die es GSP-RM übergeben könnte.
+   - `DUMP_PROTOBUF_COMPONENT`: wird nur für NvDebug-Dumps gesendet, die nvdriver nicht hat.
+
+   `LOG` war schon notiert. Ledger neu erzeugen mit `python3 /tmp/claude-0/s/724929551185/scratchpad/ledger/apply.py <ogkm-620.85.02>`.
 3. **#28:** die offenen Profilpunkte für 620/621 schließen (u. a. die reviewed items `rpc:reg_ops:*`) und Tests ergänzen, die die Release-Unabhängigkeit prüfen.
 4. **Nur Notizen, nicht jetzt:**
    - #18: arm64 `memcpy`/`memset`/`memmove`;
