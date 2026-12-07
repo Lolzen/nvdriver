@@ -1154,6 +1154,15 @@ GSP_RPC_MISSING_NOTES: dict[str, str] = {
         "sent by RmRpcSetGuestSystemInfo only when the host's VGX version is below the minimum, and by "
         "kernel_fifo.c under IS_VIRTUAL"
     ),
+    "UPDATE_BAR_PDE": (
+        "sent by kbusPatchBar2Pdb_GSPCLIENT (kern_bus.c) to merge CPU-RM's own BAR2 page table into GSP-RM's (PDE3[0]), "
+        "and with 0 when that table goes (kern_bus_gm107.c); nvidia_rs's GSP path builds no CPU-RM BAR2 page table "
+        "(video memory through the BAR0 window and GSP-RM's BAR1 root, ga10x_mem.rs), so it has no PDE to hand over"
+    ),
+    "DUMP_PROTOBUF_COMPONENT": (
+        "sent only while CPU-RM writes an NvDebug protobuf dump (nv_debug_dump.c engine callbacks, journal.c RC "
+        "dumps for nvidia-bug-report / OCA); nvidia_rs has no NvDebug dump"
+    ),
 }
 
 # Async events the stock kernel RM never acts on for a bare-metal GSP client.
