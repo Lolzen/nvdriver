@@ -97,6 +97,37 @@ Prüfstand des letzten Codes:
    - #18: arm64 `memcpy`/`memset`/`memmove`;
    - #19: alle Treiberprofile auf der Karte in einer VFIO-VM testen, 615 zuerst.
 
+## PR-Plan für den sauberen Branch (Stand 2026-12-07, gegen `origin/master` #714 geprüft)
+
+Quellen: `series-cleanup` (sc, ab `e9744d33`), `future-wip` (fw), `ada-desktop` (ad), `ada-profiles` (ap).
+Reihenfolge = Priorität. Kein Commit dieser Liste steckt schon in `master` (Inhaltsproben); der Fork-`master` muss vor
+dem Start mit upstream synchronisiert und neu geprüft werden.
+
+| Prio | PR | Commits (Branch) | Abhängig von / Hinweis |
+|---|---|---|---|
+| 1 | ga10x: zurückgestellte Review-Fixes des GMCAPI-Bootpfads | `20643c1e` (sc) | Fixes an schon gemergtem Code |
+| 2 | Tote GSP-Module entfernen, doppelte Helfer zusammenlegen | `a15f496b`, `6fda426a`, `3ee462ac`, `2e7bdb9a` (sc) | vor allem Weiteren (berührt viele Dateien); Ledger-Neueinstufung aus `a15f496b` evtl. eigener Commit |
+| 3 | GSP-RM-RPC-Schnittstelle und Events je Release | `09ad9cdd`, `983e236a`, `04d70cae`, `d07f9fe0`, `6c02381e`, Event-Teil von `4c3a15ee`, `ec8a2bac` (sc) | nach 2; `ec8a2bac` (name_eq, GOT) gehört zum Code, den es korrigiert |
+| 4 | Boot-RPCs wie Stock-CPU-RM (IDLE_CHANNELS, SWITCH_TO_VGA, SET_GUEST_SYSTEM_INFO, RATS-Crash-Buffer) | `1d893604`, `8434054f`, `10a0e5a5`, `10ba7c06` (sc) | nach 3; ändert die Bootsequenz: zuerst VFIO-VM |
+| 5 | GSP-Transport: RPCs mit deklarierter Länge | `ff301eb2` (sc) | nach 3; Transportänderung: VFIO-VM |
+| 6 | GPU_EXEC_REG_OPS wie Stock | `ca074b63`, `5fe3da9e`, `521e3e87`, `7cc7ef32`, Regops-Teil von `4c3a15ee` (sc) | nach 5; Hardwaretest #32 offen |
+| 7 | Treiberprofile 620/621: GMCAPI-Send, Interleave-Zugriff, Review | `f77e6f11`, `4c393387`, `e8a1b6a9`, `4ff5370e` (sc) | nach 3; ersetzt `3aeff931` und `9eec0ab9` (fw, Dubletten) |
+| 8 | Release-Tabelle 580–621, AD102-Boot-Ucode je Profil, strikter Versions-Check | `44d244a9`, `db6fe461`, `0dd6e016`, Teile von `bd6ac607` (fw) | nach 7 (DriverProfile) und `trial-docs` |
+| 9 | Trial wählt das Release aus der Tabelle (GSP_RM=auto) | `b3f136aa` (fw) | nach 8 und `trial-docs` |
+| 10 | Desktop-Boot über die Release-Tabelle | `3bb74724` (fw) | nach 8 |
+| 11 | Ada-Desktop-Trial (Spur A: Stage 1/2, Session, Suspend/FBDEV, Referenz) | `2e0fc926`, `87983fd3`, `a72fc8e5`, `6bcda4f4`, `66c79e22`, `f726f91a` (ad) | nach `trial-docs` (run_setup/__lib); Konflikte mit 9 im Trial-Skript |
+| 12 | Tools: GPU-Fault-Probe und Gaming-Benchmark | `b3a6072a`, `a5c61f6b` (ad) | unabhängig, oder mit 11 |
+
+Nicht als eigene PRs:
+- erledigt: `e9744d33` (sc, 6/8–8/8 zusammengefasst; #711, #714, `trial-docs`); die gemeinsamen Commits von fw/ad
+  `78e93dfd`, `0ea112e7`, `82cf494d`, `136ce6ea`, `1cec2424`, `d5222b0b`, `e0f27ced` (Vorversionen von 5/8–8/8);
+  `e61bb4f8` (fw, Report-Auffrischung, später neu erzeugt); `ada-profiles` komplett (90 Commits, PR-619-Historie,
+  Inhalt in master).
+- Dubletten: `3aeff931` (fw) = `f77e6f11`; `9eec0ab9` (fw) ⊂ `e8a1b6a9`.
+- Doku/Übergabe, in die PRs einarbeiten: `bd6ac607`, `9296f062` (fw: `reports/future-wip-log.md` mit offenen
+  615-Lücken: MEMACCT, Klasse 0x73, Heap-Lücke, hwmon, Modeset-Bridge für 615+), `783db6aa`, `fc987d02`,
+  `41e4d0d5`, `86e1525e` (sc).
+
 ## Wichtige Fakten für die Fortsetzung
 
 - **Ledger-Erkennung:** Der Ledger erkennt gesendete RPCs an `.function("NAME")` und `rpc_request("NAME", …)` in den Kernel-Dateien. Ein neuer Sender muss den Namen deshalb in dieser Form nutzen.
