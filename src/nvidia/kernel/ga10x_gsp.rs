@@ -2485,28 +2485,26 @@ impl Ga10xGsp {
                 // NV_ERR_INVALID_PARAMETER. `gpuRefreshRecoveryAction` (the action nvidia-smi reports, Xid 154) is
                 // not ported: the flags are kept.
                 let r = &mut self.recovery;
-                let known = match abi.recovery_type(kind) {
-                    Some("REFRESH") => {
-                        r.refreshes = r.refreshes.wrapping_add(1);
-                        true
-                    }
-                    Some("GPU_DRAIN_P2P") => {
-                        r.drain_p2p = value;
-                        true
-                    }
-                    Some("GPU_REBOOT" | "GPU_BUS_RESET") => {
-                        r.gpu_reset = value;
-                        true
-                    }
-                    Some("SYS_REBOOT" | "SYS_OS_REBOOT") => {
-                        r.sys_os_reboot = value;
-                        true
-                    }
-                    Some("SYS_SYSTEM_REBOOT") => {
-                        r.sys_system_reboot = value;
-                        true
-                    }
-                    _ => false,
+                // names compared with `name_eq`: a string `match` calls `memcmp` through the GOT in the kernel object
+                let ty = abi.recovery_type(kind).unwrap_or("");
+                let is = |s: &str| nv_rs_core::gpu::gsp_event::name_eq(ty, s);
+                let known = if is("REFRESH") {
+                    r.refreshes = r.refreshes.wrapping_add(1);
+                    true
+                } else if is("GPU_DRAIN_P2P") {
+                    r.drain_p2p = value;
+                    true
+                } else if is("GPU_REBOOT") || is("GPU_BUS_RESET") {
+                    r.gpu_reset = value;
+                    true
+                } else if is("SYS_REBOOT") || is("SYS_OS_REBOOT") {
+                    r.sys_os_reboot = value;
+                    true
+                } else if is("SYS_SYSTEM_REBOOT") {
+                    r.sys_system_reboot = value;
+                    true
+                } else {
+                    false
                 };
                 if known {
                     self.note(

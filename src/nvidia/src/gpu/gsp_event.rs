@@ -92,19 +92,48 @@ pub struct Boot {
     pub trace_record_bytes: u32,
 }
 
+/// `a == b` byte by byte. Comparing names with `==` (or matching on string literals) makes LLVM call `memcmp`, and in
+/// the kernel object that libcall goes through the GOT (the precompiled `core` asks for it), a relocation the x86
+/// module loader does not take (`tools/check_kernel_module.py`: `no_unsupported_GOT_relocations`).
+pub fn name_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `name` is `prefix` followed by `_v` and more ([`RpcAbi::request`]), compared as [`name_eq`] does.
+fn versioned_of(name: &str, prefix: &str) -> bool {
+    name.len() > prefix.len() + 2
+        && name.is_char_boundary(prefix.len())
+        && name_eq(&name[..prefix.len()], prefix)
+        && name_eq(&name[prefix.len()..prefix.len() + 2], "_v")
+}
+
 impl Struct {
     pub fn field(&self, name: &str) -> Option<&'static Field> {
-        self.fields.iter().find(|f| f.name == name)
+        self.fields.iter().find(|f| name_eq(f.name, name))
     }
 }
 
 impl RpcAbi {
     pub fn function(&self, name: &str) -> Option<u32> {
-        self.functions.iter().find(|f| f.0 == name).map(|f| f.1)
+        self.functions
+            .iter()
+            .find(|f| name_eq(f.0, name))
+            .map(|f| f.1)
     }
 
     pub fn event(&self, name: &str) -> Option<u32> {
-        self.events.iter().find(|e| e.0 == name).map(|e| e.1)
+        self.events.iter().find(|e| name_eq(e.0, name)).map(|e| e.1)
     }
 
     /// The event's name (`NV_VGPU_MSG_EVENT_<name>`) in this release.
@@ -118,17 +147,13 @@ impl RpcAbi {
     }
 
     pub fn layout(&self, name: &str) -> Option<&'static Struct> {
-        self.layouts.iter().find(|s| s.name == name)
+        self.layouts.iter().find(|s| name_eq(s.name, name))
     }
 
     /// The request structure `rpc_<prefix>_v*` of this release.
     pub fn request(&self, prefix: &str) -> Option<&'static Struct> {
         // the extraction keeps one version per request structure (the newest the release defines)
-        self.layouts.iter().find(|s| {
-            s.name.len() > prefix.len() + 2
-                && s.name.starts_with(prefix)
-                && s.name.as_bytes()[prefix.len()..].starts_with(b"_v")
-        })
+        self.layouts.iter().find(|s| versioned_of(s.name, prefix))
     }
 
     /// `osBugCheck`: a code past the table is `OS_BUG_CHECK_BUGCODE_UNKNOWN` (0).
@@ -299,7 +324,7 @@ pub const RECOVERY_TYPES: &[&str] = &[
 /// The first field [`decode`] reads that `abi`'s structure lacks or sized differently: `(event, field)`.
 pub fn missing_field(abi: &RpcAbi) -> Option<(&'static str, &'static str)> {
     for (event, fields) in REQUIRED {
-        let Some(d) = abi.dispatch.iter().find(|d| d.name == *event) else {
+        let Some(d) = abi.dispatch.iter().find(|d| name_eq(d.name, event)) else {
             continue;
         };
         let st = abi.layout(d.structure);
@@ -557,86 +582,97 @@ pub fn decode<'a>(abi: &RpcAbi, function: u32, p: &'a [u8]) -> Event<'a> {
         None => None,
     };
     let u = |f: &str| r.map_or(0, |r| r.u(f));
-    match name {
-        "GSP_INIT_DONE" => Event::InitDone,
-        "GSP_RUN_CPU_SEQUENCER" => Event::RunCpuSequencer,
-        "MMU_FAULT_QUEUED" => Event::MmuFaultQueued,
-        "ECC_POSSIBLE_ERR_FAST_PATH" => Event::EccPossibleErrFastPath,
-        "PMU_HALTED" => Event::PmuHalted,
-        "FORCED_DRIVER_SHUTDOWN" => Event::ForcedDriverShutdown,
-        "GSP_POST_NOCAT_RECORD" => Event::NocatRecord,
-        "POST_EVENT" => {
-            let Some(r) = r else {
-                return Event::Unexpected { name: Some(name) };
-            };
-            let size = u("eventDataSize") as u32;
-            Event::PostEvent(PostEvent {
-                client: u("hClient") as u32,
-                event: u("hEvent") as u32,
-                notify_index: u("notifyIndex") as u32,
-                data: u("data") as u32,
-                info16: u("info16") as u16,
-                status: u("status") as u32,
-                event_data_size: size,
-                notify_list: u("bNotifyList") != 0,
-                event_data: r.tail("eventData", size as usize),
-            })
-        }
-        "RC_TRIGGERED" => {
-            let Some(r) = r else {
-                return Event::Unexpected { name: Some(name) };
-            };
-            let instblk = match (r.opt("instblkAddrLo"), r.opt("instblkAddrHi")) {
-                (Some(lo), Some(hi)) => Some(hi << 32 | lo),
-                _ => None,
-            };
-            Event::RcTriggered(RcTriggered {
-                nv2080_engine: u("nv2080EngineType") as u32,
-                chid: u("chid") as u32,
-                gfid: u("gfid") as u32,
-                except_level: u("exceptLevel") as u32,
-                except_type: u("exceptType") as u32,
-                scope: u("scope") as u32,
-                partition_attribution_id: u("partitionAttributionId") as u16,
-                mmu_fault_addr: u("mmuFaultAddrHi") << 32 | u("mmuFaultAddrLo"),
-                channel_info_type: r.opt("rcChannelInfoType").map(|v| v as u32),
-                instblk_addr: instblk,
-                instblk_aperture: r.opt("instblkAperture").map(|v| v as u32),
-                hang_debug_dump_staged: r.opt("bHangDebugDumpStaged").map(|v| v != 0),
-                journal_bytes: u("rcJournalBufferSize") as u32,
-            })
-        }
-        "OS_ERROR_LOG" => Event::OsErrorLog {
+    let is = |s: &str| name_eq(name, s);
+    if is("GSP_INIT_DONE") {
+        Event::InitDone
+    } else if is("GSP_RUN_CPU_SEQUENCER") {
+        Event::RunCpuSequencer
+    } else if is("MMU_FAULT_QUEUED") {
+        Event::MmuFaultQueued
+    } else if is("ECC_POSSIBLE_ERR_FAST_PATH") {
+        Event::EccPossibleErrFastPath
+    } else if is("PMU_HALTED") {
+        Event::PmuHalted
+    } else if is("FORCED_DRIVER_SHUTDOWN") {
+        Event::ForcedDriverShutdown
+    } else if is("GSP_POST_NOCAT_RECORD") {
+        Event::NocatRecord
+    } else if is("POST_EVENT") {
+        let Some(r) = r else {
+            return Event::Unexpected { name: Some(name) };
+        };
+        let size = u("eventDataSize") as u32;
+        Event::PostEvent(PostEvent {
+            client: u("hClient") as u32,
+            event: u("hEvent") as u32,
+            notify_index: u("notifyIndex") as u32,
+            data: u("data") as u32,
+            info16: u("info16") as u16,
+            status: u("status") as u32,
+            event_data_size: size,
+            notify_list: u("bNotifyList") != 0,
+            event_data: r.tail("eventData", size as usize),
+        })
+    } else if is("RC_TRIGGERED") {
+        let Some(r) = r else {
+            return Event::Unexpected { name: Some(name) };
+        };
+        let instblk = match (r.opt("instblkAddrLo"), r.opt("instblkAddrHi")) {
+            (Some(lo), Some(hi)) => Some(hi << 32 | lo),
+            _ => None,
+        };
+        Event::RcTriggered(RcTriggered {
+            nv2080_engine: u("nv2080EngineType") as u32,
+            chid: u("chid") as u32,
+            gfid: u("gfid") as u32,
+            except_level: u("exceptLevel") as u32,
+            except_type: u("exceptType") as u32,
+            scope: u("scope") as u32,
+            partition_attribution_id: u("partitionAttributionId") as u16,
+            mmu_fault_addr: u("mmuFaultAddrHi") << 32 | u("mmuFaultAddrLo"),
+            channel_info_type: r.opt("rcChannelInfoType").map(|v| v as u32),
+            instblk_addr: instblk,
+            instblk_aperture: r.opt("instblkAperture").map(|v| v as u32),
+            hang_debug_dump_staged: r.opt("bHangDebugDumpStaged").map(|v| v != 0),
+            journal_bytes: u("rcJournalBufferSize") as u32,
+        })
+    } else if is("OS_ERROR_LOG") {
+        Event::OsErrorLog {
             except_type: u("exceptType") as u32,
             runlist: u("runlistId") as u32,
             chid: u("chid") as u32,
             text: r.map_or(&[][..], |r| cstr(r.tail("errString", 256))),
-        },
-        "UCODE_LIBOS_PRINT" => {
-            let size = u("libosPrintBufSize") as usize;
-            Event::LibosPrint {
-                engine: u("ucodeEngDesc") as u32,
-                text: r.map_or(&[][..], |r| r.tail("libosPrintBuf", size)),
-            }
         }
-        "GSP_LOCKDOWN_NOTICE" => Event::LockdownNotice {
+    } else if is("UCODE_LIBOS_PRINT") {
+        let size = u("libosPrintBufSize") as usize;
+        Event::LibosPrint {
+            engine: u("ucodeEngDesc") as u32,
+            text: r.map_or(&[][..], |r| r.tail("libosPrintBuf", size)),
+        }
+    } else if is("GSP_LOCKDOWN_NOTICE") {
+        Event::LockdownNotice {
             engaging: u("bLockdownEngaging") != 0,
-        },
-        "TRIGGER_BUGCHECK" => Event::TriggerBugcheck {
+        }
+    } else if is("TRIGGER_BUGCHECK") {
+        Event::TriggerBugcheck {
             code: u("bugCode") as u32,
-        },
-        "RECOVERY_ACTION" => Event::RecoveryAction {
+        }
+    } else if is("RECOVERY_ACTION") {
+        Event::RecoveryAction {
             kind: u("type") as u32,
             value: u("value") != 0,
-        },
-        "FECS_ERROR" => Event::FecsError {
+        }
+    } else if is("FECS_ERROR") {
+        Event::FecsError {
             gr_idx: u("grIdx") as u32,
             error_type: u("error_type") as u8,
-        },
-        "UPDATE_GSP_TRACE" => Event::UpdateGspTrace {
+        }
+    } else if is("UPDATE_GSP_TRACE") {
+        Event::UpdateGspTrace {
             records: u("records") as u32,
-        },
-        _ => match ABSENT.iter().find(|a| a.0 == name) {
+        }
+    } else {
+        match ABSENT.iter().find(|a| name_eq(a.0, name)) {
             Some(a) => Event::Absent(Absent {
                 name,
                 handler: d.handler,
@@ -645,7 +681,7 @@ pub fn decode<'a>(abi: &RpcAbi, function: u32, p: &'a [u8]) -> Event<'a> {
             // not reached while gsp_event_tests pass (every dispatched name is in HANDLED, every HANDLED name is
             // decoded above or in ABSENT)
             None => Event::Unexpected { name: Some(name) },
-        },
+        }
     }
 }
 
