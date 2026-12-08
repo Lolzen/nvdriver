@@ -166,6 +166,8 @@ struct Chan {
     err_ctxdma: u32,
     /// True when allocated with `NVOS04_FLAGS_PRIVILEGED_CHANNEL_TRUE` (root/kernel).
     privileged: bool,
+    /// [`ga10x_gsp::Ga10xGsp::rc_seq`] at registration: an RC record queued before it does not reach it.
+    rc_seq: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -849,6 +851,7 @@ fn chan_release(g: &mut Ga10xGpu, i: usize) {
     c.notif_index = 0;
     c.userd_pa = 0;
     c.privileged = false;
+    c.rc_seq = 0;
     c.userd_mem = 0;
     c.err_mem = 0;
     c.err_ctxdma = 0;
@@ -1280,10 +1283,12 @@ pub(crate) fn channel_alloc(
         } else {
             0
         };
+        let rc_seq = g.gsp_rc_seq();
         let c = &mut g.objs.chan[slot];
         c.client = client;
         c.handle = object;
         c.parent = parent;
+        c.rc_seq = rc_seq;
         c.tsg = if tsg_idx.is_some() { parent } else { 0 };
         c.internal_tsg_slot = 0;
         c.engine = chan_engine;
@@ -2700,14 +2705,15 @@ fn chan_runlist(g: &mut Ga10xGpu, c: usize) -> Option<u8> {
 
 /// Whether an RC on channel `c` reaches channel `i` (`krcErrorSetNotifier` / `krcErrorSendEventNotificationsCtxDma`):
 /// with `RC_NOTIFIER_SCOPE_TSG` (subcontexts are supported on every GSP chip) every channel of its TSG, else `c`
-/// alone. Walked over the channel table, so a TSG of any size is reached whole.
-fn rc_reaches(g: &Ga10xGpu, c: usize, scope: u32, i: usize) -> bool {
+/// alone. Walked over the channel table, so a TSG of any size is reached whole. Stock walks the TSG's channel list
+/// when it handles the event; the record waits here, so a channel registered after it was queued is left out.
+fn rc_reaches(g: &Ga10xGpu, c: usize, rc: &ga10x_gsp::RcRecord, i: usize) -> bool {
     let ch = g.objs.chan[c];
-    if scope != RC_NOTIFIER_SCOPE_TSG || ch.tsg == 0 {
+    if rc.scope != RC_NOTIFIER_SCOPE_TSG || ch.tsg == 0 {
         return i == c;
     }
     let o = g.objs.chan[i];
-    o.handle != 0 && o.client == ch.client && o.tsg == ch.tsg
+    o.handle != 0 && o.client == ch.client && o.tsg == ch.tsg && o.rc_seq < rc.seq
 }
 
 /// What an RC record names (`_kgspRpcRCTriggered` up to the channel lookup).
@@ -2766,7 +2772,7 @@ pub(crate) fn rc_posts(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> usize {
         RcTarget::Nobody | RcTarget::NoChannel => 0,
         RcTarget::Subdevices => 1,
         RcTarget::Channel(c) => {
-            let n = (0..g.objs.chan.len()).filter(|&i| rc_reaches(g, c, rc.scope, i)).count();
+            let n = (0..g.objs.chan.len()).filter(|&i| rc_reaches(g, c, rc, i)).count();
             n * (1 + usize::from(rc.cpu_writes_notifier)) + 1
         }
     }
@@ -2833,11 +2839,13 @@ pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
     };
     if rc.cpu_writes_notifier {
         for i in 0..g.objs.chan.len() {
-            if !rc_reaches(g, c, rc.scope, i) {
+            if !rc_reaches(g, c, &rc, i) {
                 continue;
             }
             let ch = g.objs.chan[i];
             let ok = if ch.err_ctxdma != 0 {
+                // `krcErrorWriteNotifier_CPU`: `notifyFillNotifier` on the context DMA, its result unused, then
+                // `notifyEvents` and NV_OK; only the memory path (`_krcErrorWriteNotifierCpuMemHelper`) fails
                 let _ = write_notification(
                     g,
                     &ch,
@@ -2883,7 +2891,7 @@ pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
         }
     }
     for i in 0..g.objs.chan.len() {
-        if !rc_reaches(g, c, rc.scope, i) {
+        if !rc_reaches(g, c, &rc, i) {
             continue;
         }
         let ch = g.objs.chan[i];

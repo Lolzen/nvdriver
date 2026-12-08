@@ -1365,8 +1365,11 @@ pub(crate) fn pre(
                 wr(top, 28, st);
                 return Some(0);
             }
-            // forwarded below; CPU-RM's copy of the action must be recordable before GSP-RM is told
-            if action <= 2 && !nonstall_action_fits(client, object, ev_idx) {
+            // forwarded below; CPU-RM's copy of the action must be recordable before GSP-RM is told. A DISABLE
+            // needs no entry where none reads as DISABLE ([`subdevice_action`]); a non-stall index reads a
+            // missing entry as REPEAT ([`nonstall_action`]), so its DISABLE does.
+            let needs_entry = action != 0 || nv_rs_core::rmapi::event::nonstall_engine_exists(ev_idx);
+            if action <= 2 && needs_entry && !nonstall_action_fits(client, object, ev_idx) {
                 wr(top, 28, nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0);
                 return Some(0);
             }
@@ -1994,7 +1997,8 @@ pub(crate) fn pre(
     if cmd == 0x2080_0301 && m.class == 0x2080 && matches!(r, Ok((0, _))) && params.len() >= 8 && rd(params, 4) <= 2
     {
         // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION accepted by GSP-RM: CPU-RM's copy of the action
-        // (`subdeviceCtrlCmdEventSetNotification_IMPL` records it after forwarding); room was checked above
+        // (`subdeviceCtrlCmdEventSetNotification_IMPL` records it after forwarding); room was checked above,
+        // except for a DISABLE that needs no entry
         let _ = set_nonstall_action(client, object, rd(params, 0), rd(params, 4));
     }
     trace(

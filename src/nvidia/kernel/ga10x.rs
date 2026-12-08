@@ -339,6 +339,14 @@ impl Ga10xGpu {
     }
 
     /// Drops the `k`-th queued `RC_TRIGGERED` record.
+    pub(crate) fn gsp_rc_seq(&self) -> u64 {
+        if self.gsp.is_null() {
+            0
+        } else {
+            unsafe { (*self.gsp).rc_seq() }
+        }
+    }
+
     pub(crate) fn gsp_rc_remove(&mut self, k: usize) {
         if !self.gsp.is_null() {
             unsafe { (&mut *self.gsp).rc_remove(k) }

@@ -637,6 +637,9 @@ pub(crate) struct RcRecord {
     /// `krcErrorNotifyClients`. 580.178.04 writes them only with confidential compute (not supported here; GSP-RM
     /// wrote them) and notifies with `krcErrorSendEventNotifications`.
     pub cpu_writes_notifier: bool,
+    /// [`Ga10xGsp::rc_seq`] once this record was queued: the channels registered before it are those
+    /// `_kgspRpcRCTriggered` would have found when it handled the event.
+    pub seq: u64,
 }
 
 /// RC records waiting for the deferred pass (`ga10x_objects::rc_triggered`); stock handles each in its event loop,
@@ -731,6 +734,8 @@ pub(crate) struct Ga10xGsp {
     rc_ring: [RcRecord; RC_RING],
     rc_head: u8,
     rc_count: u8,
+    /// `RC_TRIGGERED` records queued so far ([`RcRecord::seq`]; a channel takes the value at registration).
+    rc_seq: u64,
     /// `ECC_NOTIFIER_WRITE_ACK` is due (`_kgspRpcEccPossibleErrFastPath`; 580.178.04: `_kgspRpcRCTriggered` on
     /// `ROBUST_CHANNEL_FAST_PATH_ERROR`); sent by [`Self::flush_async`] once the message being read is done.
     ecc_ack_pending: bool,
@@ -2536,10 +2541,12 @@ impl Ga10xGsp {
             instblk: rc.instblk_addr.unwrap_or(0),
             instblk_aperture: rc.instblk_aperture.unwrap_or(0),
             cpu_writes_notifier: rc.channel_info_type.is_some(),
+            seq: self.rc_seq + 1,
         };
         if usize::from(self.rc_count) < RC_RING {
             let tail = (usize::from(self.rc_head) + usize::from(self.rc_count)) % RC_RING;
             self.rc_ring[tail] = rec;
+            self.rc_seq = rec.seq;
             self.rc_count += 1;
             unsafe { nv_rs_rmapi_engine_events_later() };
         } else {
@@ -2565,6 +2572,11 @@ impl Ga10xGsp {
     }
 
     /// The `k`-th queued `RC_TRIGGERED` record, oldest first.
+    /// The [`RcRecord::seq`] of the last record queued (0 before any).
+    pub(crate) fn rc_seq(&self) -> u64 {
+        self.rc_seq
+    }
+
     pub(crate) fn rc_at(&self, k: usize) -> Option<RcRecord> {
         (k < usize::from(self.rc_count)).then(|| self.rc_ring[(usize::from(self.rc_head) + k) % RC_RING])
     }
