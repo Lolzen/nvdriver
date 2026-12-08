@@ -157,7 +157,8 @@ struct Chan {
     /// updated by `NVC36F_CTRL_CMD_GPFIFO_SET_WORK_SUBMIT_TOKEN_NOTIF_INDEX`).
     notif_index: u32,
     /// The client's memory objects GSP-RM has the addresses of: USERD (`hUserdMemory[0]`) and the error notifier
-    /// (`hObjectError` backing memory, 0 = none). The channel goes before either of them (`channel_using_memory`).
+    /// (`hObjectError` backing memory, 0 = none). The channel goes before either of them, and before the context DMA
+    /// `hObjectError` names (`err_ctxdma`) (`channel_using_memory`).
     userd_pa: u64,
     userd_mem: u32,
     err_mem: u32,
@@ -2111,7 +2112,9 @@ pub(crate) fn media_object_alloc(
 }
 
 // ---- channel queries and controls the kernel side answers ----
-/// A channel of `client` whose USERD or error notifier is the client's memory object `memory`: `(channel, group)`.
+/// A channel of `client` whose USERD or error notifier is the client's object `memory`: `(channel, group)`. The error
+/// notifier counts both as the memory behind it and as the context DMA `hObjectError` names, which `kchannelConstruct`
+/// makes the channel a dependant of (`refAddDependant(pErrorContextRef, ..)`).
 pub(crate) fn channel_using_memory(g: &Ga10xGpu, client: u32, memory: u32) -> Option<(u32, u32)> {
     if memory == 0 {
         return None;
@@ -2120,7 +2123,9 @@ pub(crate) fn channel_using_memory(g: &Ga10xGpu, client: u32, memory: u32) -> Op
         .chan
         .iter()
         .find(|c| {
-            c.handle != 0 && c.client == client && (c.userd_mem == memory || c.err_mem == memory)
+            c.handle != 0
+                && c.client == client
+                && (c.userd_mem == memory || c.err_mem == memory || c.err_ctxdma == memory)
         })
         .map(|c| (c.handle, c.parent))
 }

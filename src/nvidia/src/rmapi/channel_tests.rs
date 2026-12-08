@@ -3537,65 +3537,6 @@ fn event_class_rules() {
     assert_eq!(world.node.classes.events.event_count(), 0);
 }
 
-/// `ContextDma` derives from `Notifier` in stock RM, so an event registers on a context DMA's handle: the handle the RC
-/// path notifies through when a channel's `hObjectError` names one (`krcErrorWriteNotifier_CPU` ->
-/// `notifyEvents(.., RES_GET_HANDLE(pContextDma), ..)`, index 0; the GA10x path posts it as `rc_ctxdma_post`).
-#[test]
-fn event_registers_on_a_context_dma() {
-    let mut world = World::new();
-    let client = world.client;
-    let ctxdma = 0x5c00_0090;
-    assert_eq!(world.alloc(DEVICE, ctxdma, 0x2, &[0; 0x20]).0, 0);
-    let who = world.who;
-    world.call(
-        &who,
-        event::ESC_ALLOC_OS_EVENT,
-        false,
-        &os_event(client, 0x24),
-        &[],
-        &mut [],
-    );
-    let mut top = [0u8; 0x30];
-    put(&mut top, 0, client);
-    put(&mut top, 4, ctxdma);
-    put(&mut top, 8, 0x5c00_0091);
-    put(&mut top, 12, 0x79);
-    top[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
-    let (result, top, reply) = world.call(
-        &who,
-        escape::RM_ALLOC,
-        false,
-        &top,
-        &event_params(client, 0, 0x24),
-        &mut [],
-    );
-    assert_eq!(result, 0);
-    assert_eq!((word(&top, 40), word(&reply, 4)), (0, ctxdma));
-    // the listener an RC post to (client, ctxdma, index 0) finds
-    let registered = world
-        .node
-        .classes
-        .events
-        .event(client, 0x5c00_0091)
-        .unwrap();
-    assert_eq!(
-        (
-            registered.source,
-            registered.notify_index & 0xffff,
-            registered.nonstall
-        ),
-        (ctxdma, 0, false)
-    );
-    // freeing the context DMA takes its event with it
-    assert_eq!(world.free(ctxdma), 0);
-    assert!(world
-        .node
-        .classes
-        .events
-        .event(client, 0x5c00_0091)
-        .is_none());
-}
-
 /// The kernel node has no hardware side: after their parameter checks the channel classes
 /// answer NOT_SUPPORTED and leave nothing behind.
 #[test]

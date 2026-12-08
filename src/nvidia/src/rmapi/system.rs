@@ -288,6 +288,13 @@ impl GpuTable {
             .find(|gpu| gpu.card.gpu_id == gpu_id)
             .and_then(|gpu| gpu.facts.as_ref())
     }
+    /// Whether any GPU of the table is run by GSP-RM.
+    pub fn any_uses_gsp_rm(&self) -> bool {
+        self.gpus
+            .iter()
+            .flatten()
+            .any(|gpu| gpu.facts.as_ref().is_some_and(|f| f.uses_gsp_rm()))
+    }
     pub fn facts_mut(&mut self, gpu_id: u32) -> Option<&mut GpuFacts> {
         self.gpus
             .iter_mut()
