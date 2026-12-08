@@ -582,6 +582,7 @@ fn drop_subtree(
             }
             if let Some(g) = g.as_deref_mut() {
                 objs::obj_free(g, client, object);
+                g.gsp_forget_posts(client, object);
             }
         }
     }
@@ -605,6 +606,7 @@ fn drop_subtree(
                 }
                 if let Some(g) = g.as_deref_mut() {
                     objs::obj_free(g, client, e.object);
+                    g.gsp_forget_posts(client, e.object);
                 }
                 changed = true;
             }
@@ -1363,6 +1365,11 @@ pub(crate) fn pre(
                 wr(top, 28, st);
                 return Some(0);
             }
+            // forwarded below; CPU-RM's copy of the action must be recordable before GSP-RM is told
+            if action <= 2 && !nonstall_action_fits(client, object, ev_idx) {
+                wr(top, 28, nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0);
+                return Some(0);
+            }
         }
         // NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO (4 B: hEvent @ +0): 100% host-side in 580.196.07
         // (`subdeviceCtrlCmdEventSetTriggerFifo_IMPL` `0x2c2320` -> `engineNonStallIntrNotifyEvent`
@@ -1984,6 +1991,12 @@ pub(crate) fn pre(
         }
     }
     let r = g.rm_control_with_copyback_staged(client, object, cmd, params);
+    if cmd == 0x2080_0301 && m.class == 0x2080 && matches!(r, Ok((0, _))) && params.len() >= 8 && rd(params, 4) <= 2
+    {
+        // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION accepted by GSP-RM: CPU-RM's copy of the action
+        // (`subdeviceCtrlCmdEventSetNotification_IMPL` records it after forwarding); room was checked above
+        let _ = set_nonstall_action(client, object, rd(params, 0), rd(params, 4));
+    }
     trace(
         b"control -> GSP-RM (object, command, size, status)\0",
         object,
@@ -2784,24 +2797,6 @@ pub(crate) fn post(
                         fn nv_rs_rmapi_engine_events_later();
                     }
                     unsafe { nv_rs_rmapi_engine_events_later() };
-                }
-            } else if cmd == 0x2080_0301 && st == 0 && params.len() >= 8 && rd(params, 4) <= 2 {
-                // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION accepted by GSP-RM: CPU-RM's copy of the action
-                let (client, object) = (rd(top, 0), rd(top, 4));
-                if let Some(m) = find(client, object).filter(|m| m.class == 0x2080) {
-                    if !set_nonstall_action(client, object, rd(params, 0), rd(params, 4)) {
-                        // GSP-RM already took the request; stock's per-subdevice array cannot be full
-                        if let Some(g) = ga10x::get(m.gpu) {
-                            crate::ga10x_gsp::error(
-                                g.pci,
-                                b"SET_NOTIFICATION: subdevice action table full, action not kept (client, object, index)\0",
-                                u64::from(client),
-                                u64::from(object),
-                                u64::from(rd(params, 0)),
-                                0,
-                            );
-                        }
-                    }
                 }
             } else if cmd == 0x00da_0002 && st == 0 && params.len() >= 8 && rd(params, 4) > 0 {
                 // NV_SEMAPHORE_SURFACE_CTRL_CMD_BIND_CHANNEL (0x00da_0002): arm non-stall engine
@@ -5328,6 +5323,14 @@ fn set_nonstall_action(client: u32, source: u32, ev_idx: u32, action: u32) -> bo
     false
 }
 
+/// Whether [`set_nonstall_action`] would record an action for (`client`, `source`, `ev_idx`).
+fn nonstall_action_fits(client: u32, source: u32, ev_idx: u32) -> bool {
+    let table = unsafe { &*core::ptr::addr_of!(NONSTALL_ACTIONS) };
+    table
+        .iter()
+        .any(|e| !e.used || (e.client == client && e.source == source && e.ev_idx == ev_idx))
+}
+
 fn nonstall_action(client: u32, source: u32, ev_idx: u32) -> u32 {
     let table = unsafe { &*core::ptr::addr_of!(NONSTALL_ACTIONS) };
     table
@@ -6584,11 +6587,10 @@ unsafe fn gpu_events(node: *mut core::ffi::c_void, gpu: u32, mask: u32, remainin
                 let _ = g.drain_gsp_msgq();
             }
             // RC_TRIGGERED records become CPU-RM's own notifications (notifier writes, channel/subdevice events). A
-            // record is taken only while the posted-event FIFO has room for all it posts (an empty FIFO takes any);
-            // the rest wait for the pass after the FIFO was drained below.
+            // record is taken only while the posted-event FIFO has room for all it posts (an empty FIFO holds any
+            // record's); the rest wait for the pass after the FIFO was drained below.
             while let Some(rc) = g.gsp_rc_at(0) {
-                let room = g.gsp_posted_room();
-                if room < objs::rc_posts(g, &rc) && room < crate::ga10x_gsp::POSTED_EVENT_RING {
+                if g.gsp_posted_room() < objs::rc_posts(g, &rc) {
                     unsafe extern "C" {
                         fn nv_rs_rmapi_engine_events_later();
                     }

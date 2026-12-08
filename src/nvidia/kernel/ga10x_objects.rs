@@ -32,6 +32,8 @@ unsafe extern "C" {
 
 const MAX_TSG: usize = 128;
 const MAX_CHAN: usize = 512;
+// `rc_posts` of any record fits in an empty posted-event FIFO, so the RC pass always gets to take it
+const _: () = assert!(2 * MAX_CHAN + 1 <= ga10x_gsp::POSTED_EVENT_RING);
 const MAX_SHARE: usize = 256;
 const MAX_VAS: usize = 256;
 const CHIDS: usize = 2048;
@@ -2255,13 +2257,13 @@ fn write_notification(
         let _ = fw::wr32(&mut rec, 8, info32);
         let gpu_id = unsafe { nv_rs_pci_gpu_id(g.mem.regs.0) };
         let tail = tail.to_le_bytes();
-        // the record, then info16 + status in one store (status last, as both fills order it)
-        unsafe {
-            nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, base, rec.as_ptr(), rec.len());
-            core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-            nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, base + 12, tail.as_ptr(), tail.len());
+        // the record, then info16 + status in one store (status last, as both fills order it); a record not
+        // written gets no status, and the fill counts only when the status was written too
+        if unsafe { nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, base, rec.as_ptr(), rec.len()) } != 0 {
+            return false;
         }
-        true
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+        unsafe { nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, base + 12, tail.as_ptr(), tail.len()) == 0 }
     } else if ch.err_vram && ch.err_pa != 0 {
         let base = ch.err_pa + off;
         g.mem.wr32(base + 8, info32);

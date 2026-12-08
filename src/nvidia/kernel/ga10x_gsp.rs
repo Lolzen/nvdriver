@@ -614,7 +614,9 @@ pub(crate) const SCOPE_OBJECT: u8 = 1;
 /// [`PostedEvent::scope`]: CPU-RM notifies every subdevice of the GPU (`gpuNotifySubDeviceEvent`).
 pub(crate) const SCOPE_SUBDEVICE: u8 = 2;
 
-pub(crate) const POSTED_EVENT_RING: usize = 256;
+/// Holds an RC record's whole fan-out in an empty FIFO (two posts per channel of the 512-channel table and one
+/// subdevice post, checked in `ga10x_objects`), with room left for GSP-RM's own posts.
+pub(crate) const POSTED_EVENT_RING: usize = 1280;
 
 /// One `RC_TRIGGERED` (`_kgspRpcRCTriggered`) waiting for the GPU's object state (`ga10x_objects::rc_triggered`).
 /// Plain fields only: the ring lives in zero-initialised memory.
@@ -2578,6 +2580,24 @@ impl Ga10xGsp {
                 self.rc_ring[(usize::from(self.rc_head) + j + 1) % RC_RING];
         }
         self.rc_count -= 1;
+    }
+
+    /// Drops the queued notifications addressed to `client`'s object or event `handle`, which is being freed: stock
+    /// raises each while the object exists, and a later object under the same handle must not receive them.
+    pub(crate) fn forget_posts(&mut self, client: u32, handle: u32) {
+        let cap = POSTED_EVENT_RING;
+        let (head, n) = (usize::from(self.posted_head), usize::from(self.posted_count));
+        let mut kept = 0usize;
+        for k in 0..n {
+            let ev = self.posted_events[(head + k) % cap];
+            let gone = ev.client == client
+                && ((ev.scope == SCOPE_OBJECT && ev.object == handle) || (ev.scope == SCOPE_GSP && ev.event == handle));
+            if !gone {
+                self.posted_events[(head + kept) % cap] = ev;
+                kept += 1;
+            }
+        }
+        self.posted_count = kept as u16;
     }
 
     /// Free entries of the posted-event FIFO.
