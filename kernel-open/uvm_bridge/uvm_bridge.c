@@ -34,7 +34,7 @@ extern u32 nv_rs_uvm_iface_get_nvlink_info(u64 device, void *out_info);
 extern u32 nv_rs_uvm_iface_query_caps(u64 device, void *out_caps);
 extern u32 nv_rs_uvm_iface_query_copy_engines_caps(u64 device, void *out_caps);
 extern u32 nv_rs_uvm_iface_memory_alloc_fb(u64 va_space, u64 length, u64 *gpu_va_out, void *alloc_info);
-extern u32 nv_rs_uvm_iface_memory_alloc_sys(u64 va_space, u64 length, const u64 *page_phys_list, u64 page_count, u64 *gpu_va_out, void *alloc_info);
+extern u32 nv_rs_uvm_iface_memory_alloc_sys(u64 va_space, u64 length, const u64 *page_phys_list, u64 page_count, u64 *gpu_va_out, void *alloc_info, u32 *backing_retained_out);
 extern void nv_rs_uvm_iface_memory_free(u64 va_space, u64 gpu_va);
 extern u32 nv_rs_uvm_iface_service_device_interrupts_rm(u64 device);
 extern u32 nv_rs_uvm_iface_own_page_fault_intr(u64 device, bool own);
@@ -46,7 +46,7 @@ extern u32 nv_rs_uvm_iface_p2p_object_create(u64 dev1, u64 dev2, u32 *p2p_handle
 extern u32 nv_rs_uvm_iface_p2p_object_destroy(u64 session, u32 p2p_handle);
 extern u32 nv_rs_uvm_iface_tsg_allocate(u64 va_space, const void *params, u64 *tsg_out);
 extern u32 nv_rs_uvm_iface_tsg_destroy(u64 tsg);
-extern u32 nv_rs_uvm_iface_channel_allocate(u64 tsg, const void *params, u64 userd_phys, u64 gpfifo_phys, u64 gpfifo_bytes, u64 *channel_out, u32 *hw_runlist_out, u32 *hw_chid_out, u64 *bar0_vaddr_out);
+extern u32 nv_rs_uvm_iface_channel_allocate(u64 tsg, const void *params, u64 userd_phys, u64 gpfifo_phys, u64 gpfifo_bytes, u64 *channel_out, u32 *hw_runlist_out, u32 *hw_chid_out, u64 *bar0_vaddr_out, u32 *gpfifo_retained_out);
 extern u32 nv_rs_uvm_iface_channel_destroy(u64 channel);
 extern u32 nv_rs_uvm_iface_paging_channel_allocate(u64 device, const void *params, u64 *channel_out);
 extern u32 nv_rs_uvm_iface_paging_channel_destroy(u64 channel);
@@ -696,6 +696,7 @@ NV_STATUS nvUvmInterfaceMemoryAllocSys(uvmGpuAddressSpaceHandle vaSpace,
 	size_t alloc_sz = 0;
 	u64 num_pages = 0;
 	u64 i;
+	u32 retained = 0;
 
 	if (length > 0) {
 		if ((u64)length > (u64)(SIZE_MAX - PAGE_SIZE + 1))
@@ -720,10 +721,16 @@ NV_STATUS nvUvmInterfaceMemoryAllocSys(uvmGpuAddressSpaceHandle vaSpace,
 		}
 	}
 
-	st = nv_rs_uvm_iface_memory_alloc_sys(h2u(vaSpace), length, phys_arr, num_pages, gpuPointer, allocInfo);
+	st = nv_rs_uvm_iface_memory_alloc_sys(h2u(vaSpace), length, phys_arr, num_pages, gpuPointer, allocInfo,
+					      &retained);
 	kvfree(phys_arr);
 	if (st != NV_OK || !gpuPointer) {
-		kvfree(cpu_ptr);
+		/* A mapping whose rollback was not confirmed may still let the GPU reach the pages: they are kept. */
+		if (retained)
+			pr_warn("uvm_bridge: MemoryAllocSys failed (0x%x) with an unrevoked GPU mapping; keeping %zu bytes\n",
+				st, alloc_sz);
+		else
+			kvfree(cpu_ptr);
 		return st;
 	}
 	if (cpu_ptr && bridge_mem_insert(h2u(vaSpace), *gpuPointer, cpu_ptr, alloc_sz, false) != 0) {
@@ -892,6 +899,7 @@ NV_STATUS nvUvmInterfaceChannelAllocate(const uvmGpuTsgHandle tsg,
 	size_t userd_sz = PAGE_SIZE;
 	size_t gpfifo_raw, gpfifo_sz, entries;
 	u64 userd_phys, gpfifo_phys;
+	u32 gpfifo_retained = 0;
 	struct nv_rs_bridge_chan *bc;
 
 	if (!allocParams || !channel || !channelInfo)
@@ -916,10 +924,15 @@ NV_STATUS nvUvmInterfaceChannelAllocate(const uvmGpuTsgHandle tsg,
 	gpfifo_phys = (u64)virt_to_phys(gpfifo_cpu);
 
 	st = nv_rs_uvm_iface_channel_allocate(h2u(tsg), allocParams, userd_phys, gpfifo_phys,
-					      gpfifo_sz, &h, &hw_runlist, &hw_chid, &bar0_vaddr);
+					      gpfifo_sz, &h, &hw_runlist, &hw_chid, &bar0_vaddr, &gpfifo_retained);
 	if (st != NV_OK) {
 		free_pages_exact(userd_cpu, userd_sz);
-		free_pages_exact(gpfifo_cpu, gpfifo_sz);
+		/* A GPFIFO mapping whose rollback was not confirmed may still let the GPU reach it: it is kept. */
+		if (gpfifo_retained)
+			pr_warn("uvm_bridge: ChannelAllocate failed (0x%x) with an unrevoked GPFIFO mapping; keeping %zu bytes\n",
+				st, gpfifo_sz);
+		else
+			free_pages_exact(gpfifo_cpu, gpfifo_sz);
 		return st;
 	}
 	bc = bridge_chan_alloc(h, userd_cpu, userd_sz, gpfifo_cpu, gpfifo_sz);

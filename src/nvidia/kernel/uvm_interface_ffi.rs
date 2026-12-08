@@ -437,11 +437,13 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys(
     page_count: u64,
     gpu_va_out: *mut u64,
     alloc_info: *mut UvmGpuAllocInfo,
+    backing_retained_out: *mut u32,
 ) -> u32 {
     unsafe {
-        if gpu_va_out.is_null() || alloc_info.is_null() {
+        if gpu_va_out.is_null() || alloc_info.is_null() || backing_retained_out.is_null() {
             return NvStatus::INVALID_ARGUMENT.0;
         }
+        *backing_retained_out = 0;
         if page_count > 0 && page_phys_list.is_null() {
             return NvStatus::INVALID_ARGUMENT.0;
         }
@@ -458,15 +460,14 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys(
                         if gpu_id != 0 && pde3 != 0 && pde0 != 0 {
                             let pages =
                                 core::slice::from_raw_parts(page_phys_list, page_count_usize);
-                            // the GPU address goes out only once the GPU can use it; the record is retired
-                            // only once the GPU cannot reach the pages any more, else it keeps the range
-                            // reserved
+                            // the GPU address goes out only once the GPU can use it. The record goes either
+                            // way: it reserves no range (`next_gpu_va` only grows), and no caller could free
+                            // it. Pages the GPU may still reach stay with the caller, which must not free them
                             if let Err(e) =
                                 crate::rmapi_node::uvm_hw_map_pages(gpu_id, pde3, pde0, va, pages)
                             {
-                                if e.revoked {
-                                    let _ = iface.memory_free(va_space, va);
-                                }
+                                let _ = iface.memory_free(va_space, va);
+                                *backing_retained_out = u32::from(!e.revoked);
                                 return e.status.0;
                             }
                         }
@@ -743,6 +744,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate(
     hw_runlist_out: *mut u32,
     hw_chid_out: *mut u32,
     bar0_vaddr_out: *mut u64,
+    gpfifo_retained_out: *mut u32,
 ) -> u32 {
     unsafe {
         if params.is_null()
@@ -750,9 +752,11 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate(
             || hw_runlist_out.is_null()
             || hw_chid_out.is_null()
             || bar0_vaddr_out.is_null()
+            || gpfifo_retained_out.is_null()
         {
             return NvStatus::INVALID_ARGUMENT.0;
         }
+        *gpfifo_retained_out = 0;
         let _guard = LockGuard::acquire();
         let iface = iface_mut();
         let p = *params;
@@ -771,7 +775,8 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate(
                                 iface.channel_hw_chid(h),
                             ) {
                                 // no channel is bound to a GPFIFO the GPU cannot reach: a failed mapping
-                                // fails the allocation (the channel record goes with it)
+                                // fails the allocation (the channel record goes with it). A GPFIFO the GPU
+                                // may still reach stays with the caller, which must not free it
                                 if let Err(e) = crate::rmapi_node::uvm_hw_map_range(
                                     gpu_id,
                                     pde3,
@@ -782,6 +787,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate(
                                     false,
                                 ) {
                                     let _ = iface.channel_destroy(h);
+                                    *gpfifo_retained_out = u32::from(!e.revoked);
                                     return e.status.0;
                                 }
                                 let bound = crate::rmapi_node::uvm_hw_bind_ce_channel(
