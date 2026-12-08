@@ -104,7 +104,6 @@ pub mod gsp_image;
 pub mod gsp_live;
 pub mod gsp_msgq;
 pub mod gsp_pointer_controls;
-pub mod gsp_request;
 pub mod gsp_rpc;
 pub mod gsp_rpc_codec;
 pub mod gsp_sequencer;

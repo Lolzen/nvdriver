@@ -935,7 +935,10 @@ pub(crate) fn pre(
                 return Some(0);
             }
         }
-        // a free the caller may not make is refused later; it must not advance other clients' notifications first
+        // The drain delivers everything queued for the GPUs involved, other clients' notifications included. That is
+        // only earlier than nvdriver would otherwise deliver, never earlier than stock (which delivers each on arrival),
+        // so a free that is still refused later (an object in use, say) has changed no notification. Only the client's
+        // owner can trigger it: a free by another caller is refused for ownership, and must have no side effect first.
         if caller_owns_client {
             deliver_gsp_posts_before_free(node, client, object);
         }

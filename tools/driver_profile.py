@@ -1406,7 +1406,7 @@ def rpc_items(version: str, base: str) -> list:
             items.append(item("rpc", f"rpc:layout:{name}", f"`{d['structure']}` lacks or resized "
                               f"{', '.join(lost)}, which gsp_event::decode reads", True,
                               evidence={"release": lay}))
-    # the requests nvidia_rs fills (gsp_request, by field name): a field added or moved is ported, not guessed
+    # the requests nvidia_rs sends (SENT): its senders encode the base layout, so a field added or moved is ported
     for prefix in sorted(set(old.get("sent", {})) | set(new.get("sent", {}))):
         sa, sb = old.get("sent", {}).get(prefix), new.get("sent", {}).get(prefix)
         la = old["layouts"].get(sa) if sa else None
@@ -1414,7 +1414,7 @@ def rpc_items(version: str, base: str) -> list:
         if la == lb:
             continue
         what = "removed" if lb is None else "new" if la is None else f"layout changed ({sa} -> {sb})"
-        items.append(item("rpc", f"rpc:request:{prefix}", f"request `{prefix}` {what} (crate::gpu::gsp_request)",
+        items.append(item("rpc", f"rpc:request:{prefix}", f"request `{prefix}` {what} (sender encodes the base layout)",
                           True, evidence={"base": [base, la], "release": lb}))
     # what kgspInitRm sends once GSP-RM answers (gsp_event::Boot)
     ba, bb = old.get("boot", {}), new.get("boot", {})

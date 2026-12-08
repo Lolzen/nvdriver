@@ -55,6 +55,13 @@ keeps `ga10x_gsp_rm=580`.
 With a profile, `rmapi::abi::current()` is `Gmc`, and `/proc/driver/nvidia/version`, the `auto` driver version,
 the firmware names and the RM API all follow it.
 
+`gsp_abi` (580 or 620) is a separate parameter and does not combine with a profile: it picks the firmware and the
+framing of the older `gsp_bringup` path (`ga10x_gsp=0`). The `ga10x_gsp=1` path ignores it. That path boots a 580
+GSP-RM without a profile, or the profile's release with one, and speaks that release's ABI. With `gsp_abi` other than
+580 it logs that `gsp_abi` does not apply (`ga10x_gsp.rs`). With a profile, the `auto` driver version follows the
+profile, whatever `gsp_abi` says (`rmapi_node.rs`, `auto_default_version_for_abi`). Without one, it follows `gsp_abi`.
+So setting `gsp_abi` has no effect on a profile run.
+
 ## Adding a release
 
 On a machine that has the release's `.run` and network access to GitHub, with `gcc`, `gdb` (UVM struct layouts),

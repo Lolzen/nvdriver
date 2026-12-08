@@ -134,10 +134,20 @@
   "sha256": "115c98b33848a7d119fafd7c983bf0a5b9883f27debe74fb987f24fada3c05a4",
   "body_sha256": "115c98b33848a7d119fafd7c983bf0a5b9883f27debe74fb987f24fada3c05a4"
  },
+ "kflcnSwitchToFalcon_GA102": {
+  "file": "src/nvidia/src/kernel/gpu/falcon/arch/ampere/kernel_falcon_ga102.c",
+  "sha256": "52ed5155f2bc381ccb058585f064e6851fb38faf0b4c373ccdd78ad6a2774291",
+  "body_sha256": "52ed5155f2bc381ccb058585f064e6851fb38faf0b4c373ccdd78ad6a2774291"
+ },
  "kgmmuFmtInitLevels_GH10X": {
   "file": "src/nvidia/src/kernel/gpu/mmu/arch/hopper/kern_gmmu_fmt_gh10x.c",
   "sha256": "ab7a328416397feb44e66332dbbc41ae4da9d98464db96b64708649b889a823b",
   "body_sha256": "ab7a328416397feb44e66332dbbc41ae4da9d98464db96b64708649b889a823b"
+ },
+ "kgspGetBinArchiveGspRmBoot_GA100": {
+  "file": "src/nvidia/generated/g_bindata_kgspGetBinArchiveGspRmBoot_GA100.c",
+  "sha256": "cde215a52c8e4bf38effc381dc406ca23d31c221da059ff795fad9eb535f9e2d",
+  "body_sha256": "cde215a52c8e4bf38effc381dc406ca23d31c221da059ff795fad9eb535f9e2d"
  },
  "kheadResetPendingLastData_v03_00": {
   "file": "src/nvidia/src/kernel/gpu/disp/arch/v03/kern_disp_0300.c",
@@ -173,6 +183,11 @@
   "file": "src/nvidia/src/kernel/rmapi/event_notification.c",
   "sha256": "15ed8d182c6faaa50401db5e620a76760c11a1420a69ee62d1420096202ed103",
   "body_sha256": "f24b97205b6a96277a072ef35e157567901c10e7c06052cc2e60ecbe45200685"
+ },
+ "notifyFillNotifier": {
+  "file": "src/nvidia/src/kernel/gpu/mem_mgr/method_notification.c",
+  "sha256": "c8f49e78baf0a48cef24fcbdb1da2fb2ba0890e3de4c44f1b29673dc4cc86863",
+  "body_sha256": "c8f49e78baf0a48cef24fcbdb1da2fb2ba0890e3de4c44f1b29673dc4cc86863"
  },
  "nvGpuOpsAccessBitsBufAlloc": {
   "file": "src/nvidia/src/kernel/rmapi/nv_gpu_ops.c",
@@ -614,6 +629,11 @@
   "sha256": "30b82c94c9360e9dcd80e0d78dd0f34d2f02ed65e4f721ece421aec1e304d6a2",
   "body_sha256": "30b82c94c9360e9dcd80e0d78dd0f34d2f02ed65e4f721ece421aec1e304d6a2"
  },
+ "osNotifyEvent": {
+  "file": "src/nvidia/arch/nvalloc/unix/src/os.c",
+  "sha256": "df26bc549e8eb2e13161c2887aa6fe8ecb36f63605a57d106eee6aecbd349fea",
+  "body_sha256": "df26bc549e8eb2e13161c2887aa6fe8ecb36f63605a57d106eee6aecbd349fea"
+ },
  "osQueueMMUFaultHandler": {
   "file": "src/nvidia/arch/nvalloc/unix/src/os.c",
   "sha256": "a874b351b93b4113febf84aaf8cf048c5ecee266eb41b1b9f3072ed3ab7abd35",
@@ -644,15 +664,10 @@
   "sha256": "28e428cfdcd7bd3881d8c99cb1eb6089eae1071b130762abc83b31f7bf8823d4",
   "body_sha256": "28e428cfdcd7bd3881d8c99cb1eb6089eae1071b130762abc83b31f7bf8823d4"
  },
- "rpcIdleChannels_v03_00": {
+ "rpcGetGspStaticInfo_v14_00": {
   "file": "src/nvidia/src/kernel/vgpu/rpc.c",
-  "sha256": "dab6a47df8cffafc2b6e6325adc68865e459306f9e68d1605e4b92639a089851",
-  "body_sha256": "dab6a47df8cffafc2b6e6325adc68865e459306f9e68d1605e4b92639a089851"
- },
- "rpcInitGspTraceCrashBuffer_v03_00": {
-  "file": "src/nvidia/src/kernel/vgpu/rpc.c",
-  "sha256": "d80d811165e0b618b9f53b79db50d6b87ebcb1473b8d1c855b0970a9abaf0925",
-  "body_sha256": "d80d811165e0b618b9f53b79db50d6b87ebcb1473b8d1c855b0970a9abaf0925"
+  "sha256": "0b6c026118dcef221cd29a19f7026176c2e092378d87214537ce69e25d40f25d",
+  "body_sha256": "0b6c026118dcef221cd29a19f7026176c2e092378d87214537ce69e25d40f25d"
  },
  "rpcRmApiAlloc_GSP": {
   "file": "src/nvidia/src/kernel/vgpu/rpc.c",

@@ -396,14 +396,6 @@
   },
   {
    "section": "functions",
-   "id": "function:rpcInitGspTraceCrashBuffer_v03_00",
-   "text": "`rpcInitGspTraceCrashBuffer_v03_00` body changed (src/nvidia/src/kernel/vgpu/rpc.c); cited in src/nvidia/src/gpu/gsp_request.rs",
-   "blocking": true,
-   "detail": "",
-   "evidence": "73e00ee3a26e3cc7"
-  },
-  {
-   "section": "functions",
    "id": "function:rpcRmApiControl_GSP",
    "text": "`rpcRmApiControl_GSP` body changed (src/nvidia/src/kernel/vgpu/rpc.c); cited in src/nvidia/src/gpu/gsp_pointer_controls.rs, src/nvidia/src/vgpu_mediator.rs",
    "blocking": true,
@@ -485,7 +477,7 @@
   {
    "section": "rpc",
    "id": "rpc:request:rpc_init_gsp_trace_crash_buffer",
-   "text": "request `rpc_init_gsp_trace_crash_buffer` layout changed (rpc_init_gsp_trace_crash_buffer_v03_00 -> rpc_init_gsp_trace_crash_buffer_v03_00) (crate::gpu::gsp_request)",
+   "text": "request `rpc_init_gsp_trace_crash_buffer` layout changed (rpc_init_gsp_trace_crash_buffer_v03_00 -> rpc_init_gsp_trace_crash_buffer_v03_00) (sender encodes the base layout)",
    "blocking": true,
    "detail": "",
    "evidence": "7be14a67662e7d85"
