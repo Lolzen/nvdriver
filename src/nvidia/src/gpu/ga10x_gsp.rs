@@ -1784,6 +1784,35 @@ pub const fn media_eng_desc(nv2080_engine: u32) -> Option<u32> {
     }
 }
 
+/// Multi-generation GSP-RM GR compute / 3D / 2D / I2M classes (Turing through Blackwell).
+pub const fn is_gsp_gr_class(class: u32) -> bool {
+    matches!(
+        class,
+        0x902d
+            | 0xa140
+            | 0xcd40
+            | 0xc5c0
+            | 0xc6c0
+            | 0xc7c0
+            | 0xc9c0
+            | 0xcbc0
+            | 0xcdc0
+            | 0xcec0
+            | 0xc597
+            | 0xc697
+            | 0xc797
+            | 0xc997
+            | 0xcb97
+            | 0xcd97
+            | 0xce97
+    )
+}
+
+/// Multi-generation GSP-RM copy engine classes (Turing through Blackwell).
+pub const fn is_gsp_copy_class(class: u32) -> bool {
+    matches!(class, 0xc5b5 | 0xc6b5 | 0xc7b5 | 0xc8b5 | 0xc9b5 | 0xcab5)
+}
+
 /// Multi-generation GSP-RM media/video engine classes (Turing through Blackwell):
 /// NVDEC (`*b0`), NVENC (`*b7`), NVJPG (`*d1`), and OFA (`*fa`).
 pub const fn is_gsp_media_class(class: u32) -> bool {
