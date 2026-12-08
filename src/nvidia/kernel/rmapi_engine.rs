@@ -1403,6 +1403,23 @@ impl LiveEngine {
         self.uvm_map_revoke(pde3, pages, cleared, status)
     }
 
+    /// Clears the 4 KiB PTEs of a live UVM mapping of `bytes` at `va_base` (MMU v1 on Maxwell, v2 otherwise) and makes
+    /// the clear visible, before its backing and VA are given back: stock's `nvGpuOpsMemoryFree` and channel teardown
+    /// unmap first. `true` when the GPU reaches nothing there (every PTE confirmed cleared, both barriers done).
+    #[inline(never)]
+    pub fn uvm_unmap_range(&mut self, pde3: u64, pde0: u64, va_base: u64, bytes: u64) -> bool {
+        if !self.active || self.pci.is_null() || pde3 == 0 || pde0 == 0 {
+            return false;
+        }
+        let pages = bytes.div_ceil(0x1000);
+        let r = if self.arch_mode.is_maxwell() {
+            self.uvm_map_rollback_v1(pde3, va_base, pages, status::OK)
+        } else {
+            self.uvm_map_rollback_v2(pde3, pde0, va_base, pages, status::OK)
+        };
+        r.revoked
+    }
+
     /// Makes cleared PTEs visible to the GPU: a checked bus flush and TLB invalidate, issued even when a clear was
     /// not confirmed. The backing is unreachable (`revoked`) only when no PTE was written, or every written one was
     /// confirmed cleared and both barriers succeeded: the barriers prove their own completion, not a clear that did

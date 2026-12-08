@@ -2448,6 +2448,23 @@ pub(crate) unsafe fn uvm_hw_map_range(
     ))
 }
 
+/// [`rmapi_engine`'s `uvm_unmap_range`](crate::rmapi_engine) on the GPU's live engine: `true` once the GPU reaches
+/// nothing in the range; `false` (the backing must stay) when the GPU has no live engine or the clear is unconfirmed.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn uvm_hw_unmap_range(gpu_id: u32, pde3: u64, pde0: u64, va_base: u64, bytes: u64) -> bool {
+    unsafe {
+        (&mut *ptr::addr_of_mut!(LIVE_ENGINES))
+            .by_gpu_mut(gpu_id)
+            .is_some_and(|e| e.uvm_unmap_range(pde3, pde0, va_base, bytes))
+    }
+}
+
+/// No guest mapping is ever made ([`uvm_hw_map_range`] refuses), so there is never one to clear.
+#[cfg(nv_rs_edu_guest)]
+pub(crate) unsafe fn uvm_hw_unmap_range(_gpu_id: u32, _pde3: u64, _pde0: u64, _va_base: u64, _bytes: u64) -> bool {
+    false
+}
+
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn uvm_hw_map_pages(
     gpu_id: u32,

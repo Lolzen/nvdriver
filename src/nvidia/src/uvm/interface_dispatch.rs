@@ -25,6 +25,13 @@ use nv_rs_abi::NvStatus;
 /// `[0, 128 TiB)` from Pascal on (`uvm_pascal.c`, `uvm_volta.c`). One cursor serves every GPU, so the smallest range
 /// bounds it; it is also what nvdriver's UVM page tables cover (`LiveEngine::uvm_map_in_window`).
 pub const UVM_RM_VA_END: u64 = 128 << 30;
+/// The first GPU VA the interface hands out.
+const GPU_VA_BASE: u64 = 0x1_0000_0000;
+
+/// `bytes` rounded up to whole 4 KiB pages (saturating: no allocation reaches that size).
+pub fn page_align(bytes: u64) -> u64 {
+    bytes.saturating_add(0xfff) & !0xfff
+}
 
 pub const NV_ERR_IN_USE: NvStatus = NvStatus(0x17);
 pub const NV_ERR_GPU_UUID_NOT_FOUND: NvStatus = NvStatus(0x12);
@@ -266,7 +273,32 @@ struct ChannelSlot {
     hw_chid: u16,
     hw_inst_phys: u64,
     hw_userd_phys: u64,
+    /// The GPFIFO's mapping in the UVM page tables, cleared when the channel goes ([`Self::channel_gpfifo`]).
+    gpfifo: Option<HwRange>,
 }
+
+/// A GPU VA range mapped through a UVM VA space's page tables (`pde3`/`pde0` of GPU `gpu_id`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HwRange {
+    pub gpu_id: u32,
+    pub pde3: u64,
+    pub pde0: u64,
+    pub va: u64,
+    /// 4 KiB-aligned length.
+    pub bytes: u64,
+}
+
+/// A freed allocation's GPU VA: given back by [`UvmInterfaceRegistry::memory_free`] itself when nothing was mapped
+/// there, otherwise (`mapped`) by the caller with [`UvmInterfaceRegistry::release_gpu_va`] once the mapping is
+/// cleared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FreedMemory {
+    pub mapped: Option<HwRange>,
+}
+
+/// How many freed GPU VA ranges below the cursor the allocator remembers for reuse ([`UvmInterfaceRegistry::
+/// release_gpu_va`]); a range freed while every slot holds one stays unused.
+pub const MAX_GPU_VA_HOLES: usize = 64;
 
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
@@ -284,6 +316,8 @@ struct MemoryAllocSlot {
     length: u64,
     is_vidmem: bool,
     phys_handle: u32,
+    /// Mapped through the VA space's page tables ([`UvmInterfaceRegistry::memory_set_mapped`]).
+    mapped: Option<HwRange>,
 }
 
 #[allow(dead_code)]
@@ -390,8 +424,10 @@ pub struct UvmInterfaceRegistry {
     conf_computing_enabled: bool,
     fatal_error: NvStatus,
     next_handle: u64,
-    /// Next GPU VA handed out, below [`UVM_RM_VA_END`].
+    /// Next GPU VA handed out from the top, below [`UVM_RM_VA_END`]; everything above it is free.
     next_gpu_va: u64,
+    /// Freed `(start, end)` ranges below `next_gpu_va`, reused first-fit ([`Self::take_gpu_va`]).
+    gpu_va_holes: [Option<(u64, u64)>; MAX_GPU_VA_HOLES],
 }
 
 impl Default for UvmInterfaceRegistry {
@@ -425,7 +461,8 @@ impl UvmInterfaceRegistry {
             conf_computing_enabled,
             fatal_error: NvStatus::OK,
             next_handle: 0x1000,
-            next_gpu_va: 0x1_0000_0000,
+            next_gpu_va: GPU_VA_BASE,
+            gpu_va_holes: [None; MAX_GPU_VA_HOLES],
         }
     }
 
@@ -1110,6 +1147,7 @@ impl UvmInterfaceRegistry {
                     hw_chid: 0,
                     hw_inst_phys: 0,
                     hw_userd_phys: 0,
+                    gpfifo: None,
                 });
                 return Ok(handle);
             }
@@ -1281,42 +1319,32 @@ impl UvmInterfaceRegistry {
         if !align.is_power_of_two() {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
+        let slot = self
+            .allocs
+            .iter()
+            .position(Option::is_none)
+            .ok_or(NV_ERR_INSUFFICIENT_RESOURCES)?;
         let gpu_va = self
-            .next_gpu_va
-            .checked_add(align - 1)
-            .ok_or(NV_ERR_INSUFFICIENT_RESOURCES)?
-            & !(align - 1);
-        let aligned_len = length
-            .checked_add(0xfff)
-            .ok_or(NV_ERR_INSUFFICIENT_RESOURCES)?
-            & !0xfff;
-        let next = gpu_va
-            .checked_add(aligned_len)
-            .filter(|&n| n <= UVM_RM_VA_END)
+            .take_gpu_va(length, align)
             .ok_or(NV_ERR_INSUFFICIENT_RESOURCES)?;
         let phys_handle = if alloc_info.h_phys_handle != 0 {
             alloc_info.h_phys_handle
         } else {
             self.alloc_handle() as u32
         };
-        for slot in self.allocs.iter_mut() {
-            if slot.is_none() {
-                *slot = Some(MemoryAllocSlot {
-                    va_space_handle: va_space,
-                    gpu_va,
-                    length,
-                    is_vidmem,
-                    phys_handle,
-                });
-                self.next_gpu_va = next;
-                alloc_info.h_phys_handle = phys_handle;
-                if alloc_info.b_contiguous_phys_alloc != 0 {
-                    alloc_info.gpu_phys_offset = gpu_va & 0xffff_ffff;
-                }
-                return Ok(gpu_va);
-            }
+        self.allocs[slot] = Some(MemoryAllocSlot {
+            va_space_handle: va_space,
+            gpu_va,
+            length,
+            is_vidmem,
+            phys_handle,
+            mapped: None,
+        });
+        alloc_info.h_phys_handle = phys_handle;
+        if alloc_info.b_contiguous_phys_alloc != 0 {
+            alloc_info.gpu_phys_offset = gpu_va & 0xffff_ffff;
         }
-        Err(NV_ERR_INSUFFICIENT_RESOURCES)
+        Ok(gpu_va)
     }
 
     /// `nvUvmInterfaceMemoryAllocFB` (`nv_uvm_interface.c:333-353`).
@@ -1339,15 +1367,46 @@ impl UvmInterfaceRegistry {
         self.alloc_memory_common(va_space, length, false, alloc_info)
     }
 
-    /// `nvUvmInterfaceMemoryFree` (`nv_uvm_interface.c:497-506`).
-    pub fn memory_free(&mut self, va_space: u64, gpu_va: u64) -> NvStatus {
-        for slot in self.allocs.iter_mut() {
-            if slot.is_some_and(|a| a.va_space_handle == va_space && a.gpu_va == gpu_va) {
-                *slot = None;
-                return NvStatus::OK;
-            }
+    /// `nvUvmInterfaceMemoryFree` (`nv_uvm_interface.c:497-506`): the record goes. Its GPU VA is reusable at once
+    /// when nothing was mapped there; a mapped range ([`FreedMemory::mapped`]) is the caller's to clear and give back
+    /// ([`Self::release_gpu_va`]), as stock's `nvGpuOpsMemoryFree` unmaps before the VA returns to the VA space.
+    pub fn memory_free(&mut self, va_space: u64, gpu_va: u64) -> Result<FreedMemory, NvStatus> {
+        let slot = self
+            .allocs
+            .iter_mut()
+            .find(|s| s.is_some_and(|a| a.va_space_handle == va_space && a.gpu_va == gpu_va))
+            .ok_or(NV_ERR_INVALID_OBJECT_HANDLE)?;
+        let a = slot.take().ok_or(NV_ERR_INVALID_OBJECT_HANDLE)?;
+        if a.mapped.is_none() {
+            self.release_gpu_va(a.gpu_va, a.length);
         }
-        NV_ERR_INVALID_OBJECT_HANDLE
+        Ok(FreedMemory { mapped: a.mapped })
+    }
+
+    /// The allocation at `gpu_va` of `va_space` is mapped through the page tables: [`Self::memory_free`] then
+    /// leaves its range to the caller.
+    pub fn memory_set_mapped(
+        &mut self,
+        va_space: u64,
+        gpu_va: u64,
+        gpu_id: u32,
+        pde3: u64,
+        pde0: u64,
+    ) {
+        if let Some(a) = self
+            .allocs
+            .iter_mut()
+            .flatten()
+            .find(|a| a.va_space_handle == va_space && a.gpu_va == gpu_va)
+        {
+            a.mapped = Some(HwRange {
+                gpu_id,
+                pde3,
+                pde0,
+                va: gpu_va,
+                bytes: page_align(a.length),
+            });
+        }
     }
 
     /// `nvUvmInterfaceInitAccessCntrInfo` (`nv_uvm_interface.c:912-932`).
@@ -1863,33 +1922,119 @@ impl UvmInterfaceRegistry {
     }
 
     /// Allocates an aligned internal GPU VA below [`UVM_RM_VA_END`] for a GPFIFO.
-    /// The GPU VA cursor [`Self::memory_alloc_sys`], [`Self::memory_alloc_fb`], [`Self::dup_allocation`] and
-    /// [`Self::alloc_internal_gpu_va`] hand out from.
-    pub fn gpu_va_cursor(&self) -> u64 {
-        self.next_gpu_va
-    }
-
-    /// Gives back the GPU VA handed out since `cursor` (an earlier [`Self::gpu_va_cursor`]), for a caller that held
-    /// the interface lock since then and whose hardware mapping failed with nothing the GPU can still reach: the
-    /// range then belongs to no mapping and a later request may use it. The cursor only ever moves back to `cursor`.
-    pub fn rewind_gpu_va(&mut self, cursor: u64) {
-        if cursor < self.next_gpu_va {
-            self.next_gpu_va = cursor;
-        }
-    }
-
     pub fn alloc_internal_gpu_va(&mut self, bytes: u64, align: u64) -> Option<u64> {
         let align = align.max(0x1000);
         if !align.is_power_of_two() {
             return None;
         }
-        let va = self.next_gpu_va.checked_add(align - 1)? & !(align - 1);
-        let aligned_bytes = bytes.checked_add(0xfff)? & !0xfff;
-        let next = va
-            .checked_add(aligned_bytes)
-            .filter(|&n| n <= UVM_RM_VA_END)?;
+        self.take_gpu_va(bytes, align)
+    }
+
+    /// The GPU VA allocator behind [`Self::memory_alloc_sys`], [`Self::memory_alloc_fb`], [`Self::dup_allocation`]
+    /// and [`Self::alloc_internal_gpu_va`]: the first freed range that fits (`align` a power of two), otherwise the
+    /// top of the used space, so live allocations, not cumulative ones, are bounded by [`UVM_RM_VA_END`]. Alignment
+    /// padding taken from the top is kept as a hole.
+    fn take_gpu_va(&mut self, bytes: u64, align: u64) -> Option<u64> {
+        let len = bytes.checked_add(0xfff)? & !0xfff;
+        let mask = align - 1;
+        for i in 0..MAX_GPU_VA_HOLES {
+            let Some((start, end)) = self.gpu_va_holes[i] else {
+                continue;
+            };
+            let Some(va) = start.checked_add(mask).map(|v| v & !mask) else {
+                continue;
+            };
+            if va.checked_add(len).is_none_or(|e| e > end) {
+                continue;
+            }
+            // the hole keeps what is left on either side (the part after the allocation in a second slot if one
+            // is free; otherwise that part stays unused)
+            let after = (va + len, end);
+            self.gpu_va_holes[i] = None;
+            if start < va {
+                self.gpu_va_holes[i] = Some((start, va));
+                self.add_gpu_va_hole(after.0, after.1);
+            } else if after.0 < after.1 {
+                self.gpu_va_holes[i] = Some(after);
+            }
+            return Some(va);
+        }
+        let va = self.next_gpu_va.checked_add(mask)? & !mask;
+        let next = va.checked_add(len).filter(|&n| n <= UVM_RM_VA_END)?;
+        let pad = self.next_gpu_va;
         self.next_gpu_va = next;
+        self.add_gpu_va_hole(pad, va);
         Some(va)
+    }
+
+    /// Gives `[va, va + bytes)` (rounded up to whole pages) back to the allocator. For a mapped range only once the
+    /// GPU reaches nothing there; a range handed out by [`Self::take_gpu_va`] and never mapped may come back at any
+    /// time. A range ending at the top lowers it, together with the holes it then reaches.
+    pub fn release_gpu_va(&mut self, va: u64, bytes: u64) {
+        let Some(end) = va.checked_add(page_align(bytes)) else {
+            return;
+        };
+        if end <= va || va < GPU_VA_BASE || end > self.next_gpu_va {
+            return;
+        }
+        if end == self.next_gpu_va {
+            self.next_gpu_va = va;
+            while let Some(i) = self
+                .gpu_va_holes
+                .iter()
+                .position(|h| h.is_some_and(|(_, e)| e == self.next_gpu_va))
+            {
+                if let Some((s, _)) = self.gpu_va_holes[i].take() {
+                    self.next_gpu_va = s;
+                }
+            }
+            return;
+        }
+        self.add_gpu_va_hole(va, end);
+    }
+
+    /// Records the free range `[start, end)` below the top, merged with the holes it touches.
+    fn add_gpu_va_hole(&mut self, mut start: u64, mut end: u64) {
+        if start >= end {
+            return;
+        }
+        for h in self.gpu_va_holes.iter_mut() {
+            match *h {
+                Some((s, e)) if e == start => {
+                    start = s;
+                    *h = None;
+                }
+                Some((s, e)) if s == end => {
+                    end = e;
+                    *h = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(h) = self.gpu_va_holes.iter_mut().find(|h| h.is_none()) {
+            *h = Some((start, end));
+        }
+    }
+
+    /// The channel's GPFIFO is mapped at `range`: cleared and given back when the channel goes.
+    pub fn channel_set_gpfifo(&mut self, channel: u64, range: HwRange) {
+        if let Some(c) = self
+            .channels
+            .iter_mut()
+            .flatten()
+            .find(|c| c.handle == channel)
+        {
+            c.gpfifo = Some(range);
+        }
+    }
+
+    /// The channel's GPFIFO mapping, if any.
+    pub fn channel_gpfifo(&self, channel: u64) -> Option<HwRange> {
+        self.channels
+            .iter()
+            .flatten()
+            .find(|c| c.handle == channel)
+            .and_then(|c| c.gpfifo)
     }
 
     /// Returns `(va_space_handle, gpu_id, bar0_vaddr, hw_pde3, hw_pde0, hw_runlist, hw_tsg_id)`
@@ -2802,9 +2947,15 @@ mod tests {
         };
         let va_fb = reg.memory_alloc_fb(vas, 128 * 1024, &mut fb_alloc).unwrap();
         assert_ne!(fb_alloc.h_phys_handle, 0);
-        assert_eq!(reg.memory_free(vas, va_fb), NvStatus::OK);
+        assert_eq!(
+            reg.memory_free(vas, va_fb),
+            Ok(FreedMemory { mapped: None })
+        );
         let va_sys = reg.memory_alloc_sys(vas, 4096, &mut fb_alloc).unwrap();
-        assert_eq!(reg.memory_free(vas, va_sys), NvStatus::OK);
+        assert_eq!(
+            reg.memory_free(vas, va_sys),
+            Ok(FreedMemory { mapped: None })
+        );
 
         let ac = reg.init_access_cntr_info(d0).unwrap();
         assert_eq!(ac.buffer_size, 16 * 1024);
@@ -2838,8 +2989,11 @@ mod tests {
         let dup_va = reg.dup_allocation(vas, va2, vas2, 4096).unwrap();
         assert_eq!(reg.memory_cpu_map(vas2, dup_va, 4096), Ok(dup_va));
         assert_eq!(reg.memory_cpu_unmap(vas2, dup_va), NvStatus::OK);
-        assert_eq!(reg.memory_free(vas2, dup_va), NvStatus::OK);
-        assert_eq!(reg.memory_free(vas, va2), NvStatus::OK);
+        assert_eq!(
+            reg.memory_free(vas2, dup_va),
+            Ok(FreedMemory { mapped: None })
+        );
+        assert_eq!(reg.memory_free(vas, va2), Ok(FreedMemory { mapped: None }));
         let dm = reg.dup_memory(d0, 0xc1d0_0001, 0xfeed_0001).unwrap();
         assert_eq!(reg.free_duped_handle(d0, dm), NvStatus::OK);
         let rch = reg.retain_channel(vas, 0xc1d0_0001, 0xaaaa_0001).unwrap();

@@ -35,7 +35,7 @@ extern u32 nv_rs_uvm_iface_query_caps(u64 device, void *out_caps);
 extern u32 nv_rs_uvm_iface_query_copy_engines_caps(u64 device, void *out_caps);
 extern u32 nv_rs_uvm_iface_memory_alloc_fb(u64 va_space, u64 length, u64 *gpu_va_out, void *alloc_info);
 extern u32 nv_rs_uvm_iface_memory_alloc_sys_retained(u64 va_space, u64 length, const u64 *page_phys_list, u64 page_count, u64 *gpu_va_out, void *alloc_info, u32 *backing_retained_out);
-extern void nv_rs_uvm_iface_memory_free(u64 va_space, u64 gpu_va);
+extern u32 nv_rs_uvm_iface_memory_free_retained(u64 va_space, u64 gpu_va);
 extern u32 nv_rs_uvm_iface_service_device_interrupts_rm(u64 device);
 extern u32 nv_rs_uvm_iface_own_page_fault_intr(u64 device, bool own);
 extern u32 nv_rs_uvm_iface_address_space_create(u64 device, u64 va_base, u64 va_size, bool enable_ats, u64 *va_space_out, void *info_out);
@@ -47,7 +47,7 @@ extern u32 nv_rs_uvm_iface_p2p_object_destroy(u64 session, u32 p2p_handle);
 extern u32 nv_rs_uvm_iface_tsg_allocate(u64 va_space, const void *params, u64 *tsg_out);
 extern u32 nv_rs_uvm_iface_tsg_destroy(u64 tsg);
 extern u32 nv_rs_uvm_iface_channel_allocate_retained(u64 tsg, const void *params, u64 userd_phys, u64 gpfifo_phys, u64 gpfifo_bytes, u64 *channel_out, u32 *hw_runlist_out, u32 *hw_chid_out, u64 *bar0_vaddr_out, u32 *gpfifo_retained_out);
-extern u32 nv_rs_uvm_iface_channel_destroy(u64 channel);
+extern u32 nv_rs_uvm_iface_channel_destroy_retained(u64 channel, u32 *retained_out);
 extern u32 nv_rs_uvm_iface_paging_channel_allocate(u64 device, const void *params, u64 *channel_out);
 extern u32 nv_rs_uvm_iface_paging_channel_destroy(u64 channel);
 extern u32 nv_rs_uvm_iface_toggle_prefetch_faults(u64 device, bool enable);
@@ -401,7 +401,7 @@ static void bridge_quarantine(const char *what, NV_STATUS st, void *cpu_ptr, siz
 		g_bridge_quarantine_untracked_bytes += size;
 	}
 	mutex_unlock(&g_bridge_lock);
-	pr_warn("uvm_bridge: %s failed (0x%x) with an unrevoked GPU mapping: %zu bytes quarantined for GPU[%d]%s\n",
+	pr_warn("uvm_bridge: %s (0x%x) left an unrevoked GPU mapping: %zu bytes quarantined for GPU[%d]%s\n",
 		what, st, size, gpu_idx, tracked ? "" : " (quarantine table full: untracked)");
 }
 
@@ -423,33 +423,39 @@ static void *bridge_mem_find(u64 va_space, u64 gpu_va)
 	return ptr;
 }
 
-static void bridge_mem_remove(u64 va_space, u64 gpu_va)
+/* Drops the record of (va_space, gpu_va) and hands its backing to the caller, which frees or quarantines it. */
+static void *bridge_mem_take(u64 va_space, u64 gpu_va, size_t *sz, bool *exact)
 {
 	int i;
 	void *ptr = NULL;
-	size_t sz = 0;
-	bool exact = false;
 
+	*sz = 0;
+	*exact = false;
 	mutex_lock(&g_bridge_lock);
 	for (i = 0; i < NV_RS_BRIDGE_MAX_MEM_ALLOCS; i++) {
 		if (g_bridge_mems[i].used &&
 		    g_bridge_mems[i].va_space == va_space &&
 		    g_bridge_mems[i].gpu_va == gpu_va) {
 			ptr = g_bridge_mems[i].cpu_ptr;
-			sz = g_bridge_mems[i].alloc_size;
-			exact = g_bridge_mems[i].pages_exact;
+			*sz = g_bridge_mems[i].alloc_size;
+			*exact = g_bridge_mems[i].pages_exact;
 			g_bridge_mems[i].used = false;
 			g_bridge_mems[i].cpu_ptr = NULL;
 			break;
 		}
 	}
 	mutex_unlock(&g_bridge_lock);
-	if (ptr) {
-		if (exact)
-			free_pages_exact(ptr, sz);
-		else
-			kvfree(ptr);
-	}
+	return ptr;
+}
+
+static void bridge_backing_free(void *ptr, size_t sz, bool exact)
+{
+	if (!ptr)
+		return;
+	if (exact)
+		free_pages_exact(ptr, sz);
+	else
+		kvfree(ptr);
 }
 
 static struct nv_rs_bridge_chan *bridge_chan_alloc(u64 handle, void *userd_cpu, size_t userd_size,
@@ -475,7 +481,11 @@ static struct nv_rs_bridge_chan *bridge_chan_alloc(u64 handle, void *userd_cpu, 
 	return NULL;
 }
 
-static void bridge_chan_free(u64 handle)
+/*
+ * Drops the channel's record. With `retained` (nvidia_rs did not confirm the GPU stopped reaching the channel) its
+ * USERD and GPFIFO are quarantined instead of freed.
+ */
+static void bridge_chan_free(u64 handle, bool retained, int gpu_idx)
 {
 	int i;
 	void *userd = NULL, *gpfifo = NULL;
@@ -495,6 +505,11 @@ static void bridge_chan_free(u64 handle)
 		}
 	}
 	mutex_unlock(&g_bridge_lock);
+	if (retained) {
+		bridge_quarantine("ChannelDestroy", NV_OK, userd, userd_sz, true, gpu_idx);
+		bridge_quarantine("ChannelDestroy", NV_OK, gpfifo, gpfifo_sz, true, gpu_idx);
+		return;
+	}
 	if (userd)
 		free_pages_exact(userd, userd_sz);
 	if (gpfifo)
@@ -726,8 +741,9 @@ NV_STATUS nvUvmInterfaceMemoryAllocFB(uvmGpuAddressSpaceHandle vaSpace,
 	if (st == NV_OK && gpuPointer && length > 0) {
 		cpu_ptr = kvzalloc((size_t)length, GFP_KERNEL);
 		if (!cpu_ptr || bridge_mem_insert(h2u(vaSpace), *gpuPointer, cpu_ptr, (size_t)length, false) != 0) {
+			/* FB allocations have no UVM page-table mapping: nothing to keep. */
 			kvfree(cpu_ptr);
-			nv_rs_uvm_iface_memory_free(h2u(vaSpace), *gpuPointer);
+			(void)nv_rs_uvm_iface_memory_free_retained(h2u(vaSpace), *gpuPointer);
 			return 0x51U; /* NV_ERR_NO_MEMORY */
 		}
 	}
@@ -786,8 +802,12 @@ NV_STATUS nvUvmInterfaceMemoryAllocSys(uvmGpuAddressSpaceHandle vaSpace,
 		return st;
 	}
 	if (cpu_ptr && bridge_mem_insert(h2u(vaSpace), *gpuPointer, cpu_ptr, alloc_sz, false) != 0) {
-		kvfree(cpu_ptr);
-		nv_rs_uvm_iface_memory_free(h2u(vaSpace), *gpuPointer);
+		/* The pages are mapped for the GPU by now: freed only once the unmap is confirmed. */
+		if (nv_rs_uvm_iface_memory_free_retained(h2u(vaSpace), *gpuPointer))
+			bridge_quarantine("MemoryAllocSys", 0x51U, cpu_ptr, alloc_sz, false,
+					  bridge_handle_map_get(g_bridge_vas, NV_RS_BRIDGE_MAX_VAS, h2u(vaSpace)));
+		else
+			kvfree(cpu_ptr);
 		return 0x51U;
 	}
 	UVM_TRACE("MemoryAllocSys(vas=0x%llx, len=0x%llx) -> st=0x%x va=0x%llx",
@@ -868,8 +888,16 @@ EXPORT_SYMBOL(nvUvmInterfacePmaPinPages);
 
 void nvUvmInterfaceMemoryFree(uvmGpuAddressSpaceHandle vaSpace, UvmGpuPointer gpuPointer)
 {
-	bridge_mem_remove(h2u(vaSpace), gpuPointer);
-	nv_rs_uvm_iface_memory_free(h2u(vaSpace), gpuPointer);
+	size_t sz;
+	bool exact;
+	void *ptr = bridge_mem_take(h2u(vaSpace), gpuPointer, &sz, &exact);
+
+	/* Unmap first (stock nvGpuOpsMemoryFree order); backing the GPU may still reach is kept. */
+	if (nv_rs_uvm_iface_memory_free_retained(h2u(vaSpace), gpuPointer))
+		bridge_quarantine("MemoryFree", NV_OK, ptr, sz, exact,
+				  bridge_handle_map_get(g_bridge_vas, NV_RS_BRIDGE_MAX_VAS, h2u(vaSpace)));
+	else
+		bridge_backing_free(ptr, sz, exact);
 }
 EXPORT_SYMBOL(nvUvmInterfaceMemoryFree);
 
@@ -989,9 +1017,18 @@ NV_STATUS nvUvmInterfaceChannelAllocate(const uvmGpuTsgHandle tsg,
 	}
 	bc = bridge_chan_alloc(h, userd_cpu, userd_sz, gpfifo_cpu, gpfifo_sz);
 	if (!bc) {
-		(void)nv_rs_uvm_iface_channel_destroy(h);
-		free_pages_exact(userd_cpu, userd_sz);
-		free_pages_exact(gpfifo_cpu, gpfifo_sz);
+		u32 retained = 0;
+
+		(void)nv_rs_uvm_iface_channel_destroy_retained(h, &retained);
+		if (retained) {
+			int gpu_idx = bridge_handle_map_get(g_bridge_tsgs, NV_RS_BRIDGE_MAX_TSGS, h2u(tsg));
+
+			bridge_quarantine("ChannelAllocate", 0x51U, userd_cpu, userd_sz, true, gpu_idx);
+			bridge_quarantine("ChannelAllocate", 0x51U, gpfifo_cpu, gpfifo_sz, true, gpu_idx);
+		} else {
+			free_pages_exact(userd_cpu, userd_sz);
+			free_pages_exact(gpfifo_cpu, gpfifo_sz);
+		}
 		return 0x51U;
 	}
 	*channel = (uvmGpuChannelHandle)u2h(h);
@@ -1021,9 +1058,11 @@ EXPORT_SYMBOL(nvUvmInterfaceChannelAllocate);
 
 void nvUvmInterfaceChannelDestroy(uvmGpuChannelHandle channel)
 {
+	u32 retained = 0;
+
 	UVM_TRACE("ChannelDestroy(ch=0x%llx)", h2u(channel));
-	(void)nv_rs_uvm_iface_channel_destroy(h2u(channel));
-	bridge_chan_free(h2u(channel));
+	(void)nv_rs_uvm_iface_channel_destroy_retained(h2u(channel), &retained);
+	bridge_chan_free(h2u(channel), retained != 0, -1);
 }
 EXPORT_SYMBOL(nvUvmInterfaceChannelDestroy);
 

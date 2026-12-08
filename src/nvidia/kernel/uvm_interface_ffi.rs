@@ -20,7 +20,8 @@ use nv_rs_core::uvm::interface_abi::{
     UvmGpuPagingChannelAllocParams, UvmGpuTsgAllocParams, UvmLinkType, UvmPlatformInfo,
 };
 use nv_rs_core::uvm::interface_dispatch::{
-    UvmGpuDescriptor, UvmGpuPlatformInfo, UvmInterfaceRegistry, NV_ERR_NOT_SUPPORTED,
+    page_align, FreedMemory, HwRange, UvmGpuDescriptor, UvmGpuPlatformInfo, UvmInterfaceRegistry,
+    NV_ERR_INSUFFICIENT_RESOURCES, NV_ERR_NOT_SUPPORTED,
 };
 
 unsafe extern "C" {
@@ -203,7 +204,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_session_destroy(session: u64) -> u32 {
             let _guard = LockGuard::acquire();
             let iface = iface_mut();
             while let Some(ch) = iface.next_channel_in_session(session) {
-                let st = destroy_channel_hw(iface, ch);
+                let (st, _) = destroy_channel_hw(iface, ch);
                 if st != NvStatus::OK.0 {
                     return st;
                 }
@@ -256,7 +257,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_device_destroy(device: u64) {
             let _guard = LockGuard::acquire();
             let iface = iface_mut();
             while let Some(ch) = iface.next_channel_in_device(device) {
-                if destroy_channel_hw(iface, ch) != NvStatus::OK.0 {
+                if destroy_channel_hw(iface, ch).0 != NvStatus::OK.0 {
                     return;
                 }
             }
@@ -464,23 +465,23 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys_retained(
         } else {
             None
         };
-        let va_cursor = iface.gpu_va_cursor();
         match iface.memory_alloc_sys(va_space, length, &mut *alloc_info) {
             Ok(va) => {
                 if let Some((gpu_id, _bar0, pde3, pde0)) = hw {
                     let pages = core::slice::from_raw_parts(page_phys_list, page_count_usize);
                     // the GPU address goes out only once the GPU can use it. The record goes either way: no
                     // caller could free it. Its range is given back when the GPU reaches nothing there; otherwise
-                    // it stays used (the cursor only grows past PTEs that may still be live), and the pages stay
-                    // with the caller, which must not free them
+                    // it stays used (recorded as mapped, so the free keeps it), and the pages stay with the
+                    // caller, which must not free them
                     if let Err(e) = crate::rmapi_node::uvm_hw_map_pages(gpu_id, pde3, pde0, va, pages) {
-                        let _ = iface.memory_free(va_space, va);
-                        if e.revoked {
-                            iface.rewind_gpu_va(va_cursor);
+                        if !e.revoked {
+                            iface.memory_set_mapped(va_space, va, gpu_id, pde3, pde0);
                         }
+                        let _ = iface.memory_free(va_space, va);
                         *backing_retained_out = u32::from(!e.revoked);
                         return e.status.0;
                     }
+                    iface.memory_set_mapped(va_space, va, gpu_id, pde3, pde0);
                 }
                 *gpu_va_out = va;
                 NvStatus::OK.0
@@ -490,12 +491,28 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys_retained(
     }
 }
 
+/// `nvUvmInterfaceMemoryFree`: the record goes; a range mapped through the UVM page tables is cleared first and its
+/// GPU VA reused only once the GPU reaches nothing there (stock's `nvGpuOpsMemoryFree` unmaps before freeing).
+/// Returns 1 when that clear is not confirmed: the caller must keep the backing (the range stays used). Named
+/// `_retained` for that result: a bridge built for the old `void` export, which freed the backing first, no longer
+/// resolves.
 #[unsafe(no_mangle)]
 #[inline(never)]
-pub unsafe extern "C" fn nv_rs_uvm_iface_memory_free(va_space: u64, gpu_va: u64) {
+pub unsafe extern "C" fn nv_rs_uvm_iface_memory_free_retained(va_space: u64, gpu_va: u64) -> u32 {
     unsafe {
         let _guard = LockGuard::acquire();
-        iface_mut().memory_free(va_space, gpu_va);
+        let iface = iface_mut();
+        match iface.memory_free(va_space, gpu_va) {
+            Ok(FreedMemory { mapped: Some(r) }) => {
+                if crate::rmapi_node::uvm_hw_unmap_range(r.gpu_id, r.pde3, r.pde0, r.va, r.bytes) {
+                    iface.release_gpu_va(r.va, r.bytes);
+                    0
+                } else {
+                    1
+                }
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -562,7 +579,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_address_space_destroy(va_space: u64) ->
         let _guard = LockGuard::acquire();
         let iface = iface_mut();
         while let Some(ch) = iface.next_channel_in_va_space(va_space) {
-            let st = destroy_channel_hw(iface, ch);
+            let (st, _) = destroy_channel_hw(iface, ch);
             if st != NvStatus::OK.0 {
                 return st;
             }
@@ -732,7 +749,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_tsg_destroy(tsg: u64) -> u32 {
         let _guard = LockGuard::acquire();
         let iface = iface_mut();
         while let Some(ch) = iface.next_channel_in_tsg(tsg) {
-            let st = destroy_channel_hw(iface, ch);
+            let (st, _) = destroy_channel_hw(iface, ch);
             if st != NvStatus::OK.0 {
                 return st;
             }
@@ -782,58 +799,70 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate_retained(
                         iface.tsg_hw_info(tsg)
                     {
                         if gpu_id != 0 && pde3 != 0 && pde0 != 0 {
-                            let va_cursor = iface.gpu_va_cursor();
-                            // the GPFIFO takes its VA only once it is certain to be mapped
-                            let gpfifo = iface.channel_hw_chid(h).and_then(|hw_chid| {
-                                iface
-                                    .alloc_internal_gpu_va(gpfifo_bytes, 0x1000)
-                                    .map(|gpfifo_va| (gpfifo_va, hw_chid))
-                            });
-                            if let Some((gpfifo_va, hw_chid)) = gpfifo {
-                                // no channel is bound to a GPFIFO the GPU cannot reach: a failed mapping
-                                // fails the allocation (the channel record goes with it), and its GPU VA is
-                                // given back when the GPU reaches nothing there. A GPFIFO the GPU may still reach
-                                // keeps its VA and stays with the caller, which must not free it
-                                if let Err(e) = crate::rmapi_node::uvm_hw_map_range(
+                            // the ID comes from the slot the record was just put in: none means the record is
+                            // gone, and the allocation fails rather than publishing a channel nothing backs
+                            let Some(hw_chid) = iface.channel_hw_chid(h) else {
+                                let _ = iface.channel_destroy(h);
+                                return nv_rs_core::uvm::status::INVALID_STATE.0;
+                            };
+                            let Some(gpfifo_va) = iface.alloc_internal_gpu_va(gpfifo_bytes, 0x1000) else {
+                                let _ = iface.channel_destroy(h);
+                                return NV_ERR_INSUFFICIENT_RESOURCES.0;
+                            };
+                            // no channel is bound to a GPFIFO the GPU cannot reach: a failed mapping
+                            // fails the allocation (the channel record goes with it), and its GPU VA is
+                            // given back when the GPU reaches nothing there. A GPFIFO the GPU may still reach
+                            // keeps its VA and stays with the caller, which must not free it
+                            if let Err(e) = crate::rmapi_node::uvm_hw_map_range(
+                                gpu_id,
+                                pde3,
+                                pde0,
+                                gpfifo_va,
+                                gpfifo_phys,
+                                gpfifo_bytes,
+                                false,
+                            ) {
+                                let _ = iface.channel_destroy(h);
+                                if e.revoked {
+                                    iface.release_gpu_va(gpfifo_va, gpfifo_bytes);
+                                }
+                                *gpfifo_retained_out = u32::from(!e.revoked);
+                                return e.status.0;
+                            }
+                            // cleared and given back when the channel goes
+                            iface.channel_set_gpfifo(
+                                h,
+                                HwRange {
                                     gpu_id,
                                     pde3,
                                     pde0,
-                                    gpfifo_va,
-                                    gpfifo_phys,
-                                    gpfifo_bytes,
-                                    false,
-                                ) {
-                                    let _ = iface.channel_destroy(h);
-                                    if e.revoked {
-                                        iface.rewind_gpu_va(va_cursor);
-                                    }
-                                    *gpfifo_retained_out = u32::from(!e.revoked);
-                                    return e.status.0;
-                                }
-                                let bound = crate::rmapi_node::uvm_hw_bind_ce_channel(
-                                    gpu_id,
-                                    u32::from(hw_chid),
-                                    pde3,
-                                    gpfifo_va,
-                                    p.num_gp_fifo_entries,
-                                    userd_phys,
+                                    va: gpfifo_va,
+                                    bytes: page_align(gpfifo_bytes),
+                                },
+                            );
+                            let bound = crate::rmapi_node::uvm_hw_bind_ce_channel(
+                                gpu_id,
+                                u32::from(hw_chid),
+                                pde3,
+                                gpfifo_va,
+                                p.num_gp_fifo_entries,
+                                userd_phys,
+                            );
+                            if let Some(inst_phys) = bound {
+                                let _ = iface.channel_set_hw(
+                                    h, gpu_id, runlist, hw_tsg_id, inst_phys, userd_phys,
                                 );
-                                if let Some(inst_phys) = bound {
-                                    let _ = iface.channel_set_hw(
-                                        h, gpu_id, runlist, hw_tsg_id, inst_phys, userd_phys,
-                                    );
-                                    let scratch = &mut *ptr::addr_of_mut!(UVM_RUNLIST_SCRATCH);
-                                    let n =
-                                        iface.collect_runlist_channels(gpu_id, runlist, scratch);
-                                    let _ = crate::rmapi_node::uvm_hw_submit_ce_runlist(
-                                        gpu_id,
-                                        runlist,
-                                        &scratch[..n],
-                                    );
-                                    out_runlist = runlist;
-                                    out_chid = u32::from(hw_chid);
-                                    out_bar0 = bar0 as u64;
-                                }
+                                let scratch = &mut *ptr::addr_of_mut!(UVM_RUNLIST_SCRATCH);
+                                let n =
+                                    iface.collect_runlist_channels(gpu_id, runlist, scratch);
+                                let _ = crate::rmapi_node::uvm_hw_submit_ce_runlist(
+                                    gpu_id,
+                                    runlist,
+                                    &scratch[..n],
+                                );
+                                out_runlist = runlist;
+                                out_chid = u32::from(hw_chid);
+                                out_bar0 = bar0 as u64;
                             }
                         }
                     }
@@ -849,8 +878,11 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate_retained(
     }
 }
 
+/// Unbinds a channel's hardware, clears its GPFIFO mapping and drops its record. Returns the status and whether the
+/// GPU may still reach the channel's GPFIFO or USERD (`true`: the caller keeps their backing): a failed unbind leaves
+/// the channel running; an unconfirmed GPFIFO clear leaves the mapping, whose VA then stays used.
 #[inline(never)]
-unsafe fn destroy_channel_hw(iface: &mut UvmInterfaceRegistry, channel: u64) -> u32 {
+unsafe fn destroy_channel_hw(iface: &mut UvmInterfaceRegistry, channel: u64) -> (u32, bool) {
     unsafe {
         if let Some((gpu_id, runlist, hw_tsg_id, hw_chid)) = iface.channel_hw_info(channel) {
             let st = crate::rmapi_node::uvm_hw_disable_preempt_ce_channel(
@@ -859,29 +891,44 @@ unsafe fn destroy_channel_hw(iface: &mut UvmInterfaceRegistry, channel: u64) -> 
                 u32::from(hw_chid),
             );
             if st != NvStatus::OK {
-                return st.0;
+                return (st.0, true);
             }
             let scratch = &mut *ptr::addr_of_mut!(UVM_RUNLIST_SCRATCH);
             let n = iface.collect_runlist_channels_excluding(gpu_id, runlist, channel, scratch);
             let st = crate::rmapi_node::uvm_hw_submit_ce_runlist(gpu_id, runlist, &scratch[..n]);
             if st != NvStatus::OK {
-                return st.0;
+                return (st.0, true);
             }
             let st = crate::rmapi_node::uvm_hw_finish_unbind_ce_channel(gpu_id, u32::from(hw_chid));
             if st != NvStatus::OK {
-                return st.0;
+                return (st.0, true);
             }
         }
-        iface.channel_destroy(channel).0
+        let mut retained = false;
+        if let Some(r) = iface.channel_gpfifo(channel) {
+            if crate::rmapi_node::uvm_hw_unmap_range(r.gpu_id, r.pde3, r.pde0, r.va, r.bytes) {
+                iface.release_gpu_va(r.va, r.bytes);
+            } else {
+                retained = true;
+            }
+        }
+        (iface.channel_destroy(channel).0, retained)
     }
 }
 
+/// `nvUvmInterfaceChannelDestroy`. `retained_out` is 1 when the GPU may still reach the channel's GPFIFO or USERD
+/// ([`destroy_channel_hw`]): the caller must keep their backing. Named `_retained` for that out-parameter, as the
+/// allocation's export.
 #[unsafe(no_mangle)]
 #[inline(never)]
-pub unsafe extern "C" fn nv_rs_uvm_iface_channel_destroy(channel: u64) -> u32 {
+pub unsafe extern "C" fn nv_rs_uvm_iface_channel_destroy_retained(channel: u64, retained_out: *mut u32) -> u32 {
     unsafe {
         let _guard = LockGuard::acquire();
-        destroy_channel_hw(iface_mut(), channel)
+        let (st, retained) = destroy_channel_hw(iface_mut(), channel);
+        if !retained_out.is_null() {
+            *retained_out = u32::from(retained);
+        }
+        st
     }
 }
 
