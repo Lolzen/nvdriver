@@ -2849,6 +2849,7 @@ pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
         data: 0,
         info16: rc.partition_attribution_id,
         scope: SCOPE_SUBDEVICE,
+        rc_seq: rc.seq,
         ..PostedEvent::default()
     };
     let c = match rc_target(g, &rc) {

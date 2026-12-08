@@ -592,6 +592,9 @@ pub(crate) struct PostedEvent {
     /// `object`), [`SCOPE_SUBDEVICE`] (every subdevice of the GPU, `gpuNotifySubDeviceEvent`).
     pub scope: u8,
     pub object: u32,
+    /// A subdevice-wide RC notification (`ga10x_objects::rc_triggered`): its record's `RcRecord::seq`, so only the
+    /// subdevice actions armed before the record was queued are notified and reset. 0 for every other post.
+    pub rc_seq: u64,
 }
 
 /// See [`Ga10xGsp::recovery`]. Plain fields: lives in zero-initialised memory.
@@ -2386,6 +2389,7 @@ impl Ga10xGsp {
                     unplug_mask,
                     scope: SCOPE_GSP,
                     object: 0,
+                    rc_seq: 0,
                 };
                 if !self.push_posted_event(ev) {
                     self.error(
@@ -2687,6 +2691,7 @@ impl Ga10xGsp {
                 && cur.notify_list == ev.notify_list
                 && cur.scope == ev.scope
                 && cur.object == ev.object
+                && cur.rc_seq == ev.rc_seq
             {
                 cur.plug_mask |= ev.plug_mask;
                 cur.unplug_mask |= ev.unplug_mask;
