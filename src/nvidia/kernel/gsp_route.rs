@@ -1040,7 +1040,8 @@ pub(crate) fn pre(
         return None;
     }
     // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION to DISABLE: stock delivered every RC notification queued so far while
-    // the action still allowed it, so those go out before the action changes (only the current action is kept)
+    // the action still allowed it, so those go out before the action changes; what a full callback ring leaves
+    // queued keeps the replaced action (`NonstallAction::held_action`)
     if cmd == 0x2080_0301 && m.class == 0x2080 && params.len() >= 8 && rd(params, 4) == 0 {
         deliver_gsp_posts_early(node, client, object);
     }
@@ -1363,7 +1364,7 @@ pub(crate) fn pre(
                 })
             {
                 let st = if action <= 2 {
-                    if !set_nonstall_action(client, object, ev_idx, action, g.gsp_rc_seq()) {
+                    if !set_nonstall_action(g, client, object, ev_idx, action) {
                         nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0
                     } else {
                         if action != 0 {
@@ -2011,7 +2012,7 @@ pub(crate) fn pre(
         // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION accepted by GSP-RM: CPU-RM's copy of the action
         // (`subdeviceCtrlCmdEventSetNotification_IMPL` records it after forwarding); room was checked above,
         // except for a DISABLE that needs no entry
-        let _ = set_nonstall_action(client, object, rd(params, 0), rd(params, 4), g.gsp_rc_seq());
+        let _ = set_nonstall_action(g, client, object, rd(params, 0), rd(params, 4));
     }
     trace(
         b"control -> GSP-RM (object, command, size, status)\0",
@@ -5318,6 +5319,12 @@ struct NonstallAction {
     /// (`RcRecord::seq <= armed_rc_seq`) was handled by stock before this arm existed, so it neither reaches nor
     /// clears it.
     armed_rc_seq: u64,
+    /// The action in force over the RC sequence window (`held_from`, `held_to`] before it was set to DISABLE: an RC
+    /// record queued in that window was eligible under it when stock handled it, so a DISABLE that comes before the
+    /// record could be delivered (a blocked early drain) keeps it eligible. 0: no window.
+    held_action: u32,
+    held_from: u64,
+    held_to: u64,
 }
 
 const EMPTY_NONSTALL_ACTION: NonstallAction = NonstallAction {
@@ -5327,14 +5334,19 @@ const EMPTY_NONSTALL_ACTION: NonstallAction = NonstallAction {
     ev_idx: 0,
     action: 0,
     armed_rc_seq: 0,
+    held_action: 0,
+    held_from: 0,
+    held_to: 0,
 };
 
 static mut NONSTALL_ACTIONS: [NonstallAction; MAX_NONSTALL_ACTIONS] =
     [EMPTY_NONSTALL_ACTION; MAX_NONSTALL_ACTIONS];
 
-/// Records `action`, armed at the GPU's RC sequence `rc_seq` (see [`NonstallAction::armed_rc_seq`]); false when the
-/// table is full (nothing recorded).
-fn set_nonstall_action(client: u32, source: u32, ev_idx: u32, action: u32, rc_seq: u64) -> bool {
+/// Records `action` on `g`'s current RC sequence (see [`NonstallAction::armed_rc_seq`]); false when the table is
+/// full (nothing recorded). A DISABLE keeps the action it replaces for the RC records already queued
+/// ([`NonstallAction::held_action`]).
+fn set_nonstall_action(g: &ga10x::Ga10xGpu, client: u32, source: u32, ev_idx: u32, action: u32) -> bool {
+    let rc_seq = g.gsp_rc_seq();
     let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
     if let Some(slot) = table
         .iter_mut()
@@ -5342,6 +5354,23 @@ fn set_nonstall_action(client: u32, source: u32, ev_idx: u32, action: u32, rc_se
     {
         if slot.action == 0 {
             slot.armed_rc_seq = rc_seq;
+        } else if action == 0 && slot.armed_rc_seq < rc_seq {
+            // an earlier window with records still queued keeps its place: they are older and go out first
+            let earlier_live = slot.held_action != 0
+                && g.gsp_oldest_pending_rc_seq().is_some_and(|q| q <= slot.held_to);
+            if earlier_live {
+                trace(
+                    b"notification DISABLE: earlier held window still queued (object, index)\0",
+                    source,
+                    ev_idx,
+                    0,
+                    0,
+                );
+            } else {
+                slot.held_action = slot.action;
+                slot.held_from = slot.armed_rc_seq;
+                slot.held_to = rc_seq;
+            }
         }
         slot.action = action;
         return true;
@@ -5354,10 +5383,25 @@ fn set_nonstall_action(client: u32, source: u32, ev_idx: u32, action: u32, rc_se
             ev_idx,
             action,
             armed_rc_seq: rc_seq,
+            ..EMPTY_NONSTALL_ACTION
         };
         return true;
     }
     false
+}
+
+impl NonstallAction {
+    /// The action an RC notification with sequence `rc_seq` (0: not an RC notification) meets: the held one for a
+    /// record queued in the window before the last DISABLE, DISABLE for one queued before the current arm.
+    fn action_for(&self, rc_seq: u64) -> u32 {
+        if rc_seq != 0 && self.held_action != 0 && self.held_from < rc_seq && rc_seq <= self.held_to {
+            self.held_action
+        } else if rc_seq == 0 || self.armed_rc_seq < rc_seq {
+            self.action
+        } else {
+            0
+        }
+    }
 }
 
 /// Whether [`set_nonstall_action`] would record an action for (`client`, `source`, `ev_idx`).
@@ -5379,30 +5423,29 @@ fn nonstall_action(client: u32, source: u32, ev_idx: u32) -> u32 {
 /// `pSubdevice->notifyActions[idx]` as CPU-RM keeps it for an event GSP-RM serves: recorded when GSP-RM accepted
 /// `NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION` (`subdeviceCtrlCmdEventSetNotification_IMPL` forwards on a FW client and
 /// then records the action), DISABLE until then. Shares the table with the non-stall actions (same subdevice array).
-/// For an RC notification (`rc_seq` = its record's `RcRecord::seq`, 0 for any other) an action armed after the record
-/// was queued counts as DISABLE: stock handled the record before that arm existed.
+/// For an RC notification (`rc_seq` = its record's `RcRecord::seq`, 0 for any other) the action in force when the
+/// record was queued applies ([`NonstallAction::action_for`]): stock handled the record then.
 fn subdevice_action(client: u32, source: u32, ev_idx: u32, rc_seq: u64) -> u32 {
     let table = unsafe { &*core::ptr::addr_of!(NONSTALL_ACTIONS) };
     table
         .iter()
         .find(|e| e.used && e.client == client && e.source == source && e.ev_idx == ev_idx)
-        .filter(|e| rc_seq == 0 || e.armed_rc_seq < rc_seq)
-        .map_or(0, |e| e.action)
+        .map_or(0, |e| e.action_for(rc_seq))
 }
 
 /// `gpuNotifySubDeviceEvent`: "reset if single shot notify action", on every subdevice of `gpu` the notification
-/// reached (for an RC notification, only the arms made before its record was queued, as in [`subdevice_action`]).
+/// reached (for an RC notification, the action in force when its record was queued, as in [`subdevice_action`]).
 fn subdevice_single_shot_done(gpu: u32, ev_idx: u32, rc_seq: u64) {
     let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
     for e in table.iter_mut() {
-        if e.used
-            && e.ev_idx == ev_idx
-            && e.action == 1
-            && (rc_seq == 0 || e.armed_rc_seq < rc_seq)
-        {
+        if e.used && e.ev_idx == ev_idx && e.action_for(rc_seq) == 1 {
             if let Some(m) = find(e.client, e.source) {
                 if m.class == 0x2080 && m.gpu == gpu {
-                    e.action = 0;
+                    if rc_seq != 0 && e.held_from < rc_seq && rc_seq <= e.held_to {
+                        e.held_action = 0;
+                    } else {
+                        e.action = 0;
+                    }
                 }
             }
         }
@@ -6735,13 +6778,15 @@ fn deliver_gsp_posts(node: &Node, g: &mut crate::ga10x::Ga10xGpu, gpu: u32) -> b
                         && (e.notify_index & 0xffff) == idx
                         && (pe.rc_seq == 0 || e.rc_seq < pe.rc_seq)
                 }
-                // `gpuNotifySubDeviceEvent`: the subdevices of the GPU whose action is not DISABLE
+                // `gpuNotifySubDeviceEvent`: the subdevices of the GPU whose action is not DISABLE (for an RC
+                // notification, the action and the events in place when its record was queued)
                 crate::ga10x_gsp::SCOPE_SUBDEVICE => {
                     e.gpu_id == gpu
                         && (e.notify_index & 0xffff) == idx
                         && find(e.client, e.source)
                             .is_some_and(|m| m.class == 0x2080 && m.gpu == gpu)
                         && subdevice_action(e.client, e.source, idx, pe.rc_seq) != 0
+                        && (pe.rc_seq == 0 || e.rc_seq < pe.rc_seq)
                 }
                 // `bNotifyList == 0`: `osNotifyEvent` on the one `hEvent`
                 _ => e.client == pe.client && e.handle == pe.event,

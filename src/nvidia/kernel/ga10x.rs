@@ -356,6 +356,15 @@ impl Ga10xGpu {
         }
     }
 
+    /// The sequence number of the oldest RC notification not yet delivered (`Ga10xGsp::oldest_pending_rc_seq`).
+    pub(crate) fn gsp_oldest_pending_rc_seq(&self) -> Option<u64> {
+        if self.gsp.is_null() {
+            None
+        } else {
+            unsafe { (*self.gsp).oldest_pending_rc_seq() }
+        }
+    }
+
     /// Replaces the `k`-th queued `RC_TRIGGERED` record in its place.
     pub(crate) fn gsp_rc_set(&mut self, k: usize, rec: ga10x_gsp::RcRecord) {
         if !self.gsp.is_null() {

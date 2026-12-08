@@ -2592,6 +2592,17 @@ impl Ga10xGsp {
         self.rc_seq
     }
 
+    /// The sequence number of the oldest RC notification still to be delivered: a posted event carrying one, else
+    /// the oldest queued `RC_TRIGGERED` record (posted events come from older records than the queued ones).
+    pub(crate) fn oldest_pending_rc_seq(&self) -> Option<u64> {
+        let cap = POSTED_EVENT_RING;
+        let head = usize::from(self.posted_head);
+        (0..usize::from(self.posted_count))
+            .map(|k| self.posted_events[(head + k) % cap].rc_seq)
+            .find(|&q| q != 0)
+            .or_else(|| self.rc_at(0).map(|r| r.seq))
+    }
+
     /// The `k`-th queued `RC_TRIGGERED` record, oldest first.
     pub(crate) fn rc_at(&self, k: usize) -> Option<RcRecord> {
         (k < usize::from(self.rc_count)).then(|| self.rc_ring[(usize::from(self.rc_head) + k) % RC_RING])
