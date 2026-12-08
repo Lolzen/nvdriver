@@ -568,10 +568,15 @@ pub fn control_info_in(abi: abi::Abi, cmd: u32) -> Option<&'static ControlMethod
 /// CPU-RM's own `deviceCtrlCmdHostGetCapsV2_IMPL` -> `kbusGetDeviceCaps` in 580 and 615 alike: the
 /// host bridge and the chipset's IO coherence, which GSP-RM does not see (615 GSP-RM set
 /// EXPLICIT_CACHE_FLUSH_REQD, trial 615-9); `providers::kernel_bus` answers it, as the v1 form.
+/// 0x20800122 GPU_EXEC_REG_OPS carries `regOps`, a user pointer (`embedded_param_copy.c` copies
+/// `regOpCount` x 32 bytes), and stock CPU-RM never forwards it as a control: it validates every
+/// offset (`gpuValidateRegOps`) and sends the operations inline in `NV_RM_RPC_GPU_EXEC_REG_OPS`
+/// (`subdeviceCtrlCmdGpuExecRegOps_cmn`). Until that is ported it is answered here, so GSP-RM is
+/// never handed a pointer into the caller's address space.
 pub fn gsp_host_side_control(cmd: u32) -> bool {
     matches!(
         cmd,
-        0x0080_1401 | 0x0080_1402 | 0x2080_8165 | 0x2080_183c | 0x2080_0195
+        0x0080_1401 | 0x0080_1402 | 0x2080_8165 | 0x2080_183c | 0x2080_0195 | 0x2080_0122
     )
 }
 

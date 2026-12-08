@@ -2776,6 +2776,12 @@ pub(crate) fn post(
                     }
                     unsafe { nv_rs_rmapi_engine_events_later() };
                 }
+            } else if cmd == 0x2080_0301 && st == 0 && params.len() >= 8 && rd(params, 4) <= 2 {
+                // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION accepted by GSP-RM: CPU-RM's copy of the action
+                let (client, object) = (rd(top, 0), rd(top, 4));
+                if find(client, object).is_some_and(|m| m.class == 0x2080) {
+                    set_nonstall_action(client, object, rd(params, 0), rd(params, 4));
+                }
             } else if cmd == 0x00da_0002 && st == 0 && params.len() >= 8 && rd(params, 4) > 0 {
                 // NV_SEMAPHORE_SURFACE_CTRL_CMD_BIND_CHANNEL (0x00da_0002): arm non-stall engine
                 // interrupts on the channel's GA10x GPU when notifyIndices are bound.
@@ -5100,6 +5106,11 @@ fn channel(
     let (mut err_pa, mut err_token, mut err_off, mut err_size, mut err_vram, mut err_mem) =
         (0u64, 0u64, 0u64, 0u64, false, 0u32);
     let raw_err = rd(p, 0);
+    let err_ctxdma = node
+        .classes
+        .find(client, raw_err)
+        .filter(|e| raw_err != 0 && e.kind == nv_rs_core::rmapi::gpu::Kind::ContextDma)
+        .map_or(0, |_| raw_err);
     if raw_err != 0 {
         // hObjectError may be a Memory handle directly OR a ContextDma (0x2) wrapping a Memory handle + offset.
         let (resolved_err, ctx_off) = node.classes.resolve_memory_with_offset(client, raw_err);
@@ -5180,6 +5191,7 @@ fn channel(
         err_size,
         err_vram,
         err_mem,
+        err_ctxdma,
         dev_space_id,
     )
 }
@@ -5295,6 +5307,32 @@ fn nonstall_action(client: u32, source: u32, ev_idx: u32) -> u32 {
         .iter()
         .find(|e| e.used && e.client == client && e.source == source && e.ev_idx == ev_idx)
         .map_or(2, |e| e.action)
+}
+
+/// `pSubdevice->notifyActions[idx]` as CPU-RM keeps it for an event GSP-RM serves: recorded when GSP-RM accepted
+/// `NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION` (`subdeviceCtrlCmdEventSetNotification_IMPL` forwards on a FW client and
+/// then records the action), DISABLE until then. Shares the table with the non-stall actions (same subdevice array).
+fn subdevice_action(client: u32, source: u32, ev_idx: u32) -> u32 {
+    let table = unsafe { &*core::ptr::addr_of!(NONSTALL_ACTIONS) };
+    table
+        .iter()
+        .find(|e| e.used && e.client == client && e.source == source && e.ev_idx == ev_idx)
+        .map_or(0, |e| e.action)
+}
+
+/// `gpuNotifySubDeviceEvent`: "reset if single shot notify action", on every subdevice of `gpu` the notification
+/// reached.
+fn subdevice_single_shot_done(gpu: u32, ev_idx: u32) {
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
+    for e in table.iter_mut() {
+        if e.used && e.ev_idx == ev_idx && e.action == 1 {
+            if let Some(m) = find(e.client, e.source) {
+                if m.class == 0x2080 && m.gpu == gpu {
+                    e.action = 0;
+                }
+            }
+        }
+    }
 }
 
 fn clear_nonstall_actions_client(client: u32) {
@@ -6468,6 +6506,9 @@ pub unsafe extern "C" fn nv_rs_gpu_events_dispatch_modeset(
     }
 }
 
+/// `NV2080_NOTIFIERS_HOTPLUG` (`cl2080_notification.h`, 1 in 580.178.04 and 615.71.09; 0x70 is `ECC_DBE`).
+const NV2080_NOTIFIERS_HOTPLUG: u32 = 1;
+
 /// The interrupts of nvdriver's GPU `gpu` whose slots are in `mask` happened:
 /// - Non-stall engine slots (GR0, CE0..9): every OS-event file registered for one of them on a subdevice of `gpu` is
 ///   posted (`engineNonStallIntrNotify` -> `nv_post_event`: dataless, the file's poll reports it).
@@ -6506,24 +6547,80 @@ unsafe fn gpu_events(node: *mut core::ffi::c_void, gpu: u32, mask: u32, remainin
             if mask & (1 << crate::ga10x_events::SLOT_GSP) != 0 {
                 let _ = g.drain_gsp_msgq();
             }
+            // RC_TRIGGERED records become CPU-RM's own notifications (notifier writes, channel/subdevice events)
+            while let Some(rc) = g.take_gsp_rc() {
+                objs::rc_triggered(g, rc);
+            }
             kcb_ring_full = !flush_deferred_kcbs(g, gpu);
             while !kcb_ring_full {
                 let Some(pe) = g.take_gsp_posted_event() else {
                     break;
                 };
                 let idx = pe.notify_index & 0xffff;
-                // NV2080_NOTIFIERS_HOTPLUG (0x70) or explicit plug/unplug display masks.
-                if idx == 0x70 || pe.plug_mask != 0 || pe.unplug_mask != 0 {
+                // nvdriver's own display IRQ callback: only `NV2080_NOTIFIERS_HOTPLUG` carries an
+                // `Nv2080HotplugNotification` (plug, unplug display masks) as its event data
+                if pe.scope == crate::ga10x_gsp::SCOPE_GSP && idx == NV2080_NOTIFIERS_HOTPLUG {
                     g.ev.queue_hotplug(pe.plug_mask, pe.unplug_mask);
                 }
-                let _ = (pe.data, pe.info16, pe.notify_list);
+                let _ = pe.info16;
+                let mut pe = pe;
+                if pe.scope == crate::ga10x_gsp::SCOPE_GSP {
+                    // `_kgspRpcPostEvent`: `CliGetEventInfo(hClient, hEvent)`; no such event, nobody is notified
+                    let Some(ev) = events
+                        .events
+                        .iter()
+                        .flatten()
+                        .find(|e| e.client == pe.client && e.handle == pe.event)
+                    else {
+                        continue;
+                    };
+                    let on_subdevice = find(ev.client, ev.source).is_some_and(|m| m.class == 0x2080);
+                    match nv_rs_core::gpu::gsp_event::post_event_target(
+                        pe.notify_list,
+                        on_subdevice,
+                        g.gmc(),
+                    ) {
+                        nv_rs_core::gpu::gsp_event::PostEventTarget::Event => {}
+                        // the list paths (`osEventNotificationWithInfo`) call a kernel callback with data 0, NV_OK
+                        nv_rs_core::gpu::gsp_event::PostEventTarget::Subdevices => {
+                            pe.scope = crate::ga10x_gsp::SCOPE_SUBDEVICE;
+                            pe.data = 0;
+                            pe.status = 0;
+                        }
+                        nv_rs_core::gpu::gsp_event::PostEventTarget::NotifierList => {
+                            pe.scope = crate::ga10x_gsp::SCOPE_OBJECT;
+                            pe.client = ev.client;
+                            pe.object = ev.source;
+                            pe.data = 0;
+                            pe.status = 0;
+                        }
+                    }
+                }
                 for e in events.events.iter().flatten() {
-                    let exact = pe.event != 0 && e.client == pe.client && e.handle == pe.event;
-                    let by_idx =
-                        pe.event == 0 && e.client == pe.client && (e.notify_index & 0xffff) == idx;
-                    if exact || by_idx {
+                    let hit = match pe.scope {
+                        // `notifyEvents` / `osEventNotificationWithInfo` on one object's list
+                        crate::ga10x_gsp::SCOPE_OBJECT => {
+                            e.client == pe.client
+                                && e.source == pe.object
+                                && (e.notify_index & 0xffff) == idx
+                        }
+                        // `gpuNotifySubDeviceEvent`: the subdevices of the GPU whose action is not DISABLE
+                        crate::ga10x_gsp::SCOPE_SUBDEVICE => {
+                            e.gpu_id == gpu
+                                && (e.notify_index & 0xffff) == idx
+                                && find(e.client, e.source)
+                                    .is_some_and(|m| m.class == 0x2080 && m.gpu == gpu)
+                                && subdevice_action(e.client, e.source, idx) != 0
+                        }
+                        // `bNotifyList == 0`: `osNotifyEvent` on the one `hEvent`
+                        _ => e.client == pe.client && e.handle == pe.event,
+                    };
+                    if hit {
                         if e.callback_fn != 0 {
-                            let ev_words = if pe.plug_mask != 0 || pe.unplug_mask != 0 {
+                            // `osNotifyEvent` passes no event data; the list paths pass `eventData`
+                            let ev_words = if pe.scope != crate::ga10x_gsp::SCOPE_GSP
+                                && (pe.plug_mask != 0 || pe.unplug_mask != 0)
+                            {
                                 2
                             } else {
                                 0
@@ -6555,6 +6652,9 @@ unsafe fn gpu_events(node: *mut core::ffi::c_void, gpu: u32, mask: u32, remainin
                             nv_rs_rmapi_file_post(os.file);
                         }
                     }
+                }
+                if pe.scope == crate::ga10x_gsp::SCOPE_SUBDEVICE {
+                    subdevice_single_shot_done(gpu, idx);
                 }
             }
             if mask & (1 << crate::ga10x_events::SLOT_DISP) != 0 {
