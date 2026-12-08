@@ -20,6 +20,12 @@ use crate::uvm::interface_abi::{
 use core::ptr;
 use nv_rs_abi::NvStatus;
 
+/// End of the GPU VA range RM allocations are handed out from: stock UVM reserves `[rm_va_base, rm_va_base +
+/// rm_va_size)` = `[0, 128 GiB)` for them on Maxwell (`uvm_maxwell.c`, `rm_va_size = 128 * UVM_SIZE_1GB`) and
+/// `[0, 128 TiB)` from Pascal on (`uvm_pascal.c`, `uvm_volta.c`). One cursor serves every GPU, so the smallest range
+/// bounds it; it is also what nvdriver's UVM page tables cover (`LiveEngine::uvm_map_in_window`).
+pub const UVM_RM_VA_END: u64 = 128 << 30;
+
 pub const NV_ERR_IN_USE: NvStatus = NvStatus(0x17);
 pub const NV_ERR_GPU_UUID_NOT_FOUND: NvStatus = NvStatus(0x12);
 pub const NV_ERR_INVALID_OBJECT_HANDLE: NvStatus = NvStatus(0x33);
@@ -384,13 +390,8 @@ pub struct UvmInterfaceRegistry {
     conf_computing_enabled: bool,
     fatal_error: NvStatus,
     next_handle: u64,
-    /// GPU VA for allocations nvdriver maps into the UVM page tables (system memory with pages, GPFIFOs): these
-    /// must stay inside the window those tables index (`LiveEngine::uvm_map_in_window`).
+    /// Next GPU VA handed out, below [`UVM_RM_VA_END`].
     next_gpu_va: u64,
-    /// GPU VA for allocations nothing maps (framebuffer, duplicates, system memory without a hardware mapping),
-    /// above both windows (MMU v1 ends at 128 GiB, MMU v2 at 4.5 GiB), so they never use up the mapped budget and
-    /// never share an address with a mapped allocation of the same address space.
-    next_unmapped_gpu_va: u64,
 }
 
 impl Default for UvmInterfaceRegistry {
@@ -425,7 +426,6 @@ impl UvmInterfaceRegistry {
             fatal_error: NvStatus::OK,
             next_handle: 0x1000,
             next_gpu_va: 0x1_0000_0000,
-            next_unmapped_gpu_va: 0x20_0000_0000,
         }
     }
 
@@ -1264,7 +1264,6 @@ impl UvmInterfaceRegistry {
         va_space: u64,
         length: u64,
         is_vidmem: bool,
-        mapped: bool,
         alloc_info: &mut UvmGpuAllocInfo,
     ) -> Result<u64, NvStatus> {
         if length == 0 {
@@ -1282,12 +1281,8 @@ impl UvmInterfaceRegistry {
         if !align.is_power_of_two() {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
-        let cursor = if mapped {
-            self.next_gpu_va
-        } else {
-            self.next_unmapped_gpu_va
-        };
-        let gpu_va = cursor
+        let gpu_va = self
+            .next_gpu_va
             .checked_add(align - 1)
             .ok_or(NV_ERR_INSUFFICIENT_RESOURCES)?
             & !(align - 1);
@@ -1297,6 +1292,7 @@ impl UvmInterfaceRegistry {
             & !0xfff;
         let next = gpu_va
             .checked_add(aligned_len)
+            .filter(|&n| n <= UVM_RM_VA_END)
             .ok_or(NV_ERR_INSUFFICIENT_RESOURCES)?;
         let phys_handle = if alloc_info.h_phys_handle != 0 {
             alloc_info.h_phys_handle
@@ -1312,11 +1308,7 @@ impl UvmInterfaceRegistry {
                     is_vidmem,
                     phys_handle,
                 });
-                if mapped {
-                    self.next_gpu_va = next;
-                } else {
-                    self.next_unmapped_gpu_va = next;
-                }
+                self.next_gpu_va = next;
                 alloc_info.h_phys_handle = phys_handle;
                 if alloc_info.b_contiguous_phys_alloc != 0 {
                     alloc_info.gpu_phys_offset = gpu_va & 0xffff_ffff;
@@ -1334,7 +1326,7 @@ impl UvmInterfaceRegistry {
         length: u64,
         alloc_info: &mut UvmGpuAllocInfo,
     ) -> Result<u64, NvStatus> {
-        self.alloc_memory_common(va_space, length, true, false, alloc_info)
+        self.alloc_memory_common(va_space, length, true, alloc_info)
     }
 
     /// `nvUvmInterfaceMemoryAllocSys` (`nv_uvm_interface.c:355-375`).
@@ -1344,18 +1336,7 @@ impl UvmInterfaceRegistry {
         length: u64,
         alloc_info: &mut UvmGpuAllocInfo,
     ) -> Result<u64, NvStatus> {
-        self.alloc_memory_common(va_space, length, false, false, alloc_info)
-    }
-
-    /// [`Self::memory_alloc_sys`] for an allocation the caller maps into the UVM page tables right away: its GPU VA
-    /// comes from the mapped window ([`Self::gpu_va_cursor`]).
-    pub fn memory_alloc_sys_mapped(
-        &mut self,
-        va_space: u64,
-        length: u64,
-        alloc_info: &mut UvmGpuAllocInfo,
-    ) -> Result<u64, NvStatus> {
-        self.alloc_memory_common(va_space, length, false, true, alloc_info)
+        self.alloc_memory_common(va_space, length, false, alloc_info)
     }
 
     /// `nvUvmInterfaceMemoryFree` (`nv_uvm_interface.c:497-506`).
@@ -1584,7 +1565,7 @@ impl UvmInterfaceRegistry {
             h_phys_handle: src.phys_handle,
             b_unprotected: 0,
         };
-        self.alloc_memory_common(dst_va_space, src.length, src.is_vidmem, false, &mut info)
+        self.alloc_memory_common(dst_va_space, src.length, src.is_vidmem, &mut info)
     }
 
     /// `nvUvmInterfaceDupMemory` (`nv_uvm_interface.c:752-777`).
@@ -1881,8 +1862,8 @@ impl UvmInterfaceRegistry {
         Some((gpu_id, bar0, vas.hw_pde3, vas.hw_pde0))
     }
 
-    /// Allocates an aligned internal GPU VA inside `[0x1_0000_0000, 0x1_2000_0000)` for GPFIFO.
-    /// The GPU VA cursor of the mapped window, which [`Self::memory_alloc_sys_mapped`] and
+    /// Allocates an aligned internal GPU VA below [`UVM_RM_VA_END`] for a GPFIFO.
+    /// The GPU VA cursor [`Self::memory_alloc_sys`], [`Self::memory_alloc_fb`], [`Self::dup_allocation`] and
     /// [`Self::alloc_internal_gpu_va`] hand out from.
     pub fn gpu_va_cursor(&self) -> u64 {
         self.next_gpu_va
@@ -1904,7 +1885,9 @@ impl UvmInterfaceRegistry {
         }
         let va = self.next_gpu_va.checked_add(align - 1)? & !(align - 1);
         let aligned_bytes = bytes.checked_add(0xfff)? & !0xfff;
-        let next = va.checked_add(aligned_bytes)?;
+        let next = va
+            .checked_add(aligned_bytes)
+            .filter(|&n| n <= UVM_RM_VA_END)?;
         self.next_gpu_va = next;
         Some(va)
     }

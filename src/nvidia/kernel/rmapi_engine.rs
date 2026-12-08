@@ -33,12 +33,10 @@ use nv_rs_core::rmapi::channel::{
 };
 use nv_rs_core::rmapi::status;
 use crate::rmapi_node::UvmMapError;
+use nv_rs_core::uvm::interface_dispatch::UVM_RM_VA_END;
 use nv_rs_core::uvm::replayable_faults::{
     CoalescedFault, FaultPageMapper, ReplayType, ReplayableFaultRing, ServiceSummary,
 };
-
-/// First GPU VA the MMU v2 UVM tables of `LiveEngine::uvm_create_vas` map (PDE1 index 8).
-const UVM_V2_WINDOW_BASE: u64 = 0x1_0000_0000;
 
 unsafe extern "C" {
     fn nv_rs_pci_read32(pci: *mut c_void, offset: u64, value: *mut u32) -> i32;
@@ -1113,7 +1111,8 @@ impl LiveEngine {
         self.pramin_zero(pde2, 0x1000);
         self.pramin_zero(pde1, 0x1000);
         self.pramin_zero(pde0, 0x2000);
-        // VA 0x1_0000_0000 (UVM_V2_WINDOW_BASE): pde3_idx=0, pde2_idx=0, pde1_idx=8.
+        // VA 0x1_0000_0000 (where the UVM VA cursor starts): pde3_idx=0, pde2_idx=0, pde1_idx=8. The PDE0 tables of
+        // the other PDE1 entries below `UVM_RM_VA_END` are created on first use (`uvm_v2_pde0`).
         self.pramin_write64(pde3, ((pde2 >> 12) << 8) | 2);
         self.pramin_write64(pde2, ((pde1 >> 12) << 8) | 2);
         self.pramin_write64(pde1 + 8 * 8, ((pde0 >> 12) << 8) | 2);
@@ -1206,7 +1205,11 @@ impl LiveEngine {
             let slot = (va >> 21) & 0xff;
             let pte_start = (va >> 12) & 0x1ff;
             let chunk = (512 - pte_start).min(total_pages - mapped);
-            let pde0_entry_addr = pde0 + slot * 16 + 8;
+            let pde0_table = match self.uvm_v2_pde0(pde3, pde0, va, true) {
+                Ok(t) => t,
+                Err(st) => return Err(self.uvm_map_rollback_v2(pde3, pde0, va_base, mapped, st)),
+            };
+            let pde0_entry_addr = pde0_table + slot * 16 + 8;
             let existing = u64::from(self.pramin_read32(pde0_entry_addr))
                 | (u64::from(self.pramin_read32(pde0_entry_addr + 4)) << 32);
             let pte4k = if (existing & 0x3) == 2 {
@@ -1263,7 +1266,11 @@ impl LiveEngine {
             let slot = (va >> 21) & 0xff;
             let pte_start = (va >> 12) & 0x1ff;
             let chunk = (512 - pte_start).min(total_pages - mapped);
-            let pde0_entry_addr = pde0 + slot * 16 + 8;
+            let pde0_table = match self.uvm_v2_pde0(pde3, pde0, va, true) {
+                Ok(t) => t,
+                Err(st) => return Err(self.uvm_map_rollback_v2(pde3, pde0, va_base, mapped, st)),
+            };
+            let pde0_entry_addr = pde0_table + slot * 16 + 8;
             let existing = u64::from(self.pramin_read32(pde0_entry_addr))
                 | (u64::from(self.pramin_read32(pde0_entry_addr + 4)) << 32);
             let pte4k = if (existing & 0x3) == 2 {
@@ -1289,19 +1296,43 @@ impl LiveEngine {
         Ok(())
     }
 
-    /// `[va_base, va_base + bytes)` lies inside what the tables of [`Self::uvm_create_vas`] index: on Maxwell the
-    /// 2048 PDEs of the 16 KiB directory (64 MiB each), on MMU v2 the one PDE0 under PDE1 index 8 (256 slots of
-    /// 2 MiB from `0x1_0000_0000`). Outside it a slot index wraps onto, or past, entries of another address, so a
-    /// mapping, and the rollback of a failed one, would rewrite PTEs that belong to an older mapping. The UVM VA
-    /// cursor moves back only over a failed request whose PTEs the GPU can no longer reach, so each live PTE inside
-    /// the window belongs to the one request that covered its address.
+    /// `[va_base, va_base + bytes)` lies inside the UVM RM range `[0, UVM_RM_VA_END)`, which the UVM tables cover:
+    /// on Maxwell exactly the 2048 PDEs of the 16 KiB directory (64 MiB each), on MMU v2 the PDE1 entries under
+    /// PDE2 index 0 (512 MiB each, their PDE0 tables made on first use by [`Self::uvm_v2_pde0`]). Outside it a
+    /// directory index would run past the Maxwell directory or reach a PDE2 entry nothing created. The UVM VA
+    /// cursor moves back only over a failed request whose PTEs the GPU can no longer reach, so each live PTE in
+    /// the range belongs to the one request that covered its address.
     fn uvm_map_in_window(&self, va_base: u64, bytes: u64) -> bool {
-        let (start, end) = if self.arch_mode.is_maxwell() {
-            (0, 2048u64 << 26)
-        } else {
-            (UVM_V2_WINDOW_BASE, UVM_V2_WINDOW_BASE + (256u64 << 21))
-        };
-        va_base >= start && va_base.checked_add(bytes).is_some_and(|e| e <= end)
+        va_base.checked_add(bytes).is_some_and(|end| end <= UVM_RM_VA_END)
+    }
+
+    /// The PDE0 table (MMU v2) covering `va` (below `UVM_RM_VA_END`): `pde0` for PDE1 index 8, which
+    /// [`Self::uvm_create_vas`] installed, else the one in that PDE1 entry, read through the checked PRAMIN path
+    /// from `pde3` down. With `create`, a missing one is allocated, zeroed and entered (as `uvm_create_vas` enters
+    /// its own); without, a missing one is an error, since every page a mapping wrote has a table above it.
+    fn uvm_v2_pde0(&mut self, pde3: u64, pde0: u64, va: u64, create: bool) -> Result<u64, NvStatus> {
+        let idx1 = (va >> 29) & 0x1ff;
+        if idx1 == 8 {
+            return Ok(pde0);
+        }
+        let table = |e: u64| ((e & 0x3) == 2).then_some((e >> 8) << 12);
+        let pde2 = table(self.pramin_read64_checked(pde3 + ((va >> 47) & 0x3) * 8)?).ok_or(status::INVALID_STATE)?;
+        let pde1 = table(self.pramin_read64_checked(pde2 + ((va >> 38) & 0x1ff) * 8)?).ok_or(status::INVALID_STATE)?;
+        let entry = pde1 + idx1 * 8;
+        if let Some(t) = table(self.pramin_read64_checked(entry)?) {
+            return Ok(t);
+        }
+        if !create {
+            return Err(status::INVALID_STATE);
+        }
+        let t = self.alloc_vram(0x2000, 0x1000).ok_or(status::NO_MEMORY)?;
+        self.pramin_zero_checked(t, 0x2000)?;
+        if let Err((st, _)) = self.pramin_write64_checked(entry, ((t >> 12) << 8) | 2) {
+            // a partly stored entry must not point the walk at whatever follows: put the empty entry back
+            let _ = self.pramin_write64_checked(entry, 0);
+            return Err(st);
+        }
+        Ok(t)
     }
 
     /// The TLB invalidate can confirm completion: not on Pascal with `pascal_tlb_ack=0`, whose legacy poll waits for
@@ -1342,7 +1373,7 @@ impl LiveEngine {
         self.uvm_map_revoke(pde3, pages, cleared, status)
     }
 
-    /// Clears the first `pages` 4 KiB PTEs a failed UVM mapping wrote under `pde0` (MMU v2), then
+    /// Clears the first `pages` 4 KiB PTEs a failed UVM mapping wrote (MMU v2), then
     /// [`Self::uvm_map_revoke`]. As for MMU v1, a failed PDE0 read, an entry without a 4 KiB table, or a failed
     /// write leaves the clear unconfirmed.
     fn uvm_map_rollback_v2(&mut self, pde3: u64, pde0: u64, va_base: u64, pages: u64, status: NvStatus) -> UvmMapError {
@@ -1353,7 +1384,10 @@ impl LiveEngine {
             let slot = (va >> 21) & 0xff;
             let pte_start = (va >> 12) & 0x1ff;
             let chunk = (512 - pte_start).min(pages - done);
-            match self.pramin_read64_checked(pde0 + slot * 16 + 8) {
+            let entry = self
+                .uvm_v2_pde0(pde3, pde0, va, false)
+                .and_then(|t| self.pramin_read64_checked(t + slot * 16 + 8));
+            match entry {
                 Ok(existing) if (existing & 0x3) == 2 => {
                     let pte4k = (existing >> 8) << 12;
                     for i in 0..chunk {

@@ -456,7 +456,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys_retained(
         };
         let _guard = LockGuard::acquire();
         let iface = iface_mut();
-        // pages to map on a GPU with UVM page tables: only then does the GPU VA come from the mapped window
+        // pages to map on a GPU with UVM page tables
         let hw = if !page_phys_list.is_null() && page_count_usize > 0 {
             iface
                 .vas_hw_info(va_space)
@@ -465,12 +465,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys_retained(
             None
         };
         let va_cursor = iface.gpu_va_cursor();
-        let alloc = if hw.is_some() {
-            iface.memory_alloc_sys_mapped(va_space, length, &mut *alloc_info)
-        } else {
-            iface.memory_alloc_sys(va_space, length, &mut *alloc_info)
-        };
-        match alloc {
+        match iface.memory_alloc_sys(va_space, length, &mut *alloc_info) {
             Ok(va) => {
                 if let Some((gpu_id, _bar0, pde3, pde0)) = hw {
                     let pages = core::slice::from_raw_parts(page_phys_list, page_count_usize);
@@ -788,7 +783,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate_retained(
                     {
                         if gpu_id != 0 && pde3 != 0 && pde0 != 0 {
                             let va_cursor = iface.gpu_va_cursor();
-                            // the GPFIFO's VA comes from the mapped window only once it is certain to be mapped
+                            // the GPFIFO takes its VA only once it is certain to be mapped
                             let gpfifo = iface.channel_hw_chid(h).and_then(|hw_chid| {
                                 iface
                                     .alloc_internal_gpu_va(gpfifo_bytes, 0x1000)
