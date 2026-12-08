@@ -1364,7 +1364,7 @@ pub(crate) fn pre(
                 })
             {
                 let st = if action <= 2 {
-                    if !set_nonstall_action(g, client, object, ev_idx, action) {
+                    if !set_nonstall_action(g, client, object, ev_idx, action, true) {
                         nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0
                     } else {
                         if action != 0 {
@@ -1381,8 +1381,10 @@ pub(crate) fn pre(
             // forwarded below; CPU-RM's copy of the action must be recordable before GSP-RM is told. A DISABLE
             // needs no entry where none reads as DISABLE ([`subdevice_action`]); a non-stall index reads a
             // missing entry as REPEAT ([`nonstall_action`]), so its DISABLE does.
-            let needs_entry = action != 0 || nv_rs_core::rmapi::event::nonstall_engine_exists(ev_idx);
-            if action <= 2 && needs_entry && !nonstall_action_fits(client, object, ev_idx) {
+            if action <= 2
+                && subdevice_action_needs_entry(ev_idx, action)
+                && !nonstall_action_fits(client, object, ev_idx)
+            {
                 wr(top, 28, nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0);
                 return Some(0);
             }
@@ -2011,8 +2013,10 @@ pub(crate) fn pre(
     {
         // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION accepted by GSP-RM: CPU-RM's copy of the action
         // (`subdeviceCtrlCmdEventSetNotification_IMPL` records it after forwarding); room was checked above,
-        // except for a DISABLE that needs no entry
-        let _ = set_nonstall_action(g, client, object, rd(params, 0), rd(params, 4));
+        // except for a DISABLE that needs no entry, which updates an existing one only
+        let (ev_idx, action) = (rd(params, 0), rd(params, 4));
+        let create = subdevice_action_needs_entry(ev_idx, action);
+        let _ = set_nonstall_action(g, client, object, ev_idx, action, create);
     }
     trace(
         b"control -> GSP-RM (object, command, size, status)\0",
@@ -5356,10 +5360,16 @@ const EMPTY_NONSTALL_ACTION: NonstallAction = NonstallAction {
 static mut NONSTALL_ACTIONS: [NonstallAction; MAX_NONSTALL_ACTIONS] =
     [EMPTY_NONSTALL_ACTION; MAX_NONSTALL_ACTIONS];
 
+/// Whether an action for subdevice event `ev_idx` needs a table entry: a missing entry reads as DISABLE
+/// ([`subdevice_action`]), except for a non-stall index, which reads it as REPEAT ([`nonstall_action`]).
+fn subdevice_action_needs_entry(ev_idx: u32, action: u32) -> bool {
+    action != 0 || nv_rs_core::rmapi::event::nonstall_engine_exists(ev_idx)
+}
+
 /// Records `action` on `g`'s current RC sequence (see [`NonstallAction::armed_rc_seq`]); false when the table is
 /// full (nothing recorded). A DISABLE keeps the action it replaces for the RC records already queued
-/// ([`NonstallAction::held`]).
-fn set_nonstall_action(g: &ga10x::Ga10xGpu, client: u32, source: u32, ev_idx: u32, action: u32) -> bool {
+/// ([`NonstallAction::held`]). Without `create` only an existing entry is updated.
+fn set_nonstall_action(g: &ga10x::Ga10xGpu, client: u32, source: u32, ev_idx: u32, action: u32, create: bool) -> bool {
     let rc_seq = g.gsp_rc_seq();
     let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
     if let Some(slot) = table
@@ -5388,6 +5398,9 @@ fn set_nonstall_action(g: &ga10x::Ga10xGpu, client: u32, source: u32, ev_idx: u3
         slot.action = action;
         return true;
     }
+    if !create {
+        return true;
+    }
     if let Some(slot) = table.iter_mut().find(|e| !e.used) {
         *slot = NonstallAction {
             used: true,
@@ -5405,8 +5418,8 @@ fn set_nonstall_action(g: &ga10x::Ga10xGpu, client: u32, source: u32, ev_idx: u3
 
 impl NonstallAction {
     /// Keeps `w` for the RC records queued in it. Windows none of whose records is still queued are dropped first;
-    /// `w` joins the latest kept window when their actions match and no queued record lies between them (such a
-    /// record met DISABLE), else takes a free entry. False when every entry holds a window still owed.
+    /// a REPEAT `w` joins the latest kept window when that is REPEAT too and no queued record lies between them (such
+    /// a record met DISABLE), else `w` takes a free entry (a SINGLE arm always does: its first delivery consumes it). False when every entry holds a window still owed.
     fn hold(&mut self, g: &ga10x::Ga10xGpu, w: HeldWindow) -> bool {
         if !g.gsp_rc_pending_in(w.from, w.to) {
             return true;
@@ -5417,7 +5430,8 @@ impl NonstallAction {
             }
         }
         if let Some(last) = self.held.iter_mut().filter(|h| h.action != 0).max_by_key(|h| h.to) {
-            if last.action == w.action && !g.gsp_rc_pending_in(last.to, w.from) {
+            // only REPEAT windows join: each SINGLE arm is consumed by its own first delivery
+            if w.action == 2 && last.action == 2 && !g.gsp_rc_pending_in(last.to, w.from) {
                 last.to = w.to;
                 return true;
             }
