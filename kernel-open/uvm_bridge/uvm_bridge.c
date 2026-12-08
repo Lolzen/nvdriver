@@ -116,6 +116,7 @@ module_param(debug_trace, bool, 0644);
 #define NV_RS_BRIDGE_MAX_TSGS       128
 #define NV_RS_BRIDGE_MAX_MEM_ALLOCS 1024
 #define NV_RS_BRIDGE_MAX_CHANNELS   256
+#define NV_RS_BRIDGE_MAX_QUARANTINE 256
 
 struct nv_rs_bridge_gpu {
 	bool registered;
@@ -151,6 +152,20 @@ struct nv_rs_bridge_chan {
 	size_t gpfifo_size;
 };
 
+/*
+ * Backing a failed allocation mapped for the GPU whose rollback was not confirmed (nvidia_rs reported
+ * the mapping as not revoked): the GPU may still reach it, so it is never freed, neither on the failure
+ * path nor at module exit. Nothing confirms the revocation or the GPU's quiescence later yet; the record
+ * keeps what would be needed to reclaim it then (allocator, size, GPU) and accounts for it meanwhile.
+ */
+struct nv_rs_bridge_quarantine {
+	bool used;
+	bool pages_exact;	/* allocated with alloc_pages_exact (else kvzalloc) */
+	int gpu_idx;		/* bridge GPU that may still reach it (-1: unknown) */
+	void *cpu_ptr;
+	size_t size;
+};
+
 static DEFINE_MUTEX(g_bridge_lock);
 static struct nv_rs_bridge_gpu g_bridge_gpus[MAX_BRIDGE_GPUS];
 static struct nv_rs_bridge_handle_gpu g_bridge_devs[NV_RS_BRIDGE_MAX_DEVS];
@@ -158,6 +173,7 @@ static struct nv_rs_bridge_handle_gpu g_bridge_vas[NV_RS_BRIDGE_MAX_VAS];
 static struct nv_rs_bridge_handle_gpu g_bridge_tsgs[NV_RS_BRIDGE_MAX_TSGS];
 static struct nv_rs_bridge_mem g_bridge_mems[NV_RS_BRIDGE_MAX_MEM_ALLOCS];
 static struct nv_rs_bridge_chan g_bridge_chans[NV_RS_BRIDGE_MAX_CHANNELS];
+static struct nv_rs_bridge_quarantine g_bridge_quarantine[NV_RS_BRIDGE_MAX_QUARANTINE];
 
 static atomic_t g_pbdma_poll_active = ATOMIC_INIT(0);
 static struct UvmOpsUvmEvents g_uvm_ops;
@@ -351,6 +367,32 @@ static int bridge_mem_insert(u64 va_space, u64 gpu_va, void *cpu_ptr, size_t all
 	}
 	mutex_unlock(&g_bridge_lock);
 	return -ENOMEM;
+}
+
+/* Keeps `cpu_ptr` (see struct nv_rs_bridge_quarantine); with the table full it is still kept, untracked. */
+static void bridge_quarantine(const char *what, NV_STATUS st, void *cpu_ptr, size_t size, bool pages_exact,
+			      int gpu_idx)
+{
+	int i;
+	bool tracked = false;
+
+	if (!cpu_ptr)
+		return;
+	mutex_lock(&g_bridge_lock);
+	for (i = 0; i < NV_RS_BRIDGE_MAX_QUARANTINE; i++) {
+		if (!g_bridge_quarantine[i].used) {
+			g_bridge_quarantine[i].used = true;
+			g_bridge_quarantine[i].pages_exact = pages_exact;
+			g_bridge_quarantine[i].gpu_idx = gpu_idx;
+			g_bridge_quarantine[i].cpu_ptr = cpu_ptr;
+			g_bridge_quarantine[i].size = size;
+			tracked = true;
+			break;
+		}
+	}
+	mutex_unlock(&g_bridge_lock);
+	pr_warn("uvm_bridge: %s failed (0x%x) with an unrevoked GPU mapping: %zu bytes quarantined for GPU[%d]%s\n",
+		what, st, size, gpu_idx, tracked ? "" : " (quarantine table full: untracked)");
 }
 
 static void *bridge_mem_find(u64 va_space, u64 gpu_va)
@@ -727,8 +769,8 @@ NV_STATUS nvUvmInterfaceMemoryAllocSys(uvmGpuAddressSpaceHandle vaSpace,
 	if (st != NV_OK || !gpuPointer) {
 		/* A mapping whose rollback was not confirmed may still let the GPU reach the pages: they are kept. */
 		if (retained)
-			pr_warn("uvm_bridge: MemoryAllocSys failed (0x%x) with an unrevoked GPU mapping; keeping %zu bytes\n",
-				st, alloc_sz);
+			bridge_quarantine("MemoryAllocSys", st, cpu_ptr, alloc_sz, false,
+					  bridge_handle_map_get(g_bridge_vas, NV_RS_BRIDGE_MAX_VAS, h2u(vaSpace)));
 		else
 			kvfree(cpu_ptr);
 		return st;
@@ -929,8 +971,8 @@ NV_STATUS nvUvmInterfaceChannelAllocate(const uvmGpuTsgHandle tsg,
 		free_pages_exact(userd_cpu, userd_sz);
 		/* A GPFIFO mapping whose rollback was not confirmed may still let the GPU reach it: it is kept. */
 		if (gpfifo_retained)
-			pr_warn("uvm_bridge: ChannelAllocate failed (0x%x) with an unrevoked GPFIFO mapping; keeping %zu bytes\n",
-				st, gpfifo_sz);
+			bridge_quarantine("ChannelAllocate", st, gpfifo_cpu, gpfifo_sz, true,
+					  bridge_handle_map_get(g_bridge_tsgs, NV_RS_BRIDGE_MAX_TSGS, h2u(tsg)));
 		else
 			free_pages_exact(gpfifo_cpu, gpfifo_sz);
 		return st;
@@ -1751,7 +1793,8 @@ EXPORT_SYMBOL(nv_vma_start_write);
 
 static void __exit nv_rs_uvm_bridge_exit(void)
 {
-	int i;
+	int i, quarantined = 0;
+	size_t quarantined_bytes = 0;
 
 	atomic_set(&g_pbdma_poll_active, 0);
 	cancel_delayed_work_sync(&g_pbdma_work);
@@ -1777,6 +1820,16 @@ static void __exit nv_rs_uvm_bridge_exit(void)
 			g_bridge_chans[i].used = false;
 		}
 	}
+	/* Never freed here: unloading the bridge does not make the GPU stop reaching them. */
+	for (i = 0; i < NV_RS_BRIDGE_MAX_QUARANTINE; i++) {
+		if (g_bridge_quarantine[i].used) {
+			quarantined++;
+			quarantined_bytes += g_bridge_quarantine[i].size;
+		}
+	}
+	if (quarantined)
+		pr_warn("uvm_bridge: leaving %d quarantined allocations (%zu bytes) the GPU may still reach\n",
+			quarantined, quarantined_bytes);
 	memset(g_bridge_gpus, 0, sizeof(g_bridge_gpus));
 	memset(g_bridge_devs, 0, sizeof(g_bridge_devs));
 	memset(g_bridge_vas, 0, sizeof(g_bridge_vas));
