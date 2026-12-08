@@ -171,6 +171,12 @@ struct nv_rs_bridge_quarantine {
 };
 
 static DEFINE_MUTEX(g_bridge_lock);
+/*
+ * Serializes each channel-teardown handoff as a whole: nvidia_rs reporting a channel's disposition (a direct destroy,
+ * or a parent teardown's queued result) and this bridge acting on it on the channel's backing. Taken before
+ * nvidia_rs's lock and g_bridge_lock, never under either.
+ */
+static DEFINE_MUTEX(g_bridge_chan_teardown_lock);
 static struct nv_rs_bridge_gpu g_bridge_gpus[MAX_BRIDGE_GPUS];
 static struct nv_rs_bridge_handle_gpu g_bridge_devs[NV_RS_BRIDGE_MAX_DEVS];
 static struct nv_rs_bridge_handle_gpu g_bridge_vas[NV_RS_BRIDGE_MAX_VAS];
@@ -526,8 +532,10 @@ static void bridge_chan_take_cascaded(void)
 	u64 h;
 	u32 retained;
 
+	mutex_lock(&g_bridge_chan_teardown_lock);
 	while (nv_rs_uvm_iface_take_cascaded_channel(&h, &retained))
 		bridge_chan_free(h, retained != 0, -1);
+	mutex_unlock(&g_bridge_chan_teardown_lock);
 }
 
 static inline u64 h2u(const void *p) { return (u64)(uintptr_t)p; }
@@ -1023,9 +1031,15 @@ NV_STATUS nvUvmInterfaceChannelAllocate(const uvmGpuTsgHandle tsg,
 	userd_phys = (u64)virt_to_phys(userd_cpu);
 	gpfifo_phys = (u64)virt_to_phys(gpfifo_cpu);
 
+	/*
+	 * Held until the channel's backing has a bridge record (or its disposition is settled): a parent teardown's
+	 * queued result for the new channel is only taken once the bridge can act on it.
+	 */
+	mutex_lock(&g_bridge_chan_teardown_lock);
 	st = nv_rs_uvm_iface_channel_allocate_retained(h2u(tsg), allocParams, userd_phys, gpfifo_phys,
 					      gpfifo_sz, &h, &hw_runlist, &hw_chid, &bar0_vaddr, &gpfifo_retained);
 	if (st != NV_OK) {
+		mutex_unlock(&g_bridge_chan_teardown_lock);
 		free_pages_exact(userd_cpu, userd_sz);
 		/* A GPFIFO mapping whose rollback was not confirmed may still let the GPU reach it: it is kept. */
 		if (gpfifo_retained)
@@ -1039,7 +1053,9 @@ NV_STATUS nvUvmInterfaceChannelAllocate(const uvmGpuTsgHandle tsg,
 	if (!bc) {
 		u32 retained = 0;
 
+		/* a concurrent parent teardown that retired the channel left its disposition queued: reported here */
 		(void)nv_rs_uvm_iface_channel_destroy_retained(h, &retained);
+		mutex_unlock(&g_bridge_chan_teardown_lock);
 		if (retained) {
 			int gpu_idx = bridge_handle_map_get(g_bridge_tsgs, NV_RS_BRIDGE_MAX_TSGS, h2u(tsg));
 
@@ -1051,6 +1067,7 @@ NV_STATUS nvUvmInterfaceChannelAllocate(const uvmGpuTsgHandle tsg,
 		}
 		return 0x51U;
 	}
+	mutex_unlock(&g_bridge_chan_teardown_lock);
 	*channel = (uvmGpuChannelHandle)u2h(h);
 	memset(channelInfo, 0, sizeof(*channelInfo));
 	channelInfo->gpGet = (volatile unsigned *)((u8 *)userd_cpu + 0x88);
@@ -1081,8 +1098,11 @@ void nvUvmInterfaceChannelDestroy(uvmGpuChannelHandle channel)
 	u32 retained = 0;
 
 	UVM_TRACE("ChannelDestroy(ch=0x%llx)", h2u(channel));
+	/* a parent teardown's queued result for this channel is taken here or by bridge_chan_take_cascaded, never both */
+	mutex_lock(&g_bridge_chan_teardown_lock);
 	(void)nv_rs_uvm_iface_channel_destroy_retained(h2u(channel), &retained);
 	bridge_chan_free(h2u(channel), retained != 0, -1);
+	mutex_unlock(&g_bridge_chan_teardown_lock);
 }
 EXPORT_SYMBOL(nvUvmInterfaceChannelDestroy);
 

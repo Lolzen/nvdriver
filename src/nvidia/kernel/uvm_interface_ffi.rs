@@ -940,6 +940,22 @@ unsafe fn destroy_cascaded_channel(iface: &mut UvmInterfaceRegistry, channel: u6
     }
 }
 
+/// Removes `channel`'s entry from the teardown queue ([`destroy_cascaded_channel`]) and returns its retention, or
+/// `None` when no teardown retired it. A direct destroy of a channel a teardown already retired reports the
+/// teardown's disposition from here, and the bridge then finds nothing left to take for it. Called under the
+/// interface lock.
+unsafe fn take_cascaded_entry(channel: u64) -> Option<bool> {
+    unsafe {
+        let q = &mut *ptr::addr_of_mut!(UVM_CASCADED_CHANNELS);
+        let n = &mut *ptr::addr_of_mut!(UVM_CASCADED_COUNT);
+        let i = q[..*n].iter().position(|e| e.0 == channel)?;
+        let retained = q[i].1;
+        *n -= 1;
+        q[i] = q[*n];
+        Some(retained)
+    }
+}
+
 /// Takes one channel a teardown destroyed ([`destroy_cascaded_channel`]): writes its handle and whether its backing
 /// must be kept (1: the GPU may still reach it, or its unbind failed), returns 1, or 0 when none is left.
 #[unsafe(no_mangle)]
@@ -964,7 +980,8 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_take_cascaded_channel(handle_out: *mut 
 }
 
 /// `nvUvmInterfaceChannelDestroy`. `retained_out` is 1 when the GPU may still reach the channel's GPFIFO or USERD
-/// ([`destroy_channel_hw`]): the caller must keep their backing. Named `_retained` for that out-parameter, as the
+/// ([`destroy_channel_hw`], or the queued disposition of a teardown that retired the channel first,
+/// [`take_cascaded_entry`]): the caller must keep their backing. Named `_retained` for that out-parameter, as the
 /// allocation's export.
 #[unsafe(no_mangle)]
 #[inline(never)]
@@ -972,6 +989,9 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_destroy_retained(channel: u64, 
     unsafe {
         let _guard = LockGuard::acquire();
         let (st, retained) = destroy_channel_hw(iface_mut(), channel);
+        // a teardown that retired this channel first left no record for destroy_channel_hw to judge: its queued
+        // disposition is the authoritative one
+        let retained = retained | take_cascaded_entry(channel).unwrap_or(false);
         if !retained_out.is_null() {
             *retained_out = u32::from(retained);
         }

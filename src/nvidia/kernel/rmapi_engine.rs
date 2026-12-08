@@ -1201,6 +1201,16 @@ impl LiveEngine {
         phys_of: impl Fn(u64) -> u64,
         is_video: bool,
     ) -> Result<(), UvmMapError> {
+        let aperture = if is_video {
+            mmu_v1::PteAperture::VideoMemory
+        } else {
+            mmu_v1::PteAperture::SysMemCoh
+        };
+        // a page the PTE cannot address (sysmem above 1 TiB, VRAM above 128 GiB) would be mapped masked, at another
+        // page: refused before any PTE is written
+        if !(0..total_pages).all(|p| mmu_v1::pte_addr_fits(aperture, phys_of(p))) {
+            return Err(UvmMapError::untouched(status::INVALID_ADDRESS));
+        }
         for p in 0..total_pages {
             let va = va_base + p * 0x1000;
             let Ok(walk) = mmu_v1::walk_va(va, 16) else {
@@ -1235,11 +1245,7 @@ impl LiveEngine {
                 phys_addr: phys_of(p),
                 peer_id: 0,
                 volatile: !is_video,
-                aperture: if is_video {
-                    mmu_v1::PteAperture::VideoMemory
-                } else {
-                    mmu_v1::PteAperture::SysMemCoh
-                },
+                aperture,
                 lock: false,
                 kind: mmu_v1::NV_MMU_PTE_KIND_PITCH,
                 comptagline: 0,
