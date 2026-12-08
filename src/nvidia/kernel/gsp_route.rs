@@ -926,6 +926,12 @@ pub(crate) fn pre(
             return Some(0);
         }
         if object != client && find(client, object).is_none() {
+            // the channels freed with the memory take their queued notifications along (`drop_subtree`), and their
+            // RC records are settled as they go: what is queued for the client's GPUs is delivered first, as for any
+            // free below (only for the client's owner, the one `free_memory_users` acts for)
+            if memory_has_channel_users(client, owner, object) {
+                deliver_gsp_posts_early(node, client, client);
+            }
             if let Some(st) = free_memory_users(&mut node.gpu_nice, client, owner, object) {
                 wr(top, 12, st);
                 return Some(0);
@@ -5079,19 +5085,7 @@ fn free_memory_users(
     owner: u64,
     object: u32,
 ) -> Option<u32> {
-    let mut gpus = [u32::MAX; 8];
-    let mut n = 0;
-    for m in table()[..mirror_hi()].iter() {
-        if m.used
-            && m.class == CLASS_ROOT
-            && m.client == client
-            && m.owner == owner
-            && n < gpus.len()
-        {
-            gpus[n] = m.gpu;
-            n += 1;
-        }
-    }
+    let (gpus, n) = owned_client_gpus(client, owner);
     for &gpu in &gpus[..n] {
         let Some(g) = ga10x::get(gpu) else { continue };
         while let Some((chan, tsg)) = objs::channel_using_memory(g, client, object) {
@@ -5111,6 +5105,27 @@ fn free_memory_users(
         }
     }
     None
+}
+
+/// The GPUs where `owner` (the file) owns `client` ([`free_memory_users`]).
+fn owned_client_gpus(client: u32, owner: u64) -> ([u32; 8], usize) {
+    let mut gpus = [u32::MAX; 8];
+    let mut n = 0;
+    for m in table()[..mirror_hi()].iter() {
+        if m.used && m.class == CLASS_ROOT && m.client == client && m.owner == owner && n < gpus.len() {
+            gpus[n] = m.gpu;
+            n += 1;
+        }
+    }
+    (gpus, n)
+}
+
+/// Whether [`free_memory_users`] would free a channel before `client`'s object `object`.
+fn memory_has_channel_users(client: u32, owner: u64, object: u32) -> bool {
+    let (gpus, n) = owned_client_gpus(client, owner);
+    gpus[..n]
+        .iter()
+        .any(|&gpu| ga10x::get(gpu).is_some_and(|g| objs::channel_using_memory(g, client, object).is_some()))
 }
 
 /// `AMPERE_CHANNEL_GPFIFO_A`: USERD = hUserdMemory[0] + userdOffset[0] (+0x20 / +0x40 on 580, +0x24 / +0x48 on 615:
@@ -5319,13 +5334,14 @@ struct NonstallAction {
     source: u32,
     ev_idx: u32,
     action: u32,
-    /// The GPU's `Ga10xGsp::rc_seq` when the action was last armed from DISABLE: an RC record queued before then
+    /// The GPU's `Ga10xGsp::rc_seq` when the action was last armed or changed: an RC record queued before then
     /// (`RcRecord::seq <= armed_rc_seq`) was handled by stock before this arm existed, so it neither reaches nor
     /// clears it.
     armed_rc_seq: u64,
-    /// The actions in force over earlier RC sequence windows, each ended by a DISABLE that came before the records
-    /// queued in it could be delivered (a blocked early drain): such a record was eligible under its window's action
-    /// when stock handled it, so it keeps it ([`Self::action_for`]). Disjoint windows; action 0: an empty entry.
+    /// The actions in force over earlier RC sequence windows, each ended by a change of action (DISABLE, or another
+    /// arm) that came before the records queued in it could be delivered (a blocked early drain, or none): such a
+    /// record was eligible under its window's action when stock handled it, so it keeps it ([`Self::action_for`]).
+    /// Disjoint windows; action 0: an empty entry.
     held: [HeldWindow; HELD_WINDOWS],
 }
 
@@ -5367,7 +5383,7 @@ fn subdevice_action_needs_entry(ev_idx: u32, action: u32) -> bool {
 }
 
 /// Records `action` on `g`'s current RC sequence (see [`NonstallAction::armed_rc_seq`]); false when the table is
-/// full (nothing recorded). A DISABLE keeps the action it replaces for the RC records already queued
+/// full (nothing recorded). A change of action keeps the action it replaces for the RC records already queued
 /// ([`NonstallAction::held`]). Without `create` only an existing entry is updated.
 fn set_nonstall_action(g: &ga10x::Ga10xGpu, client: u32, source: u32, ev_idx: u32, action: u32, create: bool) -> bool {
     let rc_seq = g.gsp_rc_seq();
@@ -5378,22 +5394,27 @@ fn set_nonstall_action(g: &ga10x::Ga10xGpu, client: u32, source: u32, ev_idx: u3
     {
         if slot.action == 0 {
             slot.armed_rc_seq = rc_seq;
-        } else if action == 0 && slot.armed_rc_seq < rc_seq {
-            let window = HeldWindow {
-                action: slot.action,
-                from: slot.armed_rc_seq,
-                to: rc_seq,
-            };
-            if !slot.hold(g, window) {
-                crate::ga10x_gsp::error(
-                    g.pci,
-                    b"notification DISABLE: no room to keep the action for queued RC records (object, index, action)\0",
-                    u64::from(source),
-                    u64::from(ev_idx),
-                    u64::from(window.action),
-                    0,
-                );
+        } else if action != slot.action {
+            if slot.armed_rc_seq < rc_seq {
+                let window = HeldWindow {
+                    action: slot.action,
+                    from: slot.armed_rc_seq,
+                    to: rc_seq,
+                };
+                if !slot.hold(g, window) {
+                    crate::ga10x_gsp::error(
+                        g.pci,
+                        b"notification action change: no room to keep the action for queued RC records (object, index, action)\0",
+                        u64::from(source),
+                        u64::from(ev_idx),
+                        u64::from(window.action),
+                        0,
+                    );
+                }
             }
+            // a new arm (REPEAT to SINGLE, say): the records queued before it keep the replaced action and cannot
+            // consume it
+            slot.armed_rc_seq = rc_seq;
         }
         slot.action = action;
         return true;
