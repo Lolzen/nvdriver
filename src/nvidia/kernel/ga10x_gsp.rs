@@ -643,6 +643,12 @@ pub(crate) struct RcRecord {
     /// [`Ga10xGsp::rc_seq`] once this record was queued: the channels registered before it are those
     /// `_kgspRpcRCTriggered` would have found when it handled the event.
     pub seq: u64,
+    /// The CPU's notifier writes were made ahead of the record's notifications, while a channel it reaches was
+    /// still there (`ga10x_objects::rc_forget_channel`): the pass only notifies. With `write_failed` the writes
+    /// stopped at the channel in slot `write_stop`, so only the context-DMA events of the slots below it are owed.
+    pub written: bool,
+    pub write_failed: bool,
+    pub write_stop: u32,
 }
 
 /// RC records waiting for the deferred pass (`ga10x_objects::rc_triggered`); stock handles each in its event loop,
@@ -2546,6 +2552,7 @@ impl Ga10xGsp {
             instblk_aperture: rc.instblk_aperture.unwrap_or(0),
             cpu_writes_notifier: rc.channel_info_type.is_some(),
             seq: self.rc_seq + 1,
+            ..RcRecord::default()
         };
         if usize::from(self.rc_count) < RC_RING {
             let tail = (usize::from(self.rc_head) + usize::from(self.rc_count)) % RC_RING;

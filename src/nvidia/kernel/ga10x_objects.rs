@@ -2789,12 +2789,13 @@ pub(crate) fn rc_posts(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> usize {
 /// another channel. Stock handles each record when it arrives, while the channel exists, so the records are delivered
 /// now, in queue order (with the ones ahead of them), and reach every member of the TSG as they would have.
 ///
-/// The free drained the posted-event FIFO first (`gsp_route::deliver_gsp_posts_before_free`). A record it still has
-/// no room for, and every later one naming `c`, stays in its place in the queue for the members that survive: it is
-/// renamed to one of them ([`rc_retarget`]), so they get its notifier writes and events in arrival order when the
-/// pass reaches it. `c` itself gets its notifier written now (615.71.09+; 580.178.04 leaves it to GSP-RM), and its
-/// events are dropped and logged. A record that reaches no surviving member is dropped once `c`'s notifier is
-/// written, and so is one whose write to `c` fails (stock then notifies nothing further).
+/// The free drained the posted-event FIFO first (`gsp_route::deliver_gsp_posts_early`). When a record naming `c`
+/// still has no room, the notifier writes of every record up to the last one naming `c` are made now, record by
+/// record in queue order and within a record in slot order, stopping at the first failure as stock does
+/// ([`rc_write_notifiers`]); each record keeps what was written (`RcRecord::written`), so it is not written again.
+/// The records naming `c` then stay in their place in the queue for the members that survive, renamed to one of
+/// them ([`rc_retarget`]), so those get their notifications in arrival order; `c`'s own notifications are dropped
+/// and logged. A record that owes no surviving member anything is dropped.
 fn rc_forget_channel(g: &mut Ga10xGpu, c: usize) {
     let names_c = |g: &mut Ga10xGpu| {
         let mut k = 0;
@@ -2816,16 +2817,46 @@ fn rc_forget_channel(g: &mut Ga10xGpu, c: usize) {
         let _ = g.take_gsp_rc();
         rc_triggered(g, rec);
     }
+    let mut last = None;
+    let mut k = 0;
+    while let Some(rec) = g.gsp_rc_at(k) {
+        if rc_target(g, &rec) == RcTarget::Channel(c) {
+            last = Some(k);
+        }
+        k += 1;
+    }
+    let Some(last) = last else {
+        return;
+    };
+    for k in 0..=last {
+        let Some(mut rec) = g.gsp_rc_at(k) else {
+            break;
+        };
+        if !rec.cpu_writes_notifier || rec.written {
+            continue;
+        }
+        if let RcTarget::Channel(t) = rc_target(g, &rec) {
+            if let Err(slot) = rc_write_notifiers(g, t, &rec, false) {
+                rec.write_failed = true;
+                rec.write_stop = slot as u32;
+            }
+            rec.written = true;
+            g.gsp_rc_set(k, rec);
+        }
+    }
     let mut k = 0;
     while let Some(rec) = g.gsp_rc_at(k) {
         if rc_target(g, &rec) != RcTarget::Channel(c) {
             k += 1;
             continue;
         }
-        let written = !rec.cpu_writes_notifier || rc_write_notifier(g, c, &rec, false);
+        // a surviving member still owed a notification: any, unless the writes failed (then one below the failure
+        // with a context DMA, whose event is all that is owed)
         let mut survivor = None;
         for i in 0..g.objs.chan.len() {
-            if i != c && rc_reaches(g, c, &rec, i) {
+            let owed = !rec.write_failed
+                || (i < rec.write_stop as usize && g.objs.chan[i].err_ctxdma != 0);
+            if i != c && owed && rc_reaches(g, c, &rec, i) {
                 survivor = rc_retarget(g, &rec, i);
                 if survivor.is_some() {
                     break;
@@ -2838,35 +2869,53 @@ fn rc_forget_channel(g: &mut Ga10xGpu, c: usize) {
             u64::from(rec.nv2080_engine),
             u64::from(rec.chid),
             u64::from(rec.except_type),
-            u64::from(written && survivor.is_some()),
+            u64::from(survivor.is_some()),
         );
         match survivor {
-            Some(r) if written => {
+            Some(r) => {
                 g.gsp_rc_set(k, r);
                 k += 1;
             }
-            _ => g.gsp_rc_remove(k),
+            None => g.gsp_rc_remove(k),
         }
     }
 }
 
 /// `krcErrorSetNotifier` from 615.71.09 (`cpu_writes_notifier`): slot 0 of the error notifier of each channel `rc`
-/// reaches from `c` ([`rc_write_notifier`]). False when a channel has no error context: stock then notifies nothing
-/// further.
-fn rc_write_notifiers(g: &mut Ga10xGpu, c: usize, rc: &ga10x_gsp::RcRecord, post: bool) -> bool {
+/// reaches from `c` ([`rc_write_notifier`]), in slot order. `Err(slot)` when the channel in `slot` has no error
+/// context: the writes stop there, and stock notifies nothing further.
+fn rc_write_notifiers(
+    g: &mut Ga10xGpu,
+    c: usize,
+    rc: &ga10x_gsp::RcRecord,
+    post: bool,
+) -> Result<(), usize> {
     for i in 0..g.objs.chan.len() {
         if rc_reaches(g, c, rc, i) && !rc_write_notifier(g, i, rc, post) {
-            return false;
+            return Err(i);
         }
     }
-    true
+    Ok(())
+}
+
+/// The index-0 event of channel `ch`'s error context DMA that a notifier write through it raises (`notifyEvents`,
+/// data = its handle), for RC record `rc`.
+fn rc_ctxdma_post(ch: &Chan, rc: &ga10x_gsp::RcRecord) -> ga10x_gsp::PostedEvent {
+    ga10x_gsp::PostedEvent {
+        client: ch.client,
+        object: ch.err_ctxdma,
+        notify_index: 0,
+        data: ch.err_ctxdma,
+        scope: ga10x_gsp::SCOPE_OBJECT,
+        rc_seq: rc.seq,
+        ..ga10x_gsp::PostedEvent::default()
+    }
 }
 
 /// Slot 0 of channel `i`'s error notifier (info32 = exceptType, info16 = NV2080 engine, status 0xffff). Through a
 /// context DMA the write also notifies that context DMA's index-0 events, posted only with `post`. False (and logged)
 /// when the channel has no error context.
 fn rc_write_notifier(g: &mut Ga10xGpu, i: usize, rc: &ga10x_gsp::RcRecord, post: bool) -> bool {
-    use ga10x_gsp::{PostedEvent, SCOPE_OBJECT};
     let ch = g.objs.chan[i];
     let ok = if ch.err_ctxdma != 0 {
         // `krcErrorWriteNotifier_CPU`: `notifyFillNotifier` on the context DMA, its result unused, then
@@ -2881,14 +2930,7 @@ fn rc_write_notifier(g: &mut Ga10xGpu, i: usize, rc: &ga10x_gsp::RcRecord, post:
             0xffff,
         );
         if post {
-            g.gsp_post(PostedEvent {
-                client: ch.client,
-                object: ch.err_ctxdma,
-                notify_index: 0,
-                data: ch.err_ctxdma,
-                scope: SCOPE_OBJECT,
-                ..PostedEvent::default()
-            });
+            g.gsp_post(rc_ctxdma_post(&ch, rc));
         }
         true
     } else {
@@ -2981,8 +3023,22 @@ pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
             return;
         }
     };
-    if rc.cpu_writes_notifier && !rc_write_notifiers(g, c, &rc, true) {
-        return;
+    if rc.cpu_writes_notifier {
+        if rc.written {
+            // the writes were made ahead (`rc_forget_channel`): the context-DMA events they raised, up to a failure
+            for i in 0..g.objs.chan.len() {
+                let owed = !rc.write_failed || i < rc.write_stop as usize;
+                if owed && rc_reaches(g, c, &rc, i) && g.objs.chan[i].err_ctxdma != 0 {
+                    let ch = g.objs.chan[i];
+                    g.gsp_post(rc_ctxdma_post(&ch, &rc));
+                }
+            }
+            if rc.write_failed {
+                return;
+            }
+        } else if rc_write_notifiers(g, c, &rc, true).is_err() {
+            return;
+        }
     }
     for i in 0..g.objs.chan.len() {
         if !rc_reaches(g, c, &rc, i) {
@@ -2990,20 +3046,14 @@ pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
         }
         let ch = g.objs.chan[i];
         g.gsp_post(if ch.err_ctxdma != 0 {
-            PostedEvent {
-                client: ch.client,
-                object: ch.err_ctxdma,
-                notify_index: 0,
-                data: ch.err_ctxdma,
-                scope: SCOPE_OBJECT,
-                ..PostedEvent::default()
-            }
+            rc_ctxdma_post(&ch, &rc)
         } else {
             PostedEvent {
                 client: ch.client,
                 object: ch.handle,
                 notify_index: CHANNEL_RC_NOTIFIER_INDEX,
                 scope: SCOPE_OBJECT,
+                rc_seq: rc.seq,
                 ..PostedEvent::default()
             }
         });

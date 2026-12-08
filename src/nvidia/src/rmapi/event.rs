@@ -85,6 +85,9 @@ pub struct Event {
     pub nonstall: bool,
     /// GPU id of `source`, cached at event construction so IRQ dispatch never scans `GpuClasses`.
     pub gpu_id: u32,
+    /// The GSP GPU's RC record sequence when the event was registered (0 until the GSP path sets it): an RC record
+    /// queued at or before it was handled by stock before this event existed, so it does not reach it.
+    pub rc_seq: u64,
 }
 
 pub struct Table<A: RmAlloc = DefaultAlloc> {
@@ -385,6 +388,7 @@ impl<A: RmAlloc> Table<A> {
             callback_arg,
             nonstall,
             gpu_id,
+            rc_seq: 0,
         });
         status::OK
     }

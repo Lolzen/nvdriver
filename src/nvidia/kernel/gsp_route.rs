@@ -940,7 +940,7 @@ pub(crate) fn pre(
         // so a free that is still refused later (an object in use, say) has changed no notification. Only the client's
         // owner can trigger it: a free by another caller is refused for ownership, and must have no side effect first.
         if caller_owns_client {
-            deliver_gsp_posts_before_free(node, client, object);
+            deliver_gsp_posts_early(node, client, object);
         }
         return None;
     }
@@ -1038,6 +1038,11 @@ pub(crate) fn pre(
             0,
         );
         return None;
+    }
+    // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION to DISABLE: stock delivered every RC notification queued so far while
+    // the action still allowed it, so those go out before the action changes (only the current action is kept)
+    if cmd == 0x2080_0301 && m.class == 0x2080 && params.len() >= 8 && rd(params, 4) == 0 {
+        deliver_gsp_posts_early(node, client, object);
     }
     let g = ga10x::get(m.gpu)?;
     // the host-only controls below (`gsp_host_side_control`) stay on nvdriver's host Node on the GMCAPI path too:
@@ -4913,6 +4918,17 @@ fn post_alloc(
             let par = find(client, parent)?;
             let g = ga10x::get(par.gpu)?;
             let is_event = class != 0x83de;
+            // an RC record already queued was handled by stock before this event existed (`Event::rc_seq`)
+            if let Some(e) = node
+                .classes
+                .events
+                .events
+                .iter_mut()
+                .flatten()
+                .find(|e| e.client == client && e.handle == object)
+            {
+                e.rc_seq = g.gsp_rc_seq();
+            }
             let eff_class = if class == 0x05 && params.len() >= 12 {
                 let inner = rd(params, 8);
                 if inner != 0 {
@@ -6149,9 +6165,10 @@ fn client_gpus(client: u32) -> [Option<u32>; 8] {
     r
 }
 
-/// Before `object` of `client` (or the client itself) is freed: stock handles each `RC_TRIGGERED` record and posted
-/// event when it arrives, while the objects it names and their listeners exist, so what is queued for the GPUs
-/// involved is delivered now. A pass converts `RC_TRIGGERED` records only while the posted-event FIFO has room, and
+/// Before `object` of `client` (or the client itself) is freed, or a subdevice's notification action is set to
+/// DISABLE: stock handles each `RC_TRIGGERED` record and posted event when it arrives, while the objects it names,
+/// their listeners and the actions they were sent under exist, so what is queued for the GPUs involved is delivered
+/// now. A pass converts `RC_TRIGGERED` records only while the posted-event FIFO has room, and
 /// draining the FIFO makes room, so passes repeat while one takes anything and the kernel-callback ring has space.
 /// The post-free purges (`gsp_forget_posts`, `gsp_forget_client_posts`) then only drop what is still queued.
 ///
@@ -6160,7 +6177,7 @@ fn client_gpus(client: u32) -> [Option<u32>; 8] {
 /// dropped by the free's `cancel_kernel_event` / `free_client`, intentionally: its `callback_arg` belongs to a kernel
 /// client that has just freed the event and must not be called after that. Callbacks on other events still run.
 #[inline(never)]
-fn deliver_gsp_posts_before_free(node: &Node, client: u32, object: u32) {
+fn deliver_gsp_posts_early(node: &Node, client: u32, object: u32) {
     let gpus = if object == client {
         client_gpus(client)
     } else {
@@ -6711,10 +6728,12 @@ fn deliver_gsp_posts(node: &Node, g: &mut crate::ga10x::Ga10xGpu, gpu: u32) -> b
         for e in events.events.iter().flatten() {
             let hit = match pe.scope {
                 // `notifyEvents` / `osEventNotificationWithInfo` on one object's list
+                // (for an RC notification only the events registered before its record was queued)
                 crate::ga10x_gsp::SCOPE_OBJECT => {
                     e.client == pe.client
                         && e.source == pe.object
                         && (e.notify_index & 0xffff) == idx
+                        && (pe.rc_seq == 0 || e.rc_seq < pe.rc_seq)
                 }
                 // `gpuNotifySubDeviceEvent`: the subdevices of the GPU whose action is not DISABLE
                 crate::ga10x_gsp::SCOPE_SUBDEVICE => {
