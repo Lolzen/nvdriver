@@ -8468,7 +8468,8 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         let classes = &mut *self.classes;
         let entries = &classes.entries;
         let client = object.client;
-        // Objects that implement INotifier (Subdevice, Channel, EngineObject, and display/sync BinaryApi).
+        // Objects that implement INotifier (Subdevice, Channel, EngineObject, display/sync BinaryApi, and ContextDma:
+        // `ContextDma` derives from `Notifier`, and the RC paths notify its events through `notifyEvents`).
         let source = |handle: u32| {
             let entry = entries
                 .iter()
@@ -8476,7 +8477,9 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 .find(|entry| entry.client == client && entry.handle == handle)?;
             let kind = match entry.kind {
                 Kind::Subdevice => event::Source::Subdevice,
-                Kind::Channel | Kind::EngineObject | Kind::BinaryApi => event::Source::Notifier,
+                Kind::Channel | Kind::EngineObject | Kind::BinaryApi | Kind::ContextDma => {
+                    event::Source::Notifier
+                }
                 Kind::Memory if entry.is_notifier => event::Source::Notifier,
                 _ => return None,
             };

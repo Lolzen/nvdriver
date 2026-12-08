@@ -4609,6 +4609,21 @@ fn gsp_only(class: u32) -> bool {
         || is_gsp_media_class(class)
 }
 
+/// An RC record already queued was handled by stock before `client`'s event `object` existed: the event takes `g`'s
+/// current RC sequence (`Event::rc_seq`), so the record does not reach it.
+fn stamp_event_rc_seq(node: &mut Node, client: u32, object: u32, g: &ga10x::Ga10xGpu) {
+    if let Some(e) = node
+        .classes
+        .events
+        .events
+        .iter_mut()
+        .flatten()
+        .find(|e| e.client == client && e.handle == object)
+    {
+        e.rc_seq = g.gsp_rc_seq();
+    }
+}
+
 /// The mirror of an allocation; `Some(status)` when it concerned a GA10x GPU (non-zero: the escape fails).
 #[inline(never)]
 fn post_alloc(
@@ -4926,20 +4941,26 @@ fn post_alloc(
         // names its concrete event class (typically 0x79) in `params[8..12]`. An event GSP-RM
         // refuses keeps nvdriver's own answer.
         0x05 | 0x78 | 0x79 | 0x7e | 0x83de => {
-            let par = find(client, parent)?;
+            let Some(par) = find(client, parent) else {
+                // a source GSP-RM does not mirror: the event stays CPU-RM's (`eventapiConstruct_IMPL` sends no RPC
+                // for one on a context DMA, which the RC path notifies through, `rc_ctxdma_post`); it still takes its
+                // GPU's RC sequence
+                let gpu = node
+                    .classes
+                    .events
+                    .events
+                    .iter()
+                    .flatten()
+                    .find(|e| e.client == client && e.handle == object)
+                    .map(|e| e.gpu_id);
+                if let Some(g) = gpu.and_then(ga10x::get) {
+                    stamp_event_rc_seq(node, client, object, g);
+                }
+                return None;
+            };
             let g = ga10x::get(par.gpu)?;
             let is_event = class != 0x83de;
-            // an RC record already queued was handled by stock before this event existed (`Event::rc_seq`)
-            if let Some(e) = node
-                .classes
-                .events
-                .events
-                .iter_mut()
-                .flatten()
-                .find(|e| e.client == client && e.handle == object)
-            {
-                e.rc_seq = g.gsp_rc_seq();
-            }
+            stamp_event_rc_seq(node, client, object, g);
             let eff_class = if class == 0x05 && params.len() >= 12 {
                 let inner = rd(params, 8);
                 if inner != 0 {
