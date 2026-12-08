@@ -2778,13 +2778,42 @@ pub(crate) fn rc_posts(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> usize {
     }
 }
 
-/// Drops the queued RC records that name channel `c`, before its chid or instance block can name another one.
-/// Stock handles each record while the channel still exists; a channel freed first is not found
-/// (`NV_ERR_INVALID_CHANNEL`), so nothing is notified for it either way.
+/// Settles the queued RC records that name channel `c` before it goes, so its chid or instance block cannot name
+/// another channel. Stock handles each record when it arrives, while the channel exists, so the records are delivered
+/// now, in queue order (with the ones ahead of them), and reach every member of the TSG as they would have. A record
+/// the posted-event FIFO has no room for is dropped, and so are the ones behind it that name `c`.
 fn rc_forget_channel(g: &mut Ga10xGpu, c: usize) {
+    let names_c = |g: &mut Ga10xGpu| {
+        let mut k = 0;
+        while let Some(rec) = g.gsp_rc_at(k) {
+            if rc_target(g, &rec) == RcTarget::Channel(c) {
+                return true;
+            }
+            k += 1;
+        }
+        false
+    };
+    while names_c(g) {
+        let Some(rec) = g.gsp_rc_at(0) else {
+            break;
+        };
+        if g.gsp_posted_room() < rc_posts(g, &rec) {
+            break;
+        }
+        let _ = g.take_gsp_rc();
+        rc_triggered(g, rec);
+    }
     let mut k = 0;
     while let Some(rec) = g.gsp_rc_at(k) {
         if rc_target(g, &rec) == RcTarget::Channel(c) {
+            crate::ga10x_gsp::error(
+                g.pci,
+                b"RC_TRIGGERED: no room to notify before the channel goes (engine, chid, type): record dropped\0",
+                u64::from(rec.nv2080_engine),
+                u64::from(rec.chid),
+                u64::from(rec.except_type),
+                0,
+            );
             g.gsp_rc_remove(k);
         } else {
             k += 1;
