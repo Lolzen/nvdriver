@@ -447,3 +447,100 @@ fn a_dup_is_another_reference_to_the_same_object() {
     assert_eq!(t.add_alias(3, 0x30, 4, 0x40), status::OK);
     assert_eq!(t.object_gpu(4, 0x40), None);
 }
+
+#[test]
+fn the_kernel_poll_mask_joins_every_request() {
+    let mut t = table();
+    let mut gsp = Gsp::new();
+    assert_eq!(t.request_kernel_poll(GPU, 0x1b, gsp.send()), status::OK);
+    // bits already asked for send nothing
+    assert_eq!(t.request_kernel_poll(GPU, 0x0b, gsp.send()), status::OK);
+    // an object's mask is united with the kernel's, as stock unites the permanent mask
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x4, gsp.send()), status::OK);
+    assert_eq!(gsp.sent, [(GPU, req(0x1b, 500)), (GPU, req(0x1f, 500))]);
+    assert_eq!(t.buffer(GPU).unwrap().kernel_mask, 0x1b);
+    // a GPU without a buffer
+    assert_eq!(
+        t.request_kernel_poll(OTHER, 0x1b, gsp.send()),
+        status::NOT_SUPPORTED
+    );
+}
+
+#[test]
+fn a_refused_kernel_poll_is_asked_again_and_an_unconfirmed_one_kept() {
+    let mut t = table();
+    let mut gsp = Gsp::new();
+    gsp.reply = REFUSED;
+    assert_eq!(t.request_kernel_poll(GPU, 0x1b, gsp.send()), REFUSED);
+    assert_eq!(t.buffer(GPU).unwrap().kernel_mask, 0);
+    // the next read asks again
+    gsp.reply = UNCONFIRMED;
+    assert_eq!(t.request_kernel_poll(GPU, 0x1b, gsp.send()), UNCONFIRMED);
+    assert_eq!(t.buffer(GPU).unwrap().kernel_mask, 0x1b);
+    assert_eq!(gsp.sent, [(GPU, req(0x1b, 500)), (GPU, req(0x1b, 500))]);
+}
+
+/// A RUSD buffer: `timestamps` answers the timestamp loads in turn (then the buffer's own value).
+struct View {
+    mem: Vec<u8>,
+    timestamps: Vec<u64>,
+    copies: u32,
+}
+
+impl View {
+    fn new(ts: u64) -> Self {
+        let mut mem = std::vec![0u8; 64];
+        mem[..8].copy_from_slice(&ts.to_le_bytes());
+        mem[8..16].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+        Self {
+            mem,
+            timestamps: Vec::new(),
+            copies: 0,
+        }
+    }
+}
+
+impl SectionAccess for View {
+    fn timestamp(&mut self, offset: u64) -> Result<u64, NvStatus> {
+        if !self.timestamps.is_empty() {
+            return Ok(self.timestamps.remove(0));
+        }
+        let o = offset as usize;
+        Ok(u64::from_le_bytes(self.mem[o..o + 8].try_into().unwrap()))
+    }
+    fn copy(&mut self, offset: u64, out: &mut [u8]) -> NvStatus {
+        self.copies += 1;
+        let o = offset as usize;
+        out.copy_from_slice(&self.mem[o..o + out.len()]);
+        status::OK
+    }
+}
+
+#[test]
+fn read_section_takes_a_copy_between_equal_timestamps() {
+    let mut out = [0u8; 16];
+    // a polled timestamp that holds across the copy
+    let mut v = View::new(0x1234);
+    assert!(read_section(&mut v, 0, &mut out));
+    assert_eq!(&out[8..16], &0x1122_3344_5566_7788u64.to_le_bytes());
+    assert_eq!(v.copies, 1);
+    // no data yet: nothing copied
+    let mut v = View::new(TIMESTAMP_INVALID);
+    assert!(!read_section(&mut v, 0, &mut out));
+    assert_eq!(v.copies, 0);
+    // a sequence number while a write is in progress, then a settled one
+    let mut v = View::new(SEQ_START + 2);
+    v.timestamps = std::vec![SEQ_START + 1, SEQ_START + 2];
+    assert!(read_section(&mut v, 0, &mut out));
+    assert_eq!(v.copies, 1);
+    // RUSD_TIMESTAMP_WRITE_IN_PROGRESS is an odd sequence number
+    let mut v = View::new(0x10);
+    v.timestamps = std::vec![u64::MAX];
+    assert!(read_section(&mut v, 0, &mut out));
+    // a timestamp that moves on every read: the attempts run out
+    let mut v = View::new(0x10);
+    v.timestamps = (1..=2 * u64::from(READ_ATTEMPTS) + 2).collect();
+    assert!(!read_section(&mut v, 0, &mut out));
+    assert_eq!(v.copies, READ_ATTEMPTS);
+}
