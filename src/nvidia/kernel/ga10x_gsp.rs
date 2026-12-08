@@ -2597,14 +2597,26 @@ impl Ga10xGsp {
     /// Drops the queued notifications addressed to `client`'s object or event `handle`, which is being freed: stock
     /// raises each while the object exists, and a later object under the same handle must not receive them.
     pub(crate) fn forget_posts(&mut self, client: u32, handle: u32) {
+        self.drop_posts(|ev| {
+            ev.client == client
+                && ((ev.scope == SCOPE_OBJECT && ev.object == handle) || (ev.scope == SCOPE_GSP && ev.event == handle))
+        });
+    }
+
+    /// Drops every queued notification addressed to `client`, which is being freed with all its objects (the RC
+    /// records settled for its channels included); the subdevice-wide ones and other clients' stay.
+    pub(crate) fn forget_client_posts(&mut self, client: u32) {
+        self.drop_posts(|ev| ev.client == client && ev.scope != SCOPE_SUBDEVICE);
+    }
+
+    /// Removes the queued notifications `gone` selects, keeping the others in order.
+    fn drop_posts(&mut self, gone: impl Fn(&PostedEvent) -> bool) {
         let cap = POSTED_EVENT_RING;
         let (head, n) = (usize::from(self.posted_head), usize::from(self.posted_count));
         let mut kept = 0usize;
         for k in 0..n {
             let ev = self.posted_events[(head + k) % cap];
-            let gone = ev.client == client
-                && ((ev.scope == SCOPE_OBJECT && ev.object == handle) || (ev.scope == SCOPE_GSP && ev.event == handle));
-            if !gone {
+            if !gone(&ev) {
                 self.posted_events[(head + kept) % cap] = ev;
                 kept += 1;
             }

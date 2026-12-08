@@ -2765,15 +2765,19 @@ fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
     found.map_or(RcTarget::NoChannel, RcTarget::Channel)
 }
 
-/// An upper bound of the notifications [`rc_triggered`] posts for `rc`: per channel reached one context-DMA event
-/// from the notifier write and one RC event, then the subdevice event.
+/// An upper bound of the notifications [`rc_triggered`] posts for `rc`: per channel reached one RC event, plus one
+/// context-DMA event from the notifier write when the CPU writes it through a context DMA (`err_ctxdma != 0`; the
+/// memory notifier posts nothing), then the subdevice event.
 pub(crate) fn rc_posts(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> usize {
     match rc_target(g, rc) {
         RcTarget::Nobody | RcTarget::NoChannel => 0,
         RcTarget::Subdevices => 1,
         RcTarget::Channel(c) => {
-            let n = (0..g.objs.chan.len()).filter(|&i| rc_reaches(g, c, rc, i)).count();
-            n * (1 + usize::from(rc.cpu_writes_notifier)) + 1
+            let reached = (0..g.objs.chan.len()).filter(|&i| rc_reaches(g, c, rc, i));
+            let posts: usize = reached
+                .map(|i| 1 + usize::from(rc.cpu_writes_notifier && g.objs.chan[i].err_ctxdma != 0))
+                .sum();
+            posts + 1
         }
     }
 }

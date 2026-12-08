@@ -360,6 +360,13 @@ impl Ga10xGpu {
         }
     }
 
+    /// Drops queued notifications for `client` as it is freed (see `Ga10xGsp::forget_client_posts`).
+    pub(crate) fn gsp_forget_client_posts(&mut self, client: u32) {
+        if !self.gsp.is_null() {
+            unsafe { (&mut *self.gsp).forget_client_posts(client) }
+        }
+    }
+
     /// Free entries of the posted-event FIFO the RC pass posts into.
     pub(crate) fn gsp_posted_room(&self) -> usize {
         if self.gsp.is_null() {

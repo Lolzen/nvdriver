@@ -6146,6 +6146,9 @@ fn free_client(gpu_nice: &mut nv_rs_core::gpu_nice::GpuNiceTable, client: u32) {
             if r == Ok(0) {
                 objs::client_free(g, client);
             }
+            // After the channels settled their RC records: nothing queued for this client may reach a later
+            // client under the same handle
+            g.gsp_forget_client_posts(client);
         }
         drop_client(gpu, client);
     }
