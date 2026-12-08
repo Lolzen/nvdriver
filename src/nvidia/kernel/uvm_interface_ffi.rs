@@ -458,12 +458,16 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys(
                         if gpu_id != 0 && pde3 != 0 && pde0 != 0 {
                             let pages =
                                 core::slice::from_raw_parts(page_phys_list, page_count_usize);
-                            // the GPU address goes out only once the GPU can use it
-                            if let Err(st) =
+                            // the GPU address goes out only once the GPU can use it; the record is retired
+                            // only once the GPU cannot reach the pages any more, else it keeps the range
+                            // reserved
+                            if let Err(e) =
                                 crate::rmapi_node::uvm_hw_map_pages(gpu_id, pde3, pde0, va, pages)
                             {
-                                let _ = iface.memory_free(va_space, va);
-                                return st.0;
+                                if e.revoked {
+                                    let _ = iface.memory_free(va_space, va);
+                                }
+                                return e.status.0;
                             }
                         }
                     }
@@ -766,9 +770,9 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate(
                                 iface.alloc_internal_gpu_va(gpfifo_bytes, 0x1000),
                                 iface.channel_hw_chid(h),
                             ) {
-                                // no channel is bound to a GPFIFO the GPU cannot reach: an unmapped
-                                // GPFIFO takes the unbound path below, as a failed bind does
-                                let mapped = crate::rmapi_node::uvm_hw_map_range(
+                                // no channel is bound to a GPFIFO the GPU cannot reach: a failed mapping
+                                // fails the allocation (the channel record goes with it)
+                                if let Err(e) = crate::rmapi_node::uvm_hw_map_range(
                                     gpu_id,
                                     pde3,
                                     pde0,
@@ -776,20 +780,18 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate(
                                     gpfifo_phys,
                                     gpfifo_bytes,
                                     false,
-                                )
-                                .is_ok();
-                                let bound = if mapped {
-                                    crate::rmapi_node::uvm_hw_bind_ce_channel(
-                                        gpu_id,
-                                        u32::from(hw_chid),
-                                        pde3,
-                                        gpfifo_va,
-                                        p.num_gp_fifo_entries,
-                                        userd_phys,
-                                    )
-                                } else {
-                                    None
-                                };
+                                ) {
+                                    let _ = iface.channel_destroy(h);
+                                    return e.status.0;
+                                }
+                                let bound = crate::rmapi_node::uvm_hw_bind_ce_channel(
+                                    gpu_id,
+                                    u32::from(hw_chid),
+                                    pde3,
+                                    gpfifo_va,
+                                    p.num_gp_fifo_entries,
+                                    userd_phys,
+                                );
                                 if let Some(inst_phys) = bound {
                                     let _ = iface.channel_set_hw(
                                         h, gpu_id, runlist, hw_tsg_id, inst_phys, userd_phys,
