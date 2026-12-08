@@ -59,7 +59,13 @@ the firmware names and the RM API all follow it.
 framing of the older `gsp_bringup` path (`ga10x_gsp=0`). The `ga10x_gsp=1` path ignores it. That path boots a 580
 GSP-RM without a profile, or the profile's release with one, and speaks that release's ABI. With `gsp_abi` other than
 580 it logs that `gsp_abi` does not apply (`ga10x_gsp.rs`). With a profile, the `auto` driver version follows the
-profile, whatever `gsp_abi` says (`rmapi_node.rs`, `auto_default_version_for_abi`). Without one, it follows `gsp_abi`.
+profile, whatever `gsp_abi` says (`rmapi_node.rs`, `auto_default_version_for_abi`). Without a profile it depends on
+the path (`rmapi::client::default_auto_driver_version`):
+
+- On the `ga10x_gsp=1` path (the default), it starts as 580.178.04 whatever `gsp_abi` says, and is replaced by the
+  version of the GSP-RM that booted (e.g. 580.196.07).
+- With `ga10x_gsp=0`, it follows `gsp_abi`: 620.73.04 for 620, 580.178.04 for 580.
+
 So setting `gsp_abi` has no effect on a profile run.
 
 ## Adding a release

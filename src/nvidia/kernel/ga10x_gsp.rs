@@ -2580,14 +2580,21 @@ impl Ga10xGsp {
         Some(r)
     }
 
-    /// The `k`-th queued `RC_TRIGGERED` record, oldest first.
     /// The [`RcRecord::seq`] of the last record queued (0 before any).
     pub(crate) fn rc_seq(&self) -> u64 {
         self.rc_seq
     }
 
+    /// The `k`-th queued `RC_TRIGGERED` record, oldest first.
     pub(crate) fn rc_at(&self, k: usize) -> Option<RcRecord> {
         (k < usize::from(self.rc_count)).then(|| self.rc_ring[(usize::from(self.rc_head) + k) % RC_RING])
+    }
+
+    /// Replaces the `k`-th queued `RC_TRIGGERED` record (renamed to a surviving channel of its TSG).
+    pub(crate) fn rc_set(&mut self, k: usize, rec: RcRecord) {
+        if k < usize::from(self.rc_count) {
+            self.rc_ring[(usize::from(self.rc_head) + k) % RC_RING] = rec;
+        }
     }
 
     /// Drops the `k`-th queued `RC_TRIGGERED` record (the channel it names is going away).

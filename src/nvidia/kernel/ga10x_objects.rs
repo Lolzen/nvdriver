@@ -2787,10 +2787,14 @@ pub(crate) fn rc_posts(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> usize {
 
 /// Settles the queued RC records that name channel `c` before it goes, so its chid or instance block cannot name
 /// another channel. Stock handles each record when it arrives, while the channel exists, so the records are delivered
-/// now, in queue order (with the ones ahead of them), and reach every member of the TSG as they would have. The free
-/// drained the posted-event FIFO first (`gsp_route::deliver_gsp_posts_before_free`); a record it still has no room for,
-/// and every later one naming `c`, has its error notifiers written directly ([`rc_write_notifiers`], 615.71.09+;
-/// 580.178.04 leaves them to GSP-RM), so surviving TSG members still see the error; only its events are lost.
+/// now, in queue order (with the ones ahead of them), and reach every member of the TSG as they would have.
+///
+/// The free drained the posted-event FIFO first (`gsp_route::deliver_gsp_posts_before_free`). A record it still has
+/// no room for, and every later one naming `c`, stays in its place in the queue for the members that survive: it is
+/// renamed to one of them ([`rc_retarget`]), so they get its notifier writes and events in arrival order when the
+/// pass reaches it. `c` itself gets its notifier written now (615.71.09+; 580.178.04 leaves it to GSP-RM), and its
+/// events are dropped and logged. A record that reaches no surviving member is dropped once `c`'s notifier is
+/// written, and so is one whose write to `c` fails (stock then notifies nothing further).
 fn rc_forget_channel(g: &mut Ga10xGpu, c: usize) {
     let names_c = |g: &mut Ga10xGpu| {
         let mut k = 0;
@@ -2814,83 +2818,121 @@ fn rc_forget_channel(g: &mut Ga10xGpu, c: usize) {
     }
     let mut k = 0;
     while let Some(rec) = g.gsp_rc_at(k) {
-        if rc_target(g, &rec) == RcTarget::Channel(c) {
-            let written = rec.cpu_writes_notifier && rc_write_notifiers(g, c, &rec, false);
-            crate::ga10x_gsp::error(
-                g.pci,
-                b"RC_TRIGGERED: no room to post before the channel goes (engine, chid, type, notifiers written): events dropped\0",
-                u64::from(rec.nv2080_engine),
-                u64::from(rec.chid),
-                u64::from(rec.except_type),
-                u64::from(written),
-            );
-            g.gsp_rc_remove(k);
-        } else {
+        if rc_target(g, &rec) != RcTarget::Channel(c) {
             k += 1;
+            continue;
+        }
+        let written = !rec.cpu_writes_notifier || rc_write_notifier(g, c, &rec, false);
+        let mut survivor = None;
+        for i in 0..g.objs.chan.len() {
+            if i != c && rc_reaches(g, c, &rec, i) {
+                survivor = rc_retarget(g, &rec, i);
+                if survivor.is_some() {
+                    break;
+                }
+            }
+        }
+        crate::ga10x_gsp::error(
+            g.pci,
+            b"RC_TRIGGERED: no room to post before the channel goes (engine, chid, type, kept for its TSG): its events dropped\0",
+            u64::from(rec.nv2080_engine),
+            u64::from(rec.chid),
+            u64::from(rec.except_type),
+            u64::from(written && survivor.is_some()),
+        );
+        match survivor {
+            Some(r) if written => {
+                g.gsp_rc_set(k, r);
+                k += 1;
+            }
+            _ => g.gsp_rc_remove(k),
         }
     }
 }
 
 /// `krcErrorSetNotifier` from 615.71.09 (`cpu_writes_notifier`): slot 0 of the error notifier of each channel `rc`
-/// reaches from `c` (info32 = exceptType, info16 = NV2080 engine, status 0xffff). Through a context DMA the write also
-/// notifies that context DMA's index-0 events, posted only with `post`. False when a channel has no error context:
-/// stock then notifies nothing further.
+/// reaches from `c` ([`rc_write_notifier`]). False when a channel has no error context: stock then notifies nothing
+/// further.
 fn rc_write_notifiers(g: &mut Ga10xGpu, c: usize, rc: &ga10x_gsp::RcRecord, post: bool) -> bool {
-    use ga10x_gsp::{PostedEvent, SCOPE_OBJECT};
     for i in 0..g.objs.chan.len() {
-        if !rc_reaches(g, c, rc, i) {
-            continue;
-        }
-        let ch = g.objs.chan[i];
-        let ok = if ch.err_ctxdma != 0 {
-            // `krcErrorWriteNotifier_CPU`: `notifyFillNotifier` on the context DMA, its result unused, then
-            // `notifyEvents` and NV_OK; only the memory path (`_krcErrorWriteNotifierCpuMemHelper`) fails
-            let _ = write_notification(
-                g,
-                &ch,
-                0,
-                NvNotificationLayout::ContextDma,
-                rc.except_type,
-                rc.nv2080_engine as u16,
-                0xffff,
-            );
-            if post {
-                g.gsp_post(PostedEvent {
-                    client: ch.client,
-                    object: ch.err_ctxdma,
-                    notify_index: 0,
-                    data: ch.err_ctxdma,
-                    scope: SCOPE_OBJECT,
-                    ..PostedEvent::default()
-                });
-            }
-            true
-        } else {
-            // `memGetByHandleAndDevice(hErrorContext)`: a channel without one fails krcErrorSetNotifier
-            ch.err_mem != 0
-                && write_notification(
-                    g,
-                    &ch,
-                    0,
-                    NvNotificationLayout::NvNotification,
-                    rc.except_type,
-                    rc.nv2080_engine as u16,
-                    0xffff,
-                )
-        };
-        if !ok {
-            crate::ga10x_gsp::error(
-                g.pci,
-                b"RC_TRIGGERED: channel has no error notifier (client, channel, chid): clients not notified\0",
-                u64::from(ch.client),
-                u64::from(ch.handle),
-                u64::from(ch.chid),
-                0,
-            );
+        if rc_reaches(g, c, rc, i) && !rc_write_notifier(g, i, rc, post) {
             return false;
         }
     }
     true
+}
+
+/// Slot 0 of channel `i`'s error notifier (info32 = exceptType, info16 = NV2080 engine, status 0xffff). Through a
+/// context DMA the write also notifies that context DMA's index-0 events, posted only with `post`. False (and logged)
+/// when the channel has no error context.
+fn rc_write_notifier(g: &mut Ga10xGpu, i: usize, rc: &ga10x_gsp::RcRecord, post: bool) -> bool {
+    use ga10x_gsp::{PostedEvent, SCOPE_OBJECT};
+    let ch = g.objs.chan[i];
+    let ok = if ch.err_ctxdma != 0 {
+        // `krcErrorWriteNotifier_CPU`: `notifyFillNotifier` on the context DMA, its result unused, then
+        // `notifyEvents` and NV_OK; only the memory path (`_krcErrorWriteNotifierCpuMemHelper`) fails
+        let _ = write_notification(
+            g,
+            &ch,
+            0,
+            NvNotificationLayout::ContextDma,
+            rc.except_type,
+            rc.nv2080_engine as u16,
+            0xffff,
+        );
+        if post {
+            g.gsp_post(PostedEvent {
+                client: ch.client,
+                object: ch.err_ctxdma,
+                notify_index: 0,
+                data: ch.err_ctxdma,
+                scope: SCOPE_OBJECT,
+                ..PostedEvent::default()
+            });
+        }
+        true
+    } else {
+        // `memGetByHandleAndDevice(hErrorContext)`: a channel without one fails krcErrorSetNotifier
+        ch.err_mem != 0
+            && write_notification(
+                g,
+                &ch,
+                0,
+                NvNotificationLayout::NvNotification,
+                rc.except_type,
+                rc.nv2080_engine as u16,
+                0xffff,
+            )
+    };
+    if !ok {
+        crate::ga10x_gsp::error(
+            g.pci,
+            b"RC_TRIGGERED: channel has no error notifier (client, channel, chid): clients not notified\0",
+            u64::from(ch.client),
+            u64::from(ch.handle),
+            u64::from(ch.chid),
+            0,
+        );
+    }
+    ok
+}
+
+/// `rc` named with the chid or instance block of channel `s` instead, if [`rc_target`] then finds `s`.
+fn rc_retarget(
+    g: &mut Ga10xGpu,
+    rc: &ga10x_gsp::RcRecord,
+    s: usize,
+) -> Option<ga10x_gsp::RcRecord> {
+    let mut r = *rc;
+    let ch = g.objs.chan[s];
+    if !r.has_info_type
+        || r.info_type == nv_rs_core::gpu::gsp_event::RC_CHANNEL_INFO_TYPE_CHANNEL_INFO
+    {
+        r.chid = ch.chid;
+    } else {
+        r.instblk = ch.inst;
+    }
+    (rc_target(g, &r) == RcTarget::Channel(s)).then_some(r)
 }
 
 /// `_kgspRpcRCTriggered` after the event was decoded (`ga10x_gsp::Ga10xGsp::rc_triggered`), on the GPU's objects:

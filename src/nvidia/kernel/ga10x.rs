@@ -347,7 +347,7 @@ impl Ga10xGpu {
         }
     }
 
-    /// Drops the `k`-th queued `RC_TRIGGERED` record.
+    /// The sequence number of the last `RC_TRIGGERED` record queued (`Ga10xGsp::rc_seq`).
     pub(crate) fn gsp_rc_seq(&self) -> u64 {
         if self.gsp.is_null() {
             0
@@ -356,6 +356,14 @@ impl Ga10xGpu {
         }
     }
 
+    /// Replaces the `k`-th queued `RC_TRIGGERED` record in its place.
+    pub(crate) fn gsp_rc_set(&mut self, k: usize, rec: ga10x_gsp::RcRecord) {
+        if !self.gsp.is_null() {
+            unsafe { (&mut *self.gsp).rc_set(k, rec) }
+        }
+    }
+
+    /// Drops the `k`-th queued `RC_TRIGGERED` record.
     pub(crate) fn gsp_rc_remove(&mut self, k: usize) {
         if !self.gsp.is_null() {
             unsafe { (&mut *self.gsp).rc_remove(k) }
