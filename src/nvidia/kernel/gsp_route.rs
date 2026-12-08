@@ -935,7 +935,10 @@ pub(crate) fn pre(
                 return Some(0);
             }
         }
-        deliver_gsp_posts_before_free(node, client, object);
+        // a free the caller may not make is refused later; it must not advance other clients' notifications first
+        if caller_owns_client {
+            deliver_gsp_posts_before_free(node, client, object);
+        }
         return None;
     }
     if escape == 0x58 && top.len() >= 0x30 {
@@ -6145,8 +6148,14 @@ fn client_gpus(client: u32) -> [Option<u32>; 8] {
 
 /// Before `object` of `client` (or the client itself) is freed: stock handles each `RC_TRIGGERED` record and posted
 /// event when it arrives, while the objects it names and their listeners exist, so what is queued for the GPUs
-/// involved is delivered now. The post-free purges (`gsp_forget_posts`, `gsp_forget_client_posts`) then only drop
-/// what the posted-event FIFO or the kernel-callback ring could not take.
+/// involved is delivered now. A pass converts `RC_TRIGGERED` records only while the posted-event FIFO has room, and
+/// draining the FIFO makes room, so passes repeat while one takes anything and the kernel-callback ring has space.
+/// The post-free purges (`gsp_forget_posts`, `gsp_forget_client_posts`) then only drop what is still queued.
+///
+/// Kernel callbacks queued here run from the deferred pass, outside the RM lock, which cannot run before this free
+/// finishes. A callback registered on the freed event itself (or on any event of a freed client) is therefore
+/// dropped by the free's `cancel_kernel_event` / `free_client`, intentionally: its `callback_arg` belongs to a kernel
+/// client that has just freed the event and must not be called after that. Callbacks on other events still run.
 #[inline(never)]
 fn deliver_gsp_posts_before_free(node: &Node, client: u32, object: u32) {
     let gpus = if object == client {
@@ -6163,8 +6172,17 @@ fn deliver_gsp_posts_before_free(node: &Node, client: u32, object: u32) {
     for gpu in gpus.into_iter().flatten() {
         if let Some(g) = ga10x::get(gpu) {
             if g.has_posted_events() {
-                if deliver_gsp_posts(node, g, gpu) {
-                    unsafe { nv_rs_rmapi_engine_events_later() };
+                // every pass that leaves the ring with space drains the FIFO, so it takes at least one record or
+                // the one after it can; nothing new arrives under the lock, so this ends
+                loop {
+                    let before = g.gsp_pending_posts();
+                    if deliver_gsp_posts(node, g, gpu) {
+                        unsafe { nv_rs_rmapi_engine_events_later() };
+                        break;
+                    }
+                    if !g.has_posted_events() || g.gsp_pending_posts() == before {
+                        break;
+                    }
                 }
                 // kernel callbacks queued here run from the deferred pass, outside the lock
                 unsafe { nv_rs_rmapi_engine_events_now() };

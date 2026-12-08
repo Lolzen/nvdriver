@@ -320,6 +320,15 @@ impl Ga10xGpu {
         !self.gsp.is_null() && unsafe { (*self.gsp).has_posted_events() || (*self.gsp).has_rc() }
     }
 
+    /// Queued `RC_TRIGGERED` records and posted events (see `Ga10xGsp::pending_posts`).
+    pub(crate) fn gsp_pending_posts(&self) -> (u8, u16) {
+        if self.gsp.is_null() {
+            (0, 0)
+        } else {
+            unsafe { (*self.gsp).pending_posts() }
+        }
+    }
+
     /// Pops the next `RC_TRIGGERED` record for `ga10x_objects::rc_triggered`.
     pub(crate) fn take_gsp_rc(&mut self) -> Option<ga10x_gsp::RcRecord> {
         if self.gsp.is_null() {

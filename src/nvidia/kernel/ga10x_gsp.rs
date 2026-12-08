@@ -2560,6 +2560,11 @@ impl Ga10xGsp {
     }
 
     /// True while `RC_TRIGGERED` records wait for [`Self::take_rc`].
+    /// Queued `RC_TRIGGERED` records and posted events, for telling whether a delivery pass took any.
+    pub(crate) fn pending_posts(&self) -> (u8, u16) {
+        (self.rc_count, self.posted_count)
+    }
+
     pub(crate) fn has_rc(&self) -> bool {
         self.rc_count > 0
     }
