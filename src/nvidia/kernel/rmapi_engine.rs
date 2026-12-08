@@ -1142,59 +1142,13 @@ impl LiveEngine {
             return Err(UvmMapError::untouched(status::NOT_SUPPORTED));
         }
         if self.arch_mode.is_maxwell() {
-            let total_pages = bytes.div_ceil(0x1000);
-            for p in 0..total_pages {
-                let va = va_base + p * 0x1000;
-                let Ok(walk) = mmu_v1::walk_va(va, 16) else {
-                    return Err(self.uvm_map_rollback_v1(pde3, va_base, p, status::INVALID_ARGUMENT));
-                };
-                let pde_addr = pde3 + u64::from(walk.pde_index) * 8;
-                let raw_pde = u64::from(self.pramin_read32(pde_addr))
-                    | (u64::from(self.pramin_read32(pde_addr + 4)) << 32);
-                let dec = mmu_v1::decode_pde_multi(raw_pde);
-                let pt_small = if dec.aperture_small == mmu_v1::PdeAperture::VideoMemory
-                    && dec.addr_small != 0
-                {
-                    dec.addr_small
-                } else {
-                    // 16384 4K PTEs per 64M PDE = 128 KiB small PT (Full).
-                    let Some(pt) = self.alloc_vram(0x2_0000, 0x1000) else {
-                        return Err(self.uvm_map_rollback_v1(pde3, va_base, p, status::NO_MEMORY));
-                    };
-                    self.pramin_zero(pt, 0x2_0000);
-                    let mut next = dec;
-                    next.aperture_small = mmu_v1::PdeAperture::VideoMemory;
-                    next.addr_small = pt;
-                    next.vol_small = false;
-                    self.pramin_write64(pde_addr, mmu_v1::encode_pde_multi(next));
-                    pt
-                };
-                let pte = mmu_v1::encode_pte(mmu_v1::PteParams {
-                    valid: true,
-                    privilege: false,
-                    read_only: false,
-                    encrypted: false,
-                    phys_addr: phys_base + p * 0x1000,
-                    peer_id: 0,
-                    volatile: !is_video,
-                    aperture: if is_video {
-                        mmu_v1::PteAperture::VideoMemory
-                    } else {
-                        mmu_v1::PteAperture::SysMemCoh
-                    },
-                    lock: false,
-                    kind: mmu_v1::NV_MMU_PTE_KIND_PITCH,
-                    comptagline: 0,
-                    read_disable: false,
-                    write_disable: false,
-                });
-                self.pramin_write64(pt_small + u64::from(walk.small_pte_index) * 8, pte);
-            }
-            self.flush_bus();
-            if let Err(st) = self.flush_tlb_checked(pde3) {
-                return Err(self.uvm_map_rollback_v1(pde3, va_base, total_pages, st));
-            }
-            return Ok(());
+            return self.uvm_map_v1(
+                pde3,
+                va_base,
+                bytes.div_ceil(0x1000),
+                |p| phys_base + p * 0x1000,
+                is_video,
+            );
         }
         // PTE flags: VALID=1, VID=0<<1 or SYS_COH=2<<1, VOL=1<<3 for sysmem.
         let pte_flags: u64 = if is_video { 0x01 } else { 0x0d };
@@ -1235,8 +1189,74 @@ impl LiveEngine {
         Ok(())
     }
 
-    /// Maps an arbitrary list of 4 KiB sysmem physical page addresses (`page_phys`)
-    /// into a UVM VA space's `pde0` and invalidates the GV100 MMU TLB for `pde3`.
+    /// The MMU v1 (Maxwell) half of [`Self::uvm_map_range`] and [`Self::uvm_map_pages`]: `total_pages` 4 KiB PTEs from
+    /// `va_base` through the small page tables of the 16 KiB directory `pde3`, page `p` at `phys_of(p)`, then a bus
+    /// flush and a checked TLB invalidate; a failure rolls back with [`Self::uvm_map_rollback_v1`], which walks the
+    /// same tables.
+    fn uvm_map_v1(
+        &mut self,
+        pde3: u64,
+        va_base: u64,
+        total_pages: u64,
+        phys_of: impl Fn(u64) -> u64,
+        is_video: bool,
+    ) -> Result<(), UvmMapError> {
+        for p in 0..total_pages {
+            let va = va_base + p * 0x1000;
+            let Ok(walk) = mmu_v1::walk_va(va, 16) else {
+                return Err(self.uvm_map_rollback_v1(pde3, va_base, p, status::INVALID_ARGUMENT));
+            };
+            let pde_addr = pde3 + u64::from(walk.pde_index) * 8;
+            let raw_pde = u64::from(self.pramin_read32(pde_addr))
+                | (u64::from(self.pramin_read32(pde_addr + 4)) << 32);
+            let dec = mmu_v1::decode_pde_multi(raw_pde);
+            let pt_small = if dec.aperture_small == mmu_v1::PdeAperture::VideoMemory
+                && dec.addr_small != 0
+            {
+                dec.addr_small
+            } else {
+                // 16384 4K PTEs per 64M PDE = 128 KiB small PT (Full).
+                let Some(pt) = self.alloc_vram(0x2_0000, 0x1000) else {
+                    return Err(self.uvm_map_rollback_v1(pde3, va_base, p, status::NO_MEMORY));
+                };
+                self.pramin_zero(pt, 0x2_0000);
+                let mut next = dec;
+                next.aperture_small = mmu_v1::PdeAperture::VideoMemory;
+                next.addr_small = pt;
+                next.vol_small = false;
+                self.pramin_write64(pde_addr, mmu_v1::encode_pde_multi(next));
+                pt
+            };
+            let pte = mmu_v1::encode_pte(mmu_v1::PteParams {
+                valid: true,
+                privilege: false,
+                read_only: false,
+                encrypted: false,
+                phys_addr: phys_of(p),
+                peer_id: 0,
+                volatile: !is_video,
+                aperture: if is_video {
+                    mmu_v1::PteAperture::VideoMemory
+                } else {
+                    mmu_v1::PteAperture::SysMemCoh
+                },
+                lock: false,
+                kind: mmu_v1::NV_MMU_PTE_KIND_PITCH,
+                comptagline: 0,
+                read_disable: false,
+                write_disable: false,
+            });
+            self.pramin_write64(pt_small + u64::from(walk.small_pte_index) * 8, pte);
+        }
+        self.flush_bus();
+        if let Err(st) = self.flush_tlb_checked(pde3) {
+            return Err(self.uvm_map_rollback_v1(pde3, va_base, total_pages, st));
+        }
+        Ok(())
+    }
+
+    /// Maps an arbitrary list of 4 KiB sysmem physical page addresses (`page_phys`) into a UVM VA space (MMU v1 on
+    /// Maxwell, MMU v2 otherwise) and invalidates the MMU TLB for `pde3`.
     #[inline(never)]
     pub fn uvm_map_pages(
         &mut self,
@@ -1257,9 +1277,13 @@ impl LiveEngine {
         if !self.uvm_map_tlb_confirms() {
             return Err(UvmMapError::untouched(status::NOT_SUPPORTED));
         }
+        let total_pages = page_phys.len() as u64;
+        // Maxwell: v1 tables (the unmap and rollback walk them), the same PTE as a sysmem `uvm_map_range` page
+        if self.arch_mode.is_maxwell() {
+            return self.uvm_map_v1(pde3, va_base, total_pages, |p| page_phys[p as usize], false);
+        }
         // PTE flags: VALID=1 | SYS_COH=2<<1 | VOL=1<<3 = 0x0d.
         let pte_flags: u64 = 0x0d;
-        let total_pages = page_phys.len() as u64;
         let mut mapped = 0u64;
         while mapped < total_pages {
             let va = va_base + mapped * 0x1000;

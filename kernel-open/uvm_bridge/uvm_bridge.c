@@ -48,6 +48,7 @@ extern u32 nv_rs_uvm_iface_tsg_allocate(u64 va_space, const void *params, u64 *t
 extern u32 nv_rs_uvm_iface_tsg_destroy(u64 tsg);
 extern u32 nv_rs_uvm_iface_channel_allocate_retained(u64 tsg, const void *params, u64 userd_phys, u64 gpfifo_phys, u64 gpfifo_bytes, u64 *channel_out, u32 *hw_runlist_out, u32 *hw_chid_out, u64 *bar0_vaddr_out, u32 *gpfifo_retained_out);
 extern u32 nv_rs_uvm_iface_channel_destroy_retained(u64 channel, u32 *retained_out);
+extern u32 nv_rs_uvm_iface_take_cascaded_channel(u64 *handle_out, u32 *retained_out);
 extern u32 nv_rs_uvm_iface_paging_channel_allocate(u64 device, const void *params, u64 *channel_out);
 extern u32 nv_rs_uvm_iface_paging_channel_destroy(u64 channel);
 extern u32 nv_rs_uvm_iface_toggle_prefetch_faults(u64 device, bool enable);
@@ -516,6 +517,19 @@ static void bridge_chan_free(u64 handle, bool retained, int gpu_idx)
 		free_pages_exact(gpfifo, gpfifo_sz);
 }
 
+/*
+ * A session, device, address-space or TSG teardown destroys the channels left under it in nvidia_rs: their backing
+ * is freed here, or quarantined when nvidia_rs could not confirm the GPU stopped reaching it (bridge_chan_free).
+ */
+static void bridge_chan_take_cascaded(void)
+{
+	u64 h;
+	u32 retained;
+
+	while (nv_rs_uvm_iface_take_cascaded_channel(&h, &retained))
+		bridge_chan_free(h, retained != 0, -1);
+}
+
 static inline u64 h2u(const void *p) { return (u64)(uintptr_t)p; }
 static inline void *u2h(u64 v) { return (void *)(uintptr_t)v; }
 
@@ -637,7 +651,10 @@ EXPORT_SYMBOL(nvUvmInterfaceSessionCreate);
 
 NV_STATUS nvUvmInterfaceSessionDestroy(uvmGpuSessionHandle session)
 {
-	return nv_rs_uvm_iface_session_destroy(h2u(session));
+	NV_STATUS st = nv_rs_uvm_iface_session_destroy(h2u(session));
+
+	bridge_chan_take_cascaded();
+	return st;
 }
 EXPORT_SYMBOL(nvUvmInterfaceSessionDestroy);
 
@@ -672,6 +689,7 @@ void nvUvmInterfaceDeviceDestroy(uvmGpuDeviceHandle device)
 {
 	bridge_handle_map_del(g_bridge_devs, NV_RS_BRIDGE_MAX_DEVS, h2u(device));
 	nv_rs_uvm_iface_device_destroy(h2u(device));
+	bridge_chan_take_cascaded();
 }
 EXPORT_SYMBOL(nvUvmInterfaceDeviceDestroy);
 
@@ -726,6 +744,7 @@ void nvUvmInterfaceAddressSpaceDestroy(uvmGpuAddressSpaceHandle vaSpace)
 {
 	bridge_handle_map_del(g_bridge_vas, NV_RS_BRIDGE_MAX_VAS, h2u(vaSpace));
 	(void)nv_rs_uvm_iface_address_space_destroy(h2u(vaSpace));
+	bridge_chan_take_cascaded();
 }
 EXPORT_SYMBOL(nvUvmInterfaceAddressSpaceDestroy);
 
@@ -964,6 +983,7 @@ void nvUvmInterfaceTsgDestroy(uvmGpuTsgHandle tsg)
 {
 	bridge_handle_map_del(g_bridge_tsgs, NV_RS_BRIDGE_MAX_TSGS, h2u(tsg));
 	(void)nv_rs_uvm_iface_tsg_destroy(h2u(tsg));
+	bridge_chan_take_cascaded();
 }
 EXPORT_SYMBOL(nvUvmInterfaceTsgDestroy);
 

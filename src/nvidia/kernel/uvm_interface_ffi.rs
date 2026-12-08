@@ -21,7 +21,7 @@ use nv_rs_core::uvm::interface_abi::{
 };
 use nv_rs_core::uvm::interface_dispatch::{
     page_align, FreedMemory, HwRange, UvmGpuDescriptor, UvmGpuPlatformInfo, UvmInterfaceRegistry,
-    NV_ERR_INSUFFICIENT_RESOURCES, NV_ERR_NOT_SUPPORTED,
+    MAX_UVM_CHANNELS, NV_ERR_INSUFFICIENT_RESOURCES, NV_ERR_NOT_SUPPORTED,
 };
 
 unsafe extern "C" {
@@ -35,6 +35,12 @@ unsafe extern "C" {
 
 static mut UVM_IFACE: UvmInterfaceRegistry = UvmInterfaceRegistry::new(false, false);
 static mut UVM_RUNLIST_SCRATCH: [(u16, u16, u64, u64); 32] = [(0, 0, 0, 0); 32];
+/// Channels a session, device, VA space or TSG teardown destroyed (or failed to unbind), with whether the GPU may still
+/// reach their GPFIFO or USERD: the bridge takes them ([`nv_rs_uvm_iface_take_cascaded_channel`]) to free or
+/// quarantine their backing. One entry per channel (a retried teardown updates it), so it never holds more than the
+/// channel table.
+static mut UVM_CASCADED_CHANNELS: [(u64, bool); MAX_UVM_CHANNELS] = [(0, false); MAX_UVM_CHANNELS];
+static mut UVM_CASCADED_COUNT: usize = 0;
 
 struct LockGuard;
 
@@ -204,7 +210,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_session_destroy(session: u64) -> u32 {
             let _guard = LockGuard::acquire();
             let iface = iface_mut();
             while let Some(ch) = iface.next_channel_in_session(session) {
-                let (st, _) = destroy_channel_hw(iface, ch);
+                let st = destroy_cascaded_channel(iface, ch);
                 if st != NvStatus::OK.0 {
                     return st;
                 }
@@ -257,7 +263,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_device_destroy(device: u64) {
             let _guard = LockGuard::acquire();
             let iface = iface_mut();
             while let Some(ch) = iface.next_channel_in_device(device) {
-                if destroy_channel_hw(iface, ch).0 != NvStatus::OK.0 {
+                if destroy_cascaded_channel(iface, ch) != NvStatus::OK.0 {
                     return;
                 }
             }
@@ -579,7 +585,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_address_space_destroy(va_space: u64) ->
         let _guard = LockGuard::acquire();
         let iface = iface_mut();
         while let Some(ch) = iface.next_channel_in_va_space(va_space) {
-            let (st, _) = destroy_channel_hw(iface, ch);
+            let st = destroy_cascaded_channel(iface, ch);
             if st != NvStatus::OK.0 {
                 return st;
             }
@@ -749,7 +755,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_tsg_destroy(tsg: u64) -> u32 {
         let _guard = LockGuard::acquire();
         let iface = iface_mut();
         while let Some(ch) = iface.next_channel_in_tsg(tsg) {
-            let (st, _) = destroy_channel_hw(iface, ch);
+            let st = destroy_cascaded_channel(iface, ch);
             if st != NvStatus::OK.0 {
                 return st;
             }
@@ -913,6 +919,47 @@ unsafe fn destroy_channel_hw(iface: &mut UvmInterfaceRegistry, channel: u64) -> 
             }
         }
         (iface.channel_destroy(channel).0, retained)
+    }
+}
+
+/// [`destroy_channel_hw`] for a teardown that destroys a parent's channels: the channel and its retention are
+/// recorded for the bridge, which holds the channel's backing and has no other way to learn the channel went.
+/// Called under the interface lock.
+unsafe fn destroy_cascaded_channel(iface: &mut UvmInterfaceRegistry, channel: u64) -> u32 {
+    unsafe {
+        let (st, retained) = destroy_channel_hw(iface, channel);
+        let q = &mut *ptr::addr_of_mut!(UVM_CASCADED_CHANNELS);
+        let n = &mut *ptr::addr_of_mut!(UVM_CASCADED_COUNT);
+        if let Some(e) = q[..*n].iter_mut().find(|e| e.0 == channel) {
+            e.1 |= retained;
+        } else if *n < q.len() {
+            q[*n] = (channel, retained);
+            *n += 1;
+        }
+        st
+    }
+}
+
+/// Takes one channel a teardown destroyed ([`destroy_cascaded_channel`]): writes its handle and whether its backing
+/// must be kept (1: the GPU may still reach it, or its unbind failed), returns 1, or 0 when none is left.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn nv_rs_uvm_iface_take_cascaded_channel(handle_out: *mut u64, retained_out: *mut u32) -> u32 {
+    unsafe {
+        if handle_out.is_null() || retained_out.is_null() {
+            return 0;
+        }
+        let _guard = LockGuard::acquire();
+        let q = &mut *ptr::addr_of_mut!(UVM_CASCADED_CHANNELS);
+        let n = &mut *ptr::addr_of_mut!(UVM_CASCADED_COUNT);
+        if *n == 0 {
+            return 0;
+        }
+        *n -= 1;
+        let (h, retained) = q[*n];
+        *handle_out = h;
+        *retained_out = u32::from(retained);
+        1
     }
 }
 
