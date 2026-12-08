@@ -2723,7 +2723,8 @@ enum RcTarget {
     Nobody,
     /// The lookup found no channel: `NV_ERR_INVALID_CHANNEL`, nothing is notified.
     NoChannel,
-    /// 580.178.04 VF record: the subdevices only.
+    /// 580.178.04 VF record, or a record whose channels went before delivery (`RcRecord::subdevices_only`): the
+    /// subdevices only.
     Subdevices,
     /// The channel at this index of the table.
     Channel(usize),
@@ -2739,6 +2740,10 @@ enum RcTarget {
 ///   no channel.
 /// - A VF channel: 580.178.04 notifies the subdevices without a channel; 615.71.09+ return before any notification.
 fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
+    // its channels went before delivery (`rc_forget_channel`): the subdevices are all it still notifies
+    if rc.subdevices_only {
+        return RcTarget::Subdevices;
+    }
     let runlist = nv2080_to_rm_engine_type(rc.nv2080_engine)
         .filter(|&e| e < g.runlist.len() && g.runlist_valid[e])
         .map(|e| g.runlist[e]);
@@ -2795,7 +2800,8 @@ pub(crate) fn rc_posts(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> usize {
 /// ([`rc_write_notifiers`]); each record keeps what was written (`RcRecord::written`), so it is not written again.
 /// The records naming `c` then stay in their place in the queue for the members that survive, renamed to one of
 /// them ([`rc_retarget`]), so those get their notifications in arrival order; `c`'s own notifications are dropped
-/// and logged. A record that owes no surviving member anything is dropped.
+/// and logged. A record that owes no surviving member anything keeps only its GPU-wide subdevice post
+/// (`RcRecord::subdevices_only`), or is dropped when its notifier writes failed.
 fn rc_forget_channel(g: &mut Ga10xGpu, c: usize) {
     let names_c = |g: &mut Ga10xGpu| {
         let mut k = 0;
@@ -2874,6 +2880,18 @@ fn rc_forget_channel(g: &mut Ga10xGpu, c: usize) {
         match survivor {
             Some(r) => {
                 g.gsp_rc_set(k, r);
+                k += 1;
+            }
+            // no channel left to notify, but the GPU-wide post stock makes after the channels' is still owed,
+            // unless the notifier writes failed (stock then notifies nothing further)
+            None if !(rec.cpu_writes_notifier && rec.write_failed) => {
+                g.gsp_rc_set(
+                    k,
+                    ga10x_gsp::RcRecord {
+                        subdevices_only: true,
+                        ..rec
+                    },
+                );
                 k += 1;
             }
             None => g.gsp_rc_remove(k),

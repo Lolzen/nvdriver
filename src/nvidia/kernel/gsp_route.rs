@@ -1041,7 +1041,7 @@ pub(crate) fn pre(
     }
     // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION to DISABLE: stock delivered every RC notification queued so far while
     // the action still allowed it, so those go out before the action changes; what a full callback ring leaves
-    // queued keeps the replaced action (`NonstallAction::held_action`)
+    // queued keeps the replaced action (`NonstallAction::held`)
     if cmd == 0x2080_0301 && m.class == 0x2080 && params.len() >= 8 && rd(params, 4) == 0 {
         deliver_gsp_posts_early(node, client, object);
     }
@@ -5319,13 +5319,29 @@ struct NonstallAction {
     /// (`RcRecord::seq <= armed_rc_seq`) was handled by stock before this arm existed, so it neither reaches nor
     /// clears it.
     armed_rc_seq: u64,
-    /// The action in force over the RC sequence window (`held_from`, `held_to`] before it was set to DISABLE: an RC
-    /// record queued in that window was eligible under it when stock handled it, so a DISABLE that comes before the
-    /// record could be delivered (a blocked early drain) keeps it eligible. 0: no window.
-    held_action: u32,
-    held_from: u64,
-    held_to: u64,
+    /// The actions in force over earlier RC sequence windows, each ended by a DISABLE that came before the records
+    /// queued in it could be delivered (a blocked early drain): such a record was eligible under its window's action
+    /// when stock handled it, so it keeps it ([`Self::action_for`]). Disjoint windows; action 0: an empty entry.
+    held: [HeldWindow; HELD_WINDOWS],
 }
+
+/// RC sequence window (`from`, `to`] and the action that was in force over it.
+#[derive(Clone, Copy)]
+struct HeldWindow {
+    action: u32,
+    from: u64,
+    to: u64,
+}
+
+const EMPTY_HELD_WINDOW: HeldWindow = HeldWindow {
+    action: 0,
+    from: 0,
+    to: 0,
+};
+
+/// Windows a subdevice event keeps while their records are queued: one per DISABLE that met a blocked drain since
+/// the oldest record still queued.
+const HELD_WINDOWS: usize = 4;
 
 const EMPTY_NONSTALL_ACTION: NonstallAction = NonstallAction {
     used: false,
@@ -5334,9 +5350,7 @@ const EMPTY_NONSTALL_ACTION: NonstallAction = NonstallAction {
     ev_idx: 0,
     action: 0,
     armed_rc_seq: 0,
-    held_action: 0,
-    held_from: 0,
-    held_to: 0,
+    held: [EMPTY_HELD_WINDOW; HELD_WINDOWS],
 };
 
 static mut NONSTALL_ACTIONS: [NonstallAction; MAX_NONSTALL_ACTIONS] =
@@ -5344,7 +5358,7 @@ static mut NONSTALL_ACTIONS: [NonstallAction; MAX_NONSTALL_ACTIONS] =
 
 /// Records `action` on `g`'s current RC sequence (see [`NonstallAction::armed_rc_seq`]); false when the table is
 /// full (nothing recorded). A DISABLE keeps the action it replaces for the RC records already queued
-/// ([`NonstallAction::held_action`]).
+/// ([`NonstallAction::held`]).
 fn set_nonstall_action(g: &ga10x::Ga10xGpu, client: u32, source: u32, ev_idx: u32, action: u32) -> bool {
     let rc_seq = g.gsp_rc_seq();
     let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
@@ -5355,21 +5369,20 @@ fn set_nonstall_action(g: &ga10x::Ga10xGpu, client: u32, source: u32, ev_idx: u3
         if slot.action == 0 {
             slot.armed_rc_seq = rc_seq;
         } else if action == 0 && slot.armed_rc_seq < rc_seq {
-            // an earlier window with records still queued keeps its place: they are older and go out first
-            let earlier_live = slot.held_action != 0
-                && g.gsp_oldest_pending_rc_seq().is_some_and(|q| q <= slot.held_to);
-            if earlier_live {
-                trace(
-                    b"notification DISABLE: earlier held window still queued (object, index)\0",
-                    source,
-                    ev_idx,
-                    0,
+            let window = HeldWindow {
+                action: slot.action,
+                from: slot.armed_rc_seq,
+                to: rc_seq,
+            };
+            if !slot.hold(g, window) {
+                crate::ga10x_gsp::error(
+                    g.pci,
+                    b"notification DISABLE: no room to keep the action for queued RC records (object, index, action)\0",
+                    u64::from(source),
+                    u64::from(ev_idx),
+                    u64::from(window.action),
                     0,
                 );
-            } else {
-                slot.held_action = slot.action;
-                slot.held_from = slot.armed_rc_seq;
-                slot.held_to = rc_seq;
             }
         }
         slot.action = action;
@@ -5391,11 +5404,45 @@ fn set_nonstall_action(g: &ga10x::Ga10xGpu, client: u32, source: u32, ev_idx: u3
 }
 
 impl NonstallAction {
-    /// The action an RC notification with sequence `rc_seq` (0: not an RC notification) meets: the held one for a
-    /// record queued in the window before the last DISABLE, DISABLE for one queued before the current arm.
+    /// Keeps `w` for the RC records queued in it. Windows none of whose records is still queued are dropped first;
+    /// `w` joins the latest kept window when their actions match and no queued record lies between them (such a
+    /// record met DISABLE), else takes a free entry. False when every entry holds a window still owed.
+    fn hold(&mut self, g: &ga10x::Ga10xGpu, w: HeldWindow) -> bool {
+        if !g.gsp_rc_pending_in(w.from, w.to) {
+            return true;
+        }
+        for h in self.held.iter_mut() {
+            if h.action != 0 && !g.gsp_rc_pending_in(h.from, h.to) {
+                *h = EMPTY_HELD_WINDOW;
+            }
+        }
+        if let Some(last) = self.held.iter_mut().filter(|h| h.action != 0).max_by_key(|h| h.to) {
+            if last.action == w.action && !g.gsp_rc_pending_in(last.to, w.from) {
+                last.to = w.to;
+                return true;
+            }
+        }
+        match self.held.iter_mut().find(|h| h.action == 0) {
+            Some(h) => {
+                *h = w;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The entry of [`Self::held`] whose window RC sequence `rc_seq` lies in.
+    fn held_index(&self, rc_seq: u64) -> Option<usize> {
+        self.held
+            .iter()
+            .position(|h| rc_seq != 0 && h.action != 0 && h.from < rc_seq && rc_seq <= h.to)
+    }
+
+    /// The action an RC notification with sequence `rc_seq` (0: not an RC notification) meets: its held window's for
+    /// a record queued before a later DISABLE, DISABLE for one queued before the current arm, else the current one.
     fn action_for(&self, rc_seq: u64) -> u32 {
-        if rc_seq != 0 && self.held_action != 0 && self.held_from < rc_seq && rc_seq <= self.held_to {
-            self.held_action
+        if let Some(i) = self.held_index(rc_seq) {
+            self.held[i].action
         } else if rc_seq == 0 || self.armed_rc_seq < rc_seq {
             self.action
         } else {
@@ -5441,10 +5488,9 @@ fn subdevice_single_shot_done(gpu: u32, ev_idx: u32, rc_seq: u64) {
         if e.used && e.ev_idx == ev_idx && e.action_for(rc_seq) == 1 {
             if let Some(m) = find(e.client, e.source) {
                 if m.class == 0x2080 && m.gpu == gpu {
-                    if rc_seq != 0 && e.held_from < rc_seq && rc_seq <= e.held_to {
-                        e.held_action = 0;
-                    } else {
-                        e.action = 0;
+                    match e.held_index(rc_seq) {
+                        Some(i) => e.held[i].action = 0,
+                        None => e.action = 0,
                     }
                 }
             }

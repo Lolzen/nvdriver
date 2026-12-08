@@ -649,6 +649,9 @@ pub(crate) struct RcRecord {
     pub written: bool,
     pub write_failed: bool,
     pub write_stop: u32,
+    /// The channels it named went before it could be delivered and none it reaches survives
+    /// (`ga10x_objects::rc_forget_channel`): only the GPU-wide `NV2080_NOTIFIERS_RC_ERROR` post is still owed.
+    pub subdevices_only: bool,
 }
 
 /// RC records waiting for the deferred pass (`ga10x_objects::rc_triggered`); stock handles each in its event loop,
@@ -2592,15 +2595,14 @@ impl Ga10xGsp {
         self.rc_seq
     }
 
-    /// The sequence number of the oldest RC notification still to be delivered: a posted event carrying one, else
-    /// the oldest queued `RC_TRIGGERED` record (posted events come from older records than the queued ones).
-    pub(crate) fn oldest_pending_rc_seq(&self) -> Option<u64> {
+    /// Whether an RC notification with a sequence number in (`from`, `to`] is still to be delivered: a posted event
+    /// carrying one, or a queued `RC_TRIGGERED` record.
+    pub(crate) fn rc_pending_in(&self, from: u64, to: u64) -> bool {
+        let within = |q: u64| q != 0 && from < q && q <= to;
         let cap = POSTED_EVENT_RING;
         let head = usize::from(self.posted_head);
-        (0..usize::from(self.posted_count))
-            .map(|k| self.posted_events[(head + k) % cap].rc_seq)
-            .find(|&q| q != 0)
-            .or_else(|| self.rc_at(0).map(|r| r.seq))
+        (0..usize::from(self.posted_count)).any(|k| within(self.posted_events[(head + k) % cap].rc_seq))
+            || (0..usize::from(self.rc_count)).any(|k| self.rc_at(k).is_some_and(|r| within(r.seq)))
     }
 
     /// The `k`-th queued `RC_TRIGGERED` record, oldest first.
