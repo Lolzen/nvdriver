@@ -1139,6 +1139,9 @@ impl LiveEngine {
         if !self.uvm_map_in_window(va_base, bytes) {
             return Err(UvmMapError::untouched(status::NO_MEMORY));
         }
+        if !self.uvm_map_tlb_confirms() {
+            return Err(UvmMapError::untouched(status::NOT_SUPPORTED));
+        }
         if self.arch_mode.is_maxwell() {
             let total_pages = bytes.div_ceil(0x1000);
             for p in 0..total_pages {
@@ -1248,6 +1251,9 @@ impl LiveEngine {
         if !in_window {
             return Err(UvmMapError::untouched(status::NO_MEMORY));
         }
+        if !self.uvm_map_tlb_confirms() {
+            return Err(UvmMapError::untouched(status::NOT_SUPPORTED));
+        }
         // PTE flags: VALID=1 | SYS_COH=2<<1 | VOL=1<<3 = 0x0d.
         let pte_flags: u64 = 0x0d;
         let total_pages = page_phys.len() as u64;
@@ -1298,52 +1304,81 @@ impl LiveEngine {
         va_base >= start && va_base.checked_add(bytes).is_some_and(|e| e <= end)
     }
 
+    /// The TLB invalidate can confirm completion: not on Pascal with `pascal_tlb_ack=0`, whose legacy poll waits for
+    /// `PRI_FIFO_EMPTY` to clear (an idle MMU never shows that, and seeing it would not prove the invalidate done).
+    /// A UVM mapping and its rollback rely on that confirmation, so there the mapping is refused before any PTE is
+    /// written rather than failing afterwards with its backing left reachable.
+    fn uvm_map_tlb_confirms(&self) -> bool {
+        !matches!(self.arch_mode, EngineArchMode::Pascal(_)) || unsafe { nv_rs_pascal_tlb_ack() } != 0
+    }
+
     /// Clears the first `pages` 4 KiB PTEs a failed [`Self::uvm_map_range`] wrote on Maxwell (MMU v1), then
-    /// [`Self::uvm_map_revoke`].
+    /// [`Self::uvm_map_revoke`]. Every directory read and PTE write is checked: each of these pages was written
+    /// through a small page table, so a failed read, a directory entry without one, or a failed write leaves the
+    /// clear unconfirmed.
     fn uvm_map_rollback_v1(&mut self, pde3: u64, va_base: u64, pages: u64, status: NvStatus) -> UvmMapError {
+        let mut cleared = true;
         for p in 0..pages {
             let Ok(walk) = mmu_v1::walk_va(va_base + p * 0x1000, 16) else {
+                cleared = false;
                 continue;
             };
-            let pde_addr = pde3 + u64::from(walk.pde_index) * 8;
-            let raw_pde =
-                u64::from(self.pramin_read32(pde_addr)) | (u64::from(self.pramin_read32(pde_addr + 4)) << 32);
+            let Ok(raw_pde) = self.pramin_read64_checked(pde3 + u64::from(walk.pde_index) * 8) else {
+                cleared = false;
+                continue;
+            };
             let dec = mmu_v1::decode_pde_multi(raw_pde);
-            if dec.aperture_small == mmu_v1::PdeAperture::VideoMemory && dec.addr_small != 0 {
-                self.pramin_write64(dec.addr_small + u64::from(walk.small_pte_index) * 8, 0);
+            if dec.aperture_small != mmu_v1::PdeAperture::VideoMemory || dec.addr_small == 0 {
+                cleared = false;
+                continue;
+            }
+            if self
+                .pramin_write64_checked(dec.addr_small + u64::from(walk.small_pte_index) * 8, 0)
+                .is_err()
+            {
+                cleared = false;
             }
         }
-        self.uvm_map_revoke(pde3, pages, status)
+        self.uvm_map_revoke(pde3, pages, cleared, status)
     }
 
     /// Clears the first `pages` 4 KiB PTEs a failed UVM mapping wrote under `pde0` (MMU v2), then
-    /// [`Self::uvm_map_revoke`].
+    /// [`Self::uvm_map_revoke`]. As for MMU v1, a failed PDE0 read, an entry without a 4 KiB table, or a failed
+    /// write leaves the clear unconfirmed.
     fn uvm_map_rollback_v2(&mut self, pde3: u64, pde0: u64, va_base: u64, pages: u64, status: NvStatus) -> UvmMapError {
-        let mut cleared = 0u64;
-        while cleared < pages {
-            let va = va_base + cleared * 0x1000;
+        let mut cleared = true;
+        let mut done = 0u64;
+        while done < pages {
+            let va = va_base + done * 0x1000;
             let slot = (va >> 21) & 0xff;
             let pte_start = (va >> 12) & 0x1ff;
-            let chunk = (512 - pte_start).min(pages - cleared);
-            let pde0_entry_addr = pde0 + slot * 16 + 8;
-            let existing = u64::from(self.pramin_read32(pde0_entry_addr))
-                | (u64::from(self.pramin_read32(pde0_entry_addr + 4)) << 32);
-            if (existing & 0x3) == 2 {
-                let pte4k = (existing >> 8) << 12;
-                for i in 0..chunk {
-                    self.pramin_write64(pte4k + (pte_start + i) * 8, 0);
+            let chunk = (512 - pte_start).min(pages - done);
+            match self.pramin_read64_checked(pde0 + slot * 16 + 8) {
+                Ok(existing) if (existing & 0x3) == 2 => {
+                    let pte4k = (existing >> 8) << 12;
+                    for i in 0..chunk {
+                        if self.pramin_write64_checked(pte4k + (pte_start + i) * 8, 0).is_err() {
+                            cleared = false;
+                        }
+                    }
                 }
+                _ => cleared = false,
             }
-            cleared += chunk;
+            done += chunk;
         }
-        self.uvm_map_revoke(pde3, pages, status)
+        self.uvm_map_revoke(pde3, pages, cleared, status)
     }
 
-    /// Makes cleared PTEs visible to the GPU: a checked bus flush and TLB invalidate. The backing is unreachable
-    /// (`revoked`) only when no PTE was written or both succeeded.
-    fn uvm_map_revoke(&mut self, pde3: u64, pages: u64, status: NvStatus) -> UvmMapError {
-        let revoked = pages == 0 || (self.flush_bus_checked().is_ok() && self.flush_tlb_checked(pde3).is_ok());
-        UvmMapError { status, revoked }
+    /// Makes cleared PTEs visible to the GPU: a checked bus flush and TLB invalidate, issued even when a clear was
+    /// not confirmed. The backing is unreachable (`revoked`) only when no PTE was written, or every written one was
+    /// confirmed cleared and both barriers succeeded: the barriers prove their own completion, not a clear that did
+    /// not take effect.
+    fn uvm_map_revoke(&mut self, pde3: u64, pages: u64, cleared: bool, status: NvStatus) -> UvmMapError {
+        if pages == 0 {
+            return UvmMapError { status, revoked: true };
+        }
+        let flushed = self.flush_bus_checked().is_ok() && self.flush_tlb_checked(pde3).is_ok();
+        UvmMapError { status, revoked: cleared && flushed }
     }
 
     /// Lazily allocates the GV100 MMU v2 `PDE3` root page directory for the RM-managed

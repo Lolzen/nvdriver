@@ -456,29 +456,35 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys_retained(
         };
         let _guard = LockGuard::acquire();
         let iface = iface_mut();
+        // pages to map on a GPU with UVM page tables: only then does the GPU VA come from the mapped window
+        let hw = if !page_phys_list.is_null() && page_count_usize > 0 {
+            iface
+                .vas_hw_info(va_space)
+                .filter(|&(gpu_id, _, pde3, pde0)| gpu_id != 0 && pde3 != 0 && pde0 != 0)
+        } else {
+            None
+        };
         let va_cursor = iface.gpu_va_cursor();
-        match iface.memory_alloc_sys(va_space, length, &mut *alloc_info) {
+        let alloc = if hw.is_some() {
+            iface.memory_alloc_sys_mapped(va_space, length, &mut *alloc_info)
+        } else {
+            iface.memory_alloc_sys(va_space, length, &mut *alloc_info)
+        };
+        match alloc {
             Ok(va) => {
-                if !page_phys_list.is_null() && page_count_usize > 0 {
-                    if let Some((gpu_id, _bar0, pde3, pde0)) = iface.vas_hw_info(va_space) {
-                        if gpu_id != 0 && pde3 != 0 && pde0 != 0 {
-                            let pages =
-                                core::slice::from_raw_parts(page_phys_list, page_count_usize);
-                            // the GPU address goes out only once the GPU can use it. The record goes either
-                            // way: no caller could free it. Its range is given back when the GPU reaches
-                            // nothing there; otherwise it stays used (the cursor only grows past PTEs that may
-                            // still be live), and the pages stay with the caller, which must not free them
-                            if let Err(e) =
-                                crate::rmapi_node::uvm_hw_map_pages(gpu_id, pde3, pde0, va, pages)
-                            {
-                                let _ = iface.memory_free(va_space, va);
-                                if e.revoked {
-                                    iface.rewind_gpu_va(va_cursor);
-                                }
-                                *backing_retained_out = u32::from(!e.revoked);
-                                return e.status.0;
-                            }
+                if let Some((gpu_id, _bar0, pde3, pde0)) = hw {
+                    let pages = core::slice::from_raw_parts(page_phys_list, page_count_usize);
+                    // the GPU address goes out only once the GPU can use it. The record goes either way: no
+                    // caller could free it. Its range is given back when the GPU reaches nothing there; otherwise
+                    // it stays used (the cursor only grows past PTEs that may still be live), and the pages stay
+                    // with the caller, which must not free them
+                    if let Err(e) = crate::rmapi_node::uvm_hw_map_pages(gpu_id, pde3, pde0, va, pages) {
+                        let _ = iface.memory_free(va_space, va);
+                        if e.revoked {
+                            iface.rewind_gpu_va(va_cursor);
                         }
+                        *backing_retained_out = u32::from(!e.revoked);
+                        return e.status.0;
                     }
                 }
                 *gpu_va_out = va;
@@ -782,10 +788,13 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate_retained(
                     {
                         if gpu_id != 0 && pde3 != 0 && pde0 != 0 {
                             let va_cursor = iface.gpu_va_cursor();
-                            if let (Some(gpfifo_va), Some(hw_chid)) = (
-                                iface.alloc_internal_gpu_va(gpfifo_bytes, 0x1000),
-                                iface.channel_hw_chid(h),
-                            ) {
+                            // the GPFIFO's VA comes from the mapped window only once it is certain to be mapped
+                            let gpfifo = iface.channel_hw_chid(h).and_then(|hw_chid| {
+                                iface
+                                    .alloc_internal_gpu_va(gpfifo_bytes, 0x1000)
+                                    .map(|gpfifo_va| (gpfifo_va, hw_chid))
+                            });
+                            if let Some((gpfifo_va, hw_chid)) = gpfifo {
                                 // no channel is bound to a GPFIFO the GPU cannot reach: a failed mapping
                                 // fails the allocation (the channel record goes with it), and its GPU VA is
                                 // given back when the GPU reaches nothing there. A GPFIFO the GPU may still reach
