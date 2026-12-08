@@ -614,7 +614,7 @@ pub(crate) const SCOPE_OBJECT: u8 = 1;
 /// [`PostedEvent::scope`]: CPU-RM notifies every subdevice of the GPU (`gpuNotifySubDeviceEvent`).
 pub(crate) const SCOPE_SUBDEVICE: u8 = 2;
 
-const POSTED_EVENT_RING: usize = 256;
+pub(crate) const POSTED_EVENT_RING: usize = 256;
 
 /// One `RC_TRIGGERED` (`_kgspRpcRCTriggered`) waiting for the GPU's object state (`ga10x_objects::rc_triggered`).
 /// Plain fields only: the ring lives in zero-initialised memory.
@@ -637,7 +637,9 @@ pub(crate) struct RcRecord {
     pub cpu_writes_notifier: bool,
 }
 
-const RC_RING: usize = 16;
+/// RC records waiting for the deferred pass (`ga10x_objects::rc_triggered`); stock handles each in its event loop,
+/// so this only has to cover the records one burst of MSGQ processing can produce before the pass runs.
+const RC_RING: usize = 128;
 
 /// One GA10x GPU's GSP-RM: boot state, system memory, queues.
 pub(crate) struct Ga10xGsp {
@@ -2560,6 +2562,29 @@ impl Ga10xGsp {
         Some(r)
     }
 
+    /// The `k`-th queued `RC_TRIGGERED` record, oldest first.
+    pub(crate) fn rc_at(&self, k: usize) -> Option<RcRecord> {
+        (k < usize::from(self.rc_count)).then(|| self.rc_ring[(usize::from(self.rc_head) + k) % RC_RING])
+    }
+
+    /// Drops the `k`-th queued `RC_TRIGGERED` record (the channel it names is going away).
+    pub(crate) fn rc_remove(&mut self, k: usize) {
+        let n = usize::from(self.rc_count);
+        if k >= n {
+            return;
+        }
+        for j in k..n - 1 {
+            self.rc_ring[(usize::from(self.rc_head) + j) % RC_RING] =
+                self.rc_ring[(usize::from(self.rc_head) + j + 1) % RC_RING];
+        }
+        self.rc_count -= 1;
+    }
+
+    /// Free entries of the posted-event FIFO.
+    pub(crate) fn posted_room(&self) -> usize {
+        POSTED_EVENT_RING - usize::from(self.posted_count)
+    }
+
     /// Queues a notification CPU-RM raises itself (RC: `krcErrorNotifyClients`) behind GSP-RM's own.
     pub(crate) fn post_local(&mut self, ev: PostedEvent) -> bool {
         let ok = self.push_posted_event(ev);
@@ -2589,6 +2614,10 @@ impl Ga10xGsp {
         };
         if let Err(e) = self.send_async(f, &[]) {
             self.error(b"ECC_NOTIFIER_WRITE_ACK not sent (errno)\0", e as u64, 0, 0, 0);
+            // a full command queue published nothing: the ack stays owed and goes with the next flush
+            if e == ETIMEDOUT {
+                self.ecc_ack_pending = true;
+            }
         }
     }
 
@@ -2844,6 +2873,10 @@ impl Ga10xGsp {
         }
         // before the request is staged: the drain below uses the same element scratch
         self.gmc_head_settled().map_err(|e| (e, false))?;
+        // a record drained above may have stopped the transport or marked GSP-RM fatal (PMU_HALTED, FORCED_DRIVER_SHUTDOWN)
+        if !self.running || self.fatal {
+            return Err((ENODEV, false));
+        }
         let seq = self.rpc_seq;
         self.rpc_seq = self.rpc_seq.wrapping_add(1);
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
@@ -2918,6 +2951,9 @@ impl Ga10xGsp {
             return Err(E2BIG);
         }
         self.gmc_head_settled()?;
+        if !self.running || self.fatal {
+            return Err(ENODEV);
+        }
         let seq = self.rpc_seq;
         self.rpc_seq = self.rpc_seq.wrapping_add(1);
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };

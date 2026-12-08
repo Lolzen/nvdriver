@@ -166,10 +166,11 @@ def dispatch(tree: Path) -> "tuple[list, list]":
     sw = function_body("_kgspProcessRpcEvent", src)
     if sw is None:
         die("kernel_gsp.c: no _kgspProcessRpcEvent")
+    def switch_at(text):
+        at = re.search(r"switch\s*\(\s*event\s*\)", text)
+        return at.start() if at else -1
     code = strip_comments(sw)
-    split = code.find("switch(event)")
-    if split < 0:
-        split = code.find("switch (event)")
+    split = switch_at(code)
     if split < 0:
         die("_kgspProcessRpcEvent: no switch over the event")
     unlocked = re.findall(r"case\s+NV_VGPU_MSG_EVENT_(\w+)\s*:", code[:split])
@@ -186,7 +187,8 @@ def dispatch(tree: Path) -> "tuple[list, list]":
         out.append({"event": event, "handler": handler, "body_sha256": digest(body),
                     "structure": (st.group(1) if hasattr(st, "group") else st[0]) if st else None})
     # events handled elsewhere: listed in the switch without a handler call (GSP_INIT_DONE: _kgspRpcRecvPoll)
-    for m in re.finditer(r"case\s+NV_VGPU_MSG_EVENT_(\w+)\s*:\s*//", sw[sw.find("switch(event)"):]):
+    # (the comment is what marks them, so this pass reads the source with comments, from the same switch)
+    for m in re.finditer(r"case\s+NV_VGPU_MSG_EVENT_(\w+)\s*:\s*//", sw[switch_at(sw):]):
         if not any(d["event"] == m.group(1) for d in out):
             out.append({"event": m.group(1), "handler": None, "body_sha256": None, "structure": None})
     return out, unlocked

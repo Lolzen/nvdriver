@@ -329,6 +329,31 @@ impl Ga10xGpu {
         }
     }
 
+    /// The `k`-th queued `RC_TRIGGERED` record, oldest first, without taking it.
+    pub(crate) fn gsp_rc_at(&self, k: usize) -> Option<ga10x_gsp::RcRecord> {
+        if self.gsp.is_null() {
+            None
+        } else {
+            unsafe { (*self.gsp).rc_at(k) }
+        }
+    }
+
+    /// Drops the `k`-th queued `RC_TRIGGERED` record.
+    pub(crate) fn gsp_rc_remove(&mut self, k: usize) {
+        if !self.gsp.is_null() {
+            unsafe { (&mut *self.gsp).rc_remove(k) }
+        }
+    }
+
+    /// Free entries of the posted-event FIFO the RC pass posts into.
+    pub(crate) fn gsp_posted_room(&self) -> usize {
+        if self.gsp.is_null() {
+            0
+        } else {
+            unsafe { (*self.gsp).posted_room() }
+        }
+    }
+
     /// Queues a notification CPU-RM raises itself behind GSP-RM's own posted events.
     pub(crate) fn gsp_post(&mut self, ev: ga10x_gsp::PostedEvent) {
         if !self.gsp.is_null() && !unsafe { (&mut *self.gsp).post_local(ev) } {

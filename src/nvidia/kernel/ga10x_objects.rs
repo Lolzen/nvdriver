@@ -800,6 +800,7 @@ fn vas_release(g: &mut Ga10xGpu, i: usize) {
 // ---- channel groups, context shares, channels ----
 #[inline(never)]
 fn chan_release(g: &mut Ga10xGpu, i: usize) {
+    rc_forget_channel(g, i);
     let c = g.objs.chan[i];
     g.objs.chid_set(c.chid as usize, false);
     if c.own_mthd != 0 && c.own_mthd_size != 0 {
@@ -2695,30 +2696,97 @@ fn chan_runlist(g: &mut Ga10xGpu, c: usize) -> Option<u8> {
     (e < g.runlist.len() && g.runlist_valid[e]).then(|| g.runlist[e])
 }
 
-/// The channels an RC on channel `c` reaches (`krcErrorSetNotifier` / `krcErrorSendEventNotificationsCtxDma`): with
-/// `RC_NOTIFIER_SCOPE_TSG` (subcontexts are supported on every GSP chip) every channel of its TSG, else `c` alone.
-fn rc_channels(g: &mut Ga10xGpu, c: usize, scope: u32, out: &mut [u16; 64]) -> usize {
+/// Whether an RC on channel `c` reaches channel `i` (`krcErrorSetNotifier` / `krcErrorSendEventNotificationsCtxDma`):
+/// with `RC_NOTIFIER_SCOPE_TSG` (subcontexts are supported on every GSP chip) every channel of its TSG, else `c`
+/// alone. Walked over the channel table, so a TSG of any size is reached whole.
+fn rc_reaches(g: &Ga10xGpu, c: usize, scope: u32, i: usize) -> bool {
     let ch = g.objs.chan[c];
     if scope != RC_NOTIFIER_SCOPE_TSG || ch.tsg == 0 {
-        out[0] = c as u16;
-        return 1;
+        return i == c;
     }
-    let mut n = 0;
-    for (i, o) in g.objs.chan.iter().enumerate() {
-        if o.handle != 0 && o.client == ch.client && o.tsg == ch.tsg && n < out.len() {
-            out[n] = i as u16;
-            n += 1;
+    let o = g.objs.chan[i];
+    o.handle != 0 && o.client == ch.client && o.tsg == ch.tsg
+}
+
+/// What an RC record names (`_kgspRpcRCTriggered` up to the channel lookup).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RcTarget {
+    /// Nothing is notified (no chid manager for the engine, a 615.71.09+ VF record).
+    Nobody,
+    /// The lookup found no channel: `NV_ERR_INVALID_CHANNEL`, nothing is notified.
+    NoChannel,
+    /// 580.178.04 VF record: the subdevices only.
+    Subdevices,
+    /// The channel at this index of the table.
+    Channel(usize),
+}
+
+/// The channel lookup of `_kgspRpcRCTriggered`:
+///
+/// - On a PF (`IS_GFID_PF`, gfid 0 on bare metal) the one with `chid` on the runlist of the engine
+///   (`kfifoChidMgrGetKernelChannel`), or from 615.71.09 with `rcChannelInfoType` not `CHANNEL_INFO` the one whose
+///   instance block is `instblkAddr` (`kfifoConvertInstToKernelChannel_GM107`: aperture, address, gfid).
+/// - A VF channel: 580.178.04 notifies the subdevices without a channel; 615.71.09+ return before any notification.
+fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
+    let runlist = nv2080_to_rm_engine_type(rc.nv2080_engine)
+        .filter(|&e| e < g.runlist.len() && g.runlist_valid[e])
+        .map(|e| g.runlist[e]);
+    // 580.178.04 looks the chid manager up first, for PF and VF alike
+    if !rc.has_info_type && runlist.is_none() {
+        return RcTarget::Nobody;
+    }
+    if rc.gfid != 0 {
+        return if rc.has_info_type { RcTarget::Nobody } else { RcTarget::Subdevices };
+    }
+    let by_chid = !rc.has_info_type || rc.info_type == nv_rs_core::gpu::gsp_event::RC_CHANNEL_INFO_TYPE_CHANNEL_INFO;
+    let found = if by_chid {
+        let Some(rl) = runlist else {
+            return RcTarget::Nobody;
+        };
+        (0..g.objs.chan.len()).find(|&c| {
+            let ch = g.objs.chan[c];
+            ch.handle != 0 && ch.chid == rc.chid && chan_runlist(g, c) == Some(rl)
+        })
+    } else {
+        g.objs.chan.iter().position(|ch| {
+            ch.handle != 0
+                && rc.instblk_aperture == INST_BLOCK_APERTURE_VIDEO_MEMORY
+                && ch.inst == rc.instblk
+        })
+    };
+    found.map_or(RcTarget::NoChannel, RcTarget::Channel)
+}
+
+/// An upper bound of the notifications [`rc_triggered`] posts for `rc`: per channel reached one context-DMA event
+/// from the notifier write and one RC event, then the subdevice event.
+pub(crate) fn rc_posts(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> usize {
+    match rc_target(g, rc) {
+        RcTarget::Nobody | RcTarget::NoChannel => 0,
+        RcTarget::Subdevices => 1,
+        RcTarget::Channel(c) => {
+            let n = (0..g.objs.chan.len()).filter(|&i| rc_reaches(g, c, rc.scope, i)).count();
+            n * (1 + usize::from(rc.cpu_writes_notifier)) + 1
         }
     }
-    n
+}
+
+/// Drops the queued RC records that name channel `c`, before its chid or instance block can name another one.
+/// Stock handles each record while the channel still exists; a channel freed first is not found
+/// (`NV_ERR_INVALID_CHANNEL`), so nothing is notified for it either way.
+fn rc_forget_channel(g: &mut Ga10xGpu, c: usize) {
+    let mut k = 0;
+    while let Some(rec) = g.gsp_rc_at(k) {
+        if rc_target(g, &rec) == RcTarget::Channel(c) {
+            g.gsp_rc_remove(k);
+        } else {
+            k += 1;
+        }
+    }
 }
 
 /// `_kgspRpcRCTriggered` after the event was decoded (`ga10x_gsp::Ga10xGsp::rc_triggered`), on the GPU's objects:
 ///
-/// - The channel: on a PF (`IS_GFID_PF`, gfid 0 on bare metal) the one with `chid` on the runlist of the engine
-///   (`kfifoChidMgrGetKernelChannel`), or from 615.71.09 with `rcChannelInfoType` not `CHANNEL_INFO` the one whose
-///   instance block is `instblkAddr` (`kfifoConvertInstToKernelChannel_GM107`: aperture, address, gfid). None:
-///   `NV_ERR_INVALID_CHANNEL`, nothing is notified.
+/// - The channel: [`rc_target`]. None: `NV_ERR_INVALID_CHANNEL`, nothing is notified.
 /// - 615.71.09+ (`cpu_writes_notifier`): `krcErrorSetNotifier` writes slot 0 of each channel's error notifier
 ///   (info32 = exceptType, info16 = NV2080 engine, status 0xffff); through a context DMA it also notifies that
 ///   context DMA's index-0 events. A channel with no error context fails it, and nothing further is notified. 580.178.04
@@ -2742,52 +2810,31 @@ pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
         scope: SCOPE_SUBDEVICE,
         ..PostedEvent::default()
     };
-    let runlist = nv2080_to_rm_engine_type(rc.nv2080_engine)
-        .filter(|&e| e < g.runlist.len() && g.runlist_valid[e])
-        .map(|e| g.runlist[e]);
-    // 580.178.04 looks the chid manager up first, for PF and VF alike
-    if !rc.has_info_type && runlist.is_none() {
-        return;
-    }
-    if rc.gfid != 0 {
-        // a VF channel: 580.178.04 notifies the subdevices without a channel; 615.71.09+ return before any notification
-        if !rc.has_info_type {
+    let c = match rc_target(g, &rc) {
+        RcTarget::Channel(c) => c,
+        RcTarget::Subdevices => {
             g.gsp_post(subdevice);
-        }
-        return;
-    }
-    let by_chid = !rc.has_info_type || rc.info_type == nv_rs_core::gpu::gsp_event::RC_CHANNEL_INFO_TYPE_CHANNEL_INFO;
-    let found = if by_chid {
-        let Some(rl) = runlist else {
             return;
-        };
-        (0..g.objs.chan.len()).find(|&c| {
-            let ch = g.objs.chan[c];
-            ch.handle != 0 && ch.chid == rc.chid && chan_runlist(g, c) == Some(rl)
-        })
-    } else {
-        g.objs.chan.iter().position(|ch| {
-            ch.handle != 0
-                && rc.instblk_aperture == INST_BLOCK_APERTURE_VIDEO_MEMORY
-                && ch.inst == rc.instblk
-        })
+        }
+        RcTarget::Nobody => return,
+        RcTarget::NoChannel => {
+            crate::ga10x_gsp::error(
+                g.pci,
+                b"RC_TRIGGERED: no channel (engine, chid, info type, instance block): NV_ERR_INVALID_CHANNEL\0",
+                u64::from(rc.nv2080_engine),
+                u64::from(rc.chid),
+                u64::from(rc.info_type),
+                rc.instblk,
+            );
+            return;
+        }
     };
-    let Some(c) = found else {
-        crate::ga10x_gsp::error(
-            g.pci,
-            b"RC_TRIGGERED: no channel (engine, chid, info type, instance block): NV_ERR_INVALID_CHANNEL\0",
-            u64::from(rc.nv2080_engine),
-            u64::from(rc.chid),
-            u64::from(rc.info_type),
-            rc.instblk,
-        );
-        return;
-    };
-    let mut list = [0u16; 64];
-    let n = rc_channels(g, c, rc.scope, &mut list);
     if rc.cpu_writes_notifier {
-        for &i in &list[..n] {
-            let ch = g.objs.chan[usize::from(i)];
+        for i in 0..g.objs.chan.len() {
+            if !rc_reaches(g, c, rc.scope, i) {
+                continue;
+            }
+            let ch = g.objs.chan[i];
             let ok = if ch.err_ctxdma != 0 {
                 let _ = write_notification(
                     g,
@@ -2833,8 +2880,11 @@ pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
             }
         }
     }
-    for &i in &list[..n] {
-        let ch = g.objs.chan[usize::from(i)];
+    for i in 0..g.objs.chan.len() {
+        if !rc_reaches(g, c, rc.scope, i) {
+            continue;
+        }
+        let ch = g.objs.chan[i];
         g.gsp_post(if ch.err_ctxdma != 0 {
             PostedEvent {
                 client: ch.client,

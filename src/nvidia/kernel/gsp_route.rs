@@ -577,6 +577,9 @@ fn drop_subtree(
             if e.class == 0xa06c || is_gsp_channel_class(e.class) || e.class == 0x2080 {
                 gpu_nice.remove_object(client, object);
             }
+            if e.class == 0x2080 {
+                clear_nonstall_actions_object(client, object);
+            }
             if let Some(g) = g.as_deref_mut() {
                 objs::obj_free(g, client, object);
             }
@@ -596,6 +599,9 @@ fn drop_subtree(
                 clear_mirror_slot(i);
                 if e.class == 0xa06c || is_gsp_channel_class(e.class) || e.class == 0x2080 {
                     gpu_nice.remove_object(client, e.object);
+                }
+                if e.class == 0x2080 {
+                    clear_nonstall_actions_object(client, e.object);
                 }
                 if let Some(g) = g.as_deref_mut() {
                     objs::obj_free(g, client, e.object);
@@ -1343,11 +1349,14 @@ pub(crate) fn pre(
                 })
             {
                 let st = if action <= 2 {
-                    set_nonstall_action(client, object, ev_idx, action);
-                    if action != 0 {
-                        crate::ga10x_events::arm(g);
+                    if !set_nonstall_action(client, object, ev_idx, action) {
+                        nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0
+                    } else {
+                        if action != 0 {
+                            crate::ga10x_events::arm(g);
+                        }
+                        0
                     }
-                    0
                 } else {
                     ST_INVALID_ARGUMENT
                 };
@@ -2779,8 +2788,20 @@ pub(crate) fn post(
             } else if cmd == 0x2080_0301 && st == 0 && params.len() >= 8 && rd(params, 4) <= 2 {
                 // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION accepted by GSP-RM: CPU-RM's copy of the action
                 let (client, object) = (rd(top, 0), rd(top, 4));
-                if find(client, object).is_some_and(|m| m.class == 0x2080) {
-                    set_nonstall_action(client, object, rd(params, 0), rd(params, 4));
+                if let Some(m) = find(client, object).filter(|m| m.class == 0x2080) {
+                    if !set_nonstall_action(client, object, rd(params, 0), rd(params, 4)) {
+                        // GSP-RM already took the request; stock's per-subdevice array cannot be full
+                        if let Some(g) = ga10x::get(m.gpu) {
+                            crate::ga10x_gsp::error(
+                                g.pci,
+                                b"SET_NOTIFICATION: subdevice action table full, action not kept (client, object, index)\0",
+                                u64::from(client),
+                                u64::from(object),
+                                u64::from(rd(params, 0)),
+                                0,
+                            );
+                        }
+                    }
                 }
             } else if cmd == 0x00da_0002 && st == 0 && params.len() >= 8 && rd(params, 4) > 0 {
                 // NV_SEMAPHORE_SURFACE_CTRL_CMD_BIND_CHANNEL (0x00da_0002): arm non-stall engine
@@ -5259,7 +5280,10 @@ fn is_disp_dma_channel_class(class: u32) -> bool {
 /// Sends `NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER` (`0x2080_0a58`, 56 B) matching
 /// 580.178.04 `kdispSetPushBufferParamsToPhysical_IMPL` (`0x1a5d10`) and
 /// `kdispGetPBTargetAperture_v03_00` (`0x1a2d10`).
-const MAX_NONSTALL_ACTIONS: usize = 128;
+///
+/// `MAX_NONSTALL_ACTIONS`: the `notifyActions` of every subdevice (stock: an array of `NV2080_NOTIFIERS_MAXCOUNT` per
+/// subdevice), shared by all GPUs; entries go with their subdevice or client.
+const MAX_NONSTALL_ACTIONS: usize = 1024;
 
 #[derive(Clone, Copy)]
 struct NonstallAction {
@@ -5281,14 +5305,15 @@ const EMPTY_NONSTALL_ACTION: NonstallAction = NonstallAction {
 static mut NONSTALL_ACTIONS: [NonstallAction; MAX_NONSTALL_ACTIONS] =
     [EMPTY_NONSTALL_ACTION; MAX_NONSTALL_ACTIONS];
 
-fn set_nonstall_action(client: u32, source: u32, ev_idx: u32, action: u32) {
+/// Records `action`; false when the table is full (nothing recorded).
+fn set_nonstall_action(client: u32, source: u32, ev_idx: u32, action: u32) -> bool {
     let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
     if let Some(slot) = table
         .iter_mut()
         .find(|e| e.used && e.client == client && e.source == source && e.ev_idx == ev_idx)
     {
         slot.action = action;
-        return;
+        return true;
     }
     if let Some(slot) = table.iter_mut().find(|e| !e.used) {
         *slot = NonstallAction {
@@ -5298,7 +5323,9 @@ fn set_nonstall_action(client: u32, source: u32, ev_idx: u32, action: u32) {
             ev_idx,
             action,
         };
+        return true;
     }
+    false
 }
 
 fn nonstall_action(client: u32, source: u32, ev_idx: u32) -> u32 {
@@ -5331,6 +5358,15 @@ fn subdevice_single_shot_done(gpu: u32, ev_idx: u32) {
                     e.action = 0;
                 }
             }
+        }
+    }
+}
+
+fn clear_nonstall_actions_object(client: u32, source: u32) {
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
+    for e in table.iter_mut() {
+        if e.used && e.client == client && e.source == source {
+            *e = EMPTY_NONSTALL_ACTION;
         }
     }
 }
@@ -6547,8 +6583,19 @@ unsafe fn gpu_events(node: *mut core::ffi::c_void, gpu: u32, mask: u32, remainin
             if mask & (1 << crate::ga10x_events::SLOT_GSP) != 0 {
                 let _ = g.drain_gsp_msgq();
             }
-            // RC_TRIGGERED records become CPU-RM's own notifications (notifier writes, channel/subdevice events)
-            while let Some(rc) = g.take_gsp_rc() {
+            // RC_TRIGGERED records become CPU-RM's own notifications (notifier writes, channel/subdevice events). A
+            // record is taken only while the posted-event FIFO has room for all it posts (an empty FIFO takes any);
+            // the rest wait for the pass after the FIFO was drained below.
+            while let Some(rc) = g.gsp_rc_at(0) {
+                let room = g.gsp_posted_room();
+                if room < objs::rc_posts(g, &rc) && room < crate::ga10x_gsp::POSTED_EVENT_RING {
+                    unsafe extern "C" {
+                        fn nv_rs_rmapi_engine_events_later();
+                    }
+                    nv_rs_rmapi_engine_events_later();
+                    break;
+                }
+                let _ = g.take_gsp_rc();
                 objs::rc_triggered(g, rc);
             }
             kcb_ring_full = !flush_deferred_kcbs(g, gpu);

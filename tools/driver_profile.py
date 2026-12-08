@@ -1400,7 +1400,8 @@ def rpc_items(version: str, base: str) -> list:
             continue
         lay = new["layouts"].get(d["structure"], {"fields": []})
         have = {f["name"]: f for f in lay["fields"]}
-        lost = [f for f, size, opt in fields if not opt and (f not in have or have[f]["size"] != size)]
+        # as gsp_event::missing_field: a field present must have its size, an absent one is lost unless optional
+        lost = [f for f, size, opt in fields if (have[f]["size"] != size if f in have else not opt)]
         if lost:
             items.append(item("rpc", f"rpc:layout:{name}", f"`{d['structure']}` lacks or resized "
                               f"{', '.join(lost)}, which gsp_event::decode reads", True,
