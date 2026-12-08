@@ -428,9 +428,12 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_fb(
     }
 }
 
+/// Named `_retained` since it gained its retention out-parameter: a bridge built for the old signature then fails to
+/// resolve the symbol instead of passing one argument too few, and a new bridge does not load against an exporter
+/// that cannot report retention.
 #[unsafe(no_mangle)]
 #[inline(never)]
-pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys(
+pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys_retained(
     va_space: u64,
     length: u64,
     page_phys_list: *const u64,
@@ -732,9 +735,12 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_tsg_destroy(tsg: u64) -> u32 {
     }
 }
 
+/// Named `_retained` since it gained its retention out-parameter: a bridge built for the old signature then fails to
+/// resolve the symbol instead of passing one argument too few, and a new bridge does not load against an exporter
+/// that cannot report retention.
 #[unsafe(no_mangle)]
 #[inline(never)]
-pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate(
+pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate_retained(
     tsg: u64,
     params: *const UvmGpuChannelAllocParams,
     userd_phys: u64,

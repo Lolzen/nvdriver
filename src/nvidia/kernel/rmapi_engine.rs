@@ -37,6 +37,9 @@ use nv_rs_core::uvm::replayable_faults::{
     CoalescedFault, FaultPageMapper, ReplayType, ReplayableFaultRing, ServiceSummary,
 };
 
+/// First GPU VA the MMU v2 UVM tables of `LiveEngine::uvm_create_vas` map (PDE1 index 8).
+const UVM_V2_WINDOW_BASE: u64 = 0x1_0000_0000;
+
 unsafe extern "C" {
     fn nv_rs_pci_read32(pci: *mut c_void, offset: u64, value: *mut u32) -> i32;
     fn nv_rs_pci_write32(pci: *mut c_void, offset: u64, value: u32) -> i32;
@@ -1110,7 +1113,7 @@ impl LiveEngine {
         self.pramin_zero(pde2, 0x1000);
         self.pramin_zero(pde1, 0x1000);
         self.pramin_zero(pde0, 0x2000);
-        // VA 0x1_0000_0000: pde3_idx=0, pde2_idx=0, pde1_idx=8.
+        // VA 0x1_0000_0000 (UVM_V2_WINDOW_BASE): pde3_idx=0, pde2_idx=0, pde1_idx=8.
         self.pramin_write64(pde3, ((pde2 >> 12) << 8) | 2);
         self.pramin_write64(pde2, ((pde1 >> 12) << 8) | 2);
         self.pramin_write64(pde1 + 8 * 8, ((pde0 >> 12) << 8) | 2);
@@ -1132,6 +1135,9 @@ impl LiveEngine {
     ) -> Result<(), UvmMapError> {
         if !self.active || self.pci.is_null() || pde3 == 0 || pde0 == 0 || bytes == 0 {
             return Err(UvmMapError::untouched(status::INVALID_STATE));
+        }
+        if !self.uvm_map_in_window(va_base, bytes) {
+            return Err(UvmMapError::untouched(status::NO_MEMORY));
         }
         if self.arch_mode.is_maxwell() {
             let total_pages = bytes.div_ceil(0x1000);
@@ -1236,6 +1242,12 @@ impl LiveEngine {
         if !self.active || self.pci.is_null() || pde3 == 0 || pde0 == 0 || page_phys.is_empty() {
             return Err(UvmMapError::untouched(status::INVALID_STATE));
         }
+        let in_window = (page_phys.len() as u64)
+            .checked_mul(0x1000)
+            .is_some_and(|bytes| self.uvm_map_in_window(va_base, bytes));
+        if !in_window {
+            return Err(UvmMapError::untouched(status::NO_MEMORY));
+        }
         // PTE flags: VALID=1 | SYS_COH=2<<1 | VOL=1<<3 = 0x0d.
         let pte_flags: u64 = 0x0d;
         let total_pages = page_phys.len() as u64;
@@ -1269,6 +1281,20 @@ impl LiveEngine {
             return Err(self.uvm_map_rollback_v2(pde3, pde0, va_base, total_pages, st));
         }
         Ok(())
+    }
+
+    /// `[va_base, va_base + bytes)` lies inside what the tables of [`Self::uvm_create_vas`] index: on Maxwell the
+    /// 2048 PDEs of the 16 KiB directory (64 MiB each), on MMU v2 the one PDE0 under PDE1 index 8 (256 slots of
+    /// 2 MiB from `0x1_0000_0000`). Outside it a slot index wraps onto, or past, entries of another address, so a
+    /// mapping, and the rollback of a failed one, would rewrite PTEs that belong to an older mapping. The UVM VA
+    /// allocator only grows, so each PTE inside the window belongs to the one request that covered its address.
+    fn uvm_map_in_window(&self, va_base: u64, bytes: u64) -> bool {
+        let (start, end) = if self.arch_mode.is_maxwell() {
+            (0, 2048u64 << 26)
+        } else {
+            (UVM_V2_WINDOW_BASE, UVM_V2_WINDOW_BASE + (256u64 << 21))
+        };
+        va_base >= start && va_base.checked_add(bytes).is_some_and(|e| e <= end)
     }
 
     /// Clears the first `pages` 4 KiB PTEs a failed [`Self::uvm_map_range`] wrote on Maxwell (MMU v1), then
