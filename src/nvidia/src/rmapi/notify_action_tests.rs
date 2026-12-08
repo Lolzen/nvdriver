@@ -131,3 +131,17 @@ fn records_queued_before_an_arm_from_disable_meet_disable() {
     assert!(a.set(REPEAT, 1, &q.pending()));
     assert_eq!((a.action_for(1), a.action_for(2)), (DISABLE, REPEAT));
 }
+
+#[test]
+fn an_index_without_numbered_notifications_keeps_no_window() {
+    // only the subdevice-wide RC post carries a number; for every other index nothing is ever pending in a window
+    let never = |_: u64, _: u64| false;
+    let mut a = NotifyAction::new(SINGLE, 0);
+    for seq in 1..=2 * HELD_WINDOWS as u64 {
+        assert!(a.change_fits(DISABLE, &never));
+        assert!(a.set(DISABLE, seq, &never));
+        assert!(a.set(SINGLE, seq, &never));
+    }
+    assert!(a.held.iter().all(|h| h.action == DISABLE));
+    assert!(a.change_fits(REPEAT, &never));
+}

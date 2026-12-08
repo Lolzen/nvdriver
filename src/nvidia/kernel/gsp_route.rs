@@ -5385,6 +5385,14 @@ fn subdevice_action_needs_entry(ev_idx: u32, action: u32) -> bool {
     action != 0 || nv_rs_core::rmapi::event::nonstall_engine_exists(ev_idx)
 }
 
+/// Whether an RC notification numbered in (`from`, `to`] that meets subdevice event `ev_idx`'s action is still to be
+/// delivered ([`NotifyAction`]'s `pending`). Only the subdevice-wide RC post (`NV2080_NOTIFIERS_RC_ERROR`,
+/// `ga10x_objects::rc_triggered`) carries a number; a post for any other index meets the current action, so its
+/// changes keep no window.
+fn rc_window_pending(g: &ga10x::Ga10xGpu, ev_idx: u32) -> impl Fn(u64, u64) -> bool + '_ {
+    move |from, to| ev_idx == objs::NV2080_NOTIFIERS_RC_ERROR && g.gsp_rc_pending_in(from, to)
+}
+
 /// Records `action` on `g`'s current RC sequence ([`NotifyAction::set`]). A change of action keeps the action it
 /// replaces for the RC records already queued. False, recording nothing, when the table is full or no window is left
 /// for those records. Without `create` only an existing entry is updated.
@@ -5397,7 +5405,7 @@ fn set_nonstall_action(
     create: bool,
 ) -> bool {
     let rc_seq = g.gsp_rc_seq();
-    let pending = |from: u64, to: u64| g.gsp_rc_pending_in(from, to);
+    let pending = rc_window_pending(g, ev_idx);
     let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
     if let Some(slot) = table
         .iter_mut()
@@ -5431,7 +5439,7 @@ fn subdevice_action_fits(
     ev_idx: u32,
     action: u32,
 ) -> bool {
-    let pending = |from: u64, to: u64| g.gsp_rc_pending_in(from, to);
+    let pending = rc_window_pending(g, ev_idx);
     let table = unsafe { &*core::ptr::addr_of!(NONSTALL_ACTIONS) };
     match table
         .iter()
