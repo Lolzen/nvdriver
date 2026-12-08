@@ -1287,7 +1287,8 @@ impl LiveEngine {
     /// 2048 PDEs of the 16 KiB directory (64 MiB each), on MMU v2 the one PDE0 under PDE1 index 8 (256 slots of
     /// 2 MiB from `0x1_0000_0000`). Outside it a slot index wraps onto, or past, entries of another address, so a
     /// mapping, and the rollback of a failed one, would rewrite PTEs that belong to an older mapping. The UVM VA
-    /// allocator only grows, so each PTE inside the window belongs to the one request that covered its address.
+    /// cursor moves back only over a failed request whose PTEs the GPU can no longer reach, so each live PTE inside
+    /// the window belongs to the one request that covered its address.
     fn uvm_map_in_window(&self, va_base: u64, bytes: u64) -> bool {
         let (start, end) = if self.arch_mode.is_maxwell() {
             (0, 2048u64 << 26)

@@ -1855,6 +1855,20 @@ impl UvmInterfaceRegistry {
     }
 
     /// Allocates an aligned internal GPU VA inside `[0x1_0000_0000, 0x1_2000_0000)` for GPFIFO.
+    /// The shared GPU VA cursor [`Self::memory_alloc_sys`] and [`Self::alloc_internal_gpu_va`] hand out from.
+    pub fn gpu_va_cursor(&self) -> u64 {
+        self.next_gpu_va
+    }
+
+    /// Gives back the GPU VA handed out since `cursor` (an earlier [`Self::gpu_va_cursor`]), for a caller that held
+    /// the interface lock since then and whose hardware mapping failed with nothing the GPU can still reach: the
+    /// range then belongs to no mapping and a later request may use it. The cursor only ever moves back to `cursor`.
+    pub fn rewind_gpu_va(&mut self, cursor: u64) {
+        if cursor < self.next_gpu_va {
+            self.next_gpu_va = cursor;
+        }
+    }
+
     pub fn alloc_internal_gpu_va(&mut self, bytes: u64, align: u64) -> Option<u64> {
         let align = align.max(0x1000);
         if !align.is_power_of_two() {
