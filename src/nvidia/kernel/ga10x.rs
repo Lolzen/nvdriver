@@ -60,7 +60,7 @@ fn boot_clk_offsets_mhz() -> (i32, i32) {
     }
 }
 
-const MAX_GPUS: usize = 8;
+pub(crate) const MAX_GPUS: usize = 8;
 const DUP_OBJECT_PAYLOAD_BYTES: usize = 28;
 const FREE: u32 = 0;
 const BOOTING: u32 = 1;
