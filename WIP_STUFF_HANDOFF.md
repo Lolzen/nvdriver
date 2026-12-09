@@ -517,6 +517,13 @@ identisch.
 - Für Modeset heißt das: Weg A (Stock-`nvidia-modeset.ko` über die Bridge) braucht je Release keine eigenen
   Display-Layouts, nur Versionsstring, Profiltabelle, die CPU-seitigen Controls und den Vblank-Callback (NVOS61).
   Stage 2 bleibt 580-only, weil `nvkms-api.h` sich je Release ändert.
+- **Richtung des Nutzers, 2026-12-09:** Stage 2 soll nicht dauerhaft auf 580 beschränkt bleiben. Jedes Release wird
+  analysiert und seine Änderungen werden release-gebunden eingebaut, wie bei den Profilen: ein gemeinsamer Kern plus
+  Teile nur für 580.xx, nur für 615.xx usw. Weg A bleibt der Arbeitsweg für den 615-Bring-up und wird je Release die
+  Referenz für Stage 2. Grundlagen [OGKM]: Stock-NVKMS lehnt bei `ALLOC_DEVICE` jede fremde Version ab
+  (615 `nvkms.c:1388`), die Bindung ans Release ist also natürlich. 580→615: 16 Zeilen der 71 ioctl-Befehle in
+  `nvkms-api.h` geändert, `nvkms-kapi.h` (Schnittstelle für `nvidia-drm`) 215 Diff-Zeilen. Umfang Stock-NVKMS 615
+  ~112k Zeilen plus DP-Bibliothek ~46k, Stage 2 ~7,9k.
 - Laut B1 lehnt nvidia_rs im GMC-Modus die Klasse 0x73 (NV04_DISPLAY_COMMON) ab, und NVML weicht auf die
   0x2081-BINAPI-Aufrufe aus. **[ANN]** Im aktuellen Code steht die Ablehnung nicht mehr wörtlich da; `gsp_route.rs`
   reicht Display-Klassen über `is_gsp_display_class` (~Z. 170, ~Z. 5120) an GSP-RM weiter. Ob das im GMC-Modus greift,
