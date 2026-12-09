@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Reversible normal-boot desktop integration for nvidia_rs on Ubuntu (UEFI Secure Boot + MOK).
-# - NEVER overwrites /lib/modules/$(uname -r)/kernel/nvidia-580-open/*
+# - NEVER overwrites the installed stock driver's modules (580: /lib/modules/$(uname -r)/kernel/nvidia-580-open/*)
 # - Keeps stock Ubuntu + stock nvidia as permanent default GRUB entry 0
-# - Adds one-shot selectable GRUB entries for Stage 1 and Stage 2 via `sudo grub-reboot`
+# - Adds one-shot selectable GRUB entries for Stage 1 and (580 only) Stage 2 via `sudo grub-reboot`
+# - The installed driver release (tools/desktop_release.sh: 580.x or 615.71.09, NV_RS_DRIVER_VERSION overrides)
+#   selects what Stage 1 loads; for 615.71.09 build the bridge with
+#   `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` first
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -14,15 +17,22 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KVER="$(uname -r)"
 DEST_DIR="/lib/modules/${KVER}/updates/nvidia-rs"
 PCI_BDF="${NV_RS_PCI_TARGET:-0000:01:00.0}"
+# shellcheck source=tools/desktop_release.sh
+. "${REPO_ROOT}/tools/desktop_release.sh"
+nv_rs_desktop_release "${KVER}"
+echo "Installed driver release: ${NV_RS_RELEASE} (Stage 1 form ${NV_RS_FORM})"
 
 KERNEL_OPEN="${REPO_ROOT}/kernel-open"
-desktop_modules=(
-    "${KERNEL_OPEN}/nvidia_rs.ko"
-    "${KERNEL_OPEN}/nvidia_rs_modeset.ko"
-    "${KERNEL_OPEN}/nvidia_rs_drm.ko"
-    "${KERNEL_OPEN}/nvidia_rs_peermem.ko"
-    "${KERNEL_OPEN}/modeset_bridge/nvidia_rs_modeset_bridge.ko"
-)
+BRIDGE_KO="${KERNEL_OPEN}/modeset_bridge/nvidia_rs_modeset_bridge.ko"
+# Stage 2 (own nvidia_rs_modeset.ko / nvidia_rs_drm.ko) speaks 580's nvkms-api.h: 580 only.
+STAGE2_MODULES=(nvidia_rs_modeset nvidia_rs_drm)
+desktop_modules=("${KERNEL_OPEN}/nvidia_rs.ko")
+if [ "${NV_RS_FORM}" = 580 ]; then
+    for module in "${STAGE2_MODULES[@]}"; do
+        desktop_modules+=("${KERNEL_OPEN}/${module}.ko")
+    done
+fi
+desktop_modules+=("${KERNEL_OPEN}/nvidia_rs_peermem.ko" "${BRIDGE_KO}")
 for module in "${desktop_modules[@]}"; do
     if [[ ! -f "$module" || ! -r "$module" ]]; then
         echo "error: missing or unreadable desktop module: $module (run 'make modeset-bridge' first)" >&2
@@ -30,12 +40,39 @@ for module in "${desktop_modules[@]}"; do
     fi
 done
 
-echo "=== 1. MOK-signing all 5 nvidia_rs modules ==="
+STOCK_DESC="kernel/nvidia-580-open"
+if [ "${NV_RS_FORM}" = 615 ]; then
+    # Stage 1 loads these files by path (insmod; modprobe would pull in the stock nvidia.ko through
+    # `depends: video,nvidia`). Refuse before changing anything unless they and the bridge are this release.
+    STOCK_MODESET="$(nv_rs_stock_ko "${KVER}" nvidia-modeset)" || STOCK_MODESET=""
+    STOCK_DRM="$(nv_rs_stock_ko "${KVER}" nvidia-drm)" || STOCK_DRM=""
+    for module in "${STOCK_MODESET}" "${STOCK_DRM}"; do
+        if [[ -z "$module" || ! -f "$module" ]]; then
+            echo "error: stock nvidia-modeset.ko / nvidia-drm.ko of ${NV_RS_RELEASE} not found (modinfo -n;" \
+                "NV_RS_STOCK_MODESET_KO / NV_RS_STOCK_DRM_KO override)" >&2
+            exit 1
+        fi
+        nv_rs_check_release "$module" "${NV_RS_RELEASE}"
+    done
+    if ! nv_rs_check_release "${BRIDGE_KO}" "${NV_RS_RELEASE}"; then
+        echo "       rebuild the bridge: make modeset-bridge NV_RS_MODESET_RELEASE=${NV_RS_RELEASE}" >&2
+        exit 1
+    fi
+    STOCK_DESC="$(dirname "${STOCK_MODESET}")"
+fi
+
+echo "=== 1. MOK-signing ${#desktop_modules[@]} nvidia_rs modules ==="
 bash "${REPO_ROOT}/tools/sign_modules.sh" "${desktop_modules[@]}"
 
-echo "=== 2. Installing signed modules to ${DEST_DIR} (stock kernel/nvidia-580-open untouched) ==="
+echo "=== 2. Installing signed modules to ${DEST_DIR} (stock ${STOCK_DESC} untouched) ==="
 install -d -m 0755 "${DEST_DIR}"
 install -m 0644 "${desktop_modules[@]}" "${DEST_DIR}/"
+if [ "${NV_RS_FORM}" != 580 ]; then
+    # no Stage 2 modules from an earlier 580 install next to a Stage 1 of another release
+    for module in "${STAGE2_MODULES[@]}"; do
+        rm -f -- "${DEST_DIR}/${module}.ko"
+    done
+fi
 depmod -a "${KVER}"
 
 echo "=== 3. Installing udev rules (/etc/udev/rules.d/72-nvidia-rs.rules) ==="
@@ -58,46 +95,70 @@ chmod 0644 /etc/udev/rules.d/72-nvidia-rs.rules
 udevadm control --reload-rules
 
 echo "=== 4. Installing early boot loader (/usr/local/sbin/nvidia-rs-boot.sh & systemd service) ==="
-cat > /usr/local/sbin/nvidia-rs-boot.sh <<EOF
+{
+    cat <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
 STAGE=""
-for tok in \$(cat /proc/cmdline); do
-    case "\$tok" in
+for tok in $(cat /proc/cmdline); do
+    case "$tok" in
         nv_rs_desktop=stage1) STAGE="stage1" ;;
         nv_rs_desktop=stage2) STAGE="stage2" ;;
-        nv_rs_desktop=*) STAGE="\${tok#nv_rs_desktop=}" ;;
+        nv_rs_desktop=*) STAGE="${tok#nv_rs_desktop=}" ;;
     esac
 done
 
-case "\$STAGE" in
+case "$STAGE" in
     "") exit 0 ;;
     stage1|stage2) ;;
-    *) echo "nvidia-rs-boot: unknown stage '\$STAGE'" >&2; exit 1 ;;
+    *) echo "nvidia-rs-boot: unknown stage '$STAGE'" >&2; exit 1 ;;
 esac
 
-KVER="\$(uname -r)"
-MOD_DIR="/lib/modules/\${KVER}/updates/nvidia-rs"
-STOCK_DIR="/lib/modules/\${KVER}/kernel/nvidia-580-open"
-PCI_BDF="${PCI_BDF}"
+KVER="$(uname -r)"
+MOD_DIR="/lib/modules/${KVER}/updates/nvidia-rs"
+EOF
+    printf 'PCI_BDF=%q\nFORM=%q\n' "${PCI_BDF}" "${NV_RS_FORM}"
+    # the shared rules, copied from tools/desktop_release.sh
+    declare -f nv_rs_release_args
+    if [ "${NV_RS_FORM}" = 580 ]; then
+        cat <<'EOF'
+STOCK_DIR="/lib/modules/${KVER}/kernel/nvidia-580-open"
 stock_module() {
-    local base="\${STOCK_DIR}/\$1.ko" path
-    for path in "\$base"{,.zst,.xz,.gz}; do
-        if [ -f "\$path" ]; then
-            printf '%s\n' "\$path"
+    local base="${STOCK_DIR}/$1.ko" path
+    for path in "$base"{,.zst,.xz,.gz}; do
+        if [ -f "$path" ]; then
+            printf '%s\n' "$path"
             return
         fi
     done
     # Keep the canonical path in diagnostics if no form is installed.
-    printf '%s\n' "\$base"
+    printf '%s\n' "$base"
 }
-STOCK_MODESET="\$(stock_module nvidia-modeset)"
-DRIVER_VER="\$(modinfo -F version "\$STOCK_MODESET" 2>/dev/null || echo 580.178.04)"
+STOCK_MODESET="$(stock_module nvidia-modeset)"
+STOCK_DRM="$(stock_module nvidia-drm)"
+DRIVER_VER="$(modinfo -F version "$STOCK_MODESET" 2>/dev/null || echo 580.178.04)"
+EOF
+    else
+        declare -f nv_rs_check_release
+        printf 'STOCK_MODESET=%q\nSTOCK_DRM=%q\nDRIVER_VER=%q\n' "${STOCK_MODESET}" "${STOCK_DRM}" "${NV_RS_RELEASE}"
+        cat <<'EOF'
+if [ "$STAGE" = "stage2" ]; then
+    echo "nvidia-rs-boot: Stage 2 (nvidia_rs_modeset.ko) is 580-only; this install is for ${DRIVER_VER}" >&2
+    exit 1
+fi
+# Load nothing unless the stock modules and the bridge are still this release (no driver update since install).
+for ko in "$STOCK_MODESET" "$STOCK_DRM" "${MOD_DIR}/nvidia_rs_modeset_bridge.ko"; do
+    nv_rs_check_release "$ko" "$DRIVER_VER" || exit 1
+done
+EOF
+    fi
+    cat <<'EOF'
+read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "$FORM" "$DRIVER_VER")"
 
 # Prevent nvidia-modprobe / udev from triggering stock nvidia*.ko during desktop startup.
 mkdir -p /run/modprobe.d
-if [ "\$STAGE" = "stage2" ]; then
+if [ "$STAGE" = "stage2" ]; then
     cat > /run/modprobe.d/nvidia-rs-mask.conf <<'MASK'
 install nvidia /bin/true
 install nvidia_uvm /bin/true
@@ -115,43 +176,43 @@ modprobe drm_ttm_helper || true
 modprobe video || true
 
 if [ ! -d /sys/module/nvidia_rs ]; then
-    insmod "\${MOD_DIR}/nvidia_rs.ko" \\
-        compat_chardev_major=1 \\
-        pci_target="\${PCI_BDF}" \\
-        runtime_engines=1 \\
-        gsp_abi=580 \\
-        driver_version="\${DRIVER_VER}"
+    insmod "${MOD_DIR}/nvidia_rs.ko" \
+        compat_chardev_major=1 \
+        pci_target="${PCI_BDF}" \
+        runtime_engines=1 \
+        "${RELEASE_ARGS[@]}"
 else
     check_nvidia_rs_param() {
-        local param="\$1" expected="\$2" pfile="/sys/module/nvidia_rs/parameters/\$1" actual
-        if [ ! -r "\${pfile}" ]; then
-            echo "nvidia-rs-boot: cannot read loaded nvidia_rs parameter '\${param}' (\${pfile})" >&2
+        local param="$1" expected="$2" pfile="/sys/module/nvidia_rs/parameters/$1" actual
+        if [ ! -r "${pfile}" ]; then
+            echo "nvidia-rs-boot: cannot read loaded nvidia_rs parameter '${param}' (${pfile})" >&2
             exit 1
         fi
-        actual="\$(cat "\${pfile}")"
-        if [ "\${expected}" = "__BOOL_TRUE__" ]; then
-            case "\${actual}" in
+        actual="$(cat "${pfile}")"
+        if [ "${expected}" = "__BOOL_TRUE__" ]; then
+            case "${actual}" in
                 Y|1) return 0 ;;
             esac
-            echo "nvidia-rs-boot: loaded nvidia_rs parameter \${param}='\${actual}' does not match expected enabled (Y/1)" >&2
+            echo "nvidia-rs-boot: loaded nvidia_rs parameter ${param}='${actual}' does not match expected enabled (Y/1)" >&2
             exit 1
-        elif [ "\${actual}" != "\${expected}" ]; then
-            echo "nvidia-rs-boot: loaded nvidia_rs parameter \${param}='\${actual}' does not match expected '\${expected}'" >&2
+        elif [ "${actual}" != "${expected}" ]; then
+            echo "nvidia-rs-boot: loaded nvidia_rs parameter ${param}='${actual}' does not match expected '${expected}'" >&2
             exit 1
         fi
     }
     check_nvidia_rs_param compat_chardev_major __BOOL_TRUE__
-    check_nvidia_rs_param pci_target "\${PCI_BDF}"
+    check_nvidia_rs_param pci_target "${PCI_BDF}"
     check_nvidia_rs_param runtime_engines __BOOL_TRUE__
-    check_nvidia_rs_param gsp_abi 580
-    check_nvidia_rs_param driver_version "\${DRIVER_VER}"
+    for arg in "${RELEASE_ARGS[@]}"; do
+        check_nvidia_rs_param "${arg%%=*}" "${arg#*=}"
+    done
 fi
 
-if [ ! -e "/sys/bus/pci/drivers/nvidia_rs/\${PCI_BDF}" ]; then
-    echo "\${PCI_BDF}" > /sys/bus/pci/drivers/nvidia_rs/bind 2>/dev/null || true
+if [ ! -e "/sys/bus/pci/drivers/nvidia_rs/${PCI_BDF}" ]; then
+    echo "${PCI_BDF}" > /sys/bus/pci/drivers/nvidia_rs/bind 2>/dev/null || true
 fi
-if [ ! -e "/sys/bus/pci/drivers/nvidia_rs/\${PCI_BDF}" ]; then
-    echo "nvidia-rs-boot: failed to bind \${PCI_BDF} to nvidia_rs" >&2
+if [ ! -e "/sys/bus/pci/drivers/nvidia_rs/${PCI_BDF}" ]; then
+    echo "nvidia-rs-boot: failed to bind ${PCI_BDF} to nvidia_rs" >&2
     exit 1
 fi
 
@@ -161,23 +222,23 @@ if [ -e /dev/nvidia-rs-uvm ] && [ ! -e /dev/nvidia-uvm ]; then
     ln -sf nvidia-rs-uvm /dev/nvidia-uvm
 fi
 
-if [ "\$STAGE" = "stage1" ]; then
-    insmod "\${MOD_DIR}/nvidia_rs_modeset_bridge.ko"
-    insmod "\$STOCK_MODESET"
+if [ "$STAGE" = "stage1" ]; then
+    insmod "${MOD_DIR}/nvidia_rs_modeset_bridge.ko"
+    insmod "$STOCK_MODESET"
     if [ ! -e /dev/nvidia-modeset ]; then
         mknod -m 0666 /dev/nvidia-modeset c 195 254
     else
         chmod 0666 /dev/nvidia-modeset
     fi
-    insmod "\$(stock_module nvidia-drm)" modeset=1
-elif [ "\$STAGE" = "stage2" ]; then
-    insmod "\${MOD_DIR}/nvidia_rs_modeset.ko"
+    insmod "$STOCK_DRM" modeset=1
+elif [ "$STAGE" = "stage2" ]; then
+    insmod "${MOD_DIR}/nvidia_rs_modeset.ko"
     if [ -e /dev/nvidia-rs-modeset ] && [ ! -e /dev/nvidia-modeset ]; then
         ln -sf nvidia-rs-modeset /dev/nvidia-modeset
     fi
-    insmod "\${MOD_DIR}/nvidia_rs_drm.ko" modeset=1 compat_drm_name=1
+    insmod "${MOD_DIR}/nvidia_rs_drm.ko" modeset=1 compat_drm_name=1
 else
-    echo "nvidia-rs-boot: unknown stage '\$STAGE'" >&2
+    echo "nvidia-rs-boot: unknown stage '$STAGE'" >&2
     exit 1
 fi
 
@@ -185,6 +246,7 @@ udevadm trigger --subsystem-match=drm --action=add || true
 udevadm trigger --subsystem-match=misc --action=add || true
 udevadm settle --timeout=10 || true
 EOF
+} > /usr/local/sbin/nvidia-rs-boot.sh
 chmod 0755 /usr/local/sbin/nvidia-rs-boot.sh
 
 cat > /etc/systemd/system/nvidia-rs-boot.service <<'EOF'
@@ -236,11 +298,9 @@ KERNEL_CMDLINE="$(
     printf '%s %s' "${GRUB_CMDLINE_LINUX_DEFAULT:-}" "${GRUB_CMDLINE_LINUX:-}"
 )"
 
-cat > /etc/grub.d/42_nvidia_rs <<EOF
-#!/bin/sh
-exec tail -n +3 \$0
-# Managed by tools/install_desktop_boot.sh — do not edit manually.
-menuentry 'Ubuntu — nvidia_rs Desktop (Stage 1)' --class ubuntu --class gnu-linux --class gnu --class os {
+grub_entry() { # grub_entry N: the one-shot menu entry for Stage N
+    cat <<EOF
+menuentry 'Ubuntu — nvidia_rs Desktop (Stage $1)' --class ubuntu --class gnu-linux --class gnu --class os {
 	recordfail
 	load_video
 	set gfxpayload=\$linux_gfx_mode
@@ -249,23 +309,23 @@ menuentry 'Ubuntu — nvidia_rs Desktop (Stage 1)' --class ubuntu --class gnu-li
 	insmod part_gpt
 	insmod ext2
 	search --no-floppy --fs-uuid --set=root ${BOOT_UUID}
-	linux	${BOOT_PREFIX}/vmlinuz-${KVER} root=UUID=${ROOT_UUID} ro ${KERNEL_CMDLINE} modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm nv_rs_desktop=stage1
-	initrd	${BOOT_PREFIX}/initrd.img-${KVER}
-}
-
-menuentry 'Ubuntu — nvidia_rs Desktop (Stage 2)' --class ubuntu --class gnu-linux --class gnu --class os {
-	recordfail
-	load_video
-	set gfxpayload=\$linux_gfx_mode
-	insmod gzio
-	if [ x\$grub_platform = xxen ]; then insmod xzio; insmod lzopio; fi
-	insmod part_gpt
-	insmod ext2
-	search --no-floppy --fs-uuid --set=root ${BOOT_UUID}
-	linux	${BOOT_PREFIX}/vmlinuz-${KVER} root=UUID=${ROOT_UUID} ro ${KERNEL_CMDLINE} modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm nv_rs_desktop=stage2
+	linux	${BOOT_PREFIX}/vmlinuz-${KVER} root=UUID=${ROOT_UUID} ro ${KERNEL_CMDLINE} modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm nv_rs_desktop=stage$1
 	initrd	${BOOT_PREFIX}/initrd.img-${KVER}
 }
 EOF
+}
+{
+    cat <<'EOF'
+#!/bin/sh
+exec tail -n +3 $0
+# Managed by tools/install_desktop_boot.sh — do not edit manually.
+EOF
+    grub_entry 1
+    if [ "${NV_RS_FORM}" = 580 ]; then
+        echo ""
+        grub_entry 2
+    fi
+} > /etc/grub.d/42_nvidia_rs
 chmod 0755 /etc/grub.d/42_nvidia_rs
 
 update-grub
@@ -273,28 +333,18 @@ grub-set-default 0
 
 echo "=== 6. Verifying GRUB menu entries (entry 0 must remain stock Ubuntu) ==="
 grep -E "^menuentry " /boot/grub/grub.cfg | nl -v 0
-fw_file_exists() {
-    local rel="$1"
-    local dir
-    for dir in "/lib/firmware/updates/${KVER}" "/lib/firmware/updates" "/lib/firmware/${KVER}" "/lib/firmware"; do
-        if [ -r "${dir}/${rel}" ] || [ -r "${dir}/${rel}.zst" ] || [ -r "${dir}/${rel}.xz" ]; then
-            return 0
-        fi
-    done
-    return 1
-}
 if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
     PCI_DEV_HEX="$(cat "/sys/bus/pci/devices/${PCI_BDF}/device" 2>/dev/null || echo 0)"
     PCI_DEV_NUM=$((PCI_DEV_HEX))
     if [ "${PCI_DEV_NUM}" -ge $((0x2680)) ] && [ "${PCI_DEV_NUM}" -le $((0x28ff)) ]; then
         MISSING_ADA_FW=""
         for fw in bootloader-580.bin booter_load-580.bin booter_unload-580.bin; do
-            if ! fw_file_exists "nvidia/ad102/gsp/${fw}"; then
+            if ! fw_file_exists "${KVER}" "nvidia/ad102/gsp/${fw}"; then
                 MISSING_ADA_FW="${MISSING_ADA_FW} ${fw}"
             fi
         done
-        if ! fw_file_exists "nvidia/ad102/gsp/scrubber-580.bin" && \
-           ! fw_file_exists "nvidia/ad102/sec2/scrubber-580.bin"; then
+        if ! fw_file_exists "${KVER}" "nvidia/ad102/gsp/scrubber-580.bin" && \
+           ! fw_file_exists "${KVER}" "nvidia/ad102/sec2/scrubber-580.bin"; then
             MISSING_ADA_FW="${MISSING_ADA_FW} scrubber-580.bin"
         fi
         if [ -n "${MISSING_ADA_FW}" ]; then
@@ -312,7 +362,7 @@ if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
          { [ "${PCI_DEV_NUM}" -ge $((0x2f00)) ] && [ "${PCI_DEV_NUM}" -le $((0x2fff)) ]; }; then
         MISSING_BW_FW=""
         for fw in bootloader-580.bin fmc-580.bin; do
-            if ! fw_file_exists "nvidia/gb202/gsp/${fw}"; then
+            if ! fw_file_exists "${KVER}" "nvidia/gb202/gsp/${fw}"; then
                 MISSING_BW_FW="${MISSING_BW_FW} ${fw}"
             fi
         done
@@ -329,9 +379,19 @@ if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
         fi
     fi
 fi
+MISSING_RELEASE_FW="$(nv_rs_release_fw_missing "${KVER}" "${NV_RS_FORM}" "${NV_RS_RELEASE}")"
+if [ -n "${MISSING_RELEASE_FW}" ]; then
+    echo ""
+    echo "WARNING: GSP-RM ${NV_RS_RELEASE} firmware missing under /lib/firmware:${MISSING_RELEASE_FW}"
+    echo "         (installed by the ${NV_RS_RELEASE} driver itself); Stage 1 cannot boot the GPU without it."
+fi
 echo ""
-echo "Installed cleanly. Permanent default remains entry 0 (stock Ubuntu + stock nvidia)."
+echo "Installed cleanly for driver ${NV_RS_RELEASE}. Permanent default remains entry 0 (stock Ubuntu + stock nvidia)."
 echo "To boot once into nvidia_rs Stage 1:"
 echo "  sudo grub-reboot 'Ubuntu — nvidia_rs Desktop (Stage 1)'"
-echo "To boot once into nvidia_rs Stage 2 (zero stock modules):"
-echo "  sudo grub-reboot 'Ubuntu — nvidia_rs Desktop (Stage 2)'"
+if [ "${NV_RS_FORM}" = 580 ]; then
+    echo "To boot once into nvidia_rs Stage 2 (zero stock modules):"
+    echo "  sudo grub-reboot 'Ubuntu — nvidia_rs Desktop (Stage 2)'"
+else
+    echo "No Stage 2 entry: Stage 2 (own nvidia_rs_modeset.ko) is 580-only."
+fi

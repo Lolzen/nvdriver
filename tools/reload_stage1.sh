@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Safely reload Stage 1 live desktop stack:
 #   nvidia_rs.ko + nvidia_rs_modeset_bridge.ko + stock nvidia-modeset.ko + stock nvidia-drm.ko
+# for the installed driver release (tools/desktop_release.sh: 580.x or 615.71.09; NV_RS_DRIVER_VERSION
+# overrides). For 615.71.09 build the bridge with `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09`.
 # Run from an SSH session (stopping gdm3 ends any active graphical session).
 set -euo pipefail
 
@@ -12,9 +14,30 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KVER="$(uname -r)"
 MOD_DIR="/lib/modules/${KVER}/updates/nvidia-rs"
-STOCK_DIR="/lib/modules/${KVER}/kernel/nvidia-580-open"
 PCI_BDF="${NV_RS_PCI_TARGET:-0000:01:00.0}"
-DRIVER_VER="${NV_RS_DRIVER_VERSION:-$(modinfo -F version "${STOCK_DIR}/nvidia-modeset.ko" 2>/dev/null || echo 580.178.04)}"
+# shellcheck source=tools/desktop_release.sh
+. "${REPO_ROOT}/tools/desktop_release.sh"
+nv_rs_desktop_release "${KVER}"
+if [ "${NV_RS_FORM}" = 580 ]; then
+    STOCK_DIR="/lib/modules/${KVER}/kernel/nvidia-580-open"
+    DRIVER_VER="${NV_RS_DRIVER_VERSION:-$(modinfo -F version "${STOCK_DIR}/nvidia-modeset.ko" 2>/dev/null || echo 580.178.04)}"
+    STOCK_MODESET="${STOCK_DIR}/nvidia-modeset.ko"
+    STOCK_DRM="${STOCK_DIR}/nvidia-drm.ko"
+else
+    # Loaded by path (insmod; modprobe would pull in the stock nvidia.ko through `depends: video,nvidia`).
+    # Refuse before any teardown unless both are this release.
+    DRIVER_VER="${NV_RS_RELEASE}"
+    STOCK_MODESET="$(nv_rs_stock_ko "${KVER}" nvidia-modeset)" || STOCK_MODESET=""
+    STOCK_DRM="$(nv_rs_stock_ko "${KVER}" nvidia-drm)" || STOCK_DRM=""
+    for ko in "${STOCK_MODESET}" "${STOCK_DRM}"; do
+        if [ -z "${ko}" ] || ! nv_rs_check_release "${ko}" "${DRIVER_VER}"; then
+            echo "error: stock nvidia-modeset.ko / nvidia-drm.ko of ${DRIVER_VER} not usable (modinfo -n;" \
+                "NV_RS_STOCK_MODESET_KO / NV_RS_STOCK_DRM_KO override); refusing to reload" >&2
+            exit 1
+        fi
+    done
+fi
+read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "${NV_RS_FORM}" "${DRIVER_VER}")"
 
 # Pre-flight health check (allow nvidia_rs_rt* normally parked in nv_rs_runtime_park_wait)
 STUCK_NV="$(ps -eo pid,stat,comm,wchan:32 | awk '$2 ~ /^D/ && ($3 ~ /nv_open_q|nvidia/) && !($3 ~ /^nvidia_rs_rt/ && $4 == "nv_rs_runtime_park_wait")')"
@@ -24,17 +47,6 @@ if [ -n "${STUCK_NV}" ]; then
     exit 1
 fi
 
-fw_file_exists() {
-    local rel="$1"
-    local dir
-    for dir in "/lib/firmware/updates/${KVER}" "/lib/firmware/updates" "/lib/firmware/${KVER}" "/lib/firmware"; do
-        if [ -r "${dir}/${rel}" ] || [ -r "${dir}/${rel}.zst" ] || [ -r "${dir}/${rel}.xz" ]; then
-            return 0
-        fi
-    done
-    return 1
-}
-
 # Ada Lovelace (RTX 40 series) firmware check: cold-boot AD10x requires scrubber-580.bin
 # (in ad102/gsp/ or ad102/sec2/) plus bootloader/booter_{load,unload}-580.bin in ad102/gsp/.
 if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
@@ -43,12 +55,12 @@ if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
     if [ "${PCI_DEV_NUM}" -ge $((0x2680)) ] && [ "${PCI_DEV_NUM}" -le $((0x28ff)) ]; then
         MISSING_ADA_FW=""
         for fw in bootloader-580.bin booter_load-580.bin booter_unload-580.bin; do
-            if ! fw_file_exists "nvidia/ad102/gsp/${fw}"; then
+            if ! fw_file_exists "${KVER}" "nvidia/ad102/gsp/${fw}"; then
                 MISSING_ADA_FW="${MISSING_ADA_FW} ${fw}"
             fi
         done
-        if ! fw_file_exists "nvidia/ad102/gsp/scrubber-580.bin" && \
-           ! fw_file_exists "nvidia/ad102/sec2/scrubber-580.bin"; then
+        if ! fw_file_exists "${KVER}" "nvidia/ad102/gsp/scrubber-580.bin" && \
+           ! fw_file_exists "${KVER}" "nvidia/ad102/sec2/scrubber-580.bin"; then
             MISSING_ADA_FW="${MISSING_ADA_FW} scrubber-580.bin"
         fi
         if [ -n "${MISSING_ADA_FW}" ]; then
@@ -69,7 +81,7 @@ if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
          { [ "${PCI_DEV_NUM}" -ge $((0x2f00)) ] && [ "${PCI_DEV_NUM}" -le $((0x2fff)) ]; }; then
         MISSING_BW_FW=""
         for fw in bootloader-580.bin fmc-580.bin; do
-            if ! fw_file_exists "nvidia/gb202/gsp/${fw}"; then
+            if ! fw_file_exists "${KVER}" "nvidia/gb202/gsp/${fw}"; then
                 MISSING_BW_FW="${MISSING_BW_FW} ${fw}"
             fi
         done
@@ -87,6 +99,14 @@ if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
                 exit 1
             fi
         fi
+    fi
+fi
+MISSING_RELEASE_FW="$(nv_rs_release_fw_missing "${KVER}" "${NV_RS_FORM}" "${DRIVER_VER}")"
+if [ -n "${MISSING_RELEASE_FW}" ]; then
+    echo "error: GSP-RM ${DRIVER_VER} firmware missing under /lib/firmware:${MISSING_RELEASE_FW} (installed by the ${DRIVER_VER} driver itself)" >&2
+    if [ "${NV_RS_ALLOW_MISSING_FW:-0}" != "1" ]; then
+        echo "       Refusing to stop GDM without it (set NV_RS_ALLOW_MISSING_FW=1 to override)." >&2
+        exit 1
     fi
 fi
 
@@ -197,6 +217,11 @@ for inst_ko in "${MOD_DIR}/nvidia_rs.ko" "${MOD_DIR}/nvidia_rs_modeset_bridge.ko
         exit 1
     fi
 done
+# 615: the bridge carries its NV_RS_MODESET_RELEASE as MODULE_VERSION and must be this release.
+if [ "${NV_RS_FORM}" != 580 ] && ! nv_rs_check_release "${MOD_DIR}/nvidia_rs_modeset_bridge.ko" "${DRIVER_VER}"; then
+    echo "       rebuild the bridge: make modeset-bridge NV_RS_MODESET_RELEASE=${DRIVER_VER}" >&2
+    exit 1
+fi
 
 GDM_WAS_ACTIVE=0
 if systemctl is-active --quiet gdm3; then
@@ -210,7 +235,7 @@ restore_module() {
             insmod "${MOD_DIR}/nvidia_rs_modeset_bridge.ko" || true
             ;;
         nvidia_modeset)
-            insmod "${STOCK_DIR}/nvidia-modeset.ko" || true
+            insmod "${STOCK_MODESET}" || true
             if [ ! -e /dev/nvidia-modeset ]; then
                 mknod -m 0666 /dev/nvidia-modeset c 195 254 || true
             else
@@ -218,7 +243,7 @@ restore_module() {
             fi
             ;;
         nvidia_drm)
-            insmod "${STOCK_DIR}/nvidia-drm.ko" modeset=1 || true
+            insmod "${STOCK_DRM}" modeset=1 || true
             ;;
         nvidia_rs_modeset)
             insmod "${MOD_DIR}/nvidia_rs_modeset.ko" || true
@@ -300,8 +325,7 @@ insmod "${MOD_DIR}/nvidia_rs.ko" \
     compat_chardev_major=1 \
     pci_target="${PCI_BDF}" \
     runtime_engines=1 \
-    gsp_abi=580 \
-    driver_version="${DRIVER_VER}"
+    "${RELEASE_ARGS[@]}"
 
 if [ ! -e "/sys/bus/pci/drivers/nvidia_rs/${PCI_BDF}" ]; then
     echo "${PCI_BDF}" > /sys/bus/pci/drivers/nvidia_rs/bind 2>/dev/null || true
@@ -317,13 +341,13 @@ if [ -e /dev/nvidia-rs-uvm ] && [ ! -e /dev/nvidia-uvm ]; then
 fi
 
 insmod "${MOD_DIR}/nvidia_rs_modeset_bridge.ko"
-insmod "${STOCK_DIR}/nvidia-modeset.ko"
+insmod "${STOCK_MODESET}"
 if [ ! -e /dev/nvidia-modeset ]; then
     mknod -m 0666 /dev/nvidia-modeset c 195 254
 else
     chmod 0666 /dev/nvidia-modeset
 fi
-insmod "${STOCK_DIR}/nvidia-drm.ko" modeset=1
+insmod "${STOCK_DRM}" modeset=1
 
 udevadm trigger --subsystem-match=drm --action=add || true
 udevadm trigger --subsystem-match=misc --action=add || true
