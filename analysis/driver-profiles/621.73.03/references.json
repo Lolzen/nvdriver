@@ -134,11 +134,6 @@
   "sha256": "115c98b33848a7d119fafd7c983bf0a5b9883f27debe74fb987f24fada3c05a4",
   "body_sha256": "115c98b33848a7d119fafd7c983bf0a5b9883f27debe74fb987f24fada3c05a4"
  },
- "kflcnSwitchToFalcon_GA102": {
-  "file": "src/nvidia/src/kernel/gpu/falcon/arch/ampere/kernel_falcon_ga102.c",
-  "sha256": "52ed5155f2bc381ccb058585f064e6851fb38faf0b4c373ccdd78ad6a2774291",
-  "body_sha256": "52ed5155f2bc381ccb058585f064e6851fb38faf0b4c373ccdd78ad6a2774291"
- },
  "kgmmuFmtInitLevels_GH10X": {
   "file": "src/nvidia/src/kernel/gpu/mmu/arch/hopper/kern_gmmu_fmt_gh10x.c",
   "sha256": "ab7a328416397feb44e66332dbbc41ae4da9d98464db96b64708649b889a823b",
@@ -663,11 +658,6 @@
   "file": "src/nvidia/src/kernel/rmapi/rmapi_cache.c",
   "sha256": "28e428cfdcd7bd3881d8c99cb1eb6089eae1071b130762abc83b31f7bf8823d4",
   "body_sha256": "28e428cfdcd7bd3881d8c99cb1eb6089eae1071b130762abc83b31f7bf8823d4"
- },
- "rpcGetGspStaticInfo_v14_00": {
-  "file": "src/nvidia/src/kernel/vgpu/rpc.c",
-  "sha256": "0b6c026118dcef221cd29a19f7026176c2e092378d87214537ce69e25d40f25d",
-  "body_sha256": "0b6c026118dcef221cd29a19f7026176c2e092378d87214537ce69e25d40f25d"
  },
  "rpcRmApiAlloc_GSP": {
   "file": "src/nvidia/src/kernel/vgpu/rpc.c",

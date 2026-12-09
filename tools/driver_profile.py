@@ -1399,19 +1399,44 @@ def gsp_event_lists():
     return handled, required
 
 
+GSP_RPC_RS = ROOT / "src/nvidia/src/gpu/gsp_rpc.rs"
+
+
+def fixed_functions() -> set:
+    """The `NV_VGPU_MSG_FUNCTION_*` names nvidia_rs uses with the number compiled into `gsp_rpc::func` (580.178.04's)
+    rather than the release's, looked up by name (`RpcAbi::function`): every `func::<NAME>` outside that module and
+    outside tests. A release that renumbers or removes one of them needs a port."""
+    used = set()
+    for path in sorted((ROOT / "src/nvidia").glob("**/*.rs")):
+        rel = path.relative_to(ROOT / "src/nvidia")
+        if path == GSP_RPC_RS or path.name.endswith("_tests.rs") or path.name == "tests.rs" or rel.parts[0] == "tests":
+            continue
+        used.update(re.findall(r"\bfunc::([A-Z][A-Z0-9_]*)\b", path.read_text()))
+    return used
+
+
 def rpc_items(version: str, base: str) -> list:
     items = []
     new, old = load(version, "rpc.json"), load(base, "rpc.json")
     lists = gsp_event_lists()
     handled, required = lists if lists else (None, {})
+    fixed = fixed_functions()
+    # a name the base's table lacks could never be compared: the extraction missed it (as X(GSP, ...) once was)
+    unknown = sorted(fixed - set(old["functions"]))
+    if unknown:
+        die(f"{base}: rpc.json has no `NV_VGPU_MSG_FUNCTION_` {', '.join(unknown)}, which nvidia_rs sends with a fixed "
+            f"number; fix tools/gsp_rpc_profile.py enums() and run `add` again")
     for kind in ("functions", "events"):
         a, b = old[kind], new[kind]
         for name in sorted(set(a) | set(b)):
             if a.get(name) == b.get(name) or name.startswith("NUM_"):
                 continue
             what = "new" if name not in a else "removed" if name not in b else f"renumbered {a[name]:#x} -> {b[name]:#x}"
-            # numbers are carried by the profile and looked up by name: informational
-            items.append(item("rpc", f"rpc:{kind}:{name}", f"`NV_VGPU_MSG_{kind[:-1].upper()}_{name}` {what}", False))
+            # events, and functions looked up by name, take the profile's number: informational. A function sent with
+            # the number compiled into `gsp_rpc::func` still sends the old one (or one the release no longer has).
+            sent = kind == "functions" and name in a and name in fixed
+            items.append(item("rpc", f"rpc:{kind}:{name}", f"`NV_VGPU_MSG_{kind[:-1].upper()}_{name}` {what}"
+                              + (" (nvidia_rs sends it with a fixed number: port it)" if sent else ""), sent))
     od = {d["event"]: d for d in old["dispatch"]}
     nd = {d["event"]: d for d in new["dispatch"]}
     for name in sorted(set(od) | set(nd)):

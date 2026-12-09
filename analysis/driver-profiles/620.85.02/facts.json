@@ -160,9 +160,9 @@
  "generation": {
   "data/class-db.json": "b0545cd75384346fe865c4fa55a9d102f8c377c128758aa31d9943be617f881c",
   "data/keys.json": "a4e9ff5e65c54a31df138c8d426ab52dde9c479b7c6648da07428397727fbe6b",
-  "data/references.json": "26b23bca695b3f168a9263ba34a028b1598cdd456800279549d5be241eadee5e",
+  "data/references.json": "b82df3767b2f245dfbc3c9799374b6cb30607fdfe35f21d7fc1b26a161d6da7d",
   "data/rmapi-tables-open.json": "e400ccb4bb7af3b58dec24b653f86348289910f643239bf2c5fff60d14f989e3",
-  "data/rpc.json": "74323cb3837d52a85b79dc759439288b1d1e75129df685943613823e04b40fc5",
+  "data/rpc.json": "dc7eb57e30775d16cd02c6e787dd3012bc97261f39e93f19571fdb327fc2f8bb",
   "data/sources.json": "f1512dbf6bf452733aa81263dee7cfb66d502a8b8a0c5858cc8e5472b1fdf4e9",
   "data/uvm.json": "73ccc525826d94d874741a844cd1e57e70103da317c3552e1ddcb633a8c75c67",
   "vectors/gmcapi.rs": "44a9455c177f824c2556cc0b021441408a3e6fa65e212fb9a541c8f9a31d0485",
