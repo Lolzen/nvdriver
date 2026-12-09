@@ -286,7 +286,7 @@ die 7-Schritte-Schleife (REA gegen das 615-`nvidia-uvm.ko`, soweit vorhanden).
   programmiert LO/HI/SIZE), Replay/Cancel über VF `PRIV_MMU_INVALIDATE` `0xB830B0` (ALL_VA|ALL_PDB|REPLAY|SYS_MEMBAR|
   ACK_GLOBALLY, fertig wenn TRIGGER 0). **Entschieden:** Replay per Register, dokumentierte Abweichung vom Stock-Host-Push
   (kein Kernel-Kanal auf GSP-RM-GPUs). 4 neue Unit-Tests; fmt/clippy/`--no-run`, IBT-Build und Modul-Gate grün
-  (Stack 1016). Unit-Tests laufen beim Nutzer (15 erwartet in `replayable_faults`).
+  (Stack 1016). Unit-Tests beim Nutzer auf `ca8d7202`: `replayable_faults` 15/15 ok (2026-12-09).
 - **Nächster Schritt H0-Kernel:** beim GA10x-Boot (neben `rusd_link`) `0x20800a59` → `replayableFaultBufferSize`,
   kohärenten Sysmem-Puffer anlegen, `0x20800a9b` mit den 4K-DMA-Adressen; Teardown `0x20800a9c` vor `gsp.fini`,
   Freigabe erst wenn GSP-RM gestoppt (wie `sys.close`). GA10x in `is_replayable_fault_buffer_enabled` und
