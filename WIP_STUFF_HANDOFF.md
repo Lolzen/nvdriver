@@ -66,8 +66,9 @@ Lesen, in dieser Reihenfolge:
 ## 2. Aufbau des Branches
 
 `wip-stuff` = `upstream/master` (`980e5454`) plus die unten stehenden offenen PRs, je als Merge-Commit, plus ein
-rustfmt-Fixup (`84ecb421`: Zeilen aus #980 in `rmapi_engine.rs` und `uvm_interface_ffi.rs`). Der Code-Stand `ecc297f2`
-ist 72 Commits vor und 0 hinter Upstream.
+rustfmt-Fixup (`84ecb421`: Zeilen aus #980 in `rmapi_engine.rs` und `uvm_interface_ffi.rs`). Der Code-Stand ist
+`7bec34f4` (H0-Kernel) plus das Trial-Skript aus `c9071814`; der Kopf `bd01c153` ist 116 Commits vor und 0 hinter
+Upstream (Stand 2026-12-09).
 
 ### 2.1 Integrierte PRs
 
@@ -79,7 +80,8 @@ ist 72 Commits vor und 0 hinter Upstream.
 | #1006 | Dubletten aus der Zeit vor §4 | `2bfafb10` | `pre-guideline-cleanliness-cleanup` (wir) | `e71b56ba` |
 | – (noch kein Upstream-PR) | FB-Sonde öffnet `/dev/nvidiaN` vor ATTACH_IDS/ID_INFO_V2 (615-2) | `c6306e05` | `pr/fb-probe-hold-device` (wir) | `a50166e1` |
 | – (noch kein Upstream-PR) | SET_INTERLEAVE_LEVEL: GSP-Fehler → NOT_SUPPORTED wie Stock (615-2) | `b27f61a7` | `pr/interleave-gsp-not-supported` (wir) | `4051a09b` |
-| – (noch kein Upstream-PR) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), später H0–H4 | `342ceb62` | `pr/uvm-hmm` (wir) | `7bec34f4` |
+| – (noch kein Upstream-PR) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), H0 (Replayable Faults auf AD10x, Code `342ceb62`, Trial-Notizen `19af9e6c`); später H1–H4 | `19af9e6c` | `pr/uvm-hmm` (wir) | `7bec34f4` (Code), `f40a2ca2` (Doku) |
+| – (PR öffnet der Nutzer) | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm) | `33111df8` | `pr/trial-health-driver-tasks` (wir) | `c9071814` |
 | – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
 | #1122 | UVM: `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS` für R610+-Clients | `7b9986ae` | ChrisMythos | `f5dafd3d` |
 | #1025 | gsp_route: Channel-Groups vor dem Gerätespeicher in GSP-RM freigeben | `d79456d2` | Brian Kelley | `db5679b2` |
@@ -114,14 +116,15 @@ done
 
 | Prüfung | Wer | Ergebnis (Kopf) |
 |---|---|---|
-| `cargo fmt --check` | Agent | ☑ grün (`ecc297f2`) |
-| `cargo clippy -D warnings` | Agent | ☑ grün (`ecc297f2`) |
-| `cargo test --workspace --no-run` | Agent | ☑ baut (`ecc297f2`) |
-| `make -C src/nvidia NV_RS_KERNEL_IBT=1` + `check_kernel_module.py --object-only` (GOT, memcpy, Stack) | Agent | ☑ grün (`ecc297f2`): 0 GOT, 0 memcpy/memset/memmove, IBT-Gate aktiv; **größter Stack 1016 von 1024 Byte**, kaum Luft |
-| `driver_profile.py generate --check` | Agent | ☑ 3 Profile aktuell (`ecc297f2`) |
-| `cargo test --workspace` | Nutzer | ☑ 0 Fehler (2026-12-09, Stand nach Fetch von `c17247e5`) |
-| `make modules` (inkl. `check_kernel_module.py` am `.ko`) | Nutzer | ☑ `passed: true`, Stack 1016, IBT aktiv (2026-12-09); `nvidia_rs.ko` sha256 `46791da3…6ef0` |
-| `sh tools/validate_all.sh` (voller Gate) | Nutzer | ◐ 2212 Tests bestanden, 0 Fehler. Alle Schritte PASS außer `live` nach `sudo -v` wiederholt: **PASS** (`passed: true`, `rc=0`, Modul entladen, GPU blieb bei `nvidia`). Damit ist der Gate komplett grün. SKIP: `test_native_compute`, `parity_ledger_strict` (keine Stock-580-Module), `gsp_620_headers`, `gp106_oracles` |
+| `cargo fmt --check` | Agent | ☑ grün (`bd01c153`, 2026-12-09) |
+| `cargo clippy -D warnings` | Agent | ☑ grün (`bd01c153`) |
+| `cargo test --workspace --no-run` | Agent | ☑ baut (`bd01c153`) |
+| `make -C src/nvidia NV_RS_KERNEL_IBT=1` + `check_kernel_module.py --object-only` (GOT, memcpy, Stack) | Agent | ☑ grün (`bd01c153`): 0 GOT, 0 memcpy/memset/memmove, IBT-Gate aktiv, 0 nicht zuordenbare Namen; **größter Stack 1016 von 1024 Byte**, kaum Luft |
+| `driver_profile.py generate --check` | Agent | ☑ 3 Profile aktuell (`bd01c153`) |
+| `cargo test --workspace` | Nutzer | ☑ 0 Fehler, als Teil von `validate_all.sh` (unten) |
+| `make modules` (inkl. `check_kernel_module.py` am `.ko`) | Nutzer | ☑ `passed: true`, Stack 1016, IBT aktiv, auf `342ceb62` (2026-12-09); der Trial baute auf `cbb8644a` `nvidia_rs.ko` sha256 `8760f706…`, Gate dort bestanden |
+| `sh tools/validate_all.sh` (voller Gate) | Nutzer | ☑ im `prepare` des H0-Trials auf `cbb8644a` (Code `7bec34f4`, Arbeitsbaum als `-dirty` markiert): 2216 Tests bestanden, 0 Fehler; `live` dort per `--offline` übersprungen, auf `342ceb62` von Hand per `sudo python3 tools/run_live_control.py` **passed**. SKIP: `parity_ledger_strict` (keine Stock-580-Module), `gsp_620_headers`, `gp106_oracles` |
+| Trial-Skript `pr/trial-health-driver-tasks` | Agent | ☑ `bash -n`, shellcheck ohne neue Befunde, `driver_task` gegen nachgebautes `/proc`; nicht auf der Maschine gelaufen |
 
 ## 4. Was funktioniert (Befunde vom 2026-12-09)
 
@@ -134,8 +137,14 @@ done
   GPU-ID-Info, Klassenliste, CE-Fähigkeiten.
 
 **[OFF] nur offline:**
-- Treiberprofile 615.71.09, 620.85.02 und 621.73.03 (`src/nvidia/src/profile/v*`), alle mit 0 offenen Punkten. 620 und
-  621 liefen noch nie auf der Karte.
+- Treiberprofile 615.71.09, 620.85.02 und 621.73.03 (`src/nvidia/src/profile/v*`), generiert und aktuell. 620 und 621
+  liefen noch nie auf der Karte. **Offene Punkte (`open_items` im generierten Profil, geprüft 2026-12-09):**
+  - 615.71.09: 0 (erstes Profil, nur Invarianten).
+  - 620.85.02: **32**. `reports/driver-profiles/620.85.02.md` nennt 38: der Bericht zählt alle aufgeworfenen
+    blockierenden Punkte, `open_items` zieht die 6 Einträge in `analysis/driver-profiles/620.85.02/reviewed.json` ab
+    (5 NVKV-Schlüssel `key:si:*`, `vectors:sysinfo.rs`; `tools/driver_profile.py` `open_items`/`render_report`).
+  - 621.73.03: **32**, alle von 620 geerbt; der eigene Bericht nennt 0 Punkte.
+  - Diese 32 Punkte sind Stufe 620-2 (Plan-PR 7); bis dahin ist das 620/621-Profil nicht auf der Karte zu trauen.
 - Trial-Harness und Doku (#715); Dedup-Runden (#955, #984, #989, #990); GOT-Fix für `memmove` (#1079).
 - R620/R595-Userspace über die GSP-RM-Firmware von 580 (#992, #1013, #1014) und der Ada-Modeset-Fix mit der
   580-Schnittstelle (#1027).
@@ -276,8 +285,9 @@ die 7-Schritte-Schleife (REA gegen das 615-`nvidia-uvm.ko`, soweit vorhanden).
   kein PR), gemergt `3790249a`. Kernaussagen:
   - Stock-HMM sitzt auf derselben `uvm_va_block`-Maschinerie wie Managed Memory und **füllt Seiten beim GPU-Fault**
     (`hmm_range_fault`). Es gibt kein Ioctl, das `malloc()`-Bereiche vorher ankündigt.
-  - nvidia_rs hat auf dem GA10x/AD10x-Pfad **keine UVM-Fault-Behandlung** (GV100-Ring nur ohne GSP;
-    `MMU_FAULT_QUEUED` wird nur geloggt). Managed Memory wird vorab komplett gemappt, nicht beim Fault.
+  - Vor H0 hatte nvidia_rs auf dem GA10x/AD10x-Pfad **keine UVM-Fault-Behandlung** (GV100-Ring nur ohne GSP;
+    `MMU_FAULT_QUEUED` wird nur geloggt), Managed Memory wurde vorab komplett gemappt. **Seit H0** (mit
+    `ga10x_replayable_faults=1`) gibt es den Fault-Ring auf AD10x, und Managed Memory wird beim Fault gemappt.
   - Stock als GSP-Client: `MMU_FAULT_BUFFER`-Klasse → `kgmmuFaultBufferReplayableAllocate` →
     `NV2080_CTRL_CMD_INTERNAL_GMMU_REGISTER_FAULT_BUFFER` an GSP-RM; UVM liest GET/PUT/INFO selbst über das
     BAR0-VF-Fenster (`kgmmuGetFaultRegisterMappings_TU102`).
@@ -454,12 +464,14 @@ und eventuelle Display-Unterschiede kommen dazu.
 
 ### Lücken im Code (offline zu schließen)
 
-- **SET_INTERLEAVE_LEVEL unter 615:** Stock macht aus GSP-Fehlern NOT_SUPPORTED; nvidia_rs reicht den Status durch.
 - **Nicht portiert:** ECC-DBE-Page-Offlining; die globale HIGH-Compute-Policy (GPUDB).
-- **Ledger MISSING:** `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE`, `GPUACCT_PERFMON_UTIL_SAMPLES`,
-  `MMU_FAULT_QUEUED`.
+- **Ledger MISSING:** `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE`, `GPUACCT_PERFMON_UTIL_SAMPLES`
+  (`MMU_FAULT_QUEUED`: siehe „Erledigt“ unten).
 - **Ledger PARTIAL:** RC-Journal, NOCAT, Recovery-Refresh.
-- **615-Lücken** aus `reports/future-wip-log.md` (fw): MEMACCT, Klasse 0x73, Heap-Lücke.
+- **615-Lücken** aus `reports/future-wip-log.md` (fw): MEMACCT, Klasse 0x73, Heap-Lücke (+0x5f0000; dazu fehlt
+  `FB_STATS_GET` `0x2080132f`, Abschnitt 5, 615-2).
+- **Erledigt, nicht mehr offen:** SET_INTERLEAVE_LEVEL unter 615 (`4051a09b`); `MMU_FAULT_QUEUED` ist durch H0 auf
+  AD10x bedient (Fault-Puffer bei GSP-RM, Poll-Worker), das Event selbst wird weiter nur geloggt.
 - **Ältere Dubletten:** #1006 deckt sie **nicht** ab (Prüfung am 2026-12-09):
   - die lokale Closure `le32` in `gsp_gmc.rs` (~Z. 1690);
   - `put`/`get`/`quad`/`copy_block`/`clear` in `rmapi/gpu.rs` (~Z. 3260).
@@ -470,8 +482,10 @@ und eventuelle Display-Unterschiede kommen dazu.
 
 - Desktop A1/A3;
 - #32 Regops (nach Plan-PR 6);
-- #19 alle Profile auf der Karte (620 und 621);
-- 615-1 mit dem Inhalt von `wip-stuff`.
+- #19 alle Profile auf der Karte (620 und 621; erst nach den 32 offenen Profilpunkten, Abschnitt 4).
+
+Gelaufen und damit hier gestrichen: 615-1 mit `wip-stuff` (`run-20261209-135225`) und der H0-Trial
+(`run-20261209-155907`), beide Abschnitt 5.
 
 Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der Trial startet per sysrq neu, außer mit
 `sudo NO_REBOOT=1 …`; eine Kernel-Panic startet über `panic=30` trotzdem neu.
@@ -510,6 +524,11 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **Übergabe bereinigt (Agent, Hinweis des Nutzers):** Abschnitt 3 auf `bd01c153` neu geprüft (fmt, clippy,
+  `--no-run`, IBT-Build, Objekt-Gate Stack 1016, Profile aktuell) und mit dem Gate aus dem H0-Trial ergänzt;
+  Abschnitt 4: offene Profilpunkte 0/32/32 statt „0“ (Bericht 620 zählt vor den Review-Einträgen); Abschnitt 6:
+  SET_INTERLEAVE_LEVEL und 615-1 als erledigt; Abschnitt 2: Code-Stand und Branches nachgezogen.
 
 - **Trial-Skript (Agent):** Gesundheitsprüfung zählt nur Treiber-Tasks (`pr/trial-health-driver-tasks`, `33111df8`,
   gemergt in `wip-stuff`); behebt den f2fs-Fehlalarm aus `prepare`.
