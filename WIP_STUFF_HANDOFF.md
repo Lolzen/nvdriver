@@ -8,7 +8,7 @@ hier weiterarbeitet.
 | Zuletzt aktualisiert | 2026-12-09 |
 | Kopf von `wip-stuff` (Code) | `ecc297f2` (Merge #1011); danach nur Profil-Referenzen (Logbuch) und Commits an dieser Datei |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | Abschnitt 5, Phase 615: **615-1** Compute-Trial (Nutzer); parallel 615-3a, dann 615-2 (Agent, nach Go des Nutzers) |
+| Nächster Schritt | Abschnitt 5, Phase 615: **615-2** (Befunde aus 615-1, Agent) und **615-3a** (Agent), jeweils nach Go des Nutzers |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -166,7 +166,7 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 | Stufe | Inhalt | Owner | Status | Ausgangskriterium |
 |---|---|---|---|---|
 | **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ☑ (2026-12-09, Modul sha256 `46791da3…6ef0`) | Abschnitt 3 komplett grün |
-| **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☐ | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
+| **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☑ inhaltlich (`run-20261209-135225`; `result=fail` nur wegen der FB-Sonde, s. 615-2) | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
 | **615-2** | Compute-Lücken von 615 schließen | A, dann N | ☐ | jede Lücke unten erledigt oder begründet offen |
 | **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
 | **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
@@ -175,6 +175,29 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 #### 615-2: Compute-Lücken
 
 Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
+
+**Neu aus dem 615-Trial `run-20261209-135225` [HW]:**
+- **FB-Sonde `tools/probe_fb_stats.py` scheitert unter nvidia_rs** mit `id info 0xd00: 0x1f`. Das ist kein Treiberfehler.
+  - Die Sonde fragt 0x215 (ATTACH_IDS) und 0x205 (ID_INFO_V2) ab, **ohne `/dev/nvidia0` offen zu halten**.
+    nvidia-smi öffnet den Knoten vorher (Capture: Seq. 8 vor 0x215).
+  - [OGKM 615] `cliresCtrlCmdGpuAttachIds_IMPL` prüft nur gegen die Probe-Liste. Der Aufruf
+    `gpumgrGetGpuIdInfoV2` → `gpumgrGetGpuFromId` gibt für eine nicht initialisierte GPU `NV_ERR_INVALID_ARGUMENT`
+    zurück. nvidia_rs (`client.rs` `id_words`) verhält sich also wie Stock.
+  - Im `prepare` lief die Referenz nur durch, weil X die GPU offen hielt.
+  - **Fix im Werkzeug:** 0x21b → BDF → Minor → `/dev/nvidiaN` öffnen und offen halten → erst dann 0x215/0x205. Danach
+    liefert der nächste Trial die FB-Zahlen für die Heap-Lücke.
+- **Heap-Lücke bestätigt:** CUDA `total_mem` ist unter nvidia_rs 25 339 887 616, unter Stock 25 333 661 696. Das sind
+  genau **0x5f0000 mehr** als Stock.
+- **`pageable_memory_access`:** nvidia_rs meldet 0, Stock 615 meldet 1 (Kernel 7.3, HMM). Das ist eine Abweichung;
+  P1-c galt als erledigt, also klären, ob #1122 oder die Kernel-Seite (HMM/ATS-Meldung) das verändert hat.
+- **Irreführende Warnung beim Laden:**
+  - Die Meldung lautet „driver profile 615.71.09: its firmware (…) is not installed; the first open … fails“.
+  - Der erste Open hat danach trotzdem mit genau dieser Firmware gebootet, und `check_fw615` fand sie in
+    `/lib/firmware/nvidia/615.71.09/`.
+  - `nv_rs_firmware_installed` (`ga10x_adapter.c`) sucht über die Root von `init_task.fs` anders als
+    `request_firmware`. Ursache klären, z. B. Void-`/lib`-Symlink oder Initramfs-Root.
+- Rest ohne Befund: alle Parity-Digests (inkl. Kernel-Digests) sind **gleich Stock 615**; Leistung gleich oder besser;
+  hwmon Temperatur und Leistung vorhanden; keine Fehler im `dmesg`.
 - **hwmon:** `gsp_route.rs` `mirror_hwmon = copied_back && !g.gmc()` (~Z. 2155) schaltet den Spiegel im GMC-Modus ab,
   weil die Parser 580-Layouts lesen (`0x2080a613` ist in 580 16916 Byte groß, in 615 79936).
   - `pr/gmc-hwmon` (hier enthalten) liefert Temperatur und Leistung aus dem RUSD-Puffer.
@@ -354,6 +377,17 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-1 auf der Karte [HW], `run-20261209-135225`, `GSP_RM=615`:**
+  - **Ablauf:** Code `af04a89a` (= `wip-stuff`-Code), Modul `46791da3…`. GSP-RM 615.71.09 bootet (GSP_INIT
+    `NV_STATUS 0`, `NVIDIA GeForce RTX 4090`). Die installierte 615-Userspace läuft: nvidia-smi `-L/-q`, `cuda_basic`
+    (Roundtrip ok), Parity-Suite `passed` mit **allen Digests identisch zu Stock 615**.
+  - **Leistung:** perf1–3 bei HBM D2D 918 GB/s (Stock 806–828), FP16 169.7–172.4 TFLOPS (Stock 170–173), FP32
+    60.3–60.9 (Stock 55–56), PCIe 24.4–25.0 / 25.8–27.0 GB/s (Stock 23–24).
+  - **Gesundheit:** `tainted` unverändert 12288, keine hängenden Tasks.
+  - **hwmon:** Temperatur 48 °C, Leistung 13.2 W (Stock im Leerlauf mit X: 52 °C, 16.1 W).
+  - **`result=fail` nur wegen `fb_stats rc=1`:** Die FB-Sonde öffnet den Geräteknoten nicht (615-2). Weitere Befunde
+    stehen in 615-2.
 
 - **Neue PRs #1128–#1131 geprüft** (Nick, #1034-Serie, alle auf `980e5454`): Umbauten für mehrere Generationen ohne
   neue Fähigkeit für die 4090. #1129 bis #1131 ändern den Startpfad bzw. die CE-Caps-Antwort der 4090, die auf
