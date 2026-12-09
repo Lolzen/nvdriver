@@ -278,8 +278,11 @@ die 7-Schritte-Schleife (REA gegen das 615-`nvidia-uvm.ko`, soweit vorhanden).
   - H2 `va_space_mm` (`UVM_MM_INITIALIZE`, `mmgrab`, Notifier; `hmm_adapter.c` + Mock).
   - H3 Fault-Service für pageable Adressen über `hmm_range_fault` (**ab hier läuft `malloc()`-Speicher auf der GPU**).
   - H4 Migration (Device-Private, `migrate_vma_*`). H5 Tests bis zum Trial gegen Stock 615.
-- **Nächster Schritt:** H0, REA-Pass zuerst: Parameter von `INTERNAL_GMMU_REGISTER_FAULT_BUFFER` (580/615),
-  AD10x-Fault-Paket, wem der Interrupt-Vektor gehört. Offene Fragen stehen im Dokument, Abschnitt 7.
+- **H0-Grundlagen ☑ [OGKM]** (Dokument Abschnitt 8): `0x20800a9b` (2064 Byte, in 580 und 615 gleich), VF-Register
+  `0xB80000 + 0x3000 + 1*32`, Ada-Pakete = Volta/Turing-Format (`fault_packet.rs` wiederverwendbar), Replay in Stock per
+  Host-Push auf einem UVM-Kanal, alternativ per VF-Register `0x30B0` Feld REPLAY (weicht vom Stock-Weg ab).
+- **Nächster Schritt H0-Code:** REA-Pass der genannten Funktionen gegen die 615-Binaries, dann Puffer anlegen und
+  registrieren, Polling, Service über den bestehenden Managed-Pfad, Replay. Entscheidung Replay-Weg dokumentieren.
 
 #### 615-3: Display 615 (eine Stufe, zwei PRs)
 
