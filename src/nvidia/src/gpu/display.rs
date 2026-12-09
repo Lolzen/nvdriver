@@ -605,9 +605,6 @@ impl ModesetInterface {
 pub struct ModesetRegistry {
     gpus: [NvGpuInfo; NV_MAX_GPUS],
     open_refs: [u32; NV_MAX_GPUS],
-    /// `pGpu->externalKernelClientCount` as far as `nvidia-modeset` moves it: the opens without `reset_aware`
-    /// ([OGKM 615] `gpu_rmapi.c:43-56`, `nv.c:5488-5491`, `nv.c:5513-5516`).
-    kernel_clients: [u32; NV_MAX_GPUS],
     count: usize,
     callbacks: Option<NvModesetCallbacks>,
 }
@@ -617,7 +614,6 @@ impl ModesetRegistry {
         Self {
             gpus: [NvGpuInfo::zeroed(); NV_MAX_GPUS],
             open_refs: [0; NV_MAX_GPUS],
-            kernel_clients: [0; NV_MAX_GPUS],
             count: 0,
             callbacks: None,
         }
@@ -639,7 +635,6 @@ impl ModesetRegistry {
         }
         self.gpus[self.count] = info;
         self.open_refs[self.count] = 0;
-        self.kernel_clients[self.count] = 0;
         self.count += 1;
         true
     }
@@ -651,10 +646,8 @@ impl ModesetRegistry {
                 let last = self.count - 1;
                 self.gpus[i] = self.gpus[last];
                 self.open_refs[i] = self.open_refs[last];
-                self.kernel_clients[i] = self.kernel_clients[last];
                 self.gpus[last] = NvGpuInfo::zeroed();
                 self.open_refs[last] = 0;
-                self.kernel_clients[last] = 0;
                 self.count = last;
                 return true;
             }
@@ -689,17 +682,11 @@ impl ModesetRegistry {
         n
     }
 
-    /// One open of `gpu_id` by `nvidia-modeset` (`nvidia_dev_get` after `nv_open_device` succeeded). Without
-    /// `reset_aware` the open also counts as an external kernel client, which the RM reset path and `gpuIsInUse`
-    /// see ([OGKM 615] `nv.c:5488-5491`); the 580 form always passes `false` ([OGKM 580] `nv.c:5202-5203`).
-    pub fn open_gpu(&mut self, gpu_id: u32, reset_aware: bool) -> Result<u32, i32> {
+    pub fn open_gpu(&mut self, gpu_id: u32) -> Result<u32, i32> {
         let mut i = 0;
         while i < self.count {
             if self.gpus[i].gpu_id == gpu_id {
                 self.open_refs[i] = self.open_refs[i].saturating_add(1);
-                if !reset_aware {
-                    self.kernel_clients[i] = self.kernel_clients[i].saturating_add(1);
-                }
                 return Ok(self.open_refs[i]);
             }
             i += 1;
@@ -707,35 +694,16 @@ impl ModesetRegistry {
         Err(-19) // -ENODEV
     }
 
-    /// One close of `gpu_id` by `nvidia-modeset` (`nvidia_dev_put`). Without `reset_aware` the external kernel
-    /// client count drops by one ([OGKM 615] `nv.c:5513-5516`); stock refuses to take it below zero
-    /// (`gpuSetExternalKernelClientCount_IMPL`, `gpu_rmapi.c:52`), and so does this.
-    pub fn close_gpu(&mut self, gpu_id: u32, reset_aware: bool) -> Result<u32, i32> {
+    pub fn close_gpu(&mut self, gpu_id: u32) -> Result<u32, i32> {
         let mut i = 0;
         while i < self.count {
             if self.gpus[i].gpu_id == gpu_id {
                 self.open_refs[i] = self.open_refs[i].saturating_sub(1);
-                if !reset_aware {
-                    self.kernel_clients[i] = self.kernel_clients[i].saturating_sub(1);
-                }
                 return Ok(self.open_refs[i]);
             }
             i += 1;
         }
         Err(-19) // -ENODEV
-    }
-
-    /// The external kernel clients `nvidia-modeset` holds on `gpu_id` (opens without `reset_aware`); 0 for a GPU
-    /// that is not registered.
-    pub fn kernel_clients(&self, gpu_id: u32) -> u32 {
-        let mut i = 0;
-        while i < self.count {
-            if self.gpus[i].gpu_id == gpu_id {
-                return self.kernel_clients[i];
-            }
-            i += 1;
-        }
-        0
     }
 
     pub fn set_callbacks(&mut self, cb: Option<NvModesetCallbacks>) -> i32 {
@@ -876,13 +844,13 @@ mod tests {
         let mut out = [NvGpuInfo::zeroed(); 4];
         assert_eq!(reg.enumerate_gpus(&mut out), 1);
         assert_eq!(out[0], gpu);
-        assert_eq!(reg.open_gpu(0x0000_b300, false), Ok(1));
-        assert_eq!(reg.open_gpu(0x0000_b300, false), Ok(2));
+        assert_eq!(reg.open_gpu(0x0000_b300), Ok(1));
+        assert_eq!(reg.open_gpu(0x0000_b300), Ok(2));
         let mut opens = [0u32; 4];
         assert_eq!(reg.open_gpus(&mut opens), 1);
         assert_eq!(opens[0], 0x0000_b300);
-        assert_eq!(reg.close_gpu(0x0000_b300, false), Ok(1));
-        assert_eq!(reg.open_gpu(0xdead_beef, false), Err(-19));
+        assert_eq!(reg.close_gpu(0x0000_b300), Ok(1));
+        assert_eq!(reg.open_gpu(0xdead_beef), Err(-19));
         assert_eq!(reg.set_callbacks(None), -22);
         assert_eq!(reg.set_callbacks(Some(NvModesetCallbacks::default())), 0);
         assert_eq!(reg.set_callbacks(Some(NvModesetCallbacks::default())), -22);
@@ -891,42 +859,6 @@ mod tests {
         assert_eq!(reg.enumerate_gpus(&mut out), 1);
         assert!(reg.unregister_gpu(0x0000_b300));
         assert_eq!(reg.enumerate_gpus(&mut out), 0);
-    }
-
-    /// [OGKM 615] `nvidia_dev_get` / `nvidia_dev_put` (`nv.c:5476-5519`): an open or close with `reset_aware` moves
-    /// the device reference only; without it the external kernel client count moves too, and a close never takes
-    /// the count below zero (`gpu_rmapi.c:52`).
-    #[test]
-    fn modeset_registry_counts_kernel_clients_only_without_reset_aware() {
-        let mut reg = ModesetRegistry::new();
-        let gpu = NvGpuInfo {
-            gpu_id: 0x0001_0100,
-            ..NvGpuInfo::zeroed()
-        };
-        assert!(reg.register_gpu(gpu));
-        assert_eq!(reg.open_gpu(0x0001_0100, true), Ok(1));
-        assert_eq!(reg.kernel_clients(0x0001_0100), 0);
-        assert_eq!(reg.open_gpu(0x0001_0100, false), Ok(2));
-        assert_eq!(reg.kernel_clients(0x0001_0100), 1);
-        assert_eq!(reg.close_gpu(0x0001_0100, true), Ok(1));
-        assert_eq!(reg.kernel_clients(0x0001_0100), 1);
-        assert_eq!(reg.close_gpu(0x0001_0100, false), Ok(0));
-        assert_eq!(reg.kernel_clients(0x0001_0100), 0);
-        assert_eq!(reg.close_gpu(0x0001_0100, false), Ok(0));
-        assert_eq!(reg.kernel_clients(0x0001_0100), 0);
-        assert_eq!(reg.kernel_clients(0xdead_beef), 0);
-
-        // the count travels with its GPU when another GPU's slot is removed
-        let other = NvGpuInfo {
-            gpu_id: 0x0002_0100,
-            ..NvGpuInfo::zeroed()
-        };
-        assert!(reg.register_gpu(other));
-        assert_eq!(reg.open_gpu(0x0002_0100, false), Ok(1));
-        assert!(reg.unregister_gpu(0x0001_0100));
-        assert_eq!(reg.kernel_clients(0x0002_0100), 1);
-        assert!(reg.register_gpu(gpu));
-        assert_eq!(reg.kernel_clients(0x0001_0100), 0);
     }
 
     /// [OGKM 615] `nv-gpu-info.h:36` puts `is_soc_disp` in the padding byte after `needs_numa_setup`.

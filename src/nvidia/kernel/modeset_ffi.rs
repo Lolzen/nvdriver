@@ -23,8 +23,8 @@ unsafe extern "C" {
     fn nv_rs_rm_api_unlock();
     fn nv_rs_rmapi_node_lock();
     fn nv_rs_rmapi_node_unlock();
-    fn nv_rs_rmapi_kernel_open_gpu(gpu_id: u32) -> i32;
-    fn nv_rs_rmapi_kernel_close_gpu(gpu_id: u32);
+    fn nv_rs_rmapi_kernel_open_gpu(gpu_id: u32, external_client: bool) -> i32;
+    fn nv_rs_rmapi_kernel_close_gpu(gpu_id: u32, external_client: bool);
     fn nv_rs_rmapi_os_free_pages(token: u64);
 }
 
@@ -629,7 +629,8 @@ pub unsafe extern "C" fn nv_rs_modeset_enumerate_gpus(gpu_info: *mut NvGpuInfo) 
 }
 
 /// `open_gpu` of the 615 form (`nvidia_dev_get(gpu_id, sp, reset_aware)`, [OGKM 615] `nv.c:5476-5496`):
-/// `reset_aware` nonzero keeps the open out of the external kernel client count (`ModesetRegistry::open_gpu`).
+/// `reset_aware` nonzero keeps the open out of the external kernel client count (`gpuIsInUse`), which the RM API
+/// node keeps with the open (`nv_rs_rmapi_kernel_open_gpu`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_modeset_open_gpu_reset_aware(
     gpu_id: u32,
@@ -637,18 +638,19 @@ pub unsafe extern "C" fn nv_rs_modeset_open_gpu_reset_aware(
     reset_aware: u8,
 ) -> i32 {
     unsafe {
-        let rc = nv_rs_rmapi_kernel_open_gpu(gpu_id);
+        let external_client = reset_aware == 0;
+        let rc = nv_rs_rmapi_kernel_open_gpu(gpu_id, external_client);
         if rc != 0 {
             return rc;
         }
         let open_res = {
             let _guard = LockGuard::acquire();
-            reg_mut().open_gpu(gpu_id, reset_aware != 0)
+            reg_mut().open_gpu(gpu_id)
         };
         match open_res {
             Ok(_) => 0,
             Err(errno) => {
-                nv_rs_rmapi_kernel_close_gpu(gpu_id);
+                nv_rs_rmapi_kernel_close_gpu(gpu_id, external_client);
                 errno
             }
         }
@@ -665,10 +667,10 @@ pub unsafe extern "C" fn nv_rs_modeset_close_gpu_reset_aware(
     unsafe {
         let was_open = {
             let _guard = LockGuard::acquire();
-            reg_mut().close_gpu(gpu_id, reset_aware != 0).is_ok()
+            reg_mut().close_gpu(gpu_id).is_ok()
         };
         if was_open {
-            nv_rs_rmapi_kernel_close_gpu(gpu_id);
+            nv_rs_rmapi_kernel_close_gpu(gpu_id, reset_aware == 0);
         }
     }
 }
