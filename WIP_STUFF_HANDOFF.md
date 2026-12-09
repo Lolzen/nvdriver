@@ -6,7 +6,7 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | `84ecb421`; danach nur Commits an dieser Datei |
+| Kopf von `wip-stuff` (Code) | `ecc297f2` (Merge #1011); danach nur Commits an dieser Datei |
 | Basis `upstream/master` | `980e5454` (#1079) |
 | Nächster Schritt | Abschnitt 5, Phase 615, Stufe **615-0**: der Nutzer baut und testet; danach 615-1 (Trial) und parallel 615-2/615-3a (Agent) |
 
@@ -66,8 +66,8 @@ Lesen, in dieser Reihenfolge:
 ## 2. Aufbau des Branches
 
 `wip-stuff` = `upstream/master` (`980e5454`) plus die unten stehenden offenen PRs, je als Merge-Commit, plus ein
-rustfmt-Fixup (`84ecb421`: Zeilen aus #980 in `rmapi_engine.rs` und `uvm_interface_ffi.rs`). Der Branch ist 70 Commits
-vor und 0 hinter Upstream.
+rustfmt-Fixup (`84ecb421`: Zeilen aus #980 in `rmapi_engine.rs` und `uvm_interface_ffi.rs`). Der Code-Stand `ecc297f2`
+ist 72 Commits vor und 0 hinter Upstream.
 
 ### 2.1 Integrierte PRs
 
@@ -84,13 +84,14 @@ vor und 0 hinter Upstream.
 | #390 | UVM: 2-MiB-PTE vor einem 4-KiB-Schreibzugriff aufteilen | `ed299c06` | ChrisMythos | `b1daab54` |
 | #1081 | gsp_rpc: RM-Header-Encode/Decode teilen | `f335fb55` | packysauce | `17d98adb` |
 | #1096 | gpu/nvkv: GMCAPI-Header mit gsp_rpc teilen | `80378667` | packysauce | `db7aea2e` |
+| #1011 | hwmon/rmapi: Gültigkeit von `0x2080_a097` (Auslastung) über `samplingPeriodUs`; `in0_input` (Kernspannung) über `0x2080_b201`/`b202` | `63b3ca14` | Anis Abdellatif | `ecc297f2` |
 
-Stand der Köpfe am 2026-12-09: Alle elf Köpfe entsprechen dem aktuellen PR-Kopf in Upstream.
+Stand der Köpfe am 2026-12-09: Alle zwölf Köpfe entsprechen dem aktuellen PR-Kopf in Upstream.
 
 PR-Köpfe holen und prüfen:
 
 ```bash
-for n in 863 964 980 1006 1025 1081 1096 1104 1122 390; do
+for n in 863 964 980 1006 1011 1025 1081 1096 1104 1122 390; do
   git fetch -q https://github.com/nvdriver/nvdriver pull/$n/head:refs/remotes/upr/$n
   git merge-base --is-ancestor upr/$n wip-stuff && echo "#$n aktuell" || echo "#$n NEUER KOPF"
 done
@@ -110,11 +111,11 @@ done
 
 | Prüfung | Wer | Ergebnis (Kopf) |
 |---|---|---|
-| `cargo fmt --check` | Agent | ☑ grün (`84ecb421`) |
-| `cargo clippy -D warnings` | Agent | ☑ grün (`84ecb421`) |
-| `cargo test --workspace --no-run` | Agent | ☑ baut (`84ecb421`) |
-| `make -C src/nvidia NV_RS_KERNEL_IBT=1` + `check_kernel_module.py --object-only` (GOT, memcpy, Stack) | Agent | ☑ grün (`84ecb421`): 0 GOT, 0 memcpy/memset/memmove, IBT-Gate aktiv; **größter Stack 1016 von 1024 Byte**, kaum Luft |
-| `driver_profile.py generate --check` | Agent | ☑ 3 Profile aktuell (`84ecb421`) |
+| `cargo fmt --check` | Agent | ☑ grün (`ecc297f2`) |
+| `cargo clippy -D warnings` | Agent | ☑ grün (`ecc297f2`) |
+| `cargo test --workspace --no-run` | Agent | ☑ baut (`ecc297f2`) |
+| `make -C src/nvidia NV_RS_KERNEL_IBT=1` + `check_kernel_module.py --object-only` (GOT, memcpy, Stack) | Agent | ☑ grün (`ecc297f2`): 0 GOT, 0 memcpy/memset/memmove, IBT-Gate aktiv; **größter Stack 1016 von 1024 Byte**, kaum Luft |
+| `driver_profile.py generate --check` | Agent | ☑ 3 Profile aktuell (`ecc297f2`) |
 | `cargo test --workspace` | Nutzer | offen |
 | `make modules` (inkl. `check_kernel_module.py` am `.ko`) | Nutzer | offen |
 | `sh tools/validate_all.sh` (voller Gate) | Nutzer | offen |
@@ -341,6 +342,15 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 ### 2026-12-09
 
+- **#1011 nachgezogen** (`ecc297f2`, auf Wunsch des Nutzers): Auslastung gilt als gültig, wenn `samplingPeriodUs`
+  gesetzt ist, auch bei `bValid = 0`; neu `in0_input` (Kernspannung) im GSP-Pfad. Die Herleitung im PR ist [D] aus
+  `libnvidia-ml.so.580.178.04`, Hardware-Nachweis laut PR auf AD106M; auf der 4090 [ANN]. Konflikt nur im Testmodul
+  von `hwmon_telemetry.rs` (RUSD-Layout-Test aus `pr/gmc-hwmon` und Spannungstest aus #1011 an derselben Stelle):
+  beide behalten. §4-Scan über den PR: keine Treffer. Offline-Checks auf `ecc297f2` grün (fmt, clippy, `--no-run`,
+  Kernel-Objekt mit IBT: 0 GOT, keine `mem*`-Aufrufe, größter Stack 1016 Byte; `generate --check`,
+  `gsp_rpc_profile.py --base --check`; rustfmt-Hunks in `ga10x.rs` und `gsp_route.rs` wie master).
+  Im GMCAPI-Modus (615) liefert RUSD keine Spannung (`sample_from_rusd`); ob der Spannungs-Poll aus #1011 dort
+  greift, ist offen [ANN].
 - **Entscheidung des Nutzers:** 615 bleibt vorerst installiert. Er will 615 komplett, dann 620, dann 621. Abschnitt 5
   ist danach in die Phasen 615, 620 und 621 umgebaut.
 - **Befunde aus `future-wip` B1/B2 übernommen** (615-Lücken, Modeset-Schnittstelle).
