@@ -256,6 +256,17 @@ struct Mirror {
     next: u16,
 }
 
+impl Mirror {
+    /// A device (`0x80`).
+    fn is_device(&self) -> bool {
+        self.class == 0x80
+    }
+    /// A device of `gpu`.
+    fn is_device_of(&self, gpu: u32) -> bool {
+        self.used && self.gpu == gpu && self.is_device()
+    }
+}
+
 const EMPTY: Mirror = Mirror {
     used: false,
     gpu: 0,
@@ -941,10 +952,12 @@ fn validate(
 /// Before native execution: a control aimed at a mirrored object goes to GSP-RM, or is answered here when it is the
 /// kernel side's own. `Some(ioctl result)` when handled.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pre(
     node: &mut Node,
     engine: &mut dyn Engine,
     owner: u64,
+    control_node: bool,
     escape: u32,
     top: &mut [u8],
     params: &mut [u8],
@@ -983,6 +996,20 @@ pub(crate) fn pre(
                 wr(top, 12, st);
                 return Some(0);
             }
+        }
+        // only an RM_FREE the native path accepts (size, node)
+        if matches!(
+            nv_rs_core::rmapi::escape::route(escape, top.len(), control_node, 0),
+            nv_rs_core::rmapi::escape::Route::Accept { .. }
+        ) {
+            free_channel_groups_first(
+                node,
+                engine,
+                Some(owner),
+                client,
+                object,
+                &mut FailedGpus::default(),
+            );
         }
         return None;
     }
@@ -1084,7 +1111,7 @@ pub(crate) fn pre(
     let g = ga10x::get(m.gpu)?;
     // Opt-in: ignore CUDA Force-P2 memory downclock (`NV0080_CTRL_CMD_PERF_CUDA_LIMIT_SET_CONTROL`,
     // `0x0080_1909`) so GDDR6/GDDR6X cards stay at full P0 memory clocks during CUDA compute.
-    if cmd == 0x0080_1909 && m.class == 0x80 && params.len() == 1 && disable_cuda_p2() {
+    if cmd == 0x0080_1909 && m.is_device() && params.len() == 1 && disable_cuda_p2() {
         wr(top, 28, 0);
         return Some(0);
     }
@@ -1119,12 +1146,12 @@ pub(crate) fn pre(
     // Deprecated v1 NV0080_CTRL_CMD_GPU_GET_CLASSLIST (0x0080_0201): its classList pointer
     // lives in `nested`; translate through GSP-RM 0x0080_0292 (GET_CLASSLIST_V2) so
     // stock nvidia-modeset.ko and userspace see real Turing–Blackwell display & 3D classes.
-    if cmd == 0x0080_0201 && m.class == 0x80 && params.len() >= 16 {
+    if cmd == 0x0080_0201 && m.is_device() && params.len() >= 16 {
         return class_list_v1_gsp(g, client, object, top, params, nested);
     }
     // Deprecated v1 GET_CAPS pointer controls on Device (0x80): NEVER forward raw user pointers
     // into GSP-RM (which would panic GSP RISC-V); translate through their inline V2 counterparts.
-    if m.class == 0x80
+    if m.is_device()
         && params.len() == 16
         && matches!(cmd, 0x0080_1102 | 0x0080_1301 | 0x0080_1701 | 0x0080_1b01)
     {
@@ -1132,7 +1159,7 @@ pub(crate) fn pre(
     }
     // Deprecated v1 NV0080_CTRL_CMD_GR_GET_INFO (0x0080_1104): translate through GSP-RM
     // 0x2080_1228 (GR_GET_INFO_V2) on the client's subdevice (or internal subdevice).
-    if cmd == 0x0080_1104 && m.class == 0x80 && params.len() == 16 {
+    if cmd == 0x0080_1104 && m.is_device() && params.len() == 16 {
         let (sc, so) = match subdevice_of(client, m.gpu) {
             Some(sub) => (client, sub),
             None => (g.mem.info.client, g.mem.info.subdevice),
@@ -1213,7 +1240,7 @@ pub(crate) fn pre(
         }
         // NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2 under 615: CPU-RM's own answer from its class database (stock does not
         // ask GSP-RM, whose list differs: `nv_rs_core::gpu::class_list_gmc`)
-        0x0080_0292 if g.gmc() && m.class == 0x80 => {
+        0x0080_0292 if g.gmc() && m.is_device() => {
             if let Some(st) = class_list_gmc(g, params) {
                 wr(top, 28, st);
                 trace(
@@ -1292,7 +1319,7 @@ pub(crate) fn pre(
         }
         // NV0080_CTRL_CMD_FIFO_GET_CHANNELLIST: the ChIDs of the listed channels (nvdriver's adapter gives the handle
         // list as nested words and takes the ChIDs back in place); GA10x channels are the kernel side's
-        0x0080_170d if m.class == 0x80 && params.len() >= 4 => {
+        0x0080_170d if m.is_device() && params.len() >= 4 => {
             let count = rd(params, 0) as usize;
             if count == 0 || nested.len() < count * 4 {
                 trace(
@@ -2920,53 +2947,7 @@ pub(crate) fn post(
             if object == root {
                 free_client(&mut node.gpu_nice, root);
             } else {
-                // Cancel any queued or in-flight `0x78`/`0x7e` callbacks for this object before
-                // returning to the caller.
-                purge_deferred_kcbs(root, object);
-                ga10x::each_active(|g| {
-                    g.ev.cancel_kernel_cb(root, object);
-                });
-                // `NV01_CONTEXT_DMA` (`0x0002`) and `NV_MEMORY_MAPPER` (`0x00fe`) live host-side
-                // in 580.196.07; clean them up only after the responsible free path succeeds.
-                drop_mem_mapper(root, object);
-                if let Some(m) = find(root, object) {
-                    match ga10x::get(m.gpu) {
-                        Some(g) => {
-                            let r = g.rm_free(root, parent, object);
-                            trace(
-                                b"free (client, object, class, status)\0",
-                                root,
-                                object,
-                                m.class,
-                                err(r),
-                            );
-                            if r == Ok(0) {
-                                disp_instmem_unbind_all(g, root, object);
-                                purge_and_unbind_modeset(Some(g), root, object);
-                            }
-                            // kernel-side state (and memory) goes only once GSP-RM freed the object; after a failure
-                            // GSP-RM may still use it, so that stays (a leak, not a reuse)
-                            drop_subtree(
-                                &mut node.gpu_nice,
-                                Some(g),
-                                r == Ok(0),
-                                m.gpu,
-                                root,
-                                object,
-                            );
-                        }
-                        None => drop_subtree(&mut node.gpu_nice, None, false, m.gpu, root, object),
-                    }
-                } else {
-                    ga10x::each_active(|g| {
-                        disp_instmem_unbind_all(g, root, object);
-                    });
-                    if let Some(root_m) = find_root_by_client(root) {
-                        purge_and_unbind_modeset(ga10x::get(root_m.gpu), root, object);
-                    } else {
-                        purge_and_unbind_modeset(None, root, object);
-                    }
-                }
+                rm_free_object(&mut node.gpu_nice, root, parent, object, true);
             }
             clear_pre_unmapped_dma();
         }
@@ -5190,6 +5171,146 @@ fn free_memory_users(
     None
 }
 
+/// The kernel side of an `RM_FREE` of `object` (not a client) below `parent`: its callbacks and memory mappers go, and
+/// GSP-RM frees it if it is mirrored. Then its mirrors go, and its kernel-side state once GSP-RM confirmed; after a
+/// refusal or an RPC error the mirrors stay unless `drop_on_failure`. A mirror whose GPU is gone just goes. Returns
+/// GSP-RM's answer; `None` when no free went to GSP-RM.
+#[inline(never)]
+fn rm_free_object(
+    gpu_nice: &mut nv_rs_core::gpu_nice::GpuNiceTable,
+    root: u32,
+    parent: u32,
+    object: u32,
+    drop_on_failure: bool,
+) -> Option<Result<u32, i32>> {
+    // Cancel any queued or in-flight `0x78`/`0x7e` callbacks for this object before
+    // returning to the caller.
+    purge_deferred_kcbs(root, object);
+    ga10x::each_active(|g| {
+        g.ev.cancel_kernel_cb(root, object);
+    });
+    // host-side state keyed by `object`: `NV01_CONTEXT_DMA` (`0x0002`) and `NV_MEMORY_MAPPER` (`0x00fe`) live
+    // host-side in 580.196.07
+    drop_mem_mapper(root, object);
+    let Some(m) = find(root, object) else {
+        ga10x::each_active(|g| {
+            disp_instmem_unbind_all(g, root, object);
+        });
+        if let Some(root_m) = find_root_by_client(root) {
+            purge_and_unbind_modeset(ga10x::get(root_m.gpu), root, object);
+        } else {
+            purge_and_unbind_modeset(None, root, object);
+        }
+        return None;
+    };
+    let Some(g) = ga10x::get(m.gpu) else {
+        drop_subtree(gpu_nice, None, false, m.gpu, root, object);
+        return None;
+    };
+    let r = g.rm_free(root, parent, object);
+    trace(
+        b"free (client, object, class, status)\0",
+        root,
+        object,
+        m.class,
+        err(r),
+    );
+    if r == Ok(0) {
+        disp_instmem_unbind_all(g, root, object);
+        purge_and_unbind_modeset(Some(g), root, object);
+    }
+    // kernel-side state (and memory) goes only once GSP-RM freed the object; after a failure GSP-RM may still use it,
+    // so that stays (a leak, not a reuse)
+    if r == Ok(0) || drop_on_failure {
+        drop_subtree(gpu_nice, Some(g), r == Ok(0), m.gpu, root, object);
+    }
+    Some(r)
+}
+
+/// The GPUs that answered an early free ([`free_channel_groups_first`]) with an RPC error: they get no more. Only a
+/// published GPU can answer, and at most [`ga10x::MAX_GPUS`] are published, so the set cannot fill.
+#[derive(Default)]
+struct FailedGpus([Option<u32>; ga10x::MAX_GPUS]);
+
+impl FailedGpus {
+    fn contains(&self, gpu: u32) -> bool {
+        self.0.contains(&Some(gpu))
+    }
+
+    fn insert(&mut self, gpu: u32) {
+        if let Some(slot) = self.0.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(gpu);
+        }
+    }
+}
+
+/// Before an `RM_FREE` of a device (`object`, a GSP-RM `0x80`) or of a whole client (`object == client`): each
+/// device's topmost channel groups and channels are freed in GSP-RM first, in pending-free-list order, where stock RM
+/// sends each object's free as it destroys it (`serverFreeResourceRpcUnderLock`). Otherwise nvdriver's walk unmaps
+/// their memory before GSP-RM hears of the free. One free per topmost group or channel (GSP-RM frees what is below);
+/// invalidated dependants outside the subtree are left to the walk. A refused free keeps its mirror for the device
+/// free and the walk goes on, as stock asserts the status and continues (`clientFreeResource`); after an RPC error
+/// the GPU goes into `failed` (the caller keeps it across devices) and gets no more. `owner`: the file of the
+/// `RM_FREE` (another file's client: none); `None` for the last release of the GPU.
+#[inline(never)]
+fn free_channel_groups_first(
+    node: &mut Node,
+    engine: &mut dyn Engine,
+    owner: Option<u64>,
+    client: u32,
+    object: u32,
+    failed: &mut FailedGpus,
+) {
+    if object != client && find(client, object).is_none_or(|m| !m.is_device()) {
+        return;
+    }
+    if object == client && find_root_by_client(client).is_none() {
+        return;
+    }
+    let bound = nv_rs_core::rmapi::gpu::Bound {
+        classes: &mut node.classes,
+        gpus: &mut node.gpus,
+        os: &mut crate::rmapi_node::memory_os::KernelOs,
+        engine,
+        nested: &mut [],
+    };
+    let gpu_nice = &mut node.gpu_nice;
+    node.server
+        .for_each_high_priority_free_root(owner, client, object, &bound, |handle| {
+            // host-side objects are the native walk's alone
+            let Some(m) = find(client, handle) else {
+                return;
+            };
+            if !failed.contains(m.gpu)
+                && matches!(
+                    rm_free_object(gpu_nice, client, m.parent, handle, false),
+                    Some(Err(_))
+                )
+            {
+                failed.insert(m.gpu);
+            }
+        });
+}
+
+/// Before the last release of `gpu`'s device node, which frees every device of the GPU: [`free_channel_groups_first`]
+/// for each of them, until an RPC error.
+#[inline(never)]
+pub(crate) fn free_channel_groups_of_gpu(node: &mut Node, engine: &mut dyn Engine, gpu: u32) {
+    if ga10x::get(gpu).is_none() {
+        return;
+    }
+    let mut failed = FailedGpus::default();
+    for i in 0..mirror_hi() {
+        let m = table()[i];
+        if failed.contains(gpu) {
+            break;
+        }
+        if m.is_device_of(gpu) {
+            free_channel_groups_first(node, &mut *engine, None, m.client, m.object, &mut failed);
+        }
+    }
+}
+
 /// `AMPERE_CHANNEL_GPFIFO_A`: USERD = hUserdMemory[0] + userdOffset[0] (+0x20 / +0x40 on 580, +0x24 / +0x48 on 615:
 /// [`objs::channel_layout`]), which must be video memory with the 512-byte USERD inside it; the error notifier =
 /// hObjectError (+0), its first system-memory page. 615's `kchannelConstruct_IMPL` first refuses a nonzero
@@ -6385,12 +6506,7 @@ pub(crate) fn sync_gpu(node: &mut Node, gpu: u32) {
     loop {
         let gone = table()
             .iter()
-            .find(|m| {
-                m.used
-                    && m.gpu == gpu
-                    && m.class == 0x80
-                    && node.classes.find(m.client, m.object).is_none()
-            })
+            .find(|m| m.is_device_of(gpu) && node.classes.find(m.client, m.object).is_none())
             .copied();
         let Some(m) = gone else { break };
         let r = g.rm_free(m.client, m.parent, m.object);
