@@ -105,3 +105,74 @@ nv_rs_release_fw_missing() { # nv_rs_release_fw_missing KVER FORM RELEASE
         fw_file_exists "$1" "nvidia/$3/${fw}" || printf ' %s' "nvidia/$3/${fw}"
     done
 }
+
+# --- The machine around the desktop: init system, display manager, module signatures ---
+# Ubuntu runs systemd and GDM with Secure Boot and a MOK; Void Linux runs runit and its display manager as a runit
+# service. The scripts differ only in how the boot hook is started, how the display manager is stopped and
+# started, and whether the modules must be signed.
+
+nv_rs_init_system() { # prints systemd or runit
+    if [ -d /run/systemd/system ]; then
+        echo systemd
+    elif [ -d /run/runit ] || [ "$(readlink /sbin/init 2>/dev/null)" = runit-init ]; then
+        echo runit
+    else
+        echo "error: neither systemd nor runit runs this machine" >&2
+        return 1
+    fi
+}
+
+# The display manager service: gdm3 under systemd; under runit the first enabled one in /var/service.
+nv_rs_dm_service() { # nv_rs_dm_service INIT
+    local dm
+    case "$1" in
+        systemd) echo gdm3 ;;
+        runit)
+            for dm in sddm gdm lightdm lxdm greetd ly; do
+                if [ -e "/var/service/${dm}" ]; then
+                    echo "${dm}"
+                    return 0
+                fi
+            done
+            echo "error: no display manager service enabled in /var/service" >&2
+            return 1
+            ;;
+        *) echo "error: unknown init system '$1'" >&2; return 1 ;;
+    esac
+}
+
+nv_rs_dm() { # nv_rs_dm INIT is-active|stop|start SERVICE
+    case "$1:$2" in
+        systemd:is-active) systemctl is-active --quiet "$3" ;;
+        systemd:stop | systemd:start) systemctl "$2" "$3" ;;
+        runit:is-active) sv status "$3" 2>/dev/null | grep -q '^run:' ;;
+        runit:stop | runit:start) sv "$2" "$3" ;;
+        *) echo "error: nv_rs_dm $*" >&2; return 1 ;;
+    esac
+}
+
+# 0 when the kernel loads only signed modules: Secure Boot (lockdown) or module.sig_enforce. Otherwise an unsigned
+# module loads and taints the kernel (E), and tools/sign_modules.sh may skip a machine without a signing key.
+nv_rs_signature_required() {
+    local sb
+    if [ "$(cat /sys/module/module/parameters/sig_enforce 2>/dev/null)" = Y ]; then
+        return 0
+    fi
+    if command -v mokutil >/dev/null 2>&1; then
+        mokutil --sb-state 2>/dev/null | grep -q 'SecureBoot enabled'
+        return
+    fi
+    sb="$(od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c \
+        2>/dev/null | tr -d ' ')"
+    [ "${sb}" = 1 ]
+}
+
+# Signs the modules with tools/sign_modules.sh; a missing signing key is an error only when signatures are required.
+nv_rs_sign_modules() { # nv_rs_sign_modules REPO_ROOT KO...
+    local root="$1" optional=1
+    shift
+    if nv_rs_signature_required; then
+        optional=0
+    fi
+    NV_RS_SIGN_OPTIONAL="${optional}" bash "${root}/tools/sign_modules.sh" "$@"
+}

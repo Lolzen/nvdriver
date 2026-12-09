@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | Merge `pr/disp-event-actions` (`1f775cdf`: NvDispApi-Event-Aktionen für den RG_SEM-Vblank-Pfad, 615-3b; gestapelt auf #964); davor `90fd8436` Merge `pr/desktop-boot-615` (`b3602ace`: Stage-1-Desktop-Skripte für 615.71.09, 615-4); davor Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | Merge `pr/desktop-boot-615` (`cc68e1b1`: Desktop-Skripte auch unter runit/Void, 615-4); davor Merge `pr/disp-event-actions` (`1f775cdf`: NvDispApi-Event-Aktionen für den RG_SEM-Vblank-Pfad, 615-3b; gestapelt auf #964); davor `90fd8436` Merge `pr/desktop-boot-615` (`b3602ace`: Stage-1-Desktop-Skripte für 615.71.09, 615-4); davor Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). 615-3a Modeset-Bridge 615 ☑ offline (`pr/modeset-bridge-615` `809be5f9`, gemergt); **Nutzer:** 3a auf der Karte prüfen (Abschnitt 5, 615-3, „Auf der Karte“). 615-3b: NvDispApi-Event-Aktionen ☑ offline (`pr/disp-event-actions` `1f775cdf`); offen: CPU-seitige NV0073-Controls, Klasse 0x73 im GMC-Modus (Abschnitt 5, 3b). 615-4 Stage-1-Skripte für 615 ☑ offline (`pr/desktop-boot-615` `b3602ace`, gemergt); **Achtung:** die Desktop-Skripte sind Ubuntu-spezifisch (systemd, MOK, `initrd.img-*`, `grub.d`) und laufen auf dem Void-Rechner des Nutzers so nicht (Abschnitt 5, 615-4, „Stage-1-Skripte“); Entscheidung Nutzer nötig |
+| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). 615-3a Modeset-Bridge 615 ☑ offline (`pr/modeset-bridge-615` `809be5f9`, gemergt); **Nutzer:** 3a auf der Karte prüfen (Abschnitt 5, 615-3, „Auf der Karte“). 615-3b: NvDispApi-Event-Aktionen ☑ offline (`pr/disp-event-actions` `1f775cdf`); offen: CPU-seitige NV0073-Controls, Klasse 0x73 im GMC-Modus (Abschnitt 5, 3b). 615-4 Stage-1-Skripte für 615 ☑ offline (`pr/desktop-boot-615` `b3602ace`, gemergt); Desktop-Skripte laufen jetzt auch unter runit/Void (`cc68e1b1`, Abschnitt 5, 615-4, „runit/Void“); **Nutzer:** Installation und erster Stage-1-Boot auf Void |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -84,7 +84,7 @@ Upstream (Stand 2026-12-09).
 | – (PR öffnet der Nutzer) | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm) | `33111df8` | `pr/trial-health-driver-tasks` (wir) | `c9071814` |
 | – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
 | – (noch kein Upstream-PR) | Modeset-Bridge für die Stock-`nvidia-modeset.ko` eines Treiberprofils (615-Form: `reset_aware`, `is_soc_disp`, Version je Profil; 615-3a) | `809be5f9` | `pr/modeset-bridge-615` (wir) | dieser Merge (Logbuch 2026-12-09) |
-| – (noch kein Upstream-PR; braucht `pr/modeset-bridge-615`) | Stage-1-Desktop (`install_desktop_boot.sh`, `reload_stage1.sh`) je installiertem Release 580.x/615.71.09, gemeinsame Regel `tools/desktop_release.sh` (615-4) | `b3602ace` | `pr/desktop-boot-615` (wir) | `90fd8436` |
+| – (noch kein Upstream-PR; braucht `pr/modeset-bridge-615`) | Stage-1-Desktop (`install_desktop_boot.sh`, `reload_stage1.sh`) je installiertem Release 580.x/615.71.09, gemeinsame Regel `tools/desktop_release.sh` (615-4) | `cc68e1b1` (runit/Void; davor `b3602ace`) | `pr/desktop-boot-615` (wir) | `90fd8436`, dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR) | Konsolengröße an GSP-RM wie Stock (`NVGMC_SI_CONSOLE_MEM_SIZE`, 615-2, Heap-Lücke) | `d9fb1c99` | `pr/gmc-console-mem-size` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR) | Reserve-Heap der CPU-RM wie Stock: 64-KiB-Big-Pages, User-Register-Access-Map (615-2, Heap-Lücke) | `a5d711a3` | `pr/fb-heap-gmc-stock-reserve` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR; gestapelt auf #964 `42d3dfc3`) | NvDispApi `0xc3700901` EVENT_SET_NOTIFICATION CPU-seitig wie Stock, Aktionen für RG_SEM/WIN_SEM bei der Auslieferung (615-3b) | `1f775cdf` | `pr/disp-event-actions` (wir) | dieser Merge (Logbuch 2026-12-09) |
@@ -593,7 +593,7 @@ identisch.
 - **Geprüft [OFF]:** `bash -n`, shellcheck (keine neuen Befunde gegenüber vorher), Hook und GRUB-Datei für 580/615
   offline gerendert (nur Text). Nichts ausgeführt, nichts geladen.
 - **Offen / nicht hergeleitet:**
-  - **Void-Rechner des Nutzers:** Die Desktop-Skripte sind Ubuntu-spezifisch und waren es vorher schon:
+  - **Void-Rechner des Nutzers:** ☑ erledigt mit `cc68e1b1`, siehe „runit/Void“ unten. Ursprünglicher Befund: Die Desktop-Skripte waren Ubuntu-spezifisch:
     systemd-Dienst (`systemctl`; Void hat runit), MOK-Signatur Pflicht (`sign_modules.sh`, `reload_stage1.sh`
     prüft die Signatur), GRUB-Eintrag mit `recordfail` und `/boot/initrd.img-<kver>` (Void: `initramfs-<kver>.img`),
     `GRUB_DEFAULT=saved` über `/etc/default/grub.d/` (Debian-Patch von `grub-mkconfig`), `gdm3`. Auf Void bricht
@@ -604,6 +604,36 @@ identisch.
   - `enable_resizable_bar=0` setzt der Trial auf dem Anzeige-AD102, Stage 1 (wie bei 580) nicht; laut
     Parameterbeschreibung wird ReBAR bei primärer Boot-Anzeige ohnehin übersprungen.
   - 620/621 (Profile vorhanden) lehnt die Regel bewusst ab, bis sie auf der Karte laufen.
+##### runit/Void (`pr/desktop-boot-615` `cc68e1b1`) [OFF]
+
+- **Rechner des Nutzers** (Angaben des Nutzers, 2026-12-09): Void Linux, `/sbin/init` → `runit-init`, sddm als
+  runit-Dienst (Xorg), Root und `/boot` auf f2fs, `/boot/efi` vfat, Secure Boot aus, `CONFIG_MODULE_SIG=y` ohne
+  Zwang, GRUB mit `/etc/grub.d` (grub-customizer installiert), `GRUB_DEFAULT="0"`, kein `/etc/default/grub.d`,
+  dracut (`/boot/initramfs-<kver>.img`, enthält die Stock-`nvidia*.ko` und `gpu_unlock.ko`), Stock 615.71.09 als
+  xbps-DKMS (`nvidia-next-dkms`) unter `kernel/drivers/video/*.ko.zst`, GPU `0000:0d:00.0`. `/etc/runit/2` führt
+  ein ausführbares `/etc/rc.local` vor `runsvdir` aus.
+- **Umsetzung, Ubuntu-Pfad unverändert:**
+  - `desktop_release.sh`: `nv_rs_init_system` (systemd/runit), `nv_rs_dm_service`/`nv_rs_dm` (gdm3 per `systemctl`,
+    unter runit der aktivierte Display-Manager per `sv`), `nv_rs_signature_required`/`nv_rs_sign_modules`.
+  - `sign_modules.sh`: `NV_RS_SIGN_OPTIONAL=1` lässt die Module ohne Schlüssel unsigniert; gesetzt nur, wenn weder
+    Secure Boot noch `module.sig_enforce` an ist (dann lädt der Kernel unsignierte Module mit Taint E).
+  - `install_desktop_boot.sh`: unter runit startet eine markierte Zeile in `/etc/rc.local` den Hook (vor sddm).
+    Außerhalb von Debian/Ubuntu folgt der GRUB-Eintrag der Form von `grub-mkconfig` (load_video, gfxpayload=keep,
+    partmap/fs aus `grub-probe`, `initramfs-<kver>.img`); offline gerendert, gleiche Struktur wie Voids eigener
+    Eintrag. Der Debian-Eintrag ist byteweise unverändert.
+  - **Einmal-Boot:** Auf Void wird der Eintrag im GRUB-Menü gewählt; `GRUB_DEFAULT` bleibt, nichts schreibt
+    `grubenv`. **[ANN]** Ob GRUBs `save_env` auf f2fs `next_entry` löschen kann, ist nicht belegt; mit
+    `grub-reboot` könnte sonst jeder Boot in Stage 1 landen.
+  - `reload_stage1.sh`: Display-Manager über `nv_rs_dm`; Signaturprüfung nur mit MOK-Zertifikat oder Pflicht.
+  - `uninstall_desktop_boot.sh`: entfernt die `rc.local`-Zeile, `systemctl` nur unter systemd.
+- **gpu_unlock (Nutzer: nicht sperren):** Der Stage-1-Eintrag übernimmt nur `GRUB_CMDLINE_LINUX(_DEFAULT)`, darin
+  steht kein `gpu_unlock.targets=`; `gpu_unlock` lädt also ohne Ziele und wirkt laut Trial-Skript nur auf seine
+  Ziele (wie in den Trials).
+- **Geprüft [OFF]:** `bash -n`, shellcheck (nur eine Info der bestehenden Art), GRUB-Einträge gerendert,
+  `rc.local`-Zeile auf einer Kopie einmal eingefügt und wieder entfernt. Nichts ausgeführt.
+- **Für den Nutzer:** `NV_RS_PCI_TARGET=0000:0d:00.0` setzen (Standard ist `0000:01:00.0`). Bridge vorher mit
+  `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` bauen.
+
 - **Auf der Karte (Nutzer):** zuerst 615-3a (Bridge) wie oben; dann Stage 1 unter 615 auf einem Ubuntu-artigen
   System mit `install_desktop_boot.sh` + `grub-reboot`, auf Void von Hand (die Schritte des Hooks, einmalige Boot
   per GRUB-`e` mit `module_blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm` wie im Trial).
@@ -699,6 +729,11 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-4 runit/Void (Agent, Nutzer: runit zusätzlich unterstützen, gpu_unlock nicht sperren):** `cc68e1b1` auf
+  `pr/desktop-boot-615`, hier gemergt. Hook über `/etc/rc.local`, sddm über `sv`, GRUB-Eintrag nach Void-Form
+  (Auswahl im Menü statt `grub-reboot`, `/boot` liegt auf f2fs), Signatur nur wenn nötig (Abschnitt 5, 615-4,
+  „runit/Void“). Ubuntu-Pfad unverändert (Debian-GRUB-Eintrag byteweise gleich).
 
 - **615-3b NvDispApi-Event-Aktionen (Agent):** `1f775cdf` auf `pr/disp-event-actions` (gestapelt auf #964
   `42d3dfc3`), hier gemergt. `0xc3700901` CPU-seitig wie Stock, RG_SEM/WIN_SEM nur mit gesetzter Aktion, SINGLE

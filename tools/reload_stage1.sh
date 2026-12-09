@@ -3,7 +3,8 @@
 #   nvidia_rs.ko + nvidia_rs_modeset_bridge.ko + stock nvidia-modeset.ko + stock nvidia-drm.ko
 # for the installed driver release (tools/desktop_release.sh: 580.x or 615.71.09; NV_RS_DRIVER_VERSION
 # overrides). For 615.71.09 build the bridge with `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09`.
-# Run from an SSH session (stopping gdm3 ends any active graphical session).
+# Run from an SSH session (stopping the display manager ends any active graphical session): gdm3 under systemd,
+# the enabled display manager service under runit (tools/desktop_release.sh, nv_rs_dm_service).
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -38,6 +39,8 @@ else
     done
 fi
 read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "${NV_RS_FORM}" "${DRIVER_VER}")"
+INIT_SYSTEM="$(nv_rs_init_system)"
+DM_SERVICE="$(nv_rs_dm_service "${INIT_SYSTEM}")"
 
 # Pre-flight health check (allow nvidia_rs_rt* normally parked in nv_rs_runtime_park_wait)
 STUCK_NV="$(ps -eo pid,stat,comm,wchan:32 | awk '$2 ~ /^D/ && ($3 ~ /nv_open_q|nvidia/) && !($3 ~ /^nvidia_rs_rt/ && $4 == "nv_rs_runtime_park_wait")')"
@@ -198,9 +201,15 @@ for pair in \
         exit 1
     fi
 done
+# Without a signing key the modules are checked only when the kernel requires signatures (nv_rs_sign_modules leaves
+# them unsigned otherwise).
+VERIFY_SIGNATURES=0
+if [ -n "${SELECTED_MOK_CERT}" ] || nv_rs_signature_required; then
+    VERIFY_SIGNATURES=1
+fi
 if [ "${#SIGN_TARGETS[@]}" -gt 0 ]; then
     echo "=== Signing required Stage 1 modules ==="
-    bash "${REPO_ROOT}/tools/sign_modules.sh" "${SIGN_TARGETS[@]}"
+    nv_rs_sign_modules "${REPO_ROOT}" "${SIGN_TARGETS[@]}"
 fi
 if [ -f "${REPO_ROOT}/kernel-open/nvidia_rs.ko" ]; then
     install -d -m 0755 "${MOD_DIR}"
@@ -212,7 +221,7 @@ if [ -f "${REPO_ROOT}/kernel-open/modeset_bridge/nvidia_rs_modeset_bridge.ko" ];
         "${MOD_DIR}/nvidia_rs_modeset_bridge.ko"
 fi
 for inst_ko in "${MOD_DIR}/nvidia_rs.ko" "${MOD_DIR}/nvidia_rs_modeset_bridge.ko"; do
-    if ! module_matches_mok "${inst_ko}"; then
+    if [ "${VERIFY_SIGNATURES}" -eq 1 ] && ! module_matches_mok "${inst_ko}"; then
         echo "error: module signature failed verification against ${SELECTED_MOK_CERT:-<none>}: ${inst_ko}" >&2
         exit 1
     fi
@@ -224,7 +233,7 @@ if [ "${NV_RS_FORM}" != 580 ] && ! nv_rs_check_release "${MOD_DIR}/nvidia_rs_mod
 fi
 
 GDM_WAS_ACTIVE=0
-if systemctl is-active --quiet gdm3; then
+if nv_rs_dm "${INIT_SYSTEM}" is-active "${DM_SERVICE}"; then
     GDM_WAS_ACTIVE=1
 fi
 
@@ -269,14 +278,14 @@ rollback_teardown() {
         restore_module "${REMOVED_MODS[$i]}"
     done
     if [ "${GDM_WAS_ACTIVE}" -eq 1 ]; then
-        echo "  restarting gdm3" >&2
-        systemctl start gdm3 || true
+        echo "  restarting ${DM_SERVICE}" >&2
+        nv_rs_dm "${INIT_SYSTEM}" start "${DM_SERVICE}" || true
     fi
     exit 1
 }
 
-echo "=== 1. Stopping gdm3 ==="
-systemctl stop gdm3 || true
+echo "=== 1. Stopping ${DM_SERVICE} ==="
+nv_rs_dm "${INIT_SYSTEM}" stop "${DM_SERVICE}" || true
 
 # Give GUI apps a few seconds to release /dev/dri/* and /dev/nvidia*
 for _ in $(seq 1 20); do
@@ -353,8 +362,8 @@ udevadm trigger --subsystem-match=drm --action=add || true
 udevadm trigger --subsystem-match=misc --action=add || true
 udevadm settle --timeout=10 || true
 
-echo "=== 4. Starting gdm3 ==="
-systemctl start gdm3
+echo "=== 4. Starting ${DM_SERVICE} ==="
+nv_rs_dm "${INIT_SYSTEM}" start "${DM_SERVICE}"
 
 echo "=== Loaded modules ==="
 lsmod | grep -iE 'nvidia|drm'
