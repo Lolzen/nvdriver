@@ -3133,6 +3133,10 @@ impl LiveEngine {
                 for op in ops {
                     self.exec_legacy_mmio_checked(op)?;
                 }
+                // The legacy wait above ends on PRI_FIFO_EMPTY (bit 15) clear, which an invalidate still pending
+                // (0x0020_0001) also shows: as on the `pascal_tlb_ack` path, the invalidate is complete only once
+                // `invalidate_done` reads bit 15 set again.
+                self.poll_mmu_ctrl_checked(mmu_v2_pascal::invalidate_done)?;
                 self.flush_bus_checked()?;
                 return Ok(());
             }
