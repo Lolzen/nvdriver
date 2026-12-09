@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | `90fd8436` Merge `pr/desktop-boot-615` (`b3602ace`: Stage-1-Desktop-Skripte für 615.71.09, 615-4); davor Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). 615-3a Modeset-Bridge 615 ☑ offline (`pr/modeset-bridge-615` `809be5f9`, gemergt); **Nutzer:** 3a auf der Karte prüfen (Abschnitt 5, 615-3, „Auf der Karte“); danach 3b |
+| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). 615-3a Modeset-Bridge 615 ☑ offline (`pr/modeset-bridge-615` `809be5f9`, gemergt); **Nutzer:** 3a auf der Karte prüfen (Abschnitt 5, 615-3, „Auf der Karte“); danach 3b. 615-4 Stage-1-Skripte für 615 ☑ offline (`pr/desktop-boot-615` `b3602ace`, gemergt); **Achtung:** die Desktop-Skripte sind Ubuntu-spezifisch (systemd, MOK, `initrd.img-*`, `grub.d`) und laufen auf dem Void-Rechner des Nutzers so nicht (Abschnitt 5, 615-4, „Stage-1-Skripte“); Entscheidung Nutzer nötig |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -84,6 +84,7 @@ Upstream (Stand 2026-12-09).
 | – (PR öffnet der Nutzer) | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm) | `33111df8` | `pr/trial-health-driver-tasks` (wir) | `c9071814` |
 | – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
 | – (noch kein Upstream-PR) | Modeset-Bridge für die Stock-`nvidia-modeset.ko` eines Treiberprofils (615-Form: `reset_aware`, `is_soc_disp`, Version je Profil; 615-3a) | `809be5f9` | `pr/modeset-bridge-615` (wir) | dieser Merge (Logbuch 2026-12-09) |
+| – (noch kein Upstream-PR; braucht `pr/modeset-bridge-615`) | Stage-1-Desktop (`install_desktop_boot.sh`, `reload_stage1.sh`) je installiertem Release 580.x/615.71.09, gemeinsame Regel `tools/desktop_release.sh` (615-4) | `b3602ace` | `pr/desktop-boot-615` (wir) | `90fd8436` |
 | – (noch kein Upstream-PR) | Konsolengröße an GSP-RM wie Stock (`NVGMC_SI_CONSOLE_MEM_SIZE`, 615-2, Heap-Lücke) | `d9fb1c99` | `pr/gmc-console-mem-size` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR) | Reserve-Heap der CPU-RM wie Stock: 64-KiB-Big-Pages, User-Register-Access-Map (615-2, Heap-Lücke) | `a5d711a3` | `pr/fb-heap-gmc-stock-reserve` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | #1122 | UVM: `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS` für R610+-Clients | `7b9986ae` | ChrisMythos | `f5dafd3d` |
@@ -185,7 +186,7 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 | **615-2** | Compute-Lücken von 615 schließen | A, dann N | ◐ (Heap-Lücke: 0x200000 von 0x5f0000 behoben, Reserve-Heap = Stock) | jede Lücke unten erledigt oder begründet offen |
 | **615-H** | **HMM** (Pflicht, Nutzer 2026-12-09: „HMM sollte definitiv für 6xx Treiber und Modelle, die es unterstützen, implementiert sein“) | A, dann N | ◐ H0 auf der Karte ☑ [HW], H1–H5 offen | `UVM_PAGEABLE_MEM_ACCESS` = 1 und `UVM_MM_INITIALIZE` = `NV_OK` wie Stock 615; `malloc()`-Speicher auf der GPU nutzbar (CUDA-Sample mit Systemspeicher-Zeiger) ohne GPU-Fault; Abschnitt „615-H“ unten |
 | **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ◐ 3a ☑ offline (`809be5f9`, Karte steht aus), 3b ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
-| **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
+| **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | A, dann N | ◐ Stage-1-Skripte für 615 ☑ offline (`b3602ace`), Karte steht aus; auf Void nicht direkt nutzbar (unten) | Bild, Hotplug, Suspend; A1/A3 grün |
 | **615-5** | Spielen, Spur A2 | N | ☐ | Steam/Proton/Vulkan läuft ohne GPU-Fault |
 
 #### 615-2: Compute-Lücken
@@ -486,8 +487,8 @@ identisch.
    `depends: video,nvidia` würde es `nvidia.ko` laden), sondern `insmod <Pfad der 615-nvidia-modeset.ko>` nach
    der Bridge, wie es `tools/reload_stage1.sh` (Z. 319-320) und `tools/install_desktop_boot.sh` (Z. 165-166) für
    580 tun. `insmod` löst keine Abhängigkeiten auf: `video` muss vorher geladen sein (`modprobe video`), sonst
-   fehlt `acpi_video_register_backlight`. Beide Skripte sind noch auf 580 (`nvidia-580-open`, `gsp_abi=580`) und
-   für 615 umzustellen (615-4). **Nutzer: `insmod` wie bei 580** bis zur depmod-Lösung.
+   fehlt `acpi_video_register_backlight`. Beide Skripte wählen seit `b3602ace` das Release selbst (615-4,
+   „Stage-1-Skripte“). **Nutzer: `insmod` wie bei 580** bis zur depmod-Lösung.
    **Entscheidung Nutzer (2026-12-09): definitiv die Stock-`nvidia-modeset.ko`, geladen über die Bridge per
    `depmod`; nvdriver soll den Stock-Treiber ersetzen.** Befund dazu (kmod 31, nachgebauter Modulbaum mit
    Dummy-`.ko`, [OFF]): Exportieren zwei Module dasselbe Symbol, entscheidet `depmod` nicht nach `search`-Reihenfolge,
@@ -548,6 +549,48 @@ identisch.
     `nvidia-modeset`/`nvidia-drm` 615 umgestellt werden.
 - **Spur A2:** Steam/Proton/Vulkan mit `ada_gaming_bench.py` und `gpu_fault_probe.py` aus Plan-PR 12 (`b3a6072a`,
   `a5c61f6b`).
+
+##### Stage-1-Skripte (`pr/desktop-boot-615` `b3602ace`, Merge `90fd8436`) [OFF]
+
+- **Release-Regel einmal** in `tools/desktop_release.sh` (von `install_desktop_boot.sh`, `reload_stage1.sh` und
+  `ada_single_gpu_trial.sh` eingebunden; der Boot-Hook bekommt die Funktionen per `declare -f`):
+  - Release = `NV_RS_DRIVER_VERSION`, sonst `modinfo -F version` der installierten Stock-`nvidia-modeset.ko`
+    (gefunden wie in `check_modeset_symbol_conformance.py`: `NV_RS_STOCK_MODESET_KO`/`NV_RS_STOCK_DRM_KO`, sonst
+    `modinfo -n`), sonst wie bisher 580.178.04 (kein Stock-Modul; Stage 2 braucht keins);
+  - `580.*` → Form 580, `615.71.09` → Form 615, alles andere wird abgelehnt;
+  - `nv_rs_release_args`: 580 `gsp_abi=580 driver_version=<rel>`, 615 `gsp_abi=580 ga10x_gsp_rm=<rel>
+    driver_version=<rel>` (wie der 615-Trial [HW]); der Trial baut seine Release-Parameter jetzt damit (gleiche
+    Argumente wie vorher).
+- **580 unverändert:** gleiches Stock-Verzeichnis `kernel/nvidia-580-open`, gleiche Parameter und Prüfungen, gleiche
+  GRUB-Einträge (`42_nvidia_rs` byteweise gleich, offline gerendert und verglichen), Boot-Hook gleiches Verhalten.
+- **615.71.09:** `nvidia_rs` mit `ga10x_gsp_rm=615.71.09`, dann Bridge, `modprobe video` (wie bisher, mit
+  `drm_ttm_helper`), Stock-`nvidia-modeset.ko` und -`nvidia-drm.ko modeset=1` per `insmod <Pfad>` (Pfad aus
+  `modinfo -n`, bei der Installation in den Hook geschrieben). Geladen wird nichts, solange nicht beide Stock-Module
+  und die Bridge (`MODULE_VERSION` = `NV_RS_MODESET_RELEASE`) die Version des Release tragen [OGKM 615:
+  `nvidia-modeset-linux.c:2299`, `nvidia-drm-linux.c:78`; Handshake `nv-modeset-interface.c:162`,
+  `nvkms-kapi.c:4139`]; geprüft bei der Installation, vor dem Abbau in `reload_stage1.sh` und im Boot-Hook.
+  Firmware `nvidia/615.71.09/{gsp,ucodes}_ga10x.bin` wird wie die Ada-Boot-Ucodes geprüft (Install: Warnung,
+  Reload: Abbruch, `NV_RS_ALLOW_MISSING_FW=1`).
+- **Stage 2 nur 580:** unter 615 kein Stage-2-GRUB-Eintrag, keine Stage-2-Module (alte werden aus
+  `updates/nvidia-rs` entfernt), der Hook lehnt `nv_rs_desktop=stage2` ab. `uninstall_desktop_boot.sh` brauchte
+  keine Änderung; `verify_desktop_acceptance.sh` enthält kein 580 (aber RTX-3080-Ti-/GNOME-Annahmen).
+- **Geprüft [OFF]:** `bash -n`, shellcheck (keine neuen Befunde gegenüber vorher), Hook und GRUB-Datei für 580/615
+  offline gerendert (nur Text). Nichts ausgeführt, nichts geladen.
+- **Offen / nicht hergeleitet:**
+  - **Void-Rechner des Nutzers:** Die Desktop-Skripte sind Ubuntu-spezifisch und waren es vorher schon:
+    systemd-Dienst (`systemctl`; Void hat runit), MOK-Signatur Pflicht (`sign_modules.sh`, `reload_stage1.sh`
+    prüft die Signatur), GRUB-Eintrag mit `recordfail` und `/boot/initrd.img-<kver>` (Void: `initramfs-<kver>.img`),
+    `GRUB_DEFAULT=saved` über `/etc/default/grub.d/` (Debian-Patch von `grub-mkconfig`), `gdm3`. Auf Void bricht
+    `install_desktop_boot.sh` ohne MOK sofort ab (vor jeder Änderung), mit MOK erst bei `systemctl` (halb
+    installiert). Portierung (runit-Hook, Initramfs-Name, GRUB-Standard) braucht eine Entscheidung des Nutzers.
+  - `depends:` von Stock-`nvidia-drm.ko` 615 nicht aufgezeichnet; geladen werden wie bei 580 nur
+    `drm_ttm_helper` und `video`. Fehlt ein Symbol, `modinfo -F depends "$(modinfo -n nvidia-drm)"` prüfen.
+  - `enable_resizable_bar=0` setzt der Trial auf dem Anzeige-AD102, Stage 1 (wie bei 580) nicht; laut
+    Parameterbeschreibung wird ReBAR bei primärer Boot-Anzeige ohnehin übersprungen.
+  - 620/621 (Profile vorhanden) lehnt die Regel bewusst ab, bis sie auf der Karte laufen.
+- **Auf der Karte (Nutzer):** zuerst 615-3a (Bridge) wie oben; dann Stage 1 unter 615 auf einem Ubuntu-artigen
+  System mit `install_desktop_boot.sh` + `grub-reboot`, auf Void von Hand (die Schritte des Hooks, einmalige Boot
+  per GRUB-`e` mit `module_blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm` wie im Trial).
 
 ### Phase 620 (danach; der Nutzer installiert 620.85.02)
 
@@ -640,6 +683,12 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-4 Stage-1-Skripte (Agent):** `b3602ace` auf `pr/desktop-boot-615` (von `upstream-master`; die 615-Bridge
+  kommt aus `pr/modeset-bridge-615`), gemergt `90fd8436`. `install_desktop_boot.sh` und `reload_stage1.sh` wählen
+  580.x oder 615.71.09 nach der installierten Stock-`nvidia-modeset.ko`, 580 unverändert, Stage 2 nur 580
+  (Abschnitt 5, 615-4, „Stage-1-Skripte“). Checks: `bash -n`, shellcheck ohne neue Befunde, Hook/GRUB offline
+  gerendert. Offen: Skripte sind Ubuntu-spezifisch, auf Void (runit, ohne MOK) so nicht nutzbar.
 
 - **615-3a Laden der Stock-`nvidia-modeset.ko` (Nutzer):** definitiv Stock-`nvidia-modeset.ko`, Bridge per
   `depmod`. Test mit kmod 31: nur `override nvidia …` mit einer Bridge namens `nvidia` löst die Symbole
