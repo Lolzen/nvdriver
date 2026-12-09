@@ -731,6 +731,16 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 ### 2026-12-09
 
+- **Vierter Stage-1-Lauf mit `gsp_route_trace=1` [HW] (Nutzer, `nv1` + `nv4`):** X scheitert gleich
+  („Push buffer object allocation failed: 0x1f“). Trace: `channel alloc params (bytes 0x178, R620 0, major 0x267,
+  +0x20 0)`, `(+0x24 0x1000012, +0x40 0, +0x44 0, +0x48 0)`, dann `alloc c56f 1f`; keine Zeile „channel memory“, also
+  lehnt `gsp_route::channel` vor GSP-RM ab. Layout 615 passt (Profil: `h_userd_memory` 0x24, `userd_offset` 0x48,
+  `sub_device_id` 0x90, `user_end` 0x98). Welche der drei Prüfungen greift, sagte nichts: `601aa9d7` auf
+  `pr/gmc-channel-refusal-trace` (von `upstream/master`), hier per Cherry-Pick, nennt den Grund unter dem Trace
+  (USERD: Handle, aufgelöst, Backing-Art, Größe, Scatter-Id, Offset). [ANN] Verdacht USERD-Backing (Speicherobjekt
+  0x1000012 nicht als zusammenhängender Videospeicher ≥ 0x200 bekannt). [OFF] Kernel-Objekt gebaut, Gate bestanden
+  (größter Stack 1008 B).
+
 - **Dritter Stage-1-Versuch auf der Karte [HW] (Nutzer, mit `3c185b8d`):** `/sys/module/nvidia` wirkt: `nvidia-smi`
   615.71.09 läuft (RTX 4090, 427 MiB belegt, rc 0). Der X-Treiber 615 initialisiert jetzt, erkennt die drei
   DisplayPort-Monitore (DFP-1, DFP-4, DFP-6) samt EDID und validiert die MetaModes (5760×1080), scheitert dann an
