@@ -497,6 +497,10 @@ identisch.
    Folge: die Modeset-Bridge muss als `nvidia.ko` gebaut werden. Offen (Plan, noch nicht umgesetzt): Umbenennen,
    `install.sh` (kein `blacklist`/`install nvidia /bin/false` mehr, `depmod.d`-Override, `modprobe nvidia-modeset`),
    alle Prüfungen auf `/sys/module/nvidia` als „Stock geladen“ (`install.sh`, `bind_dev_nodes.sh` u. a.) umstellen.
+   **Reihenfolge (Nutzer, 2026-12-09):** zuerst `tools/install_desktop_boot.sh` auf 615 umstellen (615-4: einmaliger
+   GRUB-Eintrag, `insmod`, Stock bleibt GRUB-Standard); den `depmod`-Override mit Umbenennen erst bauen, wenn Stage 1
+   unter 615 stabil läuft und nvdriver Standard werden soll. Die Änderung schreibt nichts auf die GPU (nur Host-Dateien);
+   das Risiko ist ein hängender Boot, daher erst danach.
 4. Erwartung: NVKMS 615 lädt (`nvidia_get_rm_ops` liefert `NV_OK`), scheitert aber spätestens am ersten Mode-Set,
    weil der Display-Pfad (3b) fehlt. `debug_trace=1` der Bridge zeigt `open_gpu(…, reset_aware=1)`.
 
@@ -621,7 +625,8 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 - **615-3a Laden der Stock-`nvidia-modeset.ko` (Nutzer):** definitiv Stock-`nvidia-modeset.ko`, Bridge per
   `depmod`. Test mit kmod 31: nur `override nvidia …` mit einer Bridge namens `nvidia` löst die Symbole
-  zuverlässig auf (Abschnitt 5, 615-3a). Umsetzung wartet auf das OK des Nutzers zum Umbenennen.
+  zuverlässig auf (Abschnitt 5, 615-3a). Reihenfolge mit dem Nutzer abgestimmt: erst Stage 1 unter 615 per
+  einmaligem GRUB-Eintrag und `insmod` (615-4), den Override erst danach.
 
 - **615-3a IN_USE (Agent, Nutzer: ja; Laden per `insmod` wie bei 580):** `df26777a` auf `pr/modeset-bridge-615`,
   gemergt. `nvidia-modeset`-Öffnungen ohne `reset_aware` zählen als externe Kernel-Clients ins IN_USE-Bit; der
