@@ -152,6 +152,20 @@ Nicht übernehmen:
 **Offene 615-Lücken** aus `reports/future-wip-log.md` (fw): MEMACCT, Klasse 0x73, Heap-Lücke, hwmon-Layouts (die hwmon
 deckt `pr/gmc-hwmon` teilweise ab).
 
+## 6a. Upstream im Auge behalten (offene PRs, Stand 2026-12-09)
+
+Keiner der drei PRs ändert Treibercode; sie ändern nur Tools, Tests und Doku. Die Köpfe lassen sich holen mit:
+
+```bash
+git fetch https://github.com/nvdriver/nvdriver pull/<n>/head:refs/remotes/upr/<n>
+```
+
+| PR | Inhalt | Bedeutung für uns |
+|---|---|---|
+| #1084 (`a6f808db`, `b803fc41`, `5f5279ed`) | `gmc_class_db.py --discover/--chip`, `driver_profile.py add --class-chip`: Klassen-DB der Profile auch für Nicht-Ada-Chips (GA102, GB20x); vorhandene Profile sollen byte-gleich bleiben; `docs/CLASS_DATABASE_EXTENSION.md` | **Ändert unsere Profil-Pipeline.** Prio 7 und 8 nach dem Merge darauf rebasen. Danach die drei `add`-Läufe (615/620/621) wiederholen und `generate --check` prüfen. Nötig für GMCAPI auf Ampere, nicht für die 4090 |
+| #1037 (`5c0c293c`, `9773d8bc`, `24c07836`) | Der Live-Schritt von `validate_all.sh` erwartet 580.196.07 bei `driver_version=auto`, wenn nur deren GSP-Firmware installiert ist (folgt #1026); unbekannte Unterstützung für komprimierte Firmware gilt als offen | Erleichtert den vollen Gate auf Rechnern ohne 580.178.04-Firmware, wie dem des Nutzers mit 615. Kein Rebase-Thema |
+| #1082 (`48543076`, `8ae897f7`, `d11daf53`, `79bc43d5`) | `tools/generation_integration.py`: versionierte Integrationspläne pro GPU-Generation (Epic #1034), Contract-Gerüste, Schutz der alten Tabellen; neuer Schritt in `validate_all.sh` | Kaum inhaltlich relevant. Die Zahl der Gate-Schritte ändert sich (AGENTS.md nennt 36/36) |
+
 ## 7. Vorgehen je PR
 
 1. Fork-`master` synchronisieren; upstream holen (Abschnitt 2); prüfen, ob der Inhalt schon in upstream ist
