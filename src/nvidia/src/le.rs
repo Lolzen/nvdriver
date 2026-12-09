@@ -210,14 +210,21 @@ pub mod idx {
         }
     }
 
+    /// Set every byte of `dst` to `val`, through `black_box` so the loop never becomes a
+    /// `memset` call.
+    #[inline]
+    pub fn fill(dst: &mut [u8], val: u8) {
+        let mut i = 0usize;
+        while i < dst.len() {
+            dst[i] = core::hint::black_box(val);
+            i += 1;
+        }
+    }
+
     /// Zero every byte of `dst`.
     #[inline]
     pub fn zero(dst: &mut [u8]) {
-        let mut i = 0usize;
-        while i < dst.len() {
-            dst[i] = core::hint::black_box(0);
-            i += 1;
-        }
+        fill(dst, 0);
     }
 }
 

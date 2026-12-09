@@ -604,15 +604,8 @@ impl<'a> GspFirmware<'a> {
         if tail.get(target.len()) != Some(&0) {
             return false;
         }
-        let mut i = 0;
-        while i < target.len() {
-            let byte = core::hint::black_box(tail[i]);
-            if byte == 0 || byte != target[i] {
-                return false;
-            }
-            i += 1;
-        }
-        true
+        let name = &tail[..target.len()];
+        bytes_eq(name, target) && !name.contains(&0)
     }
 
     /// Looks up a section by exact ASCII name (e.g. `".fwimage"`, `".fwsignature_tu10x"`).
