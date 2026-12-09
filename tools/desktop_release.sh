@@ -85,6 +85,21 @@ nv_rs_check_release() { # nv_rs_check_release KO RELEASE
     return 1
 }
 
+# Loads what a stock module depends on (its modinfo `depends:`) except the NVIDIA modules that nvidia_rs and the
+# bridge stand in for: `insmod <path>` resolves no dependencies. Without the stock nvidia.ko nothing else pulls in
+# helpers such as drm_display_helper or drm_client_lib (on the user's Void 7.3 kernel nvidia_drm uses both, and
+# `insmod nvidia-drm.ko` failed with "Unknown symbol in module" while only drm_ttm_helper and video were loaded).
+nv_rs_load_stock_deps() { # nv_rs_load_stock_deps KO
+    local deps dep
+    deps="$(modinfo -F depends "$1" 2>/dev/null)" || deps=""
+    for dep in ${deps//,/ }; do
+        case "${dep//-/_}" in
+            nvidia | nvidia_modeset | nvidia_drm | nvidia_uvm) ;;
+            *) modprobe "${dep}" ;;
+        esac
+    done
+}
+
 fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH (the request_firmware search path)
     local dir
     for dir in "/lib/firmware/updates/$1" "/lib/firmware/updates" "/lib/firmware/$1" "/lib/firmware"; do

@@ -350,12 +350,14 @@ if [ -e /dev/nvidia-rs-uvm ] && [ ! -e /dev/nvidia-uvm ]; then
 fi
 
 insmod "${MOD_DIR}/nvidia_rs_modeset_bridge.ko"
+nv_rs_load_stock_deps "${STOCK_MODESET}"
 insmod "${STOCK_MODESET}"
 if [ ! -e /dev/nvidia-modeset ]; then
     mknod -m 0666 /dev/nvidia-modeset c 195 254
 else
     chmod 0666 /dev/nvidia-modeset
 fi
+nv_rs_load_stock_deps "${STOCK_DRM}"
 insmod "${STOCK_DRM}" modeset=1
 
 udevadm trigger --subsystem-match=drm --action=add || true
