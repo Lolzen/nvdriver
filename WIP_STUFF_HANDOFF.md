@@ -487,8 +487,16 @@ identisch.
    der Bridge, wie es `tools/reload_stage1.sh` (Z. 319-320) und `tools/install_desktop_boot.sh` (Z. 165-166) für
    580 tun. `insmod` löst keine Abhängigkeiten auf: `video` muss vorher geladen sein (`modprobe video`), sonst
    fehlt `acpi_video_register_backlight`. Beide Skripte sind noch auf 580 (`nvidia-580-open`, `gsp_abi=580`) und
-   für 615 umzustellen (615-4). **Nutzer: `insmod` wie bei 580.** Ob überhaupt die Stock-`nvidia-modeset.ko`
-   genutzt wird, entscheidet der Nutzer später; Tendenz: nein, Modeset für nvidia_rs in Rust nachbauen.
+   für 615 umzustellen (615-4). **Nutzer: `insmod` wie bei 580** bis zur depmod-Lösung.
+   **Entscheidung Nutzer (2026-12-09): definitiv die Stock-`nvidia-modeset.ko`, geladen über die Bridge per
+   `depmod`; nvdriver soll den Stock-Treiber ersetzen.** Befund dazu (kmod 31, nachgebauter Modulbaum mit
+   Dummy-`.ko`, [OFF]): Exportieren zwei Module dasselbe Symbol, entscheidet `depmod` nicht nach `search`-Reihenfolge,
+   sondern nach `modules.order` bzw. sonst ungeordnet; die Stock-`nvidia.ko` gewann in fast allen Anordnungen.
+   Zuverlässig ist nur `override nvidia * updates/nvdriver` (`/etc/depmod.d/`): dann gilt nur noch unser Modul
+   namens `nvidia`, die Stock-`nvidia.ko` fällt aus `modules.dep`, und auch die UVM-Bridge löst eindeutig auf.
+   Folge: die Modeset-Bridge muss als `nvidia.ko` gebaut werden. Offen (Plan, noch nicht umgesetzt): Umbenennen,
+   `install.sh` (kein `blacklist`/`install nvidia /bin/false` mehr, `depmod.d`-Override, `modprobe nvidia-modeset`),
+   alle Prüfungen auf `/sys/module/nvidia` als „Stock geladen“ (`install.sh`, `bind_dev_nodes.sh` u. a.) umstellen.
 4. Erwartung: NVKMS 615 lädt (`nvidia_get_rm_ops` liefert `NV_OK`), scheitert aber spätestens am ersten Mode-Set,
    weil der Display-Pfad (3b) fehlt. `debug_trace=1` der Bridge zeigt `open_gpu(…, reset_aware=1)`.
 
@@ -610,6 +618,10 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-3a Laden der Stock-`nvidia-modeset.ko` (Nutzer):** definitiv Stock-`nvidia-modeset.ko`, Bridge per
+  `depmod`. Test mit kmod 31: nur `override nvidia …` mit einer Bridge namens `nvidia` löst die Symbole
+  zuverlässig auf (Abschnitt 5, 615-3a). Umsetzung wartet auf das OK des Nutzers zum Umbenennen.
 
 - **615-3a IN_USE (Agent, Nutzer: ja; Laden per `insmod` wie bei 580):** `df26777a` auf `pr/modeset-bridge-615`,
   gemergt. `nvidia-modeset`-Öffnungen ohne `reset_aware` zählen als externe Kernel-Clients ins IN_USE-Bit; der
