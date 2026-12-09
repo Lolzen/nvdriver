@@ -1827,6 +1827,8 @@ pub(crate) fn gr_object_alloc(
             // (0, 1, 2) get unique TSG-slot-indexed VAs so multiple TSGs sharing one VA space never collide.
             const IDS: [u16; 10] = [0, 1, 2, 3, 4, 5, 6, 9, 10, 11];
             const STRIDE: u64 = 0x0200_0000;
+            // the attribute CB of a GB205 is 50 MiB, and must be aligned to its size
+            const GLOBAL_STRIDE: u64 = 0x1000_0000;
             const TSG_STRIDE: u64 = 0x0600_0000;
             mapped_root = root;
             let privileged = g.objs.chan[c].privileged;
@@ -1870,7 +1872,7 @@ pub(crate) fn gr_object_alloc(
                 } else if id < 3 {
                     KERNEL_CTX_TSG_VA_BASE + (t as u64) * TSG_STRIDE + u64::from(id) * STRIDE
                 } else {
-                    KERNEL_CTX_VA_START + (slot_idx as u64) * STRIDE
+                    KERNEL_CTX_VA_START + (slot_idx as u64) * GLOBAL_STRIDE
                 };
                 if mapped {
                     // Kernel/shared GR context buffers must never be writable (or accessible) by
@@ -2219,7 +2221,15 @@ pub(crate) fn work_submit_token(g: &mut Ga10xGpu, client: u32, object: u32) -> O
     let token = u32::from(gb20x) << 30 | u32::from(g.runlist[engine]) << 16 | (ch.chid & 0xfff);
     let notif_off = u64::from(ch.notif_index.max(1)) * 16;
     // `kchannelUpdateNotifierMem` -> `notifyFillNvNotification` (the channel's error-context memory descriptor)
-    let _ = write_notification(g, &ch, notif_off, NvNotificationLayout::NvNotification, token, 0, 0xffff);
+    let _ = write_notification(
+        g,
+        &ch,
+        notif_off,
+        NvNotificationLayout::NvNotification,
+        token,
+        0,
+        0xffff,
+    );
     Some(token)
 }
 
@@ -2266,14 +2276,19 @@ fn write_notification(
         let _ = fw::wr32(&mut rec, 4, w1);
         let _ = fw::wr32(&mut rec, 8, info32);
         let gpu_id = unsafe { nv_rs_pci_gpu_id(g.mem.regs.0) };
-        let tail = tail.to_le_bytes();
+        let mut tail_bytes = [0u8; 4];
+        let _ = fw::wr32(&mut tail_bytes, 0, tail);
         // the record, then info16 + status in one store (status last, as both fills order it); a record not
         // written gets no status, and the fill counts only when the status was written too
-        if unsafe { nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, base, rec.as_ptr(), rec.len()) } != 0 {
+        if unsafe { nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, base, rec.as_ptr(), rec.len()) }
+            != 0
+        {
             return false;
         }
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-        unsafe { nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, base + 12, tail.as_ptr(), tail.len()) == 0 }
+        unsafe {
+            nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, base + 12, tail_bytes.as_ptr(), 4) == 0
+        }
     } else if ch.err_vram && ch.err_pa != 0 {
         let base = ch.err_pa + off;
         g.mem.wr32(base + 8, info32);
@@ -2757,9 +2772,14 @@ fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
         return RcTarget::Nobody;
     }
     if rc.gfid != 0 {
-        return if rc.has_info_type { RcTarget::Nobody } else { RcTarget::Subdevices };
+        return if rc.has_info_type {
+            RcTarget::Nobody
+        } else {
+            RcTarget::Subdevices
+        };
     }
-    let by_chid = !rc.has_info_type || rc.info_type == nv_rs_core::gpu::gsp_event::RC_CHANNEL_INFO_TYPE_CHANNEL_INFO;
+    let by_chid = !rc.has_info_type
+        || rc.info_type == nv_rs_core::gpu::gsp_event::RC_CHANNEL_INFO_TYPE_CHANNEL_INFO;
     let found = if by_chid {
         let Some(rl) = runlist else {
             return RcTarget::Nobody;

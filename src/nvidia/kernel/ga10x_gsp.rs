@@ -39,13 +39,6 @@ unsafe extern "C" {
     fn nv_rs_clock_monotonic_ns() -> u64;
     fn nv_rs_clock_store_alloc(bytes: usize) -> *mut c_void;
     fn nv_rs_clock_store_free(pointer: *mut c_void) -> i32;
-    fn nv_rs_firmware_request(
-        pci: *mut c_void,
-        name: *const u8,
-        data: *mut *const u8,
-        size: *mut usize,
-        handle: *mut *mut c_void,
-    ) -> i32;
     fn nv_rs_firmware_release(handle: *mut c_void);
     fn nv_rs_ga10x_note(pci: *mut c_void, what: *const u8, a: u64, b: u64, c: u64, d: u64);
     fn nv_rs_ga10x_error(pci: *mut c_void, what: *const u8, a: u64, b: u64, c: u64, d: u64);
@@ -1464,32 +1457,9 @@ impl Ga10xGsp {
     /// `request_fw_path` for a path given as bytes (a driver profile's firmware name; `core::str::from_utf8` is not
     /// built with the kernel's return thunks).
     fn request_fw_bytes(&mut self, raw: &[u8]) -> Result<(*const u8, usize, *mut c_void), i32> {
-        if raw.is_empty() || raw.len() >= 96 {
-            return Err(EINVAL);
-        }
-        let mut buf = core::mem::MaybeUninit::<[u8; 96]>::uninit();
-        let dst = buf.as_mut_ptr().cast::<u8>();
-        for (i, &b) in raw.iter().enumerate() {
-            unsafe { ptr::write_volatile(dst.add(i), b) };
-        }
-        unsafe { ptr::write_volatile(dst.add(raw.len()), 0) };
-        let (mut data, mut size, mut handle) = (ptr::null(), 0usize, ptr::null_mut());
-        let rc = unsafe {
-            nv_rs_firmware_request(
-                self.pci,
-                dst.cast_const(),
-                &mut data,
-                &mut size,
-                &mut handle,
-            )
-        };
-        if rc != 0 || data.is_null() {
-            if !handle.is_null() {
-                unsafe { nv_rs_firmware_release(handle) };
-            }
-            return Err(if rc != 0 { rc } else { EIO });
-        }
-        Ok((data, size, handle))
+        let fw = unsafe { crate::firmware_pack::request_bytes(self.pci, raw) }
+            .map_err(crate::firmware_pack::RequestError::errno)?;
+        Ok((fw.data.as_ptr().cast_const(), fw.size, fw.handle.as_ptr()))
     }
 
     /// Builds an unpatched Booter image into an empty slot.
@@ -1652,23 +1622,18 @@ impl Ga10xGsp {
                 );
                 return Err(EOPNOTSUPP);
             };
-            let (mut data, mut size, mut handle) = (ptr::null(), 0usize, ptr::null_mut());
-            let rc = unsafe {
-                nv_rs_firmware_request(self.pci, name.as_ptr(), &mut data, &mut size, &mut handle)
+            let failure = match unsafe { crate::firmware_pack::request_cstr(self.pci, name.as_ptr()) }
+            {
+                Ok(fw) => break (fw.data.as_ptr().cast_const(), fw.size, fw.handle.as_ptr()),
+                Err(failure) => failure,
             };
-            if rc == 0 && !data.is_null() && !handle.is_null() {
-                break (data, size, handle);
-            }
-            if !handle.is_null() {
-                unsafe { nv_rs_firmware_release(handle) };
-            }
-            if rc == ENOENT {
+            if failure == crate::firmware_pack::RequestError::Loader(ENOENT) {
                 if let Some(next) = fallback.take() {
                     active_release = next;
                     continue;
                 }
             }
-            let err = if rc != 0 { rc } else { EIO };
+            let err = failure.errno();
             self.error(b"gsp firmware: request_firmware\0", err as u64, 0, 0, 0);
             return Err(err);
         };
@@ -2352,8 +2317,13 @@ impl Ga10xGsp {
         if m.function < 0x1000 {
             // a reply nobody waits for (`GSP_SET_SYSTEM_INFO`/`SET_REGISTRY` are sent without waiting on 580)
             if m.function != function::GSP_SET_SYSTEM_INFO && m.function != function::SET_REGISTRY {
-                self.note(b"msg ignored (function, length, result)\0", u64::from(m.function), n as u64,
-                    u64::from(m.result), 0);
+                self.note(
+                    b"msg ignored (function, length, result)\0",
+                    u64::from(m.function),
+                    n as u64,
+                    u64::from(m.result),
+                    0,
+                );
             }
             return Ok(());
         }
@@ -2364,12 +2334,24 @@ impl Ga10xGsp {
                 }
             }
             Event::InitDone => {}
-            Event::OsErrorLog { except_type, runlist, chid, text } => {
+            Event::OsErrorLog {
+                except_type,
+                runlist,
+                chid,
+                text,
+            } => {
                 // `_kgspRpcOsErrorLog`: the Xid text goes to the kernel log (`nvErrorLog_va`)
                 self.last_os_error = except_type;
                 unsafe {
-                    nv_rs_ga10x_text(self.pci, b"GSP-RM error log: Xid, runlist, chid\0".as_ptr(), except_type,
-                        runlist, chid, text.as_ptr(), text.len() as u32)
+                    nv_rs_ga10x_text(
+                        self.pci,
+                        b"GSP-RM error log: Xid, runlist, chid\0".as_ptr(),
+                        except_type,
+                        runlist,
+                        chid,
+                        text.as_ptr(),
+                        text.len() as u32,
+                    )
                 };
             }
             Event::RcTriggered(rc) => self.rc_triggered(abi, rc),
@@ -2377,15 +2359,23 @@ impl Ga10xGsp {
                 // `_kgspRpcMMUFaultQueued` (580.178.04) -> `osQueueMMUFaultHandler` -> `nv_schedule_uvm_isr`: UVM's
                 // top half services the shadow fault buffer. nvidia_rs registers no UVM interrupt callback on this
                 // path; the fault stays in GSP-RM's buffer.
-                self.error(b"GSP-RM: MMU fault queued (no UVM fault handler on the GA10x path)\0", 0, 0, 0, 0)
+                self.error(
+                    b"GSP-RM: MMU fault queued (no UVM fault handler on the GA10x path)\0",
+                    0,
+                    0,
+                    0,
+                    0,
+                )
             }
             Event::PostEvent(pe) => {
                 // `_kgspRpcPostEvent`; the first two words of eventData (`Nv2080HotplugNotification`'s plug and
                 // unplug masks for NV2080_NOTIFIERS_HOTPLUG, passed through as event data for other indices)
-                let w = |i: usize| -> u32 {
-                    pe.event_data.get(i * 4..i * 4 + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                let (plug_mask, unplug_mask) = if pe.event_data.len() >= 8 {
+                    let w = |off| nv_rs_core::le::idx::u32(&pe.event_data, off);
+                    (w(0), w(4))
+                } else {
+                    (0, 0)
                 };
-                let (plug_mask, unplug_mask) = if pe.event_data.len() >= 8 { (w(0), w(1)) } else { (0, 0) };
                 let ev = PostedEvent {
                     client: pe.client,
                     event: pe.event,
@@ -2413,18 +2403,36 @@ impl Ga10xGsp {
             }
             Event::LockdownNotice { engaging } => {
                 self.in_lockdown = engaging;
-                self.note(b"GSP-RM: lockdown notice (lockdown)\0", u64::from(engaging), 0, 0, 0);
+                self.note(
+                    b"GSP-RM: lockdown notice (lockdown)\0",
+                    u64::from(engaging),
+                    0,
+                    0,
+                    0,
+                );
             }
             Event::LibosPrint { engine, text } => {
                 // `_kgspRpcUcodeLibosPrint`: a ucode's LibOS print buffer
                 unsafe {
-                    nv_rs_ga10x_text(self.pci, b"GSP-RM ucode print: engine\0".as_ptr(), engine, 0, 0, text.as_ptr(),
-                        text.len() as u32)
+                    nv_rs_ga10x_text(
+                        self.pci,
+                        b"GSP-RM ucode print: engine\0".as_ptr(),
+                        engine,
+                        0,
+                        0,
+                        text.as_ptr(),
+                        text.len() as u32,
+                    )
                 };
             }
             Event::NocatRecord => {
-                self.note(b"GSP-RM: NOCAT record (length, w0)\0", n as u64, u64::from(fw::rd32(p, 0).unwrap_or(0)),
-                    0, 0);
+                self.note(
+                    b"GSP-RM: NOCAT record (length, w0)\0",
+                    n as u64,
+                    u64::from(fw::rd32(p, 0).unwrap_or(0)),
+                    0,
+                    0,
+                );
             }
             Event::EccPossibleErrFastPath => {
                 // `_kgspRpcEccPossibleErrFastPath`: NV_RM_RPC_ECC_NOTIFIER_WRITE_ACK (`_issueRpcAsync`)
@@ -2478,10 +2486,21 @@ impl Ga10xGsp {
                     false
                 };
                 if known {
-                    self.note(b"GSP-RM: recovery action (type, value)\0", u64::from(kind), u64::from(value), 0, 0);
+                    self.note(
+                        b"GSP-RM: recovery action (type, value)\0",
+                        u64::from(kind),
+                        u64::from(value),
+                        0,
+                        0,
+                    );
                 } else {
-                    self.error(b"GSP-RM: recovery action of unknown type (type, value)\0", u64::from(kind),
-                        u64::from(value), 0, 0);
+                    self.error(
+                        b"GSP-RM: recovery action of unknown type (type, value)\0",
+                        u64::from(kind),
+                        u64::from(value),
+                        0,
+                        0,
+                    );
                 }
             }
             Event::FecsError { gr_idx, error_type } => {
@@ -2489,8 +2508,13 @@ impl Ga10xGsp {
                 // `fecsHandleFecsLoggingError`, which resets the FECS context-switch trace buffer; nvidia_rs keeps no
                 // such buffer (no FECS trace event buffer is bound)
                 if !matches!(error_type, 1 | 2) {
-                    self.error(b"GSP-RM: FECS error of unknown type (gr, type)\0", u64::from(gr_idx),
-                        u64::from(error_type), 0, 0);
+                    self.error(
+                        b"GSP-RM: FECS error of unknown type (gr, type)\0",
+                        u64::from(gr_idx),
+                        u64::from(error_type),
+                        0,
+                        0,
+                    );
                 }
             }
             Event::UpdateGspTrace { records } => {
@@ -2528,10 +2552,16 @@ impl Ga10xGsp {
 
     /// `_kgspRpcRCTriggered` up to the channel's object state (the GPU level finishes it, `take_rc`). 580.178.04
     /// first acknowledges a `ROBUST_CHANNEL_FAST_PATH_ERROR` record with `ECC_NOTIFIER_WRITE_ACK` and stops there.
-    fn rc_triggered(&mut self, abi: &nv_rs_core::gpu::gsp_event::RpcAbi, rc: nv_rs_core::gpu::gsp_event::RcTriggered) {
+    fn rc_triggered(
+        &mut self,
+        abi: &nv_rs_core::gpu::gsp_event::RpcAbi,
+        rc: nv_rs_core::gpu::gsp_event::RcTriggered,
+    ) {
         use nv_rs_core::gpu::gsp_event as ge;
         // 580.178.04 (no `ECC_POSSIBLE_ERR_FAST_PATH` event): the fast-path ack rides on RC_TRIGGERED
-        if abi.event("ECC_POSSIBLE_ERR_FAST_PATH").is_none() && rc.except_type == ge::ROBUST_CHANNEL_FAST_PATH_ERROR {
+        if abi.event("ECC_POSSIBLE_ERR_FAST_PATH").is_none()
+            && rc.except_type == ge::ROBUST_CHANNEL_FAST_PATH_ERROR
+        {
             self.ecc_ack_pending = true;
             return;
         }
@@ -2550,7 +2580,9 @@ impl Ga10xGsp {
             scope: rc.scope,
             partition_attribution_id: rc.partition_attribution_id,
             has_info_type: rc.channel_info_type.is_some(),
-            info_type: rc.channel_info_type.unwrap_or(ge::RC_CHANNEL_INFO_TYPE_CHANNEL_INFO),
+            info_type: rc
+                .channel_info_type
+                .unwrap_or(ge::RC_CHANNEL_INFO_TYPE_CHANNEL_INFO),
             instblk: rc.instblk_addr.unwrap_or(0),
             instblk_aperture: rc.instblk_aperture.unwrap_or(0),
             cpu_writes_notifier: rc.channel_info_type.is_some(),
@@ -2564,8 +2596,13 @@ impl Ga10xGsp {
             self.rc_count += 1;
             unsafe { nv_rs_rmapi_engine_events_later() };
         } else {
-            self.error(b"GSP-RM: RC queue full, record dropped (engine, chid, type)\0", u64::from(rc.nv2080_engine),
-                u64::from(rc.chid), u64::from(rc.except_type), 0);
+            self.error(
+                b"GSP-RM: RC queue full, record dropped (engine, chid, type)\0",
+                u64::from(rc.nv2080_engine),
+                u64::from(rc.chid),
+                u64::from(rc.except_type),
+                0,
+            );
         }
     }
 
@@ -2601,13 +2638,15 @@ impl Ga10xGsp {
         let within = |q: u64| q != 0 && from < q && q <= to;
         let cap = POSTED_EVENT_RING;
         let head = usize::from(self.posted_head);
-        (0..usize::from(self.posted_count)).any(|k| within(self.posted_events[(head + k) % cap].rc_seq))
+        (0..usize::from(self.posted_count))
+            .any(|k| within(self.posted_events[(head + k) % cap].rc_seq))
             || (0..usize::from(self.rc_count)).any(|k| self.rc_at(k).is_some_and(|r| within(r.seq)))
     }
 
     /// The `k`-th queued `RC_TRIGGERED` record, oldest first.
     pub(crate) fn rc_at(&self, k: usize) -> Option<RcRecord> {
-        (k < usize::from(self.rc_count)).then(|| self.rc_ring[(usize::from(self.rc_head) + k) % RC_RING])
+        (k < usize::from(self.rc_count))
+            .then(|| self.rc_ring[(usize::from(self.rc_head) + k) % RC_RING])
     }
 
     /// Replaces the `k`-th queued `RC_TRIGGERED` record (renamed to a surviving channel of its TSG).
@@ -2635,7 +2674,8 @@ impl Ga10xGsp {
     pub(crate) fn forget_posts(&mut self, client: u32, handle: u32) {
         self.drop_posts(|ev| {
             ev.client == client
-                && ((ev.scope == SCOPE_OBJECT && ev.object == handle) || (ev.scope == SCOPE_GSP && ev.event == handle))
+                && ((ev.scope == SCOPE_OBJECT && ev.object == handle)
+                    || (ev.scope == SCOPE_GSP && ev.event == handle))
         });
     }
 
@@ -2648,7 +2688,10 @@ impl Ga10xGsp {
     /// Removes the queued notifications `gone` selects, keeping the others in order.
     fn drop_posts(&mut self, gone: impl Fn(&PostedEvent) -> bool) {
         let cap = POSTED_EVENT_RING;
-        let (head, n) = (usize::from(self.posted_head), usize::from(self.posted_count));
+        let (head, n) = (
+            usize::from(self.posted_head),
+            usize::from(self.posted_count),
+        );
         let mut kept = 0usize;
         for k in 0..n {
             let ev = self.posted_events[(head + k) % cap];
@@ -2689,11 +2732,18 @@ impl Ga10xGsp {
             return;
         }
         self.ecc_ack_pending = false;
-        let Some(f) = nv_rs_core::gpu::gsp_event::active().function("ECC_NOTIFIER_WRITE_ACK") else {
+        let Some(f) = nv_rs_core::gpu::gsp_event::active().function("ECC_NOTIFIER_WRITE_ACK")
+        else {
             return;
         };
         if let Err(e) = self.send_async(f, &[]) {
-            self.error(b"ECC_NOTIFIER_WRITE_ACK not sent (errno)\0", e as u64, 0, 0, 0);
+            self.error(
+                b"ECC_NOTIFIER_WRITE_ACK not sent (errno)\0",
+                e as u64,
+                0,
+                0,
+                0,
+            );
             // a full command queue published nothing: the ack stays owed and goes with the next flush
             if e == ETIMEDOUT {
                 self.ecc_ack_pending = true;
@@ -2901,7 +2951,9 @@ impl Ga10xGsp {
             self.rpc_seq = self.rpc_seq.wrapping_add(1);
             match self.push(function, &buf[..tx_len], seq) {
                 Err(e) => Err((e, false)),
-                Ok(()) => self.wait(function, seq, buf, RPC_TIMEOUT_MS).map_err(|e| (e, true)),
+                Ok(()) => self
+                    .wait(function, seq, buf, RPC_TIMEOUT_MS)
+                    .map_err(|e| (e, true)),
             }
         };
         self.flush_async();
