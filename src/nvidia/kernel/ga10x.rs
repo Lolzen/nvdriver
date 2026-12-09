@@ -1934,6 +1934,8 @@ impl Ga10xGpu {
                 self.internal_control(nv_rs_core::rmapi::rusd::cmd_init_user_shared_data(), &mut p);
             self.rusd_linked = false;
         }
+        // `kgmmuFaultBufferReplayableDestroy`: GSP-RM lets go of the replayable fault buffer before it unloads
+        crate::ga10x_faults::unlink(self);
         crate::ga10x_events::stop(self, true);
         crate::ga10x_objects::release_all(self);
         for i in [3usize, 4, 5, 6, 10, 11] {
@@ -1947,9 +1949,12 @@ impl Ga10xGpu {
         self.mem.fini();
         let mut dma_leaked = false;
         let mut pending_hbm_baseline = 0u32;
+        // no GSP-RM, no DMA into the fault buffer
+        let mut gsp_dma_stopped = self.gsp.is_null();
         if !self.gsp.is_null() {
             let gsp = unsafe { &mut *self.gsp };
             let fini = gsp.fini();
+            gsp_dma_stopped = fini.dma_closed;
             if fini.dma_closed {
                 // GSP-RM and the falcons are stopped: the system memory of the GPU's objects can go too
                 dma_leaked = !self.sys.close();
@@ -1978,6 +1983,7 @@ impl Ga10xGpu {
                 );
             }
         }
+        crate::ga10x_faults::release(self.gpu_id, gsp_dma_stopped);
         ga10x_gsp::free(self.scratch);
         self.scratch = ptr::null_mut();
         (dma_leaked, pending_hbm_baseline)
@@ -1985,6 +1991,8 @@ impl Ga10xGpu {
 
     #[inline(never)]
     fn quarantine_skipped_teardown(&mut self) {
+        // GSP-RM was not unloaded: it keeps the replayable fault buffer, which is no longer consumed
+        crate::ga10x_faults::release(self.gpu_id, false);
         crate::ga10x_events::stop(self, false);
         self.mem.fini();
         if !self.gsp.is_null() {
@@ -2324,6 +2332,7 @@ fn publish_facts(gpu_id: u32) {
         let (base, last, uuid) = (g.mem.info.heap_base, g.mem.client_last, g.mem.info.uuid);
         unsafe { crate::rmapi_node::ga10x_facts(gpu_id, base, last, uuid) };
         unsafe { crate::rmapi_node::ga10x_rusd_link(g) };
+        crate::ga10x_faults::link(g);
         g.apply_boot_clock_offsets_locked();
         g.poll_telemetry_locked(true);
     }
