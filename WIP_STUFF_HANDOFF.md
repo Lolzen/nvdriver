@@ -364,6 +364,17 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
   `serverFreeResourceRpcUnderLock` (zitiert seit #1025), dazu der neue Digest in `facts.json`. Sonst unverändert:
   `rpc.json`, Klassen-DB, Keys, Facts-Werte, Vektoren und Berichte (620: 38 zu portieren, 621: 0). [OFF]
   `generate --check` grün. Upstream bringen #980 und #1025 die Einträge nicht mit; dort beim nächsten `add`.
+- **Trial `run-20261209-134213` [HW], aber im 580-Modus** (ohne `GSP_RM=615` gestartet: `gsp_abi=580`,
+  `driver_version=580.178.04`, extrahierte 580-Userspace).
+  - Stand: Code `wip-stuff` bei `af04a89a`, Baum `-dirty`, Modul sha256 `46791da3…`.
+  - **Alle Schritte rc=0, `result=pass`, `tainted` blieb bei 12288:** insmod, Knoten, First-Open, `smi -L/-q`,
+    `cuda_basic` (Roundtrip ok), Parity-Suite (`passed: true`, alle `*_ok` true) sowie perf1–3.
+  - **Leistung im Rahmen der 615-Referenz:** HBM D2D 918 GB/s (Referenz 806–828), FP16-GEMM 169.6 TFLOPS (170–173),
+    FP32 59.3 (55–56), PCIe H2D/D2H 23.9/25.2 GB/s (23–24).
+  - `dmesg` ohne Fehler; der RUSD-Puffer ist verlinkt.
+  - **Bedeutung:** Regressionsbeleg für den 580-Pfad von `wip-stuff` auf der 4090. **615-1 ist damit nicht
+    erledigt**; dafür ist `sudo GSP_RM=615 … run` nötig.
+  - `prepare` hängt nicht vom Modus ab und kann für denselben Commit wiederverwendet werden.
 - **615-1 `prepare`, erster Versuch:** Abbruch, weil der Offline-Gate bei `test_dma_bridge` scheiterte.
   - Ursache war ein **ICE von rustc 1.100.0** beim Bauen eines rlib der Fixture
     (`rustc_resolve/src/ident.rs:1174`, `!module.has_unexpanded_invocations`), kein Codefehler. Die
