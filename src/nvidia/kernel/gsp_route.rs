@@ -20,7 +20,7 @@ use nv_rs_core::rmapi::mem_mapper::{
     classify_mm_map_result, pump_mapper_slots, MemMapperNode, MemMapperQueue,
 };
 use nv_rs_core::rmapi::memory::{Backing, OsMemory};
-use nv_rs_core::rmapi::notify_action::NotifyAction;
+use nv_rs_core::rmapi::notify_action::{self, NotifyAction};
 use nv_rs_core::rmapi::pid_info as pi;
 use nv_rs_core::rmapi::rusd;
 
@@ -858,7 +858,7 @@ fn drop_mirror_slot(
     if e.class == 0xa06c || is_gsp_channel_class(e.class) || e.class == 0x2080 {
         gpu_nice.remove_object(client, e.object);
     }
-    if e.class == 0x2080 {
+    if e.class == 0x2080 || is_nvdisp_api_class(e.class) {
         clear_nonstall_actions_object(client, e.object);
     }
     if let Some(g) = g {
@@ -2040,6 +2040,16 @@ pub(crate) fn pre(
                 wr(top, 28, nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0);
                 return Some(0);
             }
+        }
+        // NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION (flags 0x8, not ROUTE_TO_PHYSICAL): CPU-RM's own handler on the
+        // NvDispApi's actions; GSP-RM is not told ([`disp_set_notification`])
+        0xc370_0901 if is_nvdisp_api_class(m.class) && params.len() >= 16 => {
+            wr(
+                top,
+                28,
+                disp_set_notification(g, node, client, object, params),
+            );
+            return Some(0);
         }
         // NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO (4 B: hEvent @ +0): 100% host-side in 580.196.07
         // (`subdeviceCtrlCmdEventSetTriggerFifo_IMPL` `0x2c2320` -> `engineNonStallIntrNotifyEvent`
@@ -6326,7 +6336,8 @@ fn is_disp_dma_channel_class(class: u32) -> bool {
 /// `kdispGetPBTargetAperture_v03_00` (`0x1a2d10`).
 ///
 /// `MAX_NONSTALL_ACTIONS`: the `notifyActions` of every subdevice (stock: an array of `NV2080_NOTIFIERS_MAXCOUNT` per
-/// subdevice), shared by all GPUs; entries go with their subdevice or client.
+/// subdevice) and NvDispApi (`NVC370_NOTIFIERS_MAXCOUNT` per object), shared by all GPUs; entries go with their object
+/// or client.
 const MAX_NONSTALL_ACTIONS: usize = 1024;
 
 #[derive(Clone, Copy)]
@@ -6473,7 +6484,8 @@ fn nonstall_action(client: u32, source: u32, ev_idx: u32) -> u32 {
 
 /// `pSubdevice->notifyActions[idx]` as CPU-RM keeps it for an event GSP-RM serves: recorded when GSP-RM accepted
 /// `NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION` (`subdeviceCtrlCmdEventSetNotification_IMPL` forwards on a FW client and
-/// then records the action), DISABLE until then. Shares the table with the non-stall actions (same subdevice array).
+/// then records the action), DISABLE until then. Shares the table with the non-stall actions (same subdevice array)
+/// and with the NvDispApi actions ([`disp_set_notification`]), which read the same way with `rc_seq` 0.
 /// For an RC notification (`rc_seq` = its record's `RcRecord::seq`, 0 for any other) the action in force when the
 /// record was queued applies ([`NotifyAction::action_for`]): stock handled the record then.
 fn subdevice_action(client: u32, source: u32, ev_idx: u32, rc_seq: u64) -> u32 {
@@ -6484,14 +6496,93 @@ fn subdevice_action(client: u32, source: u32, ev_idx: u32, rc_seq: u64) -> u32 {
         .map_or(0, |e| e.act.action_for(rc_seq))
 }
 
-/// `gpuNotifySubDeviceEvent`: "reset if single shot notify action", on every subdevice of `gpu` the notification
-/// reached (for an RC notification, the arm in force when its record was queued, as in [`subdevice_action`]).
-fn subdevice_single_shot_done(gpu: u32, ev_idx: u32, rc_seq: u64) {
+/// NvDispApi: the display object classes `nvdispapiConstructHal_IMPL` (615 disp_objs.c:176) gives
+/// `NVC370_NOTIFIERS_MAXCOUNT` notifiers.
+fn is_nvdisp_api_class(class: u32) -> bool {
+    matches!(
+        class,
+        0xc370 | 0xc570 | 0xc670 | 0xc770 | 0xc970 | 0xca70 | 0xcb70
+    )
+}
+
+/// `clc370_notification.h`: `NVC370_NOTIFIERS_BEGIN` is `NV5070_NOTIFIERS_MAXCOUNT` (1); RG_SEM, WIN_SEM, MAXCOUNT
+/// follow it.
+const NVC370_NOTIFIERS_RG_SEM_NOTIFICATION: u32 = 1;
+const NVC370_NOTIFIERS_WIN_SEM_NOTIFICATION: u32 = 2;
+const NVC370_NOTIFIERS_MAXCOUNT: u32 = 3;
+
+/// `dispapiCtrlCmdEventSetNotification_IMPL` (615 disp_objs.c:587, the same in 580) for NvDispApi `object`, on
+/// `NVC370_CTRL_EVENT_SET_NOTIFICATION_PARAMS` (`subDeviceInstance` +0, `hEvent` +4, `event` +8, `action` +12).
+/// The actions start DISABLE (`_dispapiNotifierInit`) and share the subdevice actions' table; a missing entry
+/// reads DISABLE ([`subdevice_action`]). Status order as stock: no event on the object, event index, subdevice
+/// instance, then the action.
+fn disp_set_notification(
+    g: &Ga10xGpu,
+    node: &Node,
+    client: u32,
+    object: u32,
+    params: &[u8],
+) -> u32 {
+    let sub_inst = rd(params, 0);
+    let h_event = rd(params, 4);
+    let ev_idx = rd(params, 8);
+    let action = rd(params, 12);
+    let mut on_object = node
+        .classes
+        .events
+        .events
+        .iter()
+        .flatten()
+        .filter(|e| e.client == client && e.source == object);
+    // "NV01_EVENT must have been plugged into this subdevice"
+    let Some(first) = on_object.next() else {
+        return ST_INVALID_STATE;
+    };
+    if ev_idx >= NVC370_NOTIFIERS_MAXCOUNT {
+        return ST_INVALID_ARGUMENT;
+    }
+    // gpumgrGetSubDeviceMaxValuePlus1 (gpu_mgr.c:1863): 1 without SLI, which nvdriver does not run
+    if sub_inst >= 1 {
+        return ST_INVALID_ARGUMENT;
+    }
+    match action {
+        notify_action::SINGLE | notify_action::REPEAT => {
+            // "must be in disabled state to transition to an active state"
+            if subdevice_action(client, object, ev_idx, 0) != notify_action::DISABLE {
+                return ST_INVALID_STATE;
+            }
+            // bindEventNotificationToSubdevice: hEvent is in the object's event list
+            if first.handle != h_event && !on_object.any(|e| e.handle == h_event) {
+                return ST_INVALID_STATE;
+            }
+            if !set_nonstall_action(g, client, object, ev_idx, action, true) {
+                return nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0;
+            }
+            // the display interrupts were armed when the event was allocated on the object
+            0
+        }
+        notify_action::DISABLE => {
+            let _ = set_nonstall_action(g, client, object, ev_idx, action, false);
+            0
+        }
+        _ => ST_INVALID_ARGUMENT,
+    }
+}
+
+/// "reset if single shot notify action" (`gpuNotifySubDeviceEvent` for a subdevice, `kdispNotifyEvent` for an
+/// NvDispApi) on every object of `gpu` the notification reached (`reached`: client, object and its mirror); for an RC
+/// notification the arm in force when its record was queued, as in [`subdevice_action`].
+fn single_shot_done(
+    gpu: u32,
+    ev_idx: u32,
+    rc_seq: u64,
+    reached: impl Fn(u32, u32, &Mirror) -> bool,
+) {
     let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
     for e in table.iter_mut() {
-        if e.used && e.ev_idx == ev_idx && e.act.action_for(rc_seq) == 1 {
+        if e.used && e.ev_idx == ev_idx && e.act.action_for(rc_seq) == notify_action::SINGLE {
             if let Some(m) = find(e.client, e.source) {
-                if m.class == 0x2080 && m.gpu == gpu {
+                if m.gpu == gpu && reached(e.client, e.source, &m) {
                     e.act.single_shot_done(rc_seq);
                     NONSTALL_ACTION_GEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 }
@@ -6957,10 +7048,7 @@ fn disp_channel_num(node: &Node, client: u32, h_channel: u32) -> Option<u32> {
         .classes
         .find(client, h_channel)
         .map_or(0, |e| e.instance);
-    if matches!(
-        cls,
-        0xc370 | 0xc570 | 0xc670 | 0xc770 | 0xc970 | 0xca70 | 0xcb70
-    ) {
+    if is_nvdisp_api_class(cls) {
         return Some(0x7f);
     }
     use nv_rs_core::gpu::display::display_channels::{nvdisp_v0300_channel_num, DispChannelClass};
@@ -8092,7 +8180,7 @@ fn deliver_gsp_posts(node: &Node, g: &mut crate::ga10x::Ga10xGpu, gpu: u32) -> b
             }
         }
         if pe.scope == crate::ga10x_gsp::SCOPE_SUBDEVICE {
-            subdevice_single_shot_done(gpu, idx, pe.rc_seq);
+            single_shot_done(gpu, idx, pe.rc_seq, |_, _, m| m.class == 0x2080);
         }
     }
     kcb_ring_full
@@ -8136,6 +8224,8 @@ unsafe fn gpu_events(
                 }
                 if awaken_win != 0 || awaken_core != 0 || win_sem != 0 || any_rg_sem {
                     let mut requeue_disp = false;
+                    let mut rg_sem_requeued = false;
+                    let mut win_sem_requeued = false;
                     for e in events.events.iter().flatten() {
                         let nidx = e.notify_index & 0xffff;
                         if e.gpu_id != gpu || nidx > 2 {
@@ -8159,10 +8249,15 @@ unsafe fn gpu_events(
                             m_src.class,
                             0xc37d | 0xc57d | 0xc67d | 0xc77d | 0xc97d | 0xca7d | 0xcb7d
                         );
-                        let is_disp_obj = matches!(
-                            m_src.class,
-                            0xc370 | 0xc570 | 0xc670 | 0xc770 | 0xc970 | 0xca70 | 0xcb70
-                        );
+                        let is_disp_obj = is_nvdisp_api_class(m_src.class);
+                        // `kdispNotifyEvent`: an NvDispApi notifier reaches its events only while its action is not
+                        // DISABLE (`dispapiCtrlCmdEventSetNotification`, [`disp_set_notification`])
+                        let disp_act = if is_disp_obj {
+                            subdevice_action(e.client, e.source, nidx, 0)
+                        } else {
+                            notify_action::DISABLE
+                        };
+                        let disp_on = disp_act != notify_action::DISABLE;
                         let win_hit =
                             is_win && src_inst < 32 && (awaken_win & (1 << src_inst)) != 0;
                         let core_hit = is_core && awaken_core != 0;
@@ -8195,7 +8290,7 @@ unsafe fn gpu_events(
                                 nv_rs_rmapi_file_post(os.file);
                             }
                         }
-                        if is_disp_obj && win_sem != 0 && nidx == 2 {
+                        if disp_on && win_sem != 0 && nidx == 2 {
                             if e.callback_fn != 0 {
                                 let cb = crate::ga10x_events::PendingKernelCb {
                                     client: e.client,
@@ -8211,6 +8306,7 @@ unsafe fn gpu_events(
                                 if !queue_or_defer_kcb(g, gpu, cb, &mut kcb_ring_full) {
                                     g.ev.requeue_win_sem(win_sem);
                                     requeue_disp = true;
+                                    win_sem_requeued = true;
                                 }
                             } else if let Some(os) =
                                 events.os.iter().flatten().find(|o| o.serial == e.record)
@@ -8218,8 +8314,9 @@ unsafe fn gpu_events(
                                 nv_rs_rmapi_file_post(os.file);
                             }
                         }
-                        if is_disp_obj && any_rg_sem && nidx == 1 {
-                            for (head, &sem_bits) in rg_sem.iter().enumerate() {
+                        if disp_on && any_rg_sem && nidx == 1 {
+                            // stock notifies each (head, semaphore) in turn; a SINGLE action is consumed by the first
+                            'rg: for (head, &sem_bits) in rg_sem.iter().enumerate() {
                                 if sem_bits == 0 {
                                     continue;
                                 }
@@ -8242,15 +8339,34 @@ unsafe fn gpu_events(
                                         if !queue_or_defer_kcb(g, gpu, cb, &mut kcb_ring_full) {
                                             g.ev.requeue_rg_sem(head, 1 << sem_idx);
                                             requeue_disp = true;
+                                            rg_sem_requeued = true;
                                         }
                                     } else if let Some(os) =
                                         events.os.iter().flatten().find(|o| o.serial == e.record)
                                     {
                                         nv_rs_rmapi_file_post(os.file);
                                     }
+                                    if disp_act == notify_action::SINGLE {
+                                        break 'rg;
+                                    }
                                 }
                             }
                         }
+                    }
+                    // a requeued notification is delivered again later and consumes the SINGLE arm then
+                    let listens = |c: u32, s: u32, m: &Mirror| {
+                        is_nvdisp_api_class(m.class)
+                            && events
+                                .events
+                                .iter()
+                                .flatten()
+                                .any(|e| e.client == c && e.source == s)
+                    };
+                    if any_rg_sem && !rg_sem_requeued {
+                        single_shot_done(gpu, NVC370_NOTIFIERS_RG_SEM_NOTIFICATION, 0, listens);
+                    }
+                    if win_sem != 0 && !win_sem_requeued {
+                        single_shot_done(gpu, NVC370_NOTIFIERS_WIN_SEM_NOTIFICATION, 0, listens);
                     }
                     if requeue_disp {
                         g.ev.requeue_pending(1 << crate::ga10x_events::SLOT_DISP);
