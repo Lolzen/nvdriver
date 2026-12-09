@@ -8638,10 +8638,18 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         } else {
             None
         };
+        let gpus = &*self.gpus;
         let classes = &mut *self.classes;
         let entries = &classes.entries;
         let client = object.client;
-        // Objects that implement INotifier (Subdevice, Channel, EngineObject, and display/sync BinaryApi).
+        // Objects that implement INotifier (Subdevice, Channel, EngineObject, display/sync BinaryApi, and ContextDma:
+        // `ContextDma` derives from `Notifier`, and the RC paths notify its events through `notifyEvents`). Only the
+        // GSP-RM path delivers RC notifications (`gsp_route.rs`, `rc_ctxdma_post`), so a context DMA is a source where
+        // a GPU run by GSP-RM can name it as a channel's error context: its own GPU's, or any for one of the client.
+        let ctxdma_delivered = |gpu_id: u32| match gpu_id {
+            0 => gpus.any_uses_gsp_rm(),
+            id => gpus.facts(id).is_some_and(|f| f.uses_gsp_rm()),
+        };
         let source = |handle: u32| {
             let entry = entries
                 .iter()
@@ -8650,6 +8658,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             let kind = match entry.kind {
                 Kind::Subdevice => event::Source::Subdevice,
                 Kind::Channel | Kind::EngineObject | Kind::BinaryApi => event::Source::Notifier,
+                Kind::ContextDma if ctxdma_delivered(entry.gpu_id) => event::Source::Notifier,
                 Kind::Memory if entry.is_notifier => event::Source::Notifier,
                 _ => return None,
             };

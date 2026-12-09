@@ -37,6 +37,7 @@ pub mod gpu;
 pub mod mem_mapper;
 pub mod memory;
 pub mod node;
+pub mod notify_action;
 pub mod nvml_ctrl;
 pub mod pid_info;
 pub mod providers;
@@ -60,6 +61,8 @@ mod gp100_clock_stock_tests;
 mod gpu_tests;
 #[cfg(test)]
 mod memory_tests;
+#[cfg(test)]
+mod notify_action_tests;
 #[cfg(test)]
 mod oracle_tests;
 #[cfg(test)]

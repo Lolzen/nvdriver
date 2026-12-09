@@ -1,0 +1,343 @@
+//! `gsp_event`: every release's RPC interface is decodable by name, and one that is not is detected.
+
+use super::*;
+
+fn abis() -> impl Iterator<Item = &'static RpcAbi> {
+    core::iter::once(&base::BASE).chain(crate::profile::PROFILES.iter().map(|p| p.rpc))
+}
+
+#[test]
+fn every_release_is_ported() {
+    for abi in abis() {
+        assert_eq!(
+            unported(abi),
+            None,
+            "{}: dispatched event not in HANDLED",
+            abi.release
+        );
+        assert_eq!(
+            missing_field(abi),
+            None,
+            "{}: decode reads a field the release lacks",
+            abi.release
+        );
+        // every dispatched event decodes to its own handling, given a payload of its structure's size
+        for d in abi.dispatch {
+            let size = abi.layout(d.structure).map_or(0, |s| s.bytes as usize);
+            // the largest structure is rpc_nvlink_inband_received_data_4096_v17_00 (4100 bytes)
+            let zero = [0u8; 8192];
+            let e = decode(abi, d.event, &zero[..size.min(zero.len())]);
+            assert!(
+                !matches!(e, Event::Unexpected { .. } | Event::Truncated { .. }),
+                "{}: {} decodes as {:?}",
+                abi.release,
+                d.name,
+                e
+            );
+        }
+    }
+    // every HANDLED name is dispatched by some release
+    for name in HANDLED {
+        let anywhere = abis().any(|a| a.dispatch.iter().any(|d| d.name == *name));
+        assert!(anywhere, "{name} is dispatched by no release");
+    }
+}
+
+#[test]
+fn numbering_is_per_release() {
+    let base = &base::BASE;
+    assert_eq!(base.release, "580.178.04");
+    assert_eq!(
+        base.event("NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE"),
+        Some(0x1023)
+    );
+    assert_eq!(base.event("TRIGGER_BUGCHECK"), None);
+    assert_eq!(base.num_events, 0x1024);
+    assert!(matches!(
+        decode(base, 0x1023, &[]),
+        Event::Absent(Absent {
+            name: "NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE",
+            ..
+        })
+    ));
+    for p in crate::profile::PROFILES.iter() {
+        let abi = p.rpc;
+        assert_eq!(abi.release, p.version);
+        assert_eq!(abi.event("TRIGGER_BUGCHECK"), Some(0x1023));
+        assert_eq!(
+            abi.event("NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE"),
+            Some(0x102d)
+        );
+        assert_eq!(
+            decode(abi, 0x1023, &0x1234u32.to_le_bytes()),
+            Event::TriggerBugcheck { code: 0x1234 }
+        );
+        // 615.71.09+ do not dispatch the CPU sequencer or MMU_FAULT_QUEUED: "Unexpected RPC event"
+        assert_eq!(
+            decode(abi, 0x1002, &[]),
+            Event::Unexpected {
+                name: Some("GSP_RUN_CPU_SEQUENCER")
+            }
+        );
+        assert!(matches!(decode(abi, 0x1005, &[]), Event::Unexpected { .. }));
+    }
+    let seq = base.layout("rpc_run_cpu_sequencer_v17_00").unwrap().bytes as usize;
+    assert_eq!(
+        decode(base, 0x1002, &[0u8; 64][..seq]),
+        Event::RunCpuSequencer
+    );
+    assert_eq!(decode(base, 0x1005, &[]), Event::MmuFaultQueued);
+}
+
+/// The 580.178.04 offsets nvidia_rs read before the layouts were extracted (REA of `_kgspRpcDrainEvents`,
+/// `kernel/ga10x_gsp.rs`): the extraction agrees.
+#[test]
+fn base_layouts_match_rea() {
+    let post = base::BASE.layout("rpc_post_event_v17_00").unwrap();
+    let at = |n| post.field(n).unwrap().offset;
+    assert_eq!(
+        (
+            at("notifyIndex"),
+            at("info16"),
+            at("status"),
+            at("bNotifyList"),
+            at("eventData")
+        ),
+        (0x08, 0x10, 0x14, 0x1c, 0x1d)
+    );
+    let rc = base::BASE.layout("rpc_rc_triggered_v17_02").unwrap();
+    assert_eq!(rc.field("mmuFaultAddrLo").unwrap().offset, 28);
+    assert_eq!(rc.field("mmuFaultAddrHi").unwrap().offset, 32);
+    assert!(rc.field("rcChannelInfoType").is_none());
+}
+
+fn rc_payload(abi: &RpcAbi, set: &[(&str, u64)]) -> std::vec::Vec<u8> {
+    let st = abi.layout("rpc_rc_triggered_v17_02").unwrap();
+    let mut p = std::vec![0u8; st.bytes as usize];
+    for (name, v) in set {
+        let f = st.field(name).unwrap();
+        for i in 0..f.size as usize {
+            p[f.offset as usize + i] = (v >> (8 * i)) as u8;
+        }
+    }
+    p
+}
+
+extern crate std;
+
+#[test]
+fn rc_triggered_follows_each_layout() {
+    let fields: &[(&str, u64)] = &[
+        ("nv2080EngineType", 1),
+        ("chid", 7),
+        ("exceptType", 31),
+        ("scope", 1),
+        ("mmuFaultAddrLo", 0x1000),
+        ("mmuFaultAddrHi", 2),
+    ];
+    let p580 = rc_payload(&base::BASE, fields);
+    let e = decode(&base::BASE, 0x1004, &p580);
+    let Event::RcTriggered(rc) = e else {
+        panic!("{e:?}")
+    };
+    assert_eq!(
+        (rc.chid, rc.except_type, rc.mmu_fault_addr),
+        (7, 31, 0x2_0000_1000)
+    );
+    assert_eq!(
+        (rc.channel_info_type, rc.hang_debug_dump_staged),
+        (None, None)
+    );
+    for p in crate::profile::PROFILES.iter() {
+        let mut f = fields.to_vec();
+        f.push(("rcChannelInfoType", 1));
+        f.push(("instblkAddrLo", 0x5000));
+        f.push(("instblkAddrHi", 1));
+        let payload = rc_payload(p.rpc, &f);
+        let e = decode(p.rpc, 0x1004, &payload);
+        let Event::RcTriggered(rc) = e else {
+            panic!("{e:?}")
+        };
+        assert_eq!((rc.chid, rc.except_type), (7, 31), "{}", p.version);
+        assert_eq!(rc.channel_info_type, Some(1));
+        assert_eq!(rc.instblk_addr, Some(0x1_0000_5000));
+        assert_eq!(
+            rc.hang_debug_dump_staged.is_some(),
+            p.rpc
+                .layout("rpc_rc_triggered_v17_02")
+                .unwrap()
+                .field("bHangDebugDumpStaged")
+                .is_some()
+        );
+    }
+    // shorter than the structure: dropped, not read past its end
+    assert!(matches!(
+        decode(&base::BASE, 0x1004, &[0u8; 8]),
+        Event::Truncated { .. }
+    ));
+}
+
+/// A future release that renumbers events, moves fields and dispatches a new event: decoding follows its tables,
+/// and the new event is reported as not ported (`tools/driver_profile.py` reports the same from `rpc.json`).
+#[test]
+fn synthetic_future_release() {
+    static FIELDS: [Field; 2] = [
+        Field {
+            name: "pad",
+            offset: 0,
+            size: 4,
+            count: 1,
+        },
+        Field {
+            name: "bugCode",
+            offset: 4,
+            size: 4,
+            count: 1,
+        },
+    ];
+    static FUTURE: RpcAbi = RpcAbi {
+        release: "999.1.1",
+        num_functions: 300,
+        num_events: 0x1100,
+        functions: &[("GSP_RM_CONTROL", 76)],
+        events: &[("TRIGGER_BUGCHECK", 0x1077), ("SOMETHING_NEW", 0x1078)],
+        dispatch: &[
+            Dispatch {
+                event: 0x1077,
+                name: "TRIGGER_BUGCHECK",
+                handler: "_kgspRpcGspTriggerBugcheck",
+                structure: "rpc_trigger_bugcheck_v99_00",
+            },
+            Dispatch {
+                event: 0x1078,
+                name: "SOMETHING_NEW",
+                handler: "_kgspRpcSomethingNew",
+                structure: "",
+            },
+        ],
+        bootup_unlocked: &[],
+        bugcodes: &["Unknown Error"],
+        recovery_types: &[("REFRESH", 0), ("GPU_BUS_RESET", 1)],
+        boot: Boot {
+            guest_system_info: false,
+            vgx_version: (0, 0),
+            trace_records: 0,
+            trace_record_bytes: 0,
+        },
+        layouts: &[Struct {
+            name: "rpc_trigger_bugcheck_v99_00",
+            bytes: 8,
+            fields: &FIELDS,
+        }],
+    };
+    assert_eq!(
+        decode(&FUTURE, 0x1077, &[0, 0, 0, 0, 5, 0, 0, 0]),
+        Event::TriggerBugcheck { code: 5 }
+    );
+    assert_eq!(unported(&FUTURE), Some("SOMETHING_NEW"));
+    assert_eq!(missing_field(&FUTURE), None);
+    assert_eq!(
+        decode(&FUTURE, 0x1078, &[]),
+        Event::Unexpected {
+            name: Some("SOMETHING_NEW")
+        }
+    );
+    assert_eq!(
+        decode(&FUTURE, 0x1023, &[]),
+        Event::Unexpected { name: None }
+    );
+}
+
+#[test]
+fn recovery_types_by_name() {
+    // 580.178.04 and 615.71.09+ number the same request differently
+    let base = &base::BASE;
+    assert_eq!(base.recovery_type(2), Some("SYS_REBOOT"));
+    assert_eq!(base.recovery_type(3), Some("GPU_REBOOT"));
+    assert_eq!(base.recovery_type(4), None);
+    for abi in abis() {
+        assert_eq!(abi.recovery_type(0), Some("REFRESH"), "{}", abi.release);
+        for (name, value) in abi.recovery_types {
+            assert!(
+                RECOVERY_TYPES.contains(name),
+                "{}: {name} = {value}",
+                abi.release
+            );
+            assert_eq!(abi.recovery_type(*value), Some(*name));
+        }
+        if abi.release != "580.178.04" {
+            assert_eq!(
+                abi.recovery_type(2),
+                Some("SYS_OS_REBOOT"),
+                "{}",
+                abi.release
+            );
+            assert_eq!(
+                abi.recovery_type(4),
+                Some("GPU_BUS_RESET"),
+                "{}",
+                abi.release
+            );
+        }
+    }
+    // a release with a member the handler does not know is not ported
+    static NEW: RpcAbi = RpcAbi {
+        release: "999.2.0",
+        num_functions: 0,
+        num_events: 0x1000,
+        functions: &[],
+        events: &[],
+        dispatch: &[],
+        bootup_unlocked: &[],
+        bugcodes: &[],
+        recovery_types: &[("REFRESH", 0), ("GPU_REPLACE", 1)],
+        boot: Boot {
+            guest_system_info: false,
+            vgx_version: (0, 0),
+            trace_records: 0,
+            trace_record_bytes: 0,
+        },
+        layouts: &[],
+    };
+    assert_eq!(unported(&NEW), Some("GPU_REPLACE"));
+}
+
+#[test]
+fn bugcodes_per_release() {
+    for abi in abis() {
+        assert_eq!(abi.bugcode(0), "Unknown Error", "{}", abi.release);
+        assert_eq!(abi.bugcode(1), "Nv Internal Testing");
+        assert_eq!(abi.bugcode(0xffff), "Unknown Error");
+    }
+}
+
+#[test]
+fn active_follows_the_profile() {
+    crate::profile::set_thread_override(Some(None));
+    assert_eq!(active().release, "580.178.04");
+    for p in crate::profile::PROFILES.iter() {
+        crate::profile::set_thread_override(Some(Some(*p)));
+        assert_eq!(active().release, p.version);
+    }
+    crate::profile::set_thread_override(None);
+}
+
+#[test]
+fn post_event_target_follows_each_release() {
+    use PostEventTarget::*;
+    // (bNotifyList, notifier is a Subdevice) -> 580.178.04, 615.71.09+
+    let cases = [
+        ((false, false), Event, Event),
+        ((false, true), Event, Event),
+        ((true, true), Subdevices, Subdevices),
+        ((true, false), Subdevices, NotifierList),
+    ];
+    for ((list, sub), r580, r615) in cases {
+        assert_eq!(
+            post_event_target(list, sub, false),
+            r580,
+            "580 {list} {sub}"
+        );
+        assert_eq!(post_event_target(list, sub, true), r615, "615 {list} {sub}");
+    }
+}

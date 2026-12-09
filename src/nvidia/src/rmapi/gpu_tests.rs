@@ -6359,6 +6359,68 @@ fn turing_gsp_objects_get_placeholders_and_other_gpus_keep_their_constructors() 
         .is_some_and(|e| e.kind == Kind::BinaryApi));
 }
 
+/// `ContextDma` derives from `Notifier` in stock RM, so an event registers on a context DMA's handle: the one the RC
+/// path notifies through when a channel's `hObjectError` names a context DMA (`krcErrorWriteNotifier_CPU` ->
+/// `notifyEvents(.., RES_GET_HANDLE(pContextDma), ..)`, index 0; `rc_ctxdma_post` in gsp_route.rs). Only the GSP-RM
+/// path delivers those posts, so on a native GPU a context DMA stays no event source.
+#[test]
+fn context_dma_events_register_where_rc_posts_reach_them() {
+    let who = caller(0, false, 1);
+    let client = 0xc1d0_0000u32;
+    let register = |gpu: Gpu| {
+        let mut node = Box::new(Node::new());
+        node.gpus.add(gpu).unwrap();
+        node.gpu_open(0).unwrap();
+        assert_eq!(root(&mut node, &who), client);
+        let (st, device) = alloc(&mut node, &who, client, CLASS_DEVICE, &device_block(client));
+        assert_eq!(st, 0);
+        let (st, ctxdma) = alloc(&mut node, &who, device, 0x2, &[0u8; 0x20]);
+        assert_eq!(st, 0, "NV01_CONTEXT_DMA");
+        assert!(node
+            .classes
+            .find(client, ctxdma)
+            .is_some_and(|e| e.kind == Kind::ContextDma));
+        // NV0005_ALLOC_PARAMETERS: hParentClient, hSrcResource (0: the parent), class 0x79, index 0, descriptor 0x24
+        let mut os = [0u8; 16];
+        os[0..4].copy_from_slice(&client.to_le_bytes());
+        os[4..8].copy_from_slice(&device.to_le_bytes());
+        os[8..12].copy_from_slice(&0x24u32.to_le_bytes());
+        let call = Call {
+            caller: who,
+            escape: super::event::ESC_ALLOC_OS_EVENT,
+            control_node: true,
+        };
+        let (result, top) = escape_call(&mut node, &call, &os, &mut Vec::new());
+        assert_eq!((result, word(&top, 12)), (0, 0));
+        let mut params = [0u8; 0x20];
+        params[0..4].copy_from_slice(&client.to_le_bytes());
+        params[8..12].copy_from_slice(&0x79u32.to_le_bytes());
+        params[16..24].copy_from_slice(&0x24u64.to_le_bytes());
+        let (st, event) = alloc(&mut node, &who, ctxdma, 0x79, &params);
+        (st, node.classes.events.event(client, event), ctxdma)
+    };
+
+    // a GA102 (GSP-RM): the event registers on the context DMA, index 0, where the RC path posts
+    let mut ga102 = v100(0);
+    ga102.facts = Some(GpuFacts::new(0x1720_00a1, 0x2204_10de, 0x2204_10de, 0xa1));
+    let (st, registered, ctxdma) = register(ga102);
+    assert_eq!(st, 0);
+    let registered = registered.expect("event registered on the context DMA");
+    assert_eq!(
+        (
+            registered.source,
+            registered.notify_index & 0xffff,
+            registered.nonstall
+        ),
+        (ctxdma, 0, false)
+    );
+
+    // a GV100 (native): nothing posts RC notifications to a context DMA's events, so it is no source
+    let (st, registered, _) = register(v100(0));
+    assert_eq!(st, status::INVALID_OBJECT.0);
+    assert!(registered.is_none());
+}
+
 #[test]
 fn r620_resized_controls_execute_cleanly_on_gv100() {
     let mut node = Box::new(Node::new());
