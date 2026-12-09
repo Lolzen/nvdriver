@@ -297,8 +297,10 @@ die 7-Schritte-Schleife (REA gegen das 615-`nvidia-uvm.ko`, soweit vorhanden).
   `reports/hmm-rea/README.md` 8.1.
 - **Gate beim Nutzer auf `342ceb62` (2026-12-09):** `make modules` mit voller `.ko`-Prüfung grün (Stack 1016, keine
   unaufgelösten Symbole); `validate_all.sh`: 2163 Tests ok, alle Schritte PASS/SKIP außer `live`, der nur an
-  `sudo -n` (Passwort verlangt) scheitert, nicht am Modul. `live` von Hand per `sudo python3 tools/run_live_control.py`.
-- **Nächster Schritt H0:** `live` von Hand, dann Trial mit `ga10x_replayable_faults=1`:
+  `sudo -n` (Passwort verlangt) scheitert, nicht am Modul. `live` von Hand per `sudo python3 tools/run_live_control.py`:
+  **passed** (Modul `164ecc0d…`, insmod/rmmod sauber, alle Checks ok, keine Handles übrig, GPU `0d:00.0` blieb bei
+  Stock-`nvidia`). Gate damit vollständig grün.
+- **Nächster Schritt H0:** Trial mit `ga10x_replayable_faults=1`:
   dmesg-Zeile „fault buffer registered (… status)“, Managed-Memory-Test (`cudaMallocManaged` + Kernel), auf
   „UVM replayable fault batch serviced“ achten. Offen: ob CUDAs VA-Spaces auf AD10x replayable faulten; REA-Pass
   gegen die 615-Binaries, sobald die Tools da sind. Danach H1.
