@@ -479,7 +479,9 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_memory_alloc_sys_retained(
                     // caller could free it. Its range is given back when the GPU reaches nothing there; otherwise
                     // it stays used (recorded as mapped, so the free keeps it), and the pages stay with the
                     // caller, which must not free them
-                    if let Err(e) = crate::rmapi_node::uvm_hw_map_pages(gpu_id, pde3, pde0, va, pages) {
+                    if let Err(e) =
+                        crate::rmapi_node::uvm_hw_map_pages(gpu_id, pde3, pde0, va, pages)
+                    {
                         if !e.revoked {
                             iface.memory_set_mapped(va_space, va, gpu_id, pde3, pde0);
                         }
@@ -811,7 +813,8 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate_retained(
                                 let _ = iface.channel_destroy(h);
                                 return nv_rs_core::uvm::status::INVALID_STATE.0;
                             };
-                            let Some(gpfifo_va) = iface.alloc_internal_gpu_va(gpfifo_bytes, 0x1000) else {
+                            let Some(gpfifo_va) = iface.alloc_internal_gpu_va(gpfifo_bytes, 0x1000)
+                            else {
                                 let _ = iface.channel_destroy(h);
                                 return NV_ERR_INSUFFICIENT_RESOURCES.0;
                             };
@@ -859,8 +862,7 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_channel_allocate_retained(
                                     h, gpu_id, runlist, hw_tsg_id, inst_phys, userd_phys,
                                 );
                                 let scratch = &mut *ptr::addr_of_mut!(UVM_RUNLIST_SCRATCH);
-                                let n =
-                                    iface.collect_runlist_channels(gpu_id, runlist, scratch);
+                                let n = iface.collect_runlist_channels(gpu_id, runlist, scratch);
                                 let _ = crate::rmapi_node::uvm_hw_submit_ce_runlist(
                                     gpu_id,
                                     runlist,
@@ -960,7 +962,10 @@ unsafe fn take_cascaded_entry(channel: u64) -> Option<bool> {
 /// must be kept (1: the GPU may still reach it, or its unbind failed), returns 1, or 0 when none is left.
 #[unsafe(no_mangle)]
 #[inline(never)]
-pub unsafe extern "C" fn nv_rs_uvm_iface_take_cascaded_channel(handle_out: *mut u64, retained_out: *mut u32) -> u32 {
+pub unsafe extern "C" fn nv_rs_uvm_iface_take_cascaded_channel(
+    handle_out: *mut u64,
+    retained_out: *mut u32,
+) -> u32 {
     unsafe {
         if handle_out.is_null() || retained_out.is_null() {
             return 0;
@@ -985,7 +990,10 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_take_cascaded_channel(handle_out: *mut 
 /// allocation's export.
 #[unsafe(no_mangle)]
 #[inline(never)]
-pub unsafe extern "C" fn nv_rs_uvm_iface_channel_destroy_retained(channel: u64, retained_out: *mut u32) -> u32 {
+pub unsafe extern "C" fn nv_rs_uvm_iface_channel_destroy_retained(
+    channel: u64,
+    retained_out: *mut u32,
+) -> u32 {
     unsafe {
         let _guard = LockGuard::acquire();
         let (st, retained) = destroy_channel_hw(iface_mut(), channel);

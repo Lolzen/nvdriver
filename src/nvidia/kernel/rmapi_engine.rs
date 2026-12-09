@@ -6,6 +6,7 @@
 //! BAR0 PRAMIN window `0x1700` / `0x700000`, saving and restoring `0x1700`).
 use crate::irq::{IrqCallbacks, NONE, WAKE_THREAD};
 use crate::kernel_vec::KernelVec;
+use crate::rmapi_node::UvmMapError;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use nv_rs_abi::NvStatus;
@@ -32,7 +33,6 @@ use nv_rs_core::rmapi::channel::{
     RunlistOwner, CONTEXT_BUFFERS, RUNQUEUES,
 };
 use nv_rs_core::rmapi::status;
-use crate::rmapi_node::UvmMapError;
 use nv_rs_core::uvm::interface_dispatch::UVM_RM_VA_END;
 use nv_rs_core::uvm::replayable_faults::{
     CoalescedFault, FaultPageMapper, ReplayType, ReplayableFaultRing, ServiceSummary,
@@ -1170,7 +1170,13 @@ impl LiveEngine {
                 (existing >> 8) << 12
             } else {
                 let Some(page) = self.alloc_vram(0x1000, 0x1000) else {
-                    return Err(self.uvm_map_rollback_v2(pde3, pde0, va_base, mapped, status::NO_MEMORY));
+                    return Err(self.uvm_map_rollback_v2(
+                        pde3,
+                        pde0,
+                        va_base,
+                        mapped,
+                        status::NO_MEMORY,
+                    ));
                 };
                 self.pramin_zero(page, 0x1000);
                 self.pramin_write64(pde0_entry_addr, ((page >> 12) << 8) | 2);
@@ -1220,23 +1226,22 @@ impl LiveEngine {
             let raw_pde = u64::from(self.pramin_read32(pde_addr))
                 | (u64::from(self.pramin_read32(pde_addr + 4)) << 32);
             let dec = mmu_v1::decode_pde_multi(raw_pde);
-            let pt_small = if dec.aperture_small == mmu_v1::PdeAperture::VideoMemory
-                && dec.addr_small != 0
-            {
-                dec.addr_small
-            } else {
-                // 16384 4K PTEs per 64M PDE = 128 KiB small PT (Full).
-                let Some(pt) = self.alloc_vram(0x2_0000, 0x1000) else {
-                    return Err(self.uvm_map_rollback_v1(pde3, va_base, p, status::NO_MEMORY));
+            let pt_small =
+                if dec.aperture_small == mmu_v1::PdeAperture::VideoMemory && dec.addr_small != 0 {
+                    dec.addr_small
+                } else {
+                    // 16384 4K PTEs per 64M PDE = 128 KiB small PT (Full).
+                    let Some(pt) = self.alloc_vram(0x2_0000, 0x1000) else {
+                        return Err(self.uvm_map_rollback_v1(pde3, va_base, p, status::NO_MEMORY));
+                    };
+                    self.pramin_zero(pt, 0x2_0000);
+                    let mut next = dec;
+                    next.aperture_small = mmu_v1::PdeAperture::VideoMemory;
+                    next.addr_small = pt;
+                    next.vol_small = false;
+                    self.pramin_write64(pde_addr, mmu_v1::encode_pde_multi(next));
+                    pt
                 };
-                self.pramin_zero(pt, 0x2_0000);
-                let mut next = dec;
-                next.aperture_small = mmu_v1::PdeAperture::VideoMemory;
-                next.addr_small = pt;
-                next.vol_small = false;
-                self.pramin_write64(pde_addr, mmu_v1::encode_pde_multi(next));
-                pt
-            };
             let pte = mmu_v1::encode_pte(mmu_v1::PteParams {
                 valid: true,
                 privilege: false,
@@ -1307,7 +1312,13 @@ impl LiveEngine {
                 (existing >> 8) << 12
             } else {
                 let Some(page) = self.alloc_vram(0x1000, 0x1000) else {
-                    return Err(self.uvm_map_rollback_v2(pde3, pde0, va_base, mapped, status::NO_MEMORY));
+                    return Err(self.uvm_map_rollback_v2(
+                        pde3,
+                        pde0,
+                        va_base,
+                        mapped,
+                        status::NO_MEMORY,
+                    ));
                 };
                 self.pramin_zero(page, 0x1000);
                 self.pramin_write64(pde0_entry_addr, ((page >> 12) << 8) | 2);
@@ -1333,21 +1344,31 @@ impl LiveEngine {
     /// cursor moves back only over a failed request whose PTEs the GPU can no longer reach, so each live PTE in
     /// the range belongs to the one request that covered its address.
     fn uvm_map_in_window(&self, va_base: u64, bytes: u64) -> bool {
-        va_base.checked_add(bytes).is_some_and(|end| end <= UVM_RM_VA_END)
+        va_base
+            .checked_add(bytes)
+            .is_some_and(|end| end <= UVM_RM_VA_END)
     }
 
     /// The PDE0 table (MMU v2) covering `va` (below `UVM_RM_VA_END`): `pde0` for PDE1 index 8, which
     /// [`Self::uvm_create_vas`] installed, else the one in that PDE1 entry, read through the checked PRAMIN path
     /// from `pde3` down. With `create`, a missing one is allocated, zeroed and entered (as `uvm_create_vas` enters
     /// its own); without, a missing one is an error, since every page a mapping wrote has a table above it.
-    fn uvm_v2_pde0(&mut self, pde3: u64, pde0: u64, va: u64, create: bool) -> Result<u64, NvStatus> {
+    fn uvm_v2_pde0(
+        &mut self,
+        pde3: u64,
+        pde0: u64,
+        va: u64,
+        create: bool,
+    ) -> Result<u64, NvStatus> {
         let idx1 = (va >> 29) & 0x1ff;
         if idx1 == 8 {
             return Ok(pde0);
         }
         let table = |e: u64| ((e & 0x3) == 2).then_some((e >> 8) << 12);
-        let pde2 = table(self.pramin_read64_checked(pde3 + ((va >> 47) & 0x3) * 8)?).ok_or(status::INVALID_STATE)?;
-        let pde1 = table(self.pramin_read64_checked(pde2 + ((va >> 38) & 0x1ff) * 8)?).ok_or(status::INVALID_STATE)?;
+        let pde2 = table(self.pramin_read64_checked(pde3 + ((va >> 47) & 0x3) * 8)?)
+            .ok_or(status::INVALID_STATE)?;
+        let pde1 = table(self.pramin_read64_checked(pde2 + ((va >> 38) & 0x1ff) * 8)?)
+            .ok_or(status::INVALID_STATE)?;
         let entry = pde1 + idx1 * 8;
         if let Some(t) = table(self.pramin_read64_checked(entry)?) {
             return Ok(t);
@@ -1370,21 +1391,29 @@ impl LiveEngine {
     /// A UVM mapping and its rollback rely on that confirmation, so there the mapping is refused before any PTE is
     /// written rather than failing afterwards with its backing left reachable.
     fn uvm_map_tlb_confirms(&self) -> bool {
-        !matches!(self.arch_mode, EngineArchMode::Pascal(_)) || unsafe { nv_rs_pascal_tlb_ack() } != 0
+        !matches!(self.arch_mode, EngineArchMode::Pascal(_))
+            || unsafe { nv_rs_pascal_tlb_ack() } != 0
     }
 
     /// Clears the first `pages` 4 KiB PTEs a failed [`Self::uvm_map_range`] wrote on Maxwell (MMU v1), then
     /// [`Self::uvm_map_revoke`]. Every directory read and PTE write is checked: each of these pages was written
     /// through a small page table, so a failed read, a directory entry without one, or a failed write leaves the
     /// clear unconfirmed.
-    fn uvm_map_rollback_v1(&mut self, pde3: u64, va_base: u64, pages: u64, status: NvStatus) -> UvmMapError {
+    fn uvm_map_rollback_v1(
+        &mut self,
+        pde3: u64,
+        va_base: u64,
+        pages: u64,
+        status: NvStatus,
+    ) -> UvmMapError {
         let mut cleared = true;
         for p in 0..pages {
             let Ok(walk) = mmu_v1::walk_va(va_base + p * 0x1000, 16) else {
                 cleared = false;
                 continue;
             };
-            let Ok(raw_pde) = self.pramin_read64_checked(pde3 + u64::from(walk.pde_index) * 8) else {
+            let Ok(raw_pde) = self.pramin_read64_checked(pde3 + u64::from(walk.pde_index) * 8)
+            else {
                 cleared = false;
                 continue;
             };
@@ -1406,7 +1435,14 @@ impl LiveEngine {
     /// Clears the first `pages` 4 KiB PTEs a failed UVM mapping wrote (MMU v2), then
     /// [`Self::uvm_map_revoke`]. As for MMU v1, a failed PDE0 read, an entry without a 4 KiB table, or a failed
     /// write leaves the clear unconfirmed.
-    fn uvm_map_rollback_v2(&mut self, pde3: u64, pde0: u64, va_base: u64, pages: u64, status: NvStatus) -> UvmMapError {
+    fn uvm_map_rollback_v2(
+        &mut self,
+        pde3: u64,
+        pde0: u64,
+        va_base: u64,
+        pages: u64,
+        status: NvStatus,
+    ) -> UvmMapError {
         let mut cleared = true;
         let mut done = 0u64;
         while done < pages {
@@ -1421,7 +1457,10 @@ impl LiveEngine {
                 Ok(existing) if (existing & 0x3) == 2 => {
                     let pte4k = (existing >> 8) << 12;
                     for i in 0..chunk {
-                        if self.pramin_write64_checked(pte4k + (pte_start + i) * 8, 0).is_err() {
+                        if self
+                            .pramin_write64_checked(pte4k + (pte_start + i) * 8, 0)
+                            .is_err()
+                        {
                             cleared = false;
                         }
                     }
@@ -1454,12 +1493,24 @@ impl LiveEngine {
     /// not confirmed. The backing is unreachable (`revoked`) only when no PTE was written, or every written one was
     /// confirmed cleared and both barriers succeeded: the barriers prove their own completion, not a clear that did
     /// not take effect.
-    fn uvm_map_revoke(&mut self, pde3: u64, pages: u64, cleared: bool, status: NvStatus) -> UvmMapError {
+    fn uvm_map_revoke(
+        &mut self,
+        pde3: u64,
+        pages: u64,
+        cleared: bool,
+        status: NvStatus,
+    ) -> UvmMapError {
         if pages == 0 {
-            return UvmMapError { status, revoked: true };
+            return UvmMapError {
+                status,
+                revoked: true,
+            };
         }
         let flushed = self.flush_bus_checked().is_ok() && self.flush_tlb_checked(pde3).is_ok();
-        UvmMapError { status, revoked: cleared && flushed }
+        UvmMapError {
+            status,
+            revoked: cleared && flushed,
+        }
     }
 
     /// Lazily allocates the GV100 MMU v2 `PDE3` root page directory for the RM-managed
