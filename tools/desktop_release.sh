@@ -1,0 +1,107 @@
+# shellcheck shell=bash
+# Sourced (bash) by tools/install_desktop_boot.sh and tools/reload_stage1.sh: the release of the installed stock
+# driver the Stage 1 desktop runs against (nvidia_rs + nvidia_rs_modeset_bridge + the stock nvidia-modeset.ko and
+# nvidia-drm.ko), and what follows from it. install_desktop_boot.sh copies the functions its boot hook needs into
+# the hook with `declare -f`, so the hook runs the same code without the repository.
+#
+# Supported releases; any other is refused:
+# - 580.x: nvidia_rs presents the 580 RM API (gsp_abi=580 driver_version=<release>); the stock modules come from
+#   Ubuntu's kernel/nvidia-580-open (unchanged). Stage 2 (own nvidia_rs_modeset.ko, 580's nvkms-api.h) too.
+# - 615.71.09: nvidia_rs boots GSP-RM 615 through its driver profile (ga10x_gsp_rm=<release>, as
+#   `GSP_RM=615 tools/ada_single_gpu_trial.sh run`); the bridge must be built for it
+#   (`make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09`, MODULE_VERSION = the release); the stock modules are
+#   where modinfo finds them. Stage 1 only: Stage 2's nvkms-api.h is 580's.
+
+# The exact release, not the major: `ga10x_gsp_rm=615` would pick the newest compiled-in 615 profile, and the
+# firmware nvidia_rs loads is nvidia/<release>/ (as in tools/ada_single_gpu_trial.sh).
+NV_RS_RELEASE_615=615.71.09
+# Used when no stock nvidia-modeset.ko is installed, as the 580 scripts always did (Stage 2 needs none).
+NV_RS_RELEASE_DEFAULT=580.178.04
+
+# A stock module of the installed driver: NV_RS_STOCK_MODESET_KO / NV_RS_STOCK_DRM_KO, else `modinfo -n`. This is
+# the rule of tools/check_modeset_symbol_conformance.py, which checks the bridge against the same files.
+nv_rs_stock_ko() { # nv_rs_stock_ko KVER MODULE
+    local override=""
+    case "$2" in
+        nvidia-modeset) override="${NV_RS_STOCK_MODESET_KO:-}" ;;
+        nvidia-drm) override="${NV_RS_STOCK_DRM_KO:-}" ;;
+    esac
+    if [ -n "${override}" ]; then
+        printf '%s\n' "${override}"
+    else
+        modinfo -k "$1" -n "$2" 2>/dev/null
+    fi
+}
+
+# Sets NV_RS_RELEASE and NV_RS_FORM (580 or 615). The release is NV_RS_DRIVER_VERSION when set, else the version
+# of the installed stock nvidia-modeset.ko (the module Stage 1 loads), else NV_RS_RELEASE_DEFAULT.
+nv_rs_desktop_release() { # nv_rs_desktop_release KVER
+    local ko
+    NV_RS_RELEASE="${NV_RS_DRIVER_VERSION:-}"
+    if [ -z "${NV_RS_RELEASE}" ]; then
+        ko="$(nv_rs_stock_ko "$1" nvidia-modeset)" || ko=""
+        if [ -n "${ko}" ]; then
+            NV_RS_RELEASE="$(modinfo -F version "${ko}" 2>/dev/null)" || NV_RS_RELEASE=""
+        fi
+        if [ -z "${NV_RS_RELEASE}" ]; then
+            echo "note: no stock nvidia-modeset.ko found for ${1}; assuming ${NV_RS_RELEASE_DEFAULT}" >&2
+            NV_RS_RELEASE="${NV_RS_RELEASE_DEFAULT}"
+        fi
+    fi
+    # shellcheck disable=SC2034 # NV_RS_FORM is read by the scripts that source this file
+    case "${NV_RS_RELEASE}" in
+        580.*) NV_RS_FORM=580 ;;
+        "${NV_RS_RELEASE_615}") NV_RS_FORM=615 ;;
+        *)
+            echo "error: driver release '${NV_RS_RELEASE}' is not supported by the nvidia_rs desktop" \
+                "(580.x or ${NV_RS_RELEASE_615})" >&2
+            return 1
+            ;;
+    esac
+}
+
+# The nvidia_rs parameters that select the release, on top of compat_chardev_major, pci_target and
+# runtime_engines. 615: as the 615 trial (tools/ada_single_gpu_trial.sh INSMOD_ARGS, GSP_RM=615), which keeps
+# gsp_abi=580.
+nv_rs_release_args() { # nv_rs_release_args FORM DRIVER_VERSION
+    case "$1" in
+        580) printf '%s\n' "gsp_abi=580 driver_version=$2" ;;
+        615) printf '%s\n' "gsp_abi=580 ga10x_gsp_rm=$2 driver_version=$2" ;;
+        *) echo "error: unknown desktop release form '$1'" >&2; return 1 ;;
+    esac
+}
+
+# 0 when the module's `version:` is RELEASE. Stock nvidia-modeset.ko hands the RM its NV_VERSION_STRING and the
+# RM refuses a different one (615 nv-modeset-interface.c:162; the bridge follows it), and nvidia-drm.ko is
+# refused by an nvidia-modeset.ko of another version (615 nvkms-kapi.c:4139). Both carry
+# MODULE_VERSION(NV_VERSION_STRING) (615 nvidia-modeset-linux.c:2299, nvidia-drm-linux.c:78).
+nv_rs_check_release() { # nv_rs_check_release KO RELEASE
+    local v
+    v="$(modinfo -F version "$1" 2>/dev/null)" || v=""
+    if [ "${v}" = "$2" ]; then
+        return 0
+    fi
+    echo "error: $1 is version '${v:-<none>}', not $2" >&2
+    return 1
+}
+
+fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH (the request_firmware search path)
+    local dir
+    for dir in "/lib/firmware/updates/$1" "/lib/firmware/updates" "/lib/firmware/$1" "/lib/firmware"; do
+        if [ -r "${dir}/$2" ] || [ -r "${dir}/$2.zst" ] || [ -r "${dir}/$2.xz" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Prints the firmware files of the release that are missing (empty for 580: its files are checked per chip by
+# the callers). 615: GSP-RM and its ucodes, both required on AD10x (src/nvidia/kernel/ga10x_gsp.rs,
+# RmFetchGspRmImages), installed by the 615 driver itself.
+nv_rs_release_fw_missing() { # nv_rs_release_fw_missing KVER FORM RELEASE
+    local fw
+    [ "$2" = 615 ] || return 0
+    for fw in gsp_ga10x.bin ucodes_ga10x.bin; do
+        fw_file_exists "$1" "nvidia/$3/${fw}" || printf ' %s' "nvidia/$3/${fw}"
+    done
+}
