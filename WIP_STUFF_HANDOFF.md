@@ -6,7 +6,7 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
 | Nächster Schritt | Abschnitt 5, Phase 615: **615-2** Rest (Agent), **615-H** HMM (Agent, Pflicht laut Nutzer), dann **615-3a**; nächster Trial (Nutzer) misst die Heap-Lücke mit der reparierten Sonde |
 
@@ -79,6 +79,7 @@ ist 72 Commits vor und 0 hinter Upstream.
 | #1006 | Dubletten aus der Zeit vor §4 | `2bfafb10` | `pre-guideline-cleanliness-cleanup` (wir) | `e71b56ba` |
 | – (noch kein Upstream-PR) | FB-Sonde öffnet `/dev/nvidiaN` vor ATTACH_IDS/ID_INFO_V2 (615-2) | `c6306e05` | `pr/fb-probe-hold-device` (wir) | `a50166e1` |
 | – (noch kein Upstream-PR) | SET_INTERLEAVE_LEVEL: GSP-Fehler → NOT_SUPPORTED wie Stock (615-2) | `b27f61a7` | `pr/interleave-gsp-not-supported` (wir) | `4051a09b` |
+| – (noch kein Upstream-PR) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), später H0–H4 | `af3673b5` | `pr/uvm-hmm` (wir) | `3790249a` |
 | – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
 | #1122 | UVM: `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS` für R610+-Clients | `7b9986ae` | ChrisMythos | `f5dafd3d` |
 | #1025 | gsp_route: Channel-Groups vor dem Gerätespeicher in GSP-RM freigeben | `d79456d2` | Brian Kelley | `db5679b2` |
@@ -232,10 +233,12 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
     gpu_nice-Buchhaltung ist unverändert, der native Pfad (Volta) behält INVALID_ARGUMENT.
   - Geprüft: Kernelobjekt mit IBT, `check_kernel_module --object-only` grün (Stack 1016), auch auf `wip-stuff`.
     Nicht gelaufen: die Host-Fixtures (`validate_all.sh`), das macht der Nutzer.
-- **Ledger:**
-  - MISSING: `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE`, `GPUACCT_PERFMON_UTIL_SAMPLES`,
-    `MMU_FAULT_QUEUED`;
-  - PARTIAL: RC-Journal, NOCAT, Recovery-Refresh.
+- **Ledger: ☑ eingeordnet** (Quelle `docs/GSP_EVENTS.md`, `docs/PARITY_LEDGER.md`; keiner davon blockiert Compute):
+  - `SEMAPHORE_SCHEDULE_CALLBACK` (DISP_SW 0x9072, Vblank-Semaphore) und `TIMED_SEMAPHORE_RELEASE` → **615-4/615-5**
+    (Desktop/Spielen). Ersteres braucht den Offset der DMA-Mappings in ihr Speicherobjekt (steht in GSP_EVENTS.md).
+  - `MMU_FAULT_QUEUED` → **615-H/H0** (Fault-Behandlung auf AD10x; laut Ledger dispatcht 615+ das Event nicht).
+  - `GPUACCT_PERFMON_UTIL_SAMPLES` (nvidia-smi Accounting, standardmäßig aus), RC-Journal, NOCAT,
+    `gpuRefreshRecoveryAction`: nur Diagnose/Anzeige, **nachrangig** (nach 615-5).
 - **Plan-PRs 4 bis 6:** Boot-RPCs, Transport auf #750/#791 und Regops. Hardwaretest #32.
 - **Nie auf der Karte im 615-Modus geprüft:** Display-Instmem, GPU-Nice und MemoryMapper 0xfe.
 - **Changelist:** GMCAPI sendet die letzte offizielle Changelist, die RM-API meldet 0. Was Stock an GSP-RM schickt,
@@ -260,21 +263,23 @@ die 7-Schritte-Schleife (REA gegen das 615-`nvidia-uvm.ko`, soweit vorhanden).
 - **Umfang in Stock 615:** `uvm_hmm.c` 4045 Zeilen, `uvm_migrate_pageable.c` 1572, `uvm_va_space_mm.c` 516,
   `uvm_ats*.c` ~1400. Vorhanden bei uns: nur `src/nvidia/src/uvm/hmm.rs` (192 Zeilen, Zustands-Skelett ohne
   Kernel-Anbindung).
-- **Schritte (je ein PR von `upstream/master`):**
-  1. **H1 Umgebung:** `Environment` aus Profil und Kernel ableiten statt fest `PROPRIETARY_BUILD`: 580-Profil bleibt
-     wie das geschlossene Modul, 6xx-Profile mit HMM-fähigem Kernel wie das offene. C-Seite meldet
-     `CONFIG_HMM_MIRROR`/`CONFIG_DEVICE_PRIVATE`/`CONFIG_MMU_NOTIFIER` und Modulparameter `uvm_disable_hmm`.
-     Erst zusammen mit H2 aktivieren (sonst meldet der Treiber eine Fähigkeit, die er nicht hat).
-  2. **H2 va_space_mm:** `UVM_MM_INITIALIZE`, `mmgrab`/`mmu_interval_notifier` im C-Shim (neuer
-     `hmm_adapter.c` + Rust-Modul + Mock unter `tests/hmm-mock/`), Abbau beim Schließen wie `uvm_va_space_mm.c`.
-  3. **H3 GPU-Faults auf pageable Adressen:** Fault-Service über `hmm_range_fault` und GPU-PTEs auf Systemseiten
-     (`uvm_hmm.c` Service-Pfad), Invalidierung über den Notifier.
-  4. **H4 Migration:** Device-Private-Seiten (`memremap_pages`, `migrate_vma_*`), `UVM_MIGRATE` für HMM-Bereiche,
-     `uvm_migrate_pageable.c`.
-  5. **H5 Tests:** Offline (Mocks, QEMU-Gast), dann Trial mit einem CUDA-Test, der `malloc()`-Speicher direkt im Kernel
-     nutzt; Vergleich gegen Stock 615.
-- Offene Fragen: Wie viel davon geht durch GSP-RM (Device-Private-Speicher braucht FB-Reservierung)? Welche UVM-Ioctls
-  fragt die 615-libcuda bei HMM zusätzlich ab (Capture von Stock 615 nötig)?
+- **Architektur-Abbildung (Schritt 1) ☑:** `reports/hmm-rea/README.md` auf `pr/uvm-hmm` (`af3673b5`, im Fork,
+  kein PR), gemergt `3790249a`. Kernaussagen:
+  - Stock-HMM sitzt auf derselben `uvm_va_block`-Maschinerie wie Managed Memory und **füllt Seiten beim GPU-Fault**
+    (`hmm_range_fault`). Es gibt kein Ioctl, das `malloc()`-Bereiche vorher ankündigt.
+  - nvidia_rs hat auf dem GA10x/AD10x-Pfad **keine UVM-Fault-Behandlung** (GV100-Ring nur ohne GSP;
+    `MMU_FAULT_QUEUED` wird nur geloggt). Managed Memory wird vorab komplett gemappt, nicht beim Fault.
+  - Stock als GSP-Client: `MMU_FAULT_BUFFER`-Klasse → `kgmmuFaultBufferReplayableAllocate` →
+    `NV2080_CTRL_CMD_INTERNAL_GMMU_REGISTER_FAULT_BUFFER` an GSP-RM; UVM liest GET/PUT/INFO selbst über das
+    BAR0-VF-Fenster (`kgmmuGetFaultRegisterMappings_TU102`).
+- **Schritte (je ein PR von `upstream/master`, Details im Dokument, Abschnitt 6):**
+  - **H0 Replayable GPU-Faults auf AD10x** (Voraussetzung für alles Weitere; macht auch Managed Memory auf Abruf möglich).
+  - H1 `Environment` aus Profil und Kernel (nur zusammen mit H2/H3 einschalten).
+  - H2 `va_space_mm` (`UVM_MM_INITIALIZE`, `mmgrab`, Notifier; `hmm_adapter.c` + Mock).
+  - H3 Fault-Service für pageable Adressen über `hmm_range_fault` (**ab hier läuft `malloc()`-Speicher auf der GPU**).
+  - H4 Migration (Device-Private, `migrate_vma_*`). H5 Tests bis zum Trial gegen Stock 615.
+- **Nächster Schritt:** H0, REA-Pass zuerst: Parameter von `INTERNAL_GMMU_REGISTER_FAULT_BUFFER` (580/615),
+  AD10x-Fault-Paket, wem der Interrupt-Vektor gehört. Offene Fragen stehen im Dokument, Abschnitt 7.
 
 #### 615-3: Display 615 (eine Stufe, zwei PRs)
 
@@ -443,6 +448,8 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
   - Falsche Firmware-Warnung: Ursache `init_task.fs` vs. `userspace_init_fs` auf Kernel 7.x; Fix `56cef886` auf dem
     #863-Branch (gepusht), gemergt `8e32c8f8`.
   - SET_INTERLEAVE_LEVEL: GSP-Fehler → NOT_SUPPORTED wie Stock (`b27f61a7`, Merge `4051a09b`).
+  - Ledger-Lücken den Stufen zugeordnet; HMM-Architektur abgebildet (`reports/hmm-rea/README.md`, Merge `3790249a`):
+    **H0 (UVM-Faults auf AD10x) ist Voraussetzung für HMM**, fehlt heute ganz.
 
 - **615-1 auf der Karte [HW], `run-20261209-135225`, `GSP_RM=615`:**
   - **Ablauf:** Code `af04a89a` (= `wip-stuff`-Code), Modul `46791da3…`. GSP-RM 615.71.09 bootet (GSP_INIT
