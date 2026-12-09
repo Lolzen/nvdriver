@@ -3297,6 +3297,10 @@ impl LiveEngine {
                 for op in ops {
                     self.exec_legacy_mmio_checked(op)?;
                 }
+                // The legacy wait above ends on PRI_FIFO_EMPTY (bit 15) clear, which an invalidate still pending
+                // (0x0020_0001) also shows: as on the `pascal_tlb_ack` path, the invalidate is complete only once
+                // `invalidate_done` reads bit 15 set again.
+                self.poll_mmu_ctrl_checked(mmu_v2_pascal::invalidate_done)?;
                 self.flush_bus_checked()?;
                 return Ok(());
             }
@@ -6259,20 +6263,32 @@ impl LiveEnginePool {
 
     #[inline(never)]
     pub fn flush_gpu_tlb(&mut self, gpu_id: u32, pdb_phys: u64) {
+        let _ = self.flush_gpu_tlb_completed(gpu_id, pdb_phys);
+    }
+
+    /// [`Self::flush_gpu_tlb`], telling whether it issued an invalidate to any engine and whether every one it issued
+    /// completed ([`LiveEngine::flush_tlb`]: `false` on a timed-out poll or a failed register access).
+    #[inline(never)]
+    pub fn flush_gpu_tlb_completed(&mut self, gpu_id: u32, pdb_phys: u64) -> (bool, bool) {
+        let mut issued = false;
+        let mut completed = true;
         if pdb_phys == 0 {
-            return;
+            return (issued, completed);
         }
         if gpu_id != 0 {
             if let Some(eng) = self.by_gpu_mut(gpu_id) {
-                let _ = eng.flush_tlb(pdb_phys);
+                issued = true;
+                completed = eng.flush_tlb(pdb_phys);
             }
         } else {
             for eng in self.engines.iter_mut() {
                 if eng.active {
-                    let _ = eng.flush_tlb(pdb_phys);
+                    issued = true;
+                    completed &= eng.flush_tlb(pdb_phys);
                 }
             }
         }
+        (issued, completed)
     }
 }
 
