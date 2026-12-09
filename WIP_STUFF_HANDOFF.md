@@ -8,7 +8,7 @@ hier weiterarbeitet.
 | Zuletzt aktualisiert | 2026-12-09 |
 | Kopf von `wip-stuff` (Code) | `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); FB_STATS_GET (`0x2080132f`) für die Heap-Lücke (615-2). Offen: Vorschlag Trial-Skript-Fix (Gesundheitsprüfung), Nutzer fragen |
+| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); FB_STATS_GET (`0x2080132f`) für die Heap-Lücke (615-2). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -314,8 +314,14 @@ die 7-Schritte-Schleife (REA gegen das 615-`nvidia-uvm.ko`, soweit vorhanden).
   Nutzers: 1096 = `f2fs_ckpt-259:7` (`issue_checkpoint_thread`), 21344 = `kworker/u64:1`, 1099 schon beendet; danach
   keine Tasks in D, kein Treiber-Frame in den Stacks. **Fehlalarm:** der Benchmark schreibt viel, der f2fs-Checkpoint
   dauert länger als die 10-s-Stichprobe von `stuck_pids`. Taint 12288 = nur O+E. Kein Neustart nötig.
-  - **Vorschlag (offen, Nutzer fragen):** `stuck_pids` zählt nur Tasks mit Treiber-Frame (`nvidia`, `nv_`, `uvm`)
-    oder Treiber-Threads, wie AGENTS.md §2; Abbruchmeldung nennt comm und Stack. Eigener PR, nicht Teil von H0.
+  - **☑ Fix (Nutzer-OK 2026-12-09):** `pr/trial-health-driver-tasks` (`33111df8`, von `upstream/master`, im Fork,
+    gemergt in `wip-stuff`). `driver_task()` zählt einen Task in D nur, wenn sein Name ein Treiber-Thread ist
+    (`nv_open_q`, `nvidia*`, wie AGENTS.md §2), sein Stack einen Treiber-Frame hat (`[nvidia*]`, `nvidia_`, `nv_rs_`,
+    `uvm_`) oder der Stack unlesbar ist (ohne root) und es kein Kernel-Thread ist (`PF_KTHREAD`). Kernel-Threads ohne
+    Treiber-Bezug (f2fs-Checkpoint, kworker) erscheinen nur als Hinweis auf stderr. Der Abbruch der Referenz nennt
+    `PID:comm` und schreibt die Stacks nach `$PREP/stuck.txt`. Geprüft [OFF]: `bash -n`, shellcheck ohne neue
+    Befunde, `driver_task` gegen ein nachgebautes `/proc` (f2fs/kworker ignoriert; CUDA-Prozess ohne Stack,
+    kworker mit `[nvidia]`-Frame, `nv_open_q` gezählt). Nicht auf der Maschine gelaufen. PR upstream öffnet der Nutzer.
 - **H0-Trial ☑ [HW] (2026-12-09, `run-20261209-155907`, `wip-stuff` ab `bb3f223d`, `ga10x_replayable_faults=Y`):**
   - `fault buffer registered (DMA address, bytes, status) … 54000 0 0`: GSP-RM nennt 0x54000 Byte (84 Seiten,
     10 752 Pakete), `0x20800a9b` → `NV_OK`.
@@ -504,6 +510,9 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **Trial-Skript (Agent):** Gesundheitsprüfung zählt nur Treiber-Tasks (`pr/trial-health-driver-tasks`, `33111df8`,
+  gemergt in `wip-stuff`); behebt den f2fs-Fehlalarm aus `prepare`.
 
 - **615-H/H0 Trial [HW] (Nutzer, Auswertung Agent):** `run-20261209-155907` mit `ga10x_replayable_faults=1`:
   Fault-Puffer bei GSP-RM registriert (Status 0, 0x54000 Byte), ein Fault-Batch bedient (raw=128, mapped=1,
