@@ -6,7 +6,7 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | `8e32c8f8` (Merge #863-Branch mit dem Firmware-Prüfungs-Fix `56cef886`); davor `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
 | Nächster Schritt | Abschnitt 5, Phase 615: **615-2** Rest (Agent), **615-H** HMM (Agent, Pflicht laut Nutzer), dann **615-3a**; nächster Trial (Nutzer) misst die Heap-Lücke mit der reparierten Sonde |
 
@@ -73,10 +73,12 @@ ist 72 Commits vor und 0 hinter Upstream.
 
 | Upstream-PR | Inhalt | Kopf (in `wip-stuff`) | Fork-Branch / Autor | Merge-Commit |
 |---|---|---|---|---|
-| #863 | Review-Fixes GMCAPI-Bootpfad (NV2082-Allokation, Core-Resume-Deadline, Binary-API-Objekte, EOPNOTSUPP-Fixture, Firmware-Prüfung über `userspace_init_fs`) | `56cef886` | `pr/ga10x-gmcapi-boot-review-fixes` (wir; im Fork 168 hinter master, hier per Merge aufgelöst) | `20d4f82e` |
+| #863 | Review-Fixes GMCAPI-Bootpfad (NV2082-Allokation, Core-Resume-Deadline, Binary-API-Objekte, EOPNOTSUPP-Fixture, Firmware-Prüfung über `userspace_init_fs`) | `56cef886` | `pr/ga10x-gmcapi-boot-review-fixes` (wir; im Fork 168 hinter master, hier per Merge aufgelöst) | `20d4f82e`, `8e32c8f8` |
 | #964 | GSP-RPC-Schnittstelle und Events je Release (POST_EVENT nach `bNotifyList`, Hotplug 1 statt 0x70, RC-Events, GOT-Gate, `tools/gsp_rpc_profile.py`, `profile/v*/rpc.rs`) | `42d3dfc3` | `pr/gsp-rpc-events-per-release` (wir) | `d2a0060e` |
 | #980 | UVM-Mappings erst nach bestätigtem Erfolg, Rollback, VA-Cursor, Maxwell-v1-Tabellen | `84f21441` | `pr/uvm-map-confirmed` (wir) | `b2644b14` |
 | #1006 | Dubletten aus der Zeit vor §4 | `2bfafb10` | `pre-guideline-cleanliness-cleanup` (wir) | `e71b56ba` |
+| – (noch kein Upstream-PR) | FB-Sonde öffnet `/dev/nvidiaN` vor ATTACH_IDS/ID_INFO_V2 (615-2) | `c6306e05` | `pr/fb-probe-hold-device` (wir) | `a50166e1` |
+| – (noch kein Upstream-PR) | SET_INTERLEAVE_LEVEL: GSP-Fehler → NOT_SUPPORTED wie Stock (615-2) | `b27f61a7` | `pr/interleave-gsp-not-supported` (wir) | `4051a09b` |
 | – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
 | #1122 | UVM: `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS` für R610+-Clients | `7b9986ae` | ChrisMythos | `f5dafd3d` |
 | #1025 | gsp_route: Channel-Groups vor dem Gerätespeicher in GSP-RM freigeben | `d79456d2` | Brian Kelley | `db5679b2` |
@@ -86,7 +88,7 @@ ist 72 Commits vor und 0 hinter Upstream.
 | #1096 | gpu/nvkv: GMCAPI-Header mit gsp_rpc teilen | `80378667` | packysauce | `db7aea2e` |
 | #1011 | hwmon/rmapi: Gültigkeit von `0x2080_a097` (Auslastung) über `samplingPeriodUs`; `in0_input` (Kernspannung) über `0x2080_b201`/`b202` | `63b3ca14` | Anis Abdellatif | `ecc297f2` |
 
-Stand der Köpfe am 2026-12-09: Alle zwölf Köpfe entsprechen dem aktuellen PR-Kopf in Upstream.
+Stand der Köpfe am 2026-12-09: Alle Upstream-PR-Köpfe entsprechen dem aktuellen PR-Kopf in Upstream (#863 neu: `56cef886`).
 
 PR-Köpfe holen und prüfen:
 
@@ -221,7 +223,15 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
   - `ada_single_gpu_trial.sh prepare` zeichnet mit dem Stock-615-Treiber `reference-fb-stats.json` auf (Z. 513), und
     `run` macht dasselbe mit nvidia_rs (Schritt `fb_stats`, Z. 1064).
   - 615-1 liefert also beide Seiten für den Vergleich; eine eigene Messung ist nicht nötig.
-- **SET_INTERLEAVE_LEVEL:** Stock macht aus GSP-Fehlern NOT_SUPPORTED; nvidia_rs reicht den Status durch.
+- **SET_INTERLEAVE_LEVEL: ☑ erledigt [OGKM 580/615/620], offline geprüft.**
+  - Stock als GSP-Client: erst RPC an GSP-RM, jeder Fehler → `NV_ERR_NOT_SUPPORTED`
+    (`kchangrpapiCtrlCmdSetInterleaveLevel_IMPL`, `kchannelCtrlCmdSetInterleaveLevel_IMPL`). Die Stufe prüft erst
+    GSP-RM, also wird auch Stufe > 2 zu NOT_SUPPORTED. Flags 0x10028, Zugriffsrecht 0x2 (NICE) wie in unserer Tabelle.
+  - Fix `b27f61a7` auf `pr/interleave-gsp-not-supported` (von `upstream/master`, im Fork gepusht, **kein PR
+    angelegt**), gemergt `4051a09b`. Beide GSP-Pfade (`gsp_route` GA10x/AD10x, `gsp_bringup` Turing); die
+    gpu_nice-Buchhaltung ist unverändert, der native Pfad (Volta) behält INVALID_ARGUMENT.
+  - Geprüft: Kernelobjekt mit IBT, `check_kernel_module --object-only` grün (Stack 1016), auch auf `wip-stuff`.
+    Nicht gelaufen: die Host-Fixtures (`validate_all.sh`), das macht der Nutzer.
 - **Ledger:**
   - MISSING: `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE`, `GPUACCT_PERFMON_UTIL_SAMPLES`,
     `MMU_FAULT_QUEUED`;
@@ -431,7 +441,8 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
   - `pageable_memory_access` geklärt: fehlendes HMM (`PROPRIETARY_BUILD`). Nutzer: HMM ist Pflicht → neue Stufe
     **615-H** mit Plan H1–H5.
   - Falsche Firmware-Warnung: Ursache `init_task.fs` vs. `userspace_init_fs` auf Kernel 7.x; Fix `56cef886` auf dem
-    #863-Branch (lokal), gemergt `8e32c8f8`.
+    #863-Branch (gepusht), gemergt `8e32c8f8`.
+  - SET_INTERLEAVE_LEVEL: GSP-Fehler → NOT_SUPPORTED wie Stock (`b27f61a7`, Merge `4051a09b`).
 
 - **615-1 auf der Karte [HW], `run-20261209-135225`, `GSP_RM=615`:**
   - **Ablauf:** Code `af04a89a` (= `wip-stuff`-Code), Modul `46791da3…`. GSP-RM 615.71.09 bootet (GSP_INIT
