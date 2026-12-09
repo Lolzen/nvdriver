@@ -327,6 +327,10 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 | #1084 | `5f5279ed` | Klassen-DB der Profile auch für andere Chips; ändert `driver_profile.py`. Nach dem Merge: `upstream/master` hier einmergen, die drei `add`-Läufe (615/620/621) wiederholen, `generate --check` prüfen. Für die 4090 selbst nicht nötig |
 | #1037 | `24c07836` | Der Live-Gate akzeptiert 580.196.07-Firmware. Hilft dem Nutzer, der keine 580.178.04-Firmware hat |
 | #1082 | `79bc43d5` | Integrationspläne je Generation; ändert die Zahl der Gate-Schritte (AGENTS.md nennt 36/36) |
+| #1128 | `d110e443` | #1034-Serie: Auswahl von Display-, Media- und Link-Schnittstellen in `display.rs`/`nvlink.rs`/`multi_gpu.rs` umgebaut. Reiner Umbau, für die 4090 nicht nötig. Mergt sauber |
+| #1129 | `34898ae8` | #1034-Serie: gemeinsamer Firmware-Probe (`gsp_image::probe_firmware`) für `ga10x_gsp`/`gsp_bringup`. Umbau des GSP-Startpfads der 4090 ohne neue Fähigkeit; nicht ohne Not übernehmen. Mergt sauber |
+| #1130 | `d054e24a` | #1034-Serie: Engine-Freigabe aus begrenzten Masken (`ExposedEngines`, `filter_ce_caps`). Berührt die CE-Caps-Antwort `0x2080_2a0a` der 4090 (dort laut [O] stock `e2` für die Async-CEs); Gleichwertigkeit nicht geprüft. Mergt sauber, kollidiert mit #1131 |
+| #1131 | `0dfeb20d` | #1034-Serie: Split-RM-Init über `StartupPlan`. Umbau der Init-Reihenfolge der 4090; Konflikt mit `wip-stuff` in `ga10x.rs` und mit #1130 |
 
 ## 8. Fakten für die Arbeit am Code
 
@@ -351,6 +355,10 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 ### 2026-12-09
 
+- **Neue PRs #1128–#1131 geprüft** (Nick, #1034-Serie, alle auf `980e5454`): Umbauten für mehrere Generationen ohne
+  neue Fähigkeit für die 4090. #1129 bis #1131 ändern den Startpfad bzw. die CE-Caps-Antwort der 4090, die auf
+  Hardware gelaufen sind; ohne Bedarf nicht übernommen (wie zuvor #1030). #1131 kollidiert mit `wip-stuff`
+  (`ga10x.rs`) und mit #1130. Nicht gemergt; in Abschnitt 7 eingetragen.
 - **Integrations-Fixup Profil-Referenzen:** `driver_profile.py add --ogkm` für 615, 620 und 621 erneut laufen lassen
   (OGKM-Bäume der Releases). Neu in `references.json` aller drei Profile: `nvGpuOpsMemoryFree` (zitiert seit #980) und
   `serverFreeResourceRpcUnderLock` (zitiert seit #1025), dazu der neue Digest in `facts.json`. Sonst unverändert:
