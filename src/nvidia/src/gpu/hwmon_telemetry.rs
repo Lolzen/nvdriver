@@ -209,13 +209,44 @@ pub fn decode_thermal_channel_status(buf: &[u8], ch: Option<u8>) -> Option<i32> 
         None => return None,
     };
     let base = 0x28 + idx * 0x38;
-    let raw = rd32(buf, base + 4)? as i32;
+    temp_millic(rd32(buf, base + 4)? as i32)
+}
+
+/// An `NvTemp` (signed 24.8 fixed point Celsius) as millidegrees, when it is a plausible reading.
+fn temp_millic(raw: i32) -> Option<i32> {
     let mc = fxp24_8_to_millic_i64(raw);
     if (-40_000..=150_000).contains(&mc) && mc != 0 {
         Some(mc as i32)
     } else {
         None
     }
+}
+
+/// A power reading in mW as microwatts, when plausible.
+fn power_uw(mw: u32) -> Option<u64> {
+    (1..=2_000_000).contains(&mw).then(|| u64::from(mw) * 1000)
+}
+
+/// A power limit in mW as microwatts, when plausible.
+fn power_cap_uw(mw: u32) -> Option<u64> {
+    (1_000..=2_000_000)
+        .contains(&mw)
+        .then(|| u64::from(mw) * 1000)
+}
+
+/// A clock in kHz as MHz, when non-zero after the division.
+fn clock_mhz(khz: u32) -> Option<u32> {
+    let mhz = khz / 1000;
+    (mhz > 0).then_some(mhz)
+}
+
+/// The P-state index (`0..=15`) of an `NV2080_CTRL_PERF_PSTATES_*` bit.
+fn pstate_index(mask: u32) -> Option<u32> {
+    if mask == 0 {
+        return None;
+    }
+    let idx = mask.trailing_zeros();
+    (idx <= 15).then_some(idx)
 }
 
 /// Encodes a `0x2080_8546` (`THERMAL_EVENT_TEMP`) request for `event_id`.
@@ -302,12 +333,7 @@ pub fn encode_pwr_monitor_status_req(buf: &mut [u8], channel_mask: u32) -> bool 
 
 /// Decodes total GPU board power in microwatts from a `0x2080_a613` reply.
 pub fn decode_pwr_monitor_status(buf: &[u8]) -> Option<u64> {
-    let mw = rd32(buf, 0x08)?;
-    if (1..=2_000_000).contains(&mw) {
-        Some(u64::from(mw) * 1000)
-    } else {
-        None
-    }
+    power_uw(rd32(buf, 0x08)?)
 }
 
 /// Selects the `0x2080_a61f` request index the way libnvidia-ml 580.178.04 does
@@ -338,12 +364,7 @@ pub fn encode_pwr_policy_limit_req(buf: &mut [u8], policy_idx: u8) -> bool {
 
 /// Decodes active GPU power cap in microwatts from a `0x2080_a61f` reply.
 pub fn decode_pwr_policy_limit(buf: &[u8]) -> Option<u64> {
-    let mw = rd32(buf, 0x04)?;
-    if (1_000..=2_000_000).contains(&mw) {
-        Some(u64::from(mw) * 1000)
-    } else {
-        None
-    }
+    power_cap_uw(rd32(buf, 0x04)?)
 }
 
 /// Encodes a `0x2080_9004` (`CLK_GET_INFO_V2`) request for GPCCLK and MCLK.
@@ -372,14 +393,12 @@ pub fn decode_clk_get_info_v2(buf: &[u8]) -> (Option<u32>, Option<u32>) {
             break;
         }
         let dom = rd32(buf, base + 4).unwrap_or(0);
-        let khz = rd32(buf, base + 8).unwrap_or(0);
-        if khz == 0 {
+        let Some(mhz) = clock_mhz(rd32(buf, base + 8).unwrap_or(0)) else {
             continue;
-        }
-        let mhz = khz / 1000;
-        if dom == CLK_DOMAIN_GPCCLK && mhz > 0 {
+        };
+        if dom == CLK_DOMAIN_GPCCLK {
             gpc = Some(mhz);
-        } else if dom == CLK_DOMAIN_MCLK && mhz > 0 {
+        } else if dom == CLK_DOMAIN_MCLK {
             mem = Some(mhz);
         }
     }
@@ -426,12 +445,112 @@ pub fn decode_perf_util_v2(buf: &[u8]) -> (Option<u32>, Option<u32>) {
 
 /// Decodes current P-state index (`0..=15`) from a `0x2080_2068` bitmask reply.
 pub fn decode_current_pstate(buf: &[u8]) -> Option<u32> {
-    let mask = rd32(buf, 0x00)?;
-    if mask == 0 {
-        return None;
+    pstate_index(rd32(buf, 0x00)?)
+}
+
+/// The largest polled RUSD section [`sample_from_rusd`] reads (`RUSD_CLK_PUBLIC_DOMAIN_INFOS`, 40 bytes in
+/// 615.71.09 and 620.85.02); a profile with a larger one leaves that section out.
+const RUSD_SECTION_MAX: usize = 64;
+
+/// Reads the RUSD section `(offset, bytes)` into `buf` and returns the u32 fields at the absolute buffer offsets
+/// `at` (`None` for a field outside the section, or every field when the read fails).
+fn rusd_fields<const N: usize>(
+    read_section: &mut impl FnMut(u64, &mut [u8]) -> bool,
+    buf: &mut [u8; RUSD_SECTION_MAX],
+    section: u32,
+    bytes: u32,
+    at: [u32; N],
+) -> [Option<u32>; N] {
+    let mut out = [None; N];
+    let Some(len) = usize::try_from(bytes)
+        .ok()
+        .filter(|&n| n <= RUSD_SECTION_MAX)
+    else {
+        return out;
+    };
+    let data = &mut buf[..len];
+    if !read_section(u64::from(section), data) {
+        return out;
     }
-    let idx = mask.trailing_zeros();
-    (idx <= 15).then_some(idx)
+    for (slot, off) in out.iter_mut().zip(at) {
+        *slot = off
+            .checked_sub(section)
+            .and_then(|rel| usize::try_from(rel).ok())
+            .and_then(|rel| crate::le::get::u32(data, rel));
+    }
+    out
+}
+
+/// The hwmon sample of a GPU run by a GMCAPI-release GSP-RM, from its RM User Shared Data buffer, whose polled
+/// sections GSP-RM writes (`cl00de.h`; the layout is the active driver profile's `rusd.telemetry`): the GPU
+/// temperature (`temperatures[GPU]`, `NvTemp`), the instantaneous GPU power (`instPowerUsage.instGpuPower`, mW), the
+/// enforced power limit (`powerLimitGpu.enforcedmW`), the graphics and memory clocks (`clkPublicDomainInfos`,
+/// `actualClkKHz`, both from one read of the section) and the current P-state (`perfCurrentPstate`, the
+/// `NV2080_CTRL_CMD_PERF_GET_CURRENT_PSTATE` value). The stock 615 kernel-side RM reads the temperature section the
+/// same way (`subdevice_ctrl_gpu_kernel.c`, `THERMAL_SYSTEM_EXECUTE_V2`). A section without data (not polled yet)
+/// leaves its fields invalid; the plausibility filters are the 580 decoders'.
+///
+/// Not read: the utilisation (`perfDevUtil.gpuPercentBusy` / `memoryPercentBusy`: GSP-RM writes them and their unit
+/// is not stated in the open sources), the voltage and the temperature limits (no RUSD section).
+pub fn sample_from_rusd(access: &mut impl crate::rmapi::rusd::SectionAccess) -> HwmonSample {
+    let t = &crate::profile::current().rusd.telemetry;
+    let rd = &mut |off: u64, out: &mut [u8]| crate::rmapi::rusd::read_section(access, off, out);
+    let mut buf = [0u8; RUSD_SECTION_MAX];
+    let mut s = HwmonSample::default();
+    let [temp] = rusd_fields(
+        rd,
+        &mut buf,
+        t.temp_gpu,
+        t.temp_gpu_bytes,
+        [t.temp_gpu_value],
+    );
+    if let Some(mc) = temp.and_then(|raw| temp_millic(raw as i32)) {
+        s.temp_mc = mc;
+        s.valid_mask |= VALID_TEMP;
+    }
+    let [power] = rusd_fields(
+        rd,
+        &mut buf,
+        t.inst_power,
+        t.inst_power_bytes,
+        [t.inst_power_gpu_mw],
+    );
+    if let Some(uw) = power.and_then(power_uw) {
+        s.power_uw = uw;
+        s.valid_mask |= VALID_POWER;
+    }
+    let [cap] = rusd_fields(
+        rd,
+        &mut buf,
+        t.power_limit,
+        t.power_limit_bytes,
+        [t.power_limit_enforced_mw],
+    );
+    if let Some(uw) = cap.and_then(power_cap_uw) {
+        s.power_cap_uw = uw;
+        s.valid_mask |= VALID_POWER_CAP;
+    }
+    let [gpc, mem] = rusd_fields(
+        rd,
+        &mut buf,
+        t.clk,
+        t.clk_bytes,
+        [t.clk_graphics_khz, t.clk_memory_khz],
+    );
+    if let Some(m) = gpc.and_then(clock_mhz) {
+        s.gpc_mhz = m;
+        s.valid_mask |= VALID_GPC_CLK;
+    }
+    if let Some(m) = mem.and_then(clock_mhz) {
+        s.mem_mhz = m;
+        s.valid_mask |= VALID_MEM_CLK;
+    }
+    let [pstate] = rusd_fields(rd, &mut buf, t.pstate, t.pstate_bytes, [t.pstate_current]);
+    if let Some(ps) = pstate.and_then(pstate_index) {
+        s.pstate = ps;
+        s.valid_mask |= VALID_PSTATE;
+    }
+    s
 }
 
 /// Zero-extra-RPC reply sniffer: extracts any hwmon telemetry from a successful GSP-RM
@@ -932,5 +1051,95 @@ mod tests {
         assert_eq!(full.gpu_util_pct, 0);
         assert_eq!(full.mem_util_pct, 100);
         assert_eq!(full.valid_mask & VALID_VOLT, 0);
+    }
+
+    /// A RUSD buffer of the active profile's size in host memory.
+    struct Rusd(std::vec::Vec<u8>);
+
+    impl Rusd {
+        fn put32(&mut self, off: u32, v: u32) {
+            let o = off as usize;
+            self.0[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        fn put64(&mut self, off: u32, v: u64) {
+            let o = off as usize;
+            self.0[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    impl crate::rmapi::rusd::SectionAccess for Rusd {
+        fn timestamp(&mut self, offset: u64) -> Result<u64, nv_rs_abi::NvStatus> {
+            let o = offset as usize;
+            Ok(u64::from_le_bytes(self.0[o..o + 8].try_into().unwrap()))
+        }
+        fn copy(&mut self, offset: u64, out: &mut [u8]) -> nv_rs_abi::NvStatus {
+            let o = offset as usize;
+            out.copy_from_slice(&self.0[o..o + out.len()]);
+            crate::rmapi::status::OK
+        }
+    }
+
+    #[test]
+    fn rusd_sample_reads_the_polled_sections_of_the_profile() {
+        let t = &crate::profile::current().rusd.telemetry;
+        let mut b = Rusd(vec![0u8; crate::rmapi::rusd::shared_data_bytes() as usize]);
+        // nothing polled yet: no field is valid
+        assert_eq!(sample_from_rusd(&mut b).valid_mask, 0);
+        b.put64(t.temp_gpu, 0x100);
+        b.put32(t.temp_gpu_value, 45 << 8); // NvTemp 45.0 C
+        b.put64(t.inst_power, 0x100);
+        b.put32(t.inst_power_gpu_mw, 150_000);
+        b.put64(t.power_limit, 0x100);
+        b.put32(t.power_limit_enforced_mw, 250_000);
+        b.put64(t.clk, 0x100);
+        b.put32(t.clk_graphics_khz, 1_500_000);
+        b.put32(t.clk_memory_khz, 9_501_000);
+        b.put64(t.pstate, 0x100);
+        b.put32(t.pstate_current, 1 << 8); // NV2080_CTRL_PERF_PSTATES_P8
+        let s = sample_from_rusd(&mut b);
+        assert_eq!(s.temp_mc, 45_000);
+        assert_eq!(s.power_uw, 150_000_000);
+        assert_eq!(s.power_cap_uw, 250_000_000);
+        assert_eq!((s.gpc_mhz, s.mem_mhz), (1500, 9501));
+        assert_eq!(s.pstate, 8);
+        assert_eq!(
+            s.valid_mask,
+            VALID_TEMP
+                | VALID_POWER
+                | VALID_POWER_CAP
+                | VALID_GPC_CLK
+                | VALID_MEM_CLK
+                | VALID_PSTATE
+        );
+        // a section still being written (an odd sequence number throughout) stays invalid
+        b.put64(t.temp_gpu, crate::rmapi::rusd::SEQ_START | 1);
+        assert_eq!(sample_from_rusd(&mut b).valid_mask & VALID_TEMP, 0);
+    }
+
+    #[test]
+    fn rusd_sections_lie_in_the_buffer_and_start_with_their_timestamp() {
+        let t = &crate::profile::current().rusd.telemetry;
+        let len = crate::rmapi::rusd::shared_data_bytes() as u32;
+        for (sec, bytes, fields) in [
+            (t.temp_gpu, t.temp_gpu_bytes, &[t.temp_gpu_value][..]),
+            (t.inst_power, t.inst_power_bytes, &[t.inst_power_gpu_mw][..]),
+            (
+                t.power_limit,
+                t.power_limit_bytes,
+                &[t.power_limit_enforced_mw][..],
+            ),
+            (
+                t.clk,
+                t.clk_bytes,
+                &[t.clk_graphics_khz, t.clk_memory_khz][..],
+            ),
+            (t.pstate, t.pstate_bytes, &[t.pstate_current][..]),
+        ] {
+            assert_eq!(sec % 8, 0);
+            assert!(bytes as usize <= RUSD_SECTION_MAX && sec + bytes <= len);
+            for &f in fields {
+                assert!(f >= sec + 8 && f + 4 <= sec + bytes);
+            }
+        }
     }
 }

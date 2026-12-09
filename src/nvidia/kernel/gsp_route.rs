@@ -8099,6 +8099,83 @@ pub(crate) fn rusd_link(
     rusd_refresh_gpu(node, gpu);
 }
 
+/// The hwmon sample of a GPU run by a GMCAPI-release GSP-RM, read from its RUSD buffer
+/// (`hwmon_telemetry::sample_from_rusd`) through the buffer's kernel mapping, as the stock 615 kernel-side RM reads
+/// it (`pGpu->userSharedData.pMapBuffer`). The first read asks GSP-RM to poll the sections it needs
+/// (`Table::request_kernel_poll`); until GSP-RM has written them, and on a GPU without a linked buffer, the sample
+/// stays empty. The caller holds the RM API node's lock, under which the buffer is released.
+#[inline(never)]
+pub(crate) fn rusd_hwmon_sample(
+    node: &mut Node,
+    os: &mut dyn nv_rs_core::rmapi::memory::OsMemory,
+    g: &mut Ga10xGpu,
+) -> nv_rs_core::gpu::hwmon_telemetry::HwmonSample {
+    use nv_rs_core::gpu::hwmon_telemetry as ht;
+    if !g.gmc() || !g.rusd_linked {
+        return ht::HwmonSample::default();
+    }
+    let gpu = g.gpu_id;
+    // a GMCAPI release, so every request carries the interval (`rusd_send`: `with_interval` is `g.gmc()`)
+    let st = node
+        .classes
+        .rusd
+        .request_kernel_poll(gpu, rusd::hwmon_poll_mask(), |_, req| {
+            rusd_send_on(g, req, true)
+        });
+    if st != nv_rs_abi::NvStatus(0) && st != rusd::UNCONFIRMED {
+        trace(b"RUSD hwmon poll request refused (status)\0", st.0, 0, 0, 0);
+    }
+    let Some(b) = node.classes.rusd.buffer(gpu) else {
+        return ht::HwmonSample::default();
+    };
+    let Ok(base) = os.kernel_address(b.pages) else {
+        return ht::HwmonSample::default();
+    };
+    let mut access = RusdKernelView {
+        base,
+        len: rusd::shared_data_bytes(),
+    };
+    ht::sample_from_rusd(&mut access)
+}
+
+/// A GPU's RUSD buffer through its kernel mapping, which GSP-RM writes by DMA while it is read: every load is
+/// volatile, and fenced around a copy as `RusdReadData` (`RusdFenceFunction`).
+struct RusdKernelView {
+    base: u64,
+    len: u64,
+}
+
+impl RusdKernelView {
+    /// The kernel address of `bytes` bytes at `offset`, when they lie inside the buffer.
+    fn at(&self, offset: u64, bytes: u64) -> Option<u64> {
+        let end = offset.checked_add(bytes)?;
+        (self.base != 0 && end <= self.len).then(|| self.base + offset)
+    }
+}
+
+impl rusd::SectionAccess for RusdKernelView {
+    fn timestamp(&mut self, offset: u64) -> Result<u64, nv_rs_abi::NvStatus> {
+        let Some(addr) = self.at(offset, 8).filter(|a| a % 8 == 0) else {
+            return Err(nv_rs_abi::NvStatus(ST_INVALID_ARGUMENT));
+        };
+        // SAFETY: inside the buffer (checked above) and aligned; the buffer stays allocated under the node lock
+        Ok(unsafe { core::ptr::read_volatile(addr as *const u64) })
+    }
+
+    fn copy(&mut self, offset: u64, out: &mut [u8]) -> nv_rs_abi::NvStatus {
+        let Some(addr) = self.at(offset, out.len() as u64) else {
+            return nv_rs_abi::NvStatus(ST_INVALID_ARGUMENT);
+        };
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        for (k, b) in out.iter_mut().enumerate() {
+            // SAFETY: inside the buffer (checked above); byte loads, so no `memcpy` and no alignment needs
+            *b = unsafe { core::ptr::read_volatile((addr + k as u64) as *const u8) };
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        nv_rs_abi::NvStatus(0)
+    }
+}
+
 /// The SET_DATA_POLL RPC of `rmapi::rusd` (`_gpushareddataSendDataPollRpc`) on GSP-RM's internal subdevice.
 fn rusd_send(gpu: u32, req: rusd::PollRequest) -> nv_rs_abi::NvStatus {
     let Some(g) = ga10x::get(gpu) else {

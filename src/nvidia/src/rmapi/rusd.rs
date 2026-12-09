@@ -13,7 +13,8 @@
 //!
 //! The table below is that state; the SET_DATA_POLL RPC itself is the caller's (`send`). Not modelled: the
 //! permanent poll mask of `NV2080_CTRL_CMD_GPU_RUSD_SET_FEATURES` (`0x2080_01eb`, kept in the GPU database and
-//! applied while user channels exist), the registry overrides (`RmDebugRusdPolling`, `RMRusdPollingInterval`), and
+//! applied while user channels exist; nvdriver's own kernel-side request, [`Buffer::kernel_mask`], joins the union
+//! where stock joins that mask), the registry overrides (`RmDebugRusdPolling`, `RMRusdPollingInterval`), and
 //! the PMA/BAR1 memory fields the stock CPU-RM writes itself (`pmaMemoryInfo`, `bar1MemoryInfo`): they keep
 //! timestamp 0 (`RUSD_TIMESTAMP_INVALID`), so readers fall back to the controls for them.
 //!
@@ -193,6 +194,11 @@ pub fn poll_interval_tesla_ms() -> u32 {
 pub fn poll_interval_min_ms() -> u32 {
     profile().poll_interval_min_ms
 }
+/// What nvdriver's hwmon needs GSP-RM to poll in GMCAPI mode (the active profile's `rusd.telemetry.poll_mask`:
+/// `NV00DE_RUSD_POLL_CLOCK | _PERF | _POWER | _THERMAL`).
+pub fn hwmon_poll_mask() -> u64 {
+    u64::from(profile().telemetry.poll_mask)
+}
 
 /// Both internal parameter blocks are 16 bytes (`NvBool` + `NV_DECLARE_ALIGNED(NvU64)`, and `NvU64` + `NvU32`
 /// padded to 8).
@@ -233,6 +239,12 @@ pub struct Buffer {
     /// `lastPolledDataMask` and `pollingIntervalMs`: what GSP-RM last accepted.
     pub last_mask: u64,
     pub interval_ms: u32,
+    /// What nvdriver's kernel side itself needs polled (hwmon in GMCAPI mode, [`Table::request_kernel_poll`]): part
+    /// of every request, as stock's `_handlePollMaskHelper` adds the permanent mask of
+    /// `NV2080_CTRL_CMD_GPU_RUSD_SET_FEATURES` to the objects' union (`polledDataMask |= permanentPolledDataMask`).
+    /// Stock has no such kernel client: this is set only once something reads the GPU's hwmon, and like the
+    /// permanent mask it outlives GSP-RM restarts ([`Table::link`]) and goes with the buffer.
+    pub kernel_mask: u64,
     /// An object went since the last [`Table::reconcile`].
     dirty: bool,
     /// A request may have reached GSP-RM without its answer ([`UNCONFIRMED`]): `last_mask`/`interval_ms` are
@@ -363,6 +375,7 @@ impl<A: RmAlloc> Table<A> {
                 default_interval_ms: interval,
                 last_mask: 0,
                 interval_ms: interval,
+                kernel_mask: 0,
                 dirty: false,
                 unconfirmed: false,
                 reconcile_failures: 0,
@@ -686,6 +699,33 @@ impl<A: RmAlloc> Table<A> {
         }
     }
 
+    /// nvdriver's kernel side needs `mask` polled on `gpu` (hwmon in GMCAPI mode): added to [`Buffer::kernel_mask`]
+    /// and, when that adds anything, sent as the union like a permanent request of stock's (`_handlePollMaskHelper(
+    /// pGpu, NV_TRUE, NV_FALSE)`: the interval stays). A request GSP-RM refuses takes its new bits out again, so the
+    /// next read asks again; an unconfirmed one keeps them and stays pending for [`Self::reconcile`].
+    pub fn request_kernel_poll(
+        &mut self,
+        gpu: u32,
+        mask: u64,
+        send: impl FnMut(u32, PollRequest) -> NvStatus,
+    ) -> NvStatus {
+        let Some(b) = self.buffer_mut(gpu) else {
+            return status::NOT_SUPPORTED;
+        };
+        let added = mask & !b.kernel_mask;
+        if added == 0 {
+            return status::OK;
+        }
+        b.kernel_mask |= added;
+        let st = self.helper(gpu, send);
+        if st != status::OK && st != UNCONFIRMED {
+            if let Some(b) = self.buffer_mut(gpu) {
+                b.kernel_mask &= !added;
+            }
+        }
+        st
+    }
+
     /// The shadow buffers some `0xde` object maps, which [`refresh_shadow`] keeps current.
     pub fn mapped_shadows(&self) -> impl Iterator<Item = Buffer> + '_ {
         self.buffers
@@ -700,14 +740,15 @@ impl<A: RmAlloc> Table<A> {
         self.buffers.iter().flatten().any(|b| b.dirty)
     }
 
-    /// `_handlePollMaskHelper` without a permanent mask: the union of the objects' masks and the minimum of their
-    /// intervals, starting from the default (`_gpushareddataGetPollDataUnion`).
+    /// `_handlePollMaskHelper`: the union of the objects' masks and the minimum of their intervals, starting from the
+    /// default (`_gpushareddataGetPollDataUnion`), with the kernel side's own mask ([`Buffer::kernel_mask`]) where
+    /// stock adds the permanent one.
     fn helper(&mut self, gpu: u32, mut send: impl FnMut(u32, PollRequest) -> NvStatus) -> NvStatus {
         let Some(b) = self.buffer(gpu) else {
             return status::NOT_SUPPORTED;
         };
         let mut req = PollRequest {
-            mask: 0,
+            mask: b.kernel_mask,
             interval_ms: b.default_interval_ms,
         };
         for o in self.objects.iter().flatten().filter(|o| o.gpu == gpu) {
@@ -760,6 +801,56 @@ impl<A: RmAlloc> Table<A> {
         }
         status::OK
     }
+}
+
+/// `RUSD_READ_DATA`'s attempt count (`cl00de.h`: `RUSD_READ_DATA_ATTEMPTS(..., 10)`).
+pub const READ_ATTEMPTS: u32 = 10;
+
+/// Access to a GPU's RUSD buffer for [`read_section`]; each access is ordered against the next (the kernel's
+/// accessors take the allocation lock).
+pub trait SectionAccess {
+    /// One aligned 64-bit load at `offset` (a section's `lastModifiedTimestamp`).
+    fn timestamp(&mut self, offset: u64) -> Result<u64, NvStatus>;
+    /// Copies `out.len()` bytes from `offset`.
+    fn copy(&mut self, offset: u64, out: &mut [u8]) -> NvStatus;
+}
+
+/// `RusdReadData` (`cl00de.h`) on one polled section whose `lastModifiedTimestamp` is at `ts_offset` of the buffer:
+/// `out` (the whole section, timestamp included) is filled from a read that begins and ends on the same valid
+/// timestamp. `false` for a section without data (`RUSD_TIMESTAMP_INVALID`), a write still in progress after
+/// [`READ_ATTEMPTS`] tries, or a failed access; stock's reader then reports its last timestamp, which nobody here
+/// needs. Validity is [`seq_valid`]'s rule. This is the reader's side of the seqlock and is not shared with
+/// [`refresh_shadow`], the writer of the 620 shadow: that one copies word by word through [`ShadowIo`], marks the
+/// destination in progress and skips unchanged blocks, none of which a reader does.
+pub fn read_section(buf: &mut impl SectionAccess, ts_offset: u64, out: &mut [u8]) -> bool {
+    let Ok(mut second) = buf.timestamp(ts_offset) else {
+        return false;
+    };
+    for _ in 0..READ_ATTEMPTS {
+        let first = second;
+        if first == TIMESTAMP_INVALID {
+            break;
+        }
+        if !seq_valid(first) {
+            // a sequence number while a write is in progress (`RUSD_TIMESTAMP_WRITE_IN_PROGRESS` is one too)
+            match buf.timestamp(ts_offset) {
+                Ok(ts) => second = ts,
+                Err(_) => return false,
+            }
+            continue;
+        }
+        if buf.copy(ts_offset, out) != status::OK {
+            return false;
+        }
+        match buf.timestamp(ts_offset) {
+            Ok(ts) => second = ts,
+            Err(_) => return false,
+        }
+        if second == first {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
