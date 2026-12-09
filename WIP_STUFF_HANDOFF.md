@@ -73,7 +73,7 @@ ist 72 Commits vor und 0 hinter Upstream.
 
 | Upstream-PR | Inhalt | Kopf (in `wip-stuff`) | Fork-Branch / Autor | Merge-Commit |
 |---|---|---|---|---|
-| #863 | Review-Fixes GMCAPI-Bootpfad (NV2082-Allokation, Core-Resume-Deadline, Binary-API-Objekte, EOPNOTSUPP-Fixture) | `db968391` | `pr/ga10x-gmcapi-boot-review-fixes` (wir; im Fork 168 hinter master, hier per Merge aufgelöst) | `20d4f82e` |
+| #863 | Review-Fixes GMCAPI-Bootpfad (NV2082-Allokation, Core-Resume-Deadline, Binary-API-Objekte, EOPNOTSUPP-Fixture, Firmware-Prüfung über `userspace_init_fs`) | `56cef886` | `pr/ga10x-gmcapi-boot-review-fixes` (wir; im Fork 168 hinter master, hier per Merge aufgelöst) | `20d4f82e` |
 | #964 | GSP-RPC-Schnittstelle und Events je Release (POST_EVENT nach `bNotifyList`, Hotplug 1 statt 0x70, RC-Events, GOT-Gate, `tools/gsp_rpc_profile.py`, `profile/v*/rpc.rs`) | `42d3dfc3` | `pr/gsp-rpc-events-per-release` (wir) | `d2a0060e` |
 | #980 | UVM-Mappings erst nach bestätigtem Erfolg, Rollback, VA-Cursor, Maxwell-v1-Tabellen | `84f21441` | `pr/uvm-map-confirmed` (wir) | `b2644b14` |
 | #1006 | Dubletten aus der Zeit vor §4 | `2bfafb10` | `pre-guideline-cleanliness-cleanup` (wir) | `e71b56ba` |
@@ -207,7 +207,8 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
   - Fix `56cef886` auf `pr/ga10x-gmcapi-boot-review-fixes` (#863): `userspace_init_fs`, wenn der Kernel es deklariert
     und exportiert (`NV_RS_HAVE_USERSPACE_INIT_FS` aus `compat_probes.mk`), sonst `init_task.fs`. Beide Varianten
     gegen 7.3.1 kompiliert [OFF]. Doku: `DRIVER_PROFILES.md` (kein `/usr/lib/firmware`), `KERNEL_COMPAT.md`.
-  - Gemergt in `wip-stuff` (`8e32c8f8`). **Noch nicht auf den #863-Branch gepusht** (wartet auf Freigabe des Nutzers).
+  - Gemergt in `wip-stuff` (`8e32c8f8`). Auf den #863-Branch gepusht (Freigabe des Nutzers, 2026-12-09): Kopf jetzt
+    `56cef886`; CodeRabbit muss #863 neu prüfen, bevor gemergt wird.
     Prüfung im nächsten Trial: die Warnung fehlt im `dmesg`.
 - Rest ohne Befund: alle Parity-Digests (inkl. Kernel-Digests) sind **gleich Stock 615**; Leistung gleich oder besser;
   hwmon Temperatur und Leistung vorhanden; keine Fehler im `dmesg`.
