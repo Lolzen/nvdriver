@@ -6,7 +6,7 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | `08860fae` (Merge `pr/uvm-hmm`, H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
 | Nächster Schritt | Abschnitt 5, Phase 615: **615-2** Rest (Agent), **615-H** HMM (Agent, Pflicht laut Nutzer), dann **615-3a**; nächster Trial (Nutzer) misst die Heap-Lücke mit der reparierten Sonde |
 
@@ -79,7 +79,7 @@ ist 72 Commits vor und 0 hinter Upstream.
 | #1006 | Dubletten aus der Zeit vor §4 | `2bfafb10` | `pre-guideline-cleanliness-cleanup` (wir) | `e71b56ba` |
 | – (noch kein Upstream-PR) | FB-Sonde öffnet `/dev/nvidiaN` vor ATTACH_IDS/ID_INFO_V2 (615-2) | `c6306e05` | `pr/fb-probe-hold-device` (wir) | `a50166e1` |
 | – (noch kein Upstream-PR) | SET_INTERLEAVE_LEVEL: GSP-Fehler → NOT_SUPPORTED wie Stock (615-2) | `b27f61a7` | `pr/interleave-gsp-not-supported` (wir) | `4051a09b` |
-| – (noch kein Upstream-PR) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), später H0–H4 | `af3673b5` | `pr/uvm-hmm` (wir) | `3790249a` |
+| – (noch kein Upstream-PR) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), später H0–H4 | `ca8d7202` | `pr/uvm-hmm` (wir) | `08860fae` |
 | – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
 | #1122 | UVM: `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS` für R610+-Clients | `7b9986ae` | ChrisMythos | `f5dafd3d` |
 | #1025 | gsp_route: Channel-Groups vor dem Gerätespeicher in GSP-RM freigeben | `d79456d2` | Brian Kelley | `db5679b2` |
@@ -281,8 +281,18 @@ die 7-Schritte-Schleife (REA gegen das 615-`nvidia-uvm.ko`, soweit vorhanden).
 - **H0-Grundlagen ☑ [OGKM]** (Dokument Abschnitt 8): `0x20800a9b` (2064 Byte, in 580 und 615 gleich), VF-Register
   `0xB80000 + 0x3000 + 1*32`, Ada-Pakete = Volta/Turing-Format (`fault_packet.rs` wiederverwendbar), Replay in Stock per
   Host-Push auf einem UVM-Kanal, alternativ per VF-Register `0x30B0` Feld REPLAY (weicht vom Stock-Weg ab).
-- **Nächster Schritt H0-Code:** REA-Pass der genannten Funktionen gegen die 615-Binaries, dann Puffer anlegen und
-  registrieren, Polling, Service über den bestehenden Managed-Pfad, Replay. Entscheidung Replay-Weg dokumentieren.
+- **H0-Kern ☑ [OGKM]** (`ca8d7202` auf `pr/uvm-hmm`, in `wip-stuff` per `08860fae`): `ReplayableFaultRing` mit
+  `RingRegs { Gv100, Vf(base) }`, `attach_gsp_owned` (nur GET/PUT im VF-Fenster `0xB83028`/`0xB8302C`, GSP-RM
+  programmiert LO/HI/SIZE), Replay/Cancel über VF `PRIV_MMU_INVALIDATE` `0xB830B0` (ALL_VA|ALL_PDB|REPLAY|SYS_MEMBAR|
+  ACK_GLOBALLY, fertig wenn TRIGGER 0). **Entschieden:** Replay per Register, dokumentierte Abweichung vom Stock-Host-Push
+  (kein Kernel-Kanal auf GSP-RM-GPUs). 4 neue Unit-Tests; fmt/clippy/`--no-run`, IBT-Build und Modul-Gate grün
+  (Stack 1016). Unit-Tests laufen beim Nutzer (15 erwartet in `replayable_faults`).
+- **Nächster Schritt H0-Kernel:** beim GA10x-Boot (neben `rusd_link`) `0x20800a59` → `replayableFaultBufferSize`,
+  kohärenten Sysmem-Puffer anlegen, `0x20800a9b` mit den 4K-DMA-Adressen; Teardown `0x20800a9c` vor `gsp.fini`,
+  Freigabe erst wenn GSP-RM gestoppt (wie `sys.close`). GA10x in `is_replayable_fault_buffer_enabled` und
+  `service_replayable_faults` (bestehender Poll-Worker, `ManagedFaultMapper`). Nur Ampere/Ada (nicht v3), hinter
+  Modulparameter (Standard aus), weil Managed Memory dann auf Abruf statt sofort gemappt wird. REA-Pass gegen die
+  615-Binaries nachholen, sobald die Tools da sind.
 
 #### 615-3: Display 615 (eine Stufe, zwei PRs)
 
