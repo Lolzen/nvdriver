@@ -112,3 +112,29 @@ checked in a capture before H0 is enabled.
 - The AD10x fault packet (`clc369.h`): same 32-byte `NVC369_BUF_ENTRY` as Volta?
 - Whether GSP-RM forwards the replayable-fault interrupt vector to CPU-RM on AD10x, or CPU-RM owns it (`intrGetVectorFromEngineId`).
 - What the 615 libcuda queries additionally once `pageableMemAccess` is 1 (stock 615 capture with an HMM workload).
+
+## 8. H0 notes (step 2 groundwork, [OGKM 615] unless marked)
+
+- **Registration control.** `NV2080_CTRL_CMD_INTERNAL_GMMU_REGISTER_FAULT_BUFFER` = `0x20800a9b`, params
+  `{ NvHandle hClient; NvHandle hObject; NvU32 faultBufferSize; NvU64 faultBufferPteArray[256] (8-aligned) }`, the same
+  in the 580.178.04 and 615.71.09 headers. The control tables decoded from the binaries agree on 2064 bytes
+  (`profile/v615_71_09/tables.rs:745`, flags `0x400c0`). Unregister is `0x20800a9c`. CPU-RM sends one PTE per 4 KiB
+  page (`memdescGetPtePhysAddrs(..., AT_GPU, ...)`), at most 256 pages, size from `replayableFaultBufferSize` of
+  `NV2080_CTRL_INTERNAL_GMMU_GET_STATIC_INFO`.
+- **Registers.** `NV_VIRTUAL_FUNCTION_PRIV_MMU_FAULT_BUFFER_{LO,HI,GET,PUT,SIZE}(i)` at `0x3000 + i*32` (+0, +4, +8,
+  +0xC, +0x10) in the VF window; the replayable buffer is index 1 (`NV_VIRTUAL_FUNCTION_PRIV_MMU_REPLAY_FAULT_BUFFER`).
+  On a PF the window starts at BAR0 `0xB80000` (`gpuGetVirtRegPhysOffset_TU102`: `DRF_BASE(NV_VIRTUAL_FUNCTION_FULL_PHYS_OFFSET)`).
+  GET: `PTR` 19:0, `GETPTR_CORRUPTED` 30 (write 1 to clear), `OVERFLOW` 31 (write 1 to clear); PUT: `PTR` 19:0 and the
+  same two flags read-only. Source: `turing/tu102/dev_vm.h`. nvidia_rs already drives this window for TLB invalidates
+  (`ga10x_mem.rs::tlb_invalidate`, `VfTlbInvalidate`).
+- **Packet format.** Ada's UVM fault-buffer HAL is Ampere's (`uvm_hal.c`: AD100 → parent GA100, no own ops), which
+  parses the Volta/Turing `NVC369_BUF_ENTRY`. So `uvm/fault_packet.rs` should apply unchanged; the Ampere
+  `get_mmu_engine_type` override is the one difference to check.
+- **Replay.** Stock UVM replays with a host method push on one of its own channels (`uvm_hal_turing_replay_faults`:
+  `MEM_OP_A..D`, `TLB_INVALIDATE_REPLAY_START`/`START_ACK_ALL`, `MMU_TLB_INVALIDATE_TARGETED` on a dummy PDB). The VF
+  register `NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE` (`0x30B0`) also has a `REPLAY` field (5:3: `START` 1,
+  `START_ACK_ALL` 2, `CANCEL_TARGETED` 3, `CANCEL_GLOBAL` 4, `CANCEL_VA_GLOBAL` 5). Using the register would avoid a
+  kernel-owned channel on AD10x, but it is not what stock UVM does; decide after the REA pass whether the difference is
+  observable (it is not visible to userspace, only in timing and in which engine carries the replay).
+- **Interrupt.** Stock maps the `MC_ENGINE_IDX_REPLAYABLE_FAULT` vector (`intrGetVectorFromEngineId`); H0 can poll first,
+  as `nv_rs_uvm_fault_work_fn` does on GV100.
