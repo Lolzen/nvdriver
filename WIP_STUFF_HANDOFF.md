@@ -731,6 +731,15 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 ### 2026-12-09
 
+- **Dritter Stage-1-Versuch auf der Karte [HW] (Nutzer, mit `3c185b8d`):** `/sys/module/nvidia` wirkt: `nvidia-smi`
+  615.71.09 läuft (RTX 4090, 427 MiB belegt, rc 0). Der X-Treiber 615 initialisiert jetzt, erkennt die drei
+  DisplayPort-Monitore (DFP-1, DFP-4, DFP-6) samt EDID und validiert die MetaModes (5760×1080), scheitert dann an
+  „Push buffer object allocation failed: 0x1f (NV_ERR_INVALID_ARGUMENT)“ → „AddScreen/ScreenInit failed“. Schon beim
+  Laden: `rt RM_ALLOC class=0xc56f status=0x1f` (NVKMS-Kanal, Parent Device, USERD in Videospeicher 0x200, hVASpace
+  gesetzt; 615 `nvidia-push-init.c:370ff`, `:487ff`), dazu `0x2080a0a4`/`0x12a` NOT_SUPPORTED. Welcher Pfad in
+  `gsp_route::channel`/`ga10x_objects::channel_alloc` 0x1f liefert, ist offen: nächster Lauf mit
+  `gsp_route_trace=1` (0644, zur Laufzeit setzbar). Außerdem dauert die Monitorerkennung im DDX ~9 s.
+
 - **Zweiter Stage-1-Versuch auf der Karte [HW] (Nutzer, „GPU DESKTOP“, `reload_stage1.sh` mit `c3c107f5`):**
   Ganzer Stapel geladen (GSP-RM 615 bootet, „GeForce RTX 4090“, Taint 12288 = O+E, kein Oops, kein `D`-Prozess).
   `nvidia-drm` initialisiert, fbcon läuft auf `nvidia-drmdrmfb`: Display-/Modeset-Pfad funktioniert für die
