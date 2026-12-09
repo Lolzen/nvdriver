@@ -6,7 +6,7 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | `ecc297f2` (Merge #1011); danach nur Commits an dieser Datei |
+| Kopf von `wip-stuff` (Code) | `ecc297f2` (Merge #1011); danach nur Profil-Referenzen (Logbuch) und Commits an dieser Datei |
 | Basis `upstream/master` | `980e5454` (#1079) |
 | Nächster Schritt | Abschnitt 5, Phase 615: **615-1** Compute-Trial (Nutzer); parallel 615-3a, dann 615-2 (Agent, nach Go des Nutzers) |
 
@@ -351,6 +351,11 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 ### 2026-12-09
 
+- **Integrations-Fixup Profil-Referenzen:** `driver_profile.py add --ogkm` für 615, 620 und 621 erneut laufen lassen
+  (OGKM-Bäume der Releases). Neu in `references.json` aller drei Profile: `nvGpuOpsMemoryFree` (zitiert seit #980) und
+  `serverFreeResourceRpcUnderLock` (zitiert seit #1025), dazu der neue Digest in `facts.json`. Sonst unverändert:
+  `rpc.json`, Klassen-DB, Keys, Facts-Werte, Vektoren und Berichte (620: 38 zu portieren, 621: 0). [OFF]
+  `generate --check` grün. Upstream bringen #980 und #1025 die Einträge nicht mit; dort beim nächsten `add`.
 - **615-0 abgeschlossen:** Der Schritt `live` ist nach `sudo -v` PASS. `tainted` war danach 12288, also nur O+E
   (out-of-tree und unsignierte Module, gesetzt auch durch den Stock-Treiber). Es gibt kein Oops- oder Warn-Bit.
 - **Nutzer-Tests auf `wip-stuff`** (nach dem Fetch von `c17247e5`): `cargo test` und `make modules` sind grün,

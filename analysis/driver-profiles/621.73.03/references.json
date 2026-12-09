@@ -194,6 +194,11 @@
   "sha256": "481489ee5aac7665782e0fef295239935fece2df38e7818f8c826eac3bf721fe",
   "body_sha256": "481489ee5aac7665782e0fef295239935fece2df38e7818f8c826eac3bf721fe"
  },
+ "nvGpuOpsMemoryFree": {
+  "file": "src/nvidia/src/kernel/rmapi/nv_gpu_ops.c",
+  "sha256": "0dc4104066b08c6e34eaae047a6b20342d2794378ed9c09fb15a2c3bb5a36cce",
+  "body_sha256": "0dc4104066b08c6e34eaae047a6b20342d2794378ed9c09fb15a2c3bb5a36cce"
+ },
  "nvGpuOpsRetainChannel": {
   "file": "src/nvidia/src/kernel/rmapi/nv_gpu_ops.c",
   "sha256": "50164c548217c5089ed501f704a79e2ca55da2c2e5cb2389eb256b5ea7ce142f",
@@ -693,6 +698,11 @@
   "file": "src/nvidia/src/kernel/rmapi/control.c",
   "sha256": "4f42a376252b55e5c3c3912df51cd278613049456ab889aacf3c42fa38ac9680",
   "body_sha256": "4f42a376252b55e5c3c3912df51cd278613049456ab889aacf3c42fa38ac9680"
+ },
+ "serverFreeResourceRpcUnderLock": {
+  "file": "src/nvidia/src/libraries/resserv/src/rs_server.c",
+  "sha256": "767a846d48df5414e8103f459f80dcfe2093ce0b0760cf36e1bcb761f8bb43ea",
+  "body_sha256": "767a846d48df5414e8103f459f80dcfe2093ce0b0760cf36e1bcb761f8bb43ea"
  },
  "stdmemValidateParams": {
   "file": "src/nvidia/src/kernel/mem_mgr/standard_mem.c",
