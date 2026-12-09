@@ -6,7 +6,7 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | Merge `pr/desktop-boot-615` (`cc68e1b1`: Desktop-Skripte auch unter runit/Void, 615-4); davor Merge `pr/disp-event-actions` (`1f775cdf`: NvDispApi-Event-Aktionen für den RG_SEM-Vblank-Pfad, 615-3b; gestapelt auf #964); davor `90fd8436` Merge `pr/desktop-boot-615` (`b3602ace`: Stage-1-Desktop-Skripte für 615.71.09, 615-4); davor Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | Merge `pr/desktop-boot-615` (`c3c107f5`: Abhängigkeiten der Stock-Module vor `insmod`; `cc68e1b1`: Desktop-Skripte auch unter runit/Void, 615-4); davor Merge `pr/disp-event-actions` (`1f775cdf`: NvDispApi-Event-Aktionen für den RG_SEM-Vblank-Pfad, 615-3b; gestapelt auf #964); davor `90fd8436` Merge `pr/desktop-boot-615` (`b3602ace`: Stage-1-Desktop-Skripte für 615.71.09, 615-4); davor Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
 | Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). 615-3a Modeset-Bridge 615 ☑ offline (`pr/modeset-bridge-615` `809be5f9`, gemergt); **Nutzer:** 3a auf der Karte prüfen (Abschnitt 5, 615-3, „Auf der Karte“). 615-3b: NvDispApi-Event-Aktionen ☑ offline (`pr/disp-event-actions` `1f775cdf`); offen: CPU-seitige NV0073-Controls, Klasse 0x73 im GMC-Modus (Abschnitt 5, 3b). 615-4 Stage-1-Skripte für 615 ☑ offline (`pr/desktop-boot-615` `b3602ace`, gemergt); Desktop-Skripte laufen jetzt auch unter runit/Void (`cc68e1b1`, Abschnitt 5, 615-4, „runit/Void“); **Nutzer:** Installation und erster Stage-1-Boot auf Void |
 
@@ -84,7 +84,7 @@ Upstream (Stand 2026-12-09).
 | – (PR öffnet der Nutzer) | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm) | `33111df8` | `pr/trial-health-driver-tasks` (wir) | `c9071814` |
 | – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
 | – (noch kein Upstream-PR) | Modeset-Bridge für die Stock-`nvidia-modeset.ko` eines Treiberprofils (615-Form: `reset_aware`, `is_soc_disp`, Version je Profil; 615-3a) | `809be5f9` | `pr/modeset-bridge-615` (wir) | dieser Merge (Logbuch 2026-12-09) |
-| – (noch kein Upstream-PR; braucht `pr/modeset-bridge-615`) | Stage-1-Desktop (`install_desktop_boot.sh`, `reload_stage1.sh`) je installiertem Release 580.x/615.71.09, gemeinsame Regel `tools/desktop_release.sh` (615-4) | `cc68e1b1` (runit/Void; davor `b3602ace`) | `pr/desktop-boot-615` (wir) | `90fd8436`, dieser Merge (Logbuch 2026-12-09) |
+| – (noch kein Upstream-PR; braucht `pr/modeset-bridge-615`) | Stage-1-Desktop (`install_desktop_boot.sh`, `reload_stage1.sh`) je installiertem Release 580.x/615.71.09, gemeinsame Regel `tools/desktop_release.sh` (615-4) | `c3c107f5` (Abhängigkeiten; davor `cc68e1b1` runit/Void, `b3602ace`) | `pr/desktop-boot-615` (wir) | `90fd8436`, dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR) | Konsolengröße an GSP-RM wie Stock (`NVGMC_SI_CONSOLE_MEM_SIZE`, 615-2, Heap-Lücke) | `d9fb1c99` | `pr/gmc-console-mem-size` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR) | Reserve-Heap der CPU-RM wie Stock: 64-KiB-Big-Pages, User-Register-Access-Map (615-2, Heap-Lücke) | `a5d711a3` | `pr/fb-heap-gmc-stock-reserve` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR; gestapelt auf #964 `42d3dfc3`) | NvDispApi `0xc3700901` EVENT_SET_NOTIFICATION CPU-seitig wie Stock, Aktionen für RG_SEM/WIN_SEM bei der Auslieferung (615-3b) | `1f775cdf` | `pr/disp-event-actions` (wir) | dieser Merge (Logbuch 2026-12-09) |
@@ -599,8 +599,9 @@ identisch.
     `GRUB_DEFAULT=saved` über `/etc/default/grub.d/` (Debian-Patch von `grub-mkconfig`), `gdm3`. Auf Void bricht
     `install_desktop_boot.sh` ohne MOK sofort ab (vor jeder Änderung), mit MOK erst bei `systemctl` (halb
     installiert). Portierung (runit-Hook, Initramfs-Name, GRUB-Standard) braucht eine Entscheidung des Nutzers.
-  - `depends:` von Stock-`nvidia-drm.ko` 615 nicht aufgezeichnet; geladen werden wie bei 580 nur
-    `drm_ttm_helper` und `video`. Fehlt ein Symbol, `modinfo -F depends "$(modinfo -n nvidia-drm)"` prüfen.
+  - ☑ `depends:` von Stock-`nvidia-drm.ko`: [HW] auf Void scheiterte `insmod nvidia-drm.ko.zst` mit „Unknown symbol
+    in module“ (nur `drm_ttm_helper` und `video` geladen). Fix `c3c107f5`: `nv_rs_load_stock_deps` lädt das
+    `modinfo -F depends` des Stock-Moduls ohne die NVIDIA-Module, im Hook und in `reload_stage1.sh`.
   - `enable_resizable_bar=0` setzt der Trial auf dem Anzeige-AD102, Stage 1 (wie bei 580) nicht; laut
     Parameterbeschreibung wird ReBAR bei primärer Boot-Anzeige ohnehin übersprungen.
   - 620/621 (Profile vorhanden) lehnt die Regel bewusst ab, bis sie auf der Karte laufen.
@@ -729,6 +730,11 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **Erster Stage-1-Versuch auf der Karte [HW] (Nutzer, Void, Eintrag „GPU DESKTOP“, `reload_stage1.sh`):**
+  Signieren (DKMS-Schlüssel, nicht eingeschrieben; Secure Boot aus), sddm per `sv` gestoppt, `nvidia_rs`, Bridge und
+  Stock-`nvidia-modeset.ko` geladen; `insmod nvidia-drm.ko.zst` scheiterte mit „Unknown symbol in module“, das Skript
+  brach ab (sddm gestoppt). Ursache: Abhängigkeiten nicht geladen. Fix `c3c107f5` (`nv_rs_load_stock_deps`).
 
 - **Build auf dem Rechner des Nutzers (Nutzer, Kernel 7.3.1_1):** `make modules` mit Modul-Gate bestanden
   (IBT erzwungen, größter Stack 1016 B, keine `memcpy`/GOT); `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09`

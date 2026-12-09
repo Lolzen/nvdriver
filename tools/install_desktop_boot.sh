@@ -134,7 +134,7 @@ MOD_DIR="/lib/modules/${KVER}/updates/nvidia-rs"
 EOF
     printf 'PCI_BDF=%q\nFORM=%q\n' "${PCI_BDF}" "${NV_RS_FORM}"
     # the shared rules, copied from tools/desktop_release.sh
-    declare -f nv_rs_release_args
+    declare -f nv_rs_release_args nv_rs_load_stock_deps
     if [ "${NV_RS_FORM}" = 580 ]; then
         cat <<'EOF'
 STOCK_DIR="/lib/modules/${KVER}/kernel/nvidia-580-open"
@@ -238,12 +238,14 @@ fi
 
 if [ "$STAGE" = "stage1" ]; then
     insmod "${MOD_DIR}/nvidia_rs_modeset_bridge.ko"
+    nv_rs_load_stock_deps "$STOCK_MODESET"
     insmod "$STOCK_MODESET"
     if [ ! -e /dev/nvidia-modeset ]; then
         mknod -m 0666 /dev/nvidia-modeset c 195 254
     else
         chmod 0666 /dev/nvidia-modeset
     fi
+    nv_rs_load_stock_deps "$STOCK_DRM"
     insmod "$STOCK_DRM" modeset=1
 elif [ "$STAGE" = "stage2" ]; then
     insmod "${MOD_DIR}/nvidia_rs_modeset.ko"
