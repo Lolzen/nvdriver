@@ -8,7 +8,7 @@ hier weiterarbeitet.
 | Zuletzt aktualisiert | 2026-12-09 |
 | Kopf von `wip-stuff` (Code) | `84ecb421`; danach nur Commits an dieser Datei |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | Abschnitt 5, Phase 615, Stufe **615-0**: der Nutzer baut und testet; danach 615-1 (Trial) und parallel 615-2/615-3 (Agent) |
+| Nächster Schritt | Abschnitt 5, Phase 615, Stufe **615-0**: der Nutzer baut und testet; danach 615-1 (Trial) und parallel 615-2/615-3a (Agent) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -167,10 +167,9 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 | **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ◐ (Agent-Checks ☑; Nutzerteil offen) | Abschnitt 3 komplett grün |
 | **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☐ | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
 | **615-2** | Compute-Lücken von 615 schließen | A, dann N | ☐ | jede Lücke unten erledigt oder begründet offen |
-| **615-3** | Schnittstelle zur Stock-`nvidia-modeset.ko` 615 | A | ☐ | Offline-Tests und Symbolkonformität gegen 615 grün |
-| **615-4** | Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ☐ | Core-Channel hoch, ein Mode-Set gelingt |
-| **615-5** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
-| **615-6** | Spielen, Spur A2 | N | ☐ | Steam/Proton/Vulkan läuft ohne GPU-Fault |
+| **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
+| **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
+| **615-5** | Spielen, Spur A2 | N | ☐ | Steam/Proton/Vulkan läuft ohne GPU-Fault |
 
 #### 615-2: Compute-Lücken
 
@@ -194,7 +193,20 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
   zeigt nur ein Stock-Capture.
 - **Bewusst so gelassen:** MEMACCT bleibt NONE (B1).
 
-#### 615-3: Modeset-Schnittstelle [OGKM]
+#### 615-3: Display 615 (eine Stufe, zwei PRs)
+
+Die Stufe ist eine, weil sich keiner der beiden Teile allein auf der Karte prüfen lässt:
+- Die Bridge lässt NVKMS laden, das aber am ersten Mode-Set scheitert.
+- Ohne die Bridge ruft niemand den Display-Pfad auf.
+
+Es gibt zwei PRs, damit sie schlank bleiben und sich nicht gegenseitig aufhalten:
+- **3a** ist klein, offline vollständig prüfbar und berührt den 580-Pfad.
+- **3b** ist groß und erst auf der Karte endgültig belegt.
+
+Beide werden **je Profil** gebaut, damit 620 und 621 nur Daten brauchen. Die Schnittstelle ist in 615, 620 und 621
+identisch.
+
+##### 3a: Modeset-Schnittstelle (Bridge) [OGKM]
 
 Befunde aus B2 auf `future-wip`:
 - `nv-modeset-interface.h` ist in 615, 620 und 621 **identisch**. Gegenüber 580 ändert sich nur `open_gpu`/`close_gpu`
@@ -216,9 +228,9 @@ Umsetzung, Entwurf aus B2:
   importieren (`nm -u` der Stock-Module), und ob `modeset_iface_exports.c` sie alle hat.
 
 Die Bridge allein reicht nicht: Über `op` schickt die Stock-NVKMS 615 ihre RM-Allokationen und -Controls (NV0073 usw.).
-Das ist 615-4.
+Das ist 3b.
 
-#### 615-4: Display auf dem GMCAPI-Pfad
+##### 3b: Display auf dem GMCAPI-Pfad
 
 - Laut B1 lehnt nvidia_rs im GMC-Modus die Klasse 0x73 (NV04_DISPLAY_COMMON) ab, und NVML weicht auf die
   0x2081-BINAPI-Aufrufe aus. **[ANN]** Im aktuellen Code steht die Ablehnung nicht mehr wörtlich da; `gsp_route.rs`
@@ -235,7 +247,7 @@ Das ist 615-4.
 - Reihenfolge: zuerst offline (`tests/offline/test_display_*`, Oracles), dann der Nutzer. Die 4090 ist seine einzige
   GPU und seine Anzeige; jedes Display-Experiment braucht vorher sein OK.
 
-#### 615-5 und 615-6: Desktop und Spielen
+#### 615-4 und 615-5: Desktop und Spielen
 
 - **Desktop-Trial Spur A**, aus `ada-desktop` Plan-PR 11: `2e0fc926`, `87983fd3`, `a72fc8e5`, `6bcda4f4`, `66c79e22`,
   `f726f91a`.
@@ -253,7 +265,7 @@ Das ist 615-4.
 | **620-2** | Restliche 620-Profilarbeit (Plan-PR 7: sc `f77e6f11`, `4c393387`, `e8a1b6a9`, `4ff5370e`); `reviewed.json` `function:_issueRpcLarge` seit #750 neu begründen | A | ☐ |
 | **620-3** | Compute-Trial 620 auf der Karte (Hardwarepunkt #19) | N | ☐ |
 | **620-4** | Modeset und Display: `nv-modeset-interface.h` ist gleich wie 615, also nur Versionsstring und Profildaten; NV0073-/NVKMS-Controls von 620 als Profildaten | A, dann N | ☐ |
-| **620-5** | Desktop und Spielen wie 615-5/615-6 | N | ☐ |
+| **620-5** | Desktop und Spielen wie 615-4/615-5 | N | ☐ |
 
 ### Phase 621 (danach)
 
@@ -271,8 +283,8 @@ und eventuelle Display-Unterschiede kommen dazu.
 | 6 | GPU_EXEC_REG_OPS wie Stock | sc `ca074b63`, `5fe3da9e`, `521e3e87`, `7cc7ef32` | nein |
 | 7 | Profile 620/621: GMCAPI-Send, Interleave, Review | sc `f77e6f11`, `4c393387`, `e8a1b6a9`, `4ff5370e` | nein (620-2) |
 | 8–10 | Release-Tabelle, `GSP_RM=auto`, Desktop-Boot über die Tabelle | fw `44d244a9`, `db6fe461`, `0dd6e016`, `b3f136aa`, `3bb74724` | nein (620-1) |
-| 11 | Ada-Desktop-Trial | ad (s. 615-5) | nein (615-5) |
-| 12 | GPU-Fault-Probe, Gaming-Benchmark | ad `b3a6072a`, `a5c61f6b` | nein (615-6) |
+| 11 | Ada-Desktop-Trial | ad (s. 615-4) | nein (615-4) |
+| 12 | GPU-Fault-Probe, Gaming-Benchmark | ad `b3a6072a`, `a5c61f6b` | nein (615-5) |
 
 ### Lücken im Code (offline zu schließen)
 
@@ -332,7 +344,9 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 - **Entscheidung des Nutzers:** 615 bleibt vorerst installiert. Er will 615 komplett, dann 620, dann 621. Abschnitt 5
   ist danach in die Phasen 615, 620 und 621 umgebaut.
 - **Befunde aus `future-wip` B1/B2 übernommen** (615-Lücken, Modeset-Schnittstelle).
-- **[ANN]:** Ob die Klasse 0x73 im GMC-Modus noch abgelehnt wird, ist offen (615-4).
+- **[ANN]:** Ob die Klasse 0x73 im GMC-Modus noch abgelehnt wird, ist offen (615-3b).
+- **Plan:** 615-3 und 615-4 zur Stufe 615-3 „Display 615“ zusammengelegt, mit den Teil-PRs 3a/3b. Desktop und
+  Spielen heißen jetzt 615-4 und 615-5.
 - **`wip-stuff` erfasst:** Kopf `84ecb421` mit 11 integrierten PRs (Abschnitt 2.1); alle Köpfe gegen die Upstream-PR-Köpfe
   geprüft und aktuell.
 - **Upstream unverändert** seit `980e5454`. Probe: `post_event_target`, `rpc_declared`, `gz_inflate`, `context_send`,
