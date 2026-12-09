@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages und Access-Map behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2), Konsolenregion (Entscheidung Nutzer) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). **Agent:** 615-3 ◐ 3a in Arbeit (Modeset-Bridge 615, Branch `pr/modeset-bridge-615`) |
+| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). **Agent:** 615-3 ◐ 3a in Arbeit (Modeset-Bridge 615, Branch `pr/modeset-bridge-615`) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -83,6 +83,7 @@ Upstream (Stand 2026-12-09).
 | – (noch kein Upstream-PR) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), H0 (Replayable Faults auf AD10x, Code `342ceb62`, Trial-Notizen `19af9e6c`); später H1–H4 | `19af9e6c` | `pr/uvm-hmm` (wir) | `7bec34f4` (Code), `f40a2ca2` (Doku) |
 | – (PR öffnet der Nutzer) | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm) | `33111df8` | `pr/trial-health-driver-tasks` (wir) | `c9071814` |
 | – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
+| – (noch kein Upstream-PR) | Konsolengröße an GSP-RM wie Stock (`NVGMC_SI_CONSOLE_MEM_SIZE`, 615-2, Heap-Lücke) | `d9fb1c99` | `pr/gmc-console-mem-size` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR) | Reserve-Heap der CPU-RM wie Stock: 64-KiB-Big-Pages, User-Register-Access-Map (615-2, Heap-Lücke) | `a5d711a3` | `pr/fb-heap-gmc-stock-reserve` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | #1122 | UVM: `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS` für R610+-Clients | `7b9986ae` | ChrisMythos | `f5dafd3d` |
 | #1025 | gsp_route: Channel-Groups vor dem Gerätespeicher in GSP-RM freigeben | `d79456d2` | Brian Kelley | `db5679b2` |
@@ -217,10 +218,17 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
     (`memmgrReserveBar2BackingStore_IMPL`, `kbusGetSizeOfBar2PageTables_GM107`), aufgerundet auf 64 KiB = 0x30000
     [O], also PD + PT zwischen 0xE000 und 0x1E000. Fehlt: wie die CPU-RM als GSP-Client
     `bar2.cpuVisibleLimit`/`cpuInvisibleLimit` setzt und welche HAL-Variante die PD-Größe liefert.
-  - **☐ Konsolenregion von GSP-RM (0x3c0000):** Stock übergibt die UEFI-Konsolengröße (`rm_get_uefi_console_size`
-    → `NVGMC_SI_CONSOLE_MEM_SIZE`, `kernel_gsp.c:5061`); nvidia_rs sendet 0. GSP-RMs nutzbare Region beginnt unter
-    Stock deshalb bei 0x65a0000 statt 0x61e0000 (`misc_reserved` 0x65a0000). Betrifft auch die Konsolen-Erhaltung
-    (BAR1, efifb): **Entscheidung Nutzer**, bevor das geändert wird.
+  - **☑ Konsolenregion von GSP-RM (0x3c0000):** Stock übergibt die UEFI-Konsolengröße (`rm_get_uefi_console_size`
+    → `NVGMC_SI_CONSOLE_MEM_SIZE`, `kernel_gsp.c:5061`); nvidia_rs sendete 0. GSP-RMs nutzbare Region beginnt unter
+    Stock deshalb bei 0x65a0000 statt 0x61e0000 (`misc_reserved` 0x65a0000). Nutzer hat entschieden: wie Stock
+    übergeben. `d9fb1c99` (`pr/gmc-console-mem-size`): `gsp_gmc::reserved_console_size` nach
+    `RmSetConsolePreservationParams` (osinit.c:1084: Konsolengröße, sonst 256 KiB für das Boot-VGA-Gerät, auf 64 KiB
+    aufgerundet) [OGKM]; der C-Shim liefert Größe und `primary_vga` wie `nv_get_screen_info` (615 nv.c:6484, ohne die
+    fbdev-Liste) [OGKM]. Im Trial prüfen [ANN bis dahin]: GSP-RMs Region beginnt bei 0x65a0000, HEAP_SIZE/CUDA-Total
+    nur noch 0x30000 über Stock (Rest = CPU-RM-Reserved); Konsole (efifb) bleibt bis zur Modeset-Übernahme lesbar.
+    Merge-Hinweis: #1104 durchsucht alle Kinder der FB/IMEM-BAR, Stock nur das erste (615 nv.c:6620ff); bei der
+    Auflösung in `wip-stuff` gilt Stock, die BAR-Index-Korrektur aus #1104 bleibt (`nv_rs_rmapi_console_mapped`).
+    Upstream muss das beim zweiten Merge (#1104 oder dieser PR) genauso aufgelöst werden.
   - Oben stimmt GSP-RMs Region überein: Stock-Limit 0x5ec5affff + Reserve-Heap 0x5e50000 + CPU-Reserved 0x30000 =
     0x5f242ffff wie unter nvidia_rs.
   - FB_STATS_GET (`0x2080132f`) selbst ist damit für den Vergleich nicht mehr nötig; umsetzen erst, wenn eine
@@ -549,6 +557,12 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-2 Konsolenregion (Agent, Entscheidung Nutzer: wie Stock):** `d9fb1c99` auf `pr/gmc-console-mem-size`,
+  gemergt. nvidia_rs übergibt GSP-RM die Konsolengröße (`NVGMC_SI_CONSOLE_MEM_SIZE`) wie Stock. Erwartung im
+  nächsten Trial: GSP-RMs Region ab 0x65a0000, HEAP_SIZE/CUDA-Total 0x30000 über Stock. Konflikt mit #1104 in
+  `rmapi_node.c` stock-genau aufgelöst (nur erstes BAR-Kind, BAR-Index aus #1104 bleibt). Checks: fmt, clippy,
+  `--no-run`, IBT-Build, Objekt-Gate (Stack 1016), Profile aktuell; C-Shim nicht gebaut (kein `make modules`).
 
 - **615-3a (Agent):** übernommen, ◐ 3a in Arbeit auf `pr/modeset-bridge-615` (von `upstream-master`). Modeset-Bridge
   in 580- und 615-Form nach OGKM; nur offline.
