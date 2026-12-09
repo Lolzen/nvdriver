@@ -23,11 +23,12 @@
 //! without confidential compute, `kgmmuFaultBufferGetAddressSpace`); no registry increase, no attribute buffer
 //! (`memmgrGetGrHeapReservationSize_b2b553`), no fault method buffers (GSP-RM's). The sum is rounded up to 64 KiB.
 //!
-//! Not yet accounted, all three seen in the stock reservation table (`tools/probe_fb_stats.py`, `NV2080_CTRL_CMD_FB_
+//! [`reserved_heap`] also takes the user register access map (`pGpu->userRegisterAccessMapSize`, what GSP-RM answers
+//! to `NV2080_CTRL_CMD_INTERNAL_GPU_GET_USER_REGISTER_ACCESS_MAP`; 512 KiB on the RTX 4090 [O]).
+//!
+//! Not yet accounted, both seen in the stock reservation table (`tools/probe_fb_stats.py`, `NV2080_CTRL_CMD_FB_
 //! STATS_GET`) [O] on the RTX 4090 (ECC off, GSP-RM region 0x61e0000..0x5f242ffff under nvidia_rs), whose stock
 //! total is 0x5e6010000:
-//! * the user register access map (`pGpu->userRegisterAccessMapSize` from GSP-RM's `NV2080_CTRL_CMD_INTERNAL_GPU_
-//!   GET_USER_REGISTER_ACCESS_MAP` when the GR ucode supports it): 512 KiB [O];
 //! * the CPU-RM reserved memory (`memmgrPreInitReservedMemory_GM107`: display instance memory, BAR1/BAR2 instance
 //!   blocks, BAR2 page directories and tables, 64 KiB aligned), its own region at the top of the last usable region
 //!   (`CPU_RM_RESERVED`): 0x30000 [O];
@@ -49,9 +50,9 @@ const fn round_up(x: u64, a: u64) -> u64 {
 }
 
 /// `memmgrCalcReservedFbSpaceHal_GM107` for an AD10x GSP client on Linux: the CPU-RM reserved heap (fast + slow)
-/// for `usable` bytes of non-reserved video memory, before any capping (which needs a reservation above half of
-/// `usable`).
-pub const fn reserved_heap(usable: u64) -> u64 {
+/// for `usable` bytes of non-reserved video memory and a user register access map of `access_map` bytes
+/// (`pGpu->userRegisterAccessMapSize`, 0 when GSP-RM reports none), capped at half of `usable`.
+pub const fn reserved_heap(usable: u64, access_map: u64) -> u64 {
     let fast = MIB; // circular buffer & fudge
     let small_pte = round_up(usable / 0x1000 * 8, 0x1000);
     let big_pte = round_up(usable / BIG_PAGE * 8, 0x1000);
@@ -60,7 +61,10 @@ pub const fn reserved_heap(usable: u64) -> u64 {
     let max_context = 32 * MIB + 7 * MIB;
     let uvm = MIB;
     let fault_buffers = 0;
-    let slow = userd + runlist + small_pte + big_pte + max_context + uvm + fault_buffers;
+    // the access map is added last, before the capping (`kgraphicsDoesUcodeSupportPrivAccessMap`: true on every GSP
+    // chip, g_kernel_graphics_nvoc.c)
+    let slow =
+        userd + runlist + small_pte + big_pte + max_context + uvm + fault_buffers + access_map;
     let (fast, slow) = if fast + slow > usable / 2 {
         // `*rsvdFastSize * fbUsableMemSize / 2 / (*rsvdFastSize + *rsvdSlowSize)`, left to right
         let f = fast.saturating_mul(usable) / 2 / (fast + slow);
@@ -76,34 +80,51 @@ fn size(r: &FbRegion) -> u64 {
     r.limit.saturating_sub(r.base).saturating_add(1)
 }
 
-/// `pmaGetTotalMemory` after the CPU-RM's region setup: the sum of the non-reserved regions minus the reserved heap
-/// carved from one of them. `None` without a usable region.
-pub fn pma_total(regions: &[FbRegion]) -> Option<u64> {
-    // GSP-RM's region table: a sum past u64 is a table the RM never builds, not a panic in the kernel
-    let usable: u64 = regions
-        .iter()
-        .filter(|r| r.reserved == 0 && r.limit > r.base)
-        .map(size)
-        .try_fold(0u64, |acc, n| acc.checked_add(n))?;
-    if usable == 0 {
-        return None;
-    }
-    let reserve = reserved_heap(usable);
-    // memmgrCalcReservedFbSpace: the fastest non-reserved, non-protected region that holds the reservation (the
-    // first of equal performance)
-    let mut fast: Option<&FbRegion> = None;
-    for r in regions {
-        if r.reserved != 0 || r.protected || r.limit <= r.base || size(r) < reserve {
-            continue;
+/// The two numbers of GSP-RM's region table that `pmaGetTotalMemory` depends on: the size of the non-reserved
+/// regions (`fbUsableMemSize`) and of the largest of them that may hold the reserved heap (not protected). Kept
+/// instead of the total because the access map that the reserved heap includes is only known once GSP-RM answers
+/// controls. All zero: no region table (580).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PmaRegions {
+    pub usable: u64,
+    pub largest: u64,
+}
+
+impl PmaRegions {
+    /// `None` without a usable region.
+    pub fn of(regions: &[FbRegion]) -> Option<Self> {
+        // GSP-RM's region table: a sum past u64 is a table the RM never builds, not a panic in the kernel
+        let usable: u64 = regions
+            .iter()
+            .filter(|r| r.reserved == 0 && r.limit > r.base)
+            .map(size)
+            .try_fold(0u64, |acc, n| acc.checked_add(n))?;
+        if usable == 0 {
+            return None;
         }
-        if fast.is_none_or(|f| r.performance > f.performance) {
-            fast = Some(r);
+        let largest = regions
+            .iter()
+            .filter(|r| r.reserved == 0 && !r.protected && r.limit > r.base)
+            .map(size)
+            .max()
+            .unwrap_or(0);
+        Some(Self { usable, largest })
+    }
+
+    /// `pmaGetTotalMemory` after the CPU-RM's region setup: the usable size minus the reserved heap, which
+    /// `memmgrCalcReservedFbSpace` books on the fastest non-reserved, non-protected region that holds it (so it is
+    /// carved whenever the largest such region does); nothing is carved when none does. 0 without a region table.
+    pub const fn total(&self, access_map: u64) -> u64 {
+        if self.usable == 0 {
+            return 0;
+        }
+        let reserve = reserved_heap(self.usable, access_map);
+        if self.largest >= reserve {
+            self.usable - reserve
+        } else {
+            self.usable
         }
     }
-    Some(match fast {
-        Some(_) => usable - reserve,
-        None => usable,
-    })
 }
 
 #[cfg(test)]
