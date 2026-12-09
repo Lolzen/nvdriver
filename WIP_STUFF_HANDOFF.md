@@ -452,14 +452,19 @@ identisch.
   --release` nimmt das Release als Referenz für den exakten Stock-Gate (sonst wie bisher `version.mk`); erwartete
   Rust-FFI-Importe der Bridge jetzt 9 (beide Formen). Tests: `display.rs` (3 neue),
   `test_bridge_conformance_version_gate.py` (neuer Fall `--release 615.71.09`), Zähler 8→9 in beiden Gate-Tests.
-- **580-Pfad unverändert:** gleiche Versionsregel, gleiche Funktionstabelle, gleiche Prototypen der Bridge; der
-  Zähler hat noch keinen Leser. Einzige sichtbare Änderung im 580-Build: die Bridge importiert die
+- **580-Pfad:** gleiche Versionsregel, gleiche Funktionstabelle, gleiche Prototypen der Bridge. Seit `df26777a`
+  zählt jede `nvidia-modeset`-Öffnung (580 immer, 615 ohne `reset_aware`) wie Stock als externer Kernel-Client ins
+  IN_USE-Bit (siehe unten). Einzige sichtbare Änderung im 580-Build: die Bridge importiert die
   `_reset_aware`-Funktionen (mit 0) und `nv_rs_modeset_interface`, `debug_trace` zeigt `reset_aware`.
 
 **Offen** (nicht geraten, bewusst weggelassen):
-- Der Zähler `kernel_clients` speist noch nicht das IN_USE-Bit (`gpuIsInUse`, `node.rs` bei `CMD_ID_INFO`). Stock
-  580 zählt jede `nvidia-modeset`-Öffnung; das Einspeisen änderte also auch den 580-Pfad (in Richtung Stock) und
-  braucht eine Entscheidung des Nutzers.
+- ☑ **IN_USE (Nutzer: ja):** `df26777a`. Der Zähler (`externalKernelClientCount`) liegt jetzt in der GPU-Tabelle
+  des RM-API-Knotens (`GpuTable::set_external_kernel_client`), nicht mehr in `ModesetRegistry`, und wird von
+  `nv_rs_rmapi_kernel_open_gpu`/`close_gpu` im selben Lock wie Öffnen und Freigeben bewegt (nach dem Öffnen,
+  nach dem Schließen, wie `nvidia_dev_get/put`, 615 `nv.c:5488-5491`, `5513-5516`) [OGKM]. `gpuIsInUse`
+  (`gpu_rmapi.c:101-108`) liest ihn [OGKM]. Unter 0 lehnt er ab wie Stock (`WARN_ON`). Nicht abgebildet:
+  `nvidia_dev_get_uuid` (UVM/P2P-Pfad von Stock) zählt ebenfalls; nvidia_rs hat dafür keinen Aufrufer.
+  Unverändert und nicht aus Stock hergeleitet: Dateien mit angehängter GPU (`attached_owners`) setzen IN_USE weiter.
 - Die Form 615 ist im Code an „Profil aktiv“ gebunden, nicht an ein Profilfeld: alle drei Profile haben sie
   [OGKM 615/620/621]. Ein künftiges Release mit anderer Schnittstelle braucht ein Profil-Faktum
   (`tools/gmc_facts.py`/`driver_profile.py add` aus `nv-modeset-interface.h`); ohne `.run`-Pakete hier nicht machbar.
@@ -482,8 +487,8 @@ identisch.
    der Bridge, wie es `tools/reload_stage1.sh` (Z. 319-320) und `tools/install_desktop_boot.sh` (Z. 165-166) für
    580 tun. `insmod` löst keine Abhängigkeiten auf: `video` muss vorher geladen sein (`modprobe video`), sonst
    fehlt `acpi_video_register_backlight`. Beide Skripte sind noch auf 580 (`nvidia-580-open`, `gsp_abi=580`) und
-   für 615 umzustellen (615-4). Alternativ eine modprobe-Regel (`install nvidia /bin/true` o. ä.) — Entscheidung
-   des Nutzers.
+   für 615 umzustellen (615-4). **Nutzer: `insmod` wie bei 580.** Ob überhaupt die Stock-`nvidia-modeset.ko`
+   genutzt wird, entscheidet der Nutzer später; Tendenz: nein, Modeset für nvidia_rs in Rust nachbauen.
 4. Erwartung: NVKMS 615 lädt (`nvidia_get_rm_ops` liefert `NV_OK`), scheitert aber spätestens am ersten Mode-Set,
    weil der Display-Pfad (3b) fehlt. `debug_trace=1` der Bridge zeigt `open_gpu(…, reset_aware=1)`.
 
@@ -605,6 +610,12 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-3a IN_USE (Agent, Nutzer: ja; Laden per `insmod` wie bei 580):** `df26777a` auf `pr/modeset-bridge-615`,
+  gemergt. `nvidia-modeset`-Öffnungen ohne `reset_aware` zählen als externe Kernel-Clients ins IN_USE-Bit; der
+  Zähler sitzt in der GPU-Tabelle, die doppelte Kopie in `ModesetRegistry` ist weg. Stock-`nvidia-modeset.ko`
+  vs. eigenes Rust-Modeset: Entscheidung später (Tendenz Rust). Checks: fmt, clippy, `--no-run`, IBT-Build,
+  Objekt-Gate (Stack 1016, Export vorhanden), Profile aktuell, rustfmt-Hunks unverändert; C-Shim nicht gebaut.
 
 - **615-2 Konsolenregion (Agent, Entscheidung Nutzer: wie Stock):** `d9fb1c99` auf `pr/gmc-console-mem-size`,
   gemergt. nvidia_rs übergibt GSP-RM die Konsolengröße (`NVGMC_SI_CONSOLE_MEM_SIZE`) wie Stock. Erwartung im
