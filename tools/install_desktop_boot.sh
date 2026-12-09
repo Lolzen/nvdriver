@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Reversible normal-boot desktop integration for nvidia_rs on Ubuntu (UEFI Secure Boot + MOK).
+# Reversible normal-boot desktop integration for nvidia_rs on Ubuntu (systemd, UEFI Secure Boot + MOK) and on
+# Void Linux (runit; modules signed only when a key is there or the kernel requires it).
 # - NEVER overwrites the installed stock driver's modules (580: /lib/modules/$(uname -r)/kernel/nvidia-580-open/*)
-# - Keeps stock Ubuntu + stock nvidia as permanent default GRUB entry 0
-# - Adds one-shot selectable GRUB entries for Stage 1 and (580 only) Stage 2 via `sudo grub-reboot`
+# - Keeps the distribution's entry with the stock nvidia as permanent default GRUB entry 0
+# - Adds GRUB entries for Stage 1 and (580 only) Stage 2: one-shot via `sudo grub-reboot` on Ubuntu, picked in the
+#   GRUB menu elsewhere (GRUB_DEFAULT stays as it is and nothing writes grubenv)
+# - Starts its boot hook from a systemd unit (systemd) or from /etc/rc.local, before the services (runit)
 # - The installed driver release (tools/desktop_release.sh: 580.x or 615.71.09, NV_RS_DRIVER_VERSION overrides)
 #   selects what Stage 1 loads; for 615.71.09 build the bridge with
 #   `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` first
@@ -21,6 +24,17 @@ PCI_BDF="${NV_RS_PCI_TARGET:-0000:01:00.0}"
 . "${REPO_ROOT}/tools/desktop_release.sh"
 nv_rs_desktop_release "${KVER}"
 echo "Installed driver release: ${NV_RS_RELEASE} (Stage 1 form ${NV_RS_FORM})"
+INIT_SYSTEM="$(nv_rs_init_system)"
+# GRUB entry style: Debian/Ubuntu (recordfail, /etc/default/grub.d, grub-reboot with GRUB_DEFAULT=saved) or the
+# plain grub-mkconfig style of other distributions (Void: load_video, gfxpayload=keep, /boot/initramfs-*.img).
+GRUB_STYLE=generic
+if [ -r /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    case " $(. /etc/os-release; printf '%s %s' "${ID:-}" "${ID_LIKE:-}") " in
+        *" ubuntu "* | *" debian "*) GRUB_STYLE=debian ;;
+    esac
+fi
+echo "Init system: ${INIT_SYSTEM}; GRUB entry style: ${GRUB_STYLE}"
 
 KERNEL_OPEN="${REPO_ROOT}/kernel-open"
 BRIDGE_KO="${KERNEL_OPEN}/modeset_bridge/nvidia_rs_modeset_bridge.ko"
@@ -62,7 +76,7 @@ if [ "${NV_RS_FORM}" = 615 ]; then
 fi
 
 echo "=== 1. MOK-signing ${#desktop_modules[@]} nvidia_rs modules ==="
-bash "${REPO_ROOT}/tools/sign_modules.sh" "${desktop_modules[@]}"
+nv_rs_sign_modules "${REPO_ROOT}" "${desktop_modules[@]}"
 
 echo "=== 2. Installing signed modules to ${DEST_DIR} (stock ${STOCK_DESC} untouched) ==="
 install -d -m 0755 "${DEST_DIR}"
@@ -94,7 +108,7 @@ EOF
 chmod 0644 /etc/udev/rules.d/72-nvidia-rs.rules
 udevadm control --reload-rules
 
-echo "=== 4. Installing early boot loader (/usr/local/sbin/nvidia-rs-boot.sh & systemd service) ==="
+echo "=== 4. Installing early boot loader (/usr/local/sbin/nvidia-rs-boot.sh, started by ${INIT_SYSTEM}) ==="
 {
     cat <<'EOF'
 #!/usr/bin/env bash
@@ -249,6 +263,18 @@ EOF
 } > /usr/local/sbin/nvidia-rs-boot.sh
 chmod 0755 /usr/local/sbin/nvidia-rs-boot.sh
 
+RC_LOCAL_LINE='[ -x /usr/local/sbin/nvidia-rs-boot.sh ] && /usr/local/sbin/nvidia-rs-boot.sh || true  # nvidia-rs-boot (tools/install_desktop_boot.sh)'
+if [ "${INIT_SYSTEM}" = runit ]; then
+    # runit stage 2 runs an executable /etc/rc.local before it starts the services (/etc/runit/2), so before the
+    # display manager. The hook does nothing without nv_rs_desktop= on the kernel command line.
+    if [ ! -e /etc/rc.local ]; then
+        printf '#!/bin/sh\n' > /etc/rc.local
+    fi
+    if ! grep -qxF "${RC_LOCAL_LINE}" /etc/rc.local; then
+        printf '%s\n' "${RC_LOCAL_LINE}" >> /etc/rc.local
+    fi
+    chmod 0755 /etc/rc.local
+else
 cat > /etc/systemd/system/nvidia-rs-boot.service <<'EOF'
 [Unit]
 Description=Load nvidia_rs desktop driver stack (conditioned on nv_rs_desktop kernel cmdline)
@@ -268,8 +294,10 @@ EOF
 chmod 0644 /etc/systemd/system/nvidia-rs-boot.service
 systemctl daemon-reload
 systemctl enable nvidia-rs-boot.service
+fi
 
-echo "=== 5. Installing GRUB entries (/etc/grub.d/42_nvidia_rs + grub-reboot support) ==="
+echo "=== 5. Installing GRUB entries (/etc/grub.d/42_nvidia_rs) ==="
+if [ "${GRUB_STYLE}" = debian ]; then
 install -d -m 0755 /etc/default/grub.d
 cat > /etc/default/grub.d/42-nvidia-rs-saved.cfg <<'EOF'
 # Keep entry 0 (stock Ubuntu + stock nvidia) as permanent default while allowing
@@ -278,6 +306,7 @@ GRUB_DEFAULT=saved
 GRUB_SAVEDEFAULT=false
 EOF
 chmod 0644 /etc/default/grub.d/42-nvidia-rs-saved.cfg
+fi
 
 ROOT_UUID="$(findmnt -no UUID /)"
 BOOT_UUID="$(findmnt -no UUID --target /boot)"
@@ -297,8 +326,46 @@ KERNEL_CMDLINE="$(
     done
     printf '%s %s' "${GRUB_CMDLINE_LINUX_DEFAULT:-}" "${GRUB_CMDLINE_LINUX:-}"
 )"
+GRUB_DIST="Ubuntu"
+if [ "${GRUB_STYLE}" = generic ]; then
+    # shellcheck disable=SC1091
+    GRUB_DIST="$(set +u; . /etc/default/grub >&2; printf '%s' "${GRUB_DISTRIBUTOR:-Linux}")"
+    # the partition map and file system modules of /boot, as grub-mkconfig's 10_linux loads them
+    GRUB_INSMODS=""
+    for partmap in $(grub-probe --target=partmap /boot); do
+        GRUB_INSMODS="${GRUB_INSMODS}	insmod part_${partmap}
+"
+    done
+    GRUB_INSMODS="${GRUB_INSMODS}	insmod $(grub-probe --target=fs /boot)"
+    INITRD=""
+    for candidate in "initramfs-${KVER}.img" "initrd.img-${KVER}"; do
+        if [ -f "/boot/${candidate}" ]; then
+            INITRD="${candidate}"
+            break
+        fi
+    done
+    if [ -z "${INITRD}" ]; then
+        echo "error: no initramfs for ${KVER} in /boot (initramfs-${KVER}.img or initrd.img-${KVER})" >&2
+        exit 1
+    fi
+fi
+STAGE_CMDLINE="modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm"
 
-grub_entry() { # grub_entry N: the one-shot menu entry for Stage N
+grub_entry() { # grub_entry N: the menu entry for Stage N
+    if [ "${GRUB_STYLE}" = generic ]; then
+        cat <<EOF
+menuentry '${GRUB_DIST} — nvidia_rs Desktop (Stage $1)' --class gnu-linux --class gnu --class os {
+	load_video
+	set gfxpayload=keep
+	insmod gzio
+${GRUB_INSMODS}
+	search --no-floppy --fs-uuid --set=root ${BOOT_UUID}
+	linux	${BOOT_PREFIX}/vmlinuz-${KVER} root=UUID=${ROOT_UUID} ro ${KERNEL_CMDLINE} ${STAGE_CMDLINE} nv_rs_desktop=stage$1
+	initrd	${BOOT_PREFIX}/${INITRD}
+}
+EOF
+        return
+    fi
     cat <<EOF
 menuentry 'Ubuntu — nvidia_rs Desktop (Stage $1)' --class ubuntu --class gnu-linux --class gnu --class os {
 	recordfail
@@ -309,7 +376,7 @@ menuentry 'Ubuntu — nvidia_rs Desktop (Stage $1)' --class ubuntu --class gnu-l
 	insmod part_gpt
 	insmod ext2
 	search --no-floppy --fs-uuid --set=root ${BOOT_UUID}
-	linux	${BOOT_PREFIX}/vmlinuz-${KVER} root=UUID=${ROOT_UUID} ro ${KERNEL_CMDLINE} modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm nv_rs_desktop=stage$1
+	linux	${BOOT_PREFIX}/vmlinuz-${KVER} root=UUID=${ROOT_UUID} ro ${KERNEL_CMDLINE} ${STAGE_CMDLINE} nv_rs_desktop=stage$1
 	initrd	${BOOT_PREFIX}/initrd.img-${KVER}
 }
 EOF
@@ -329,9 +396,11 @@ EOF
 chmod 0755 /etc/grub.d/42_nvidia_rs
 
 update-grub
-grub-set-default 0
+if [ "${GRUB_STYLE}" = debian ]; then
+    grub-set-default 0
+fi
 
-echo "=== 6. Verifying GRUB menu entries (entry 0 must remain stock Ubuntu) ==="
+echo "=== 6. Verifying GRUB menu entries (entry 0 must remain stock ${GRUB_DIST}) ==="
 grep -E "^menuentry " /boot/grub/grub.cfg | nl -v 0
 if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
     PCI_DEV_HEX="$(cat "/sys/bus/pci/devices/${PCI_BDF}/device" 2>/dev/null || echo 0)"
@@ -386,12 +455,23 @@ if [ -n "${MISSING_RELEASE_FW}" ]; then
     echo "         (installed by the ${NV_RS_RELEASE} driver itself); Stage 1 cannot boot the GPU without it."
 fi
 echo ""
-echo "Installed cleanly for driver ${NV_RS_RELEASE}. Permanent default remains entry 0 (stock Ubuntu + stock nvidia)."
-echo "To boot once into nvidia_rs Stage 1:"
-echo "  sudo grub-reboot 'Ubuntu — nvidia_rs Desktop (Stage 1)'"
-if [ "${NV_RS_FORM}" = 580 ]; then
-    echo "To boot once into nvidia_rs Stage 2 (zero stock modules):"
-    echo "  sudo grub-reboot 'Ubuntu — nvidia_rs Desktop (Stage 2)'"
+echo "Installed cleanly for driver ${NV_RS_RELEASE}. Permanent default remains entry 0 (stock ${GRUB_DIST} + stock nvidia)."
+if [ "${GRUB_STYLE}" = generic ]; then
+    # GRUB clears a grub-reboot entry from inside GRUB (save_env); whether that works depends on the file system
+    # of /boot/grub. Picking the entry by hand never writes grubenv and falls back to entry 0 on the next boot.
+    echo "To boot into nvidia_rs Stage 1 once, pick it in the GRUB menu at the next boot:"
+    echo "  '${GRUB_DIST} — nvidia_rs Desktop (Stage 1)'"
+    if [ "${NV_RS_FORM}" = 580 ]; then
+        echo "  Stage 2 (zero stock modules): '${GRUB_DIST} — nvidia_rs Desktop (Stage 2)'"
+    fi
 else
+    echo "To boot once into nvidia_rs Stage 1:"
+    echo "  sudo grub-reboot 'Ubuntu — nvidia_rs Desktop (Stage 1)'"
+    if [ "${NV_RS_FORM}" = 580 ]; then
+        echo "To boot once into nvidia_rs Stage 2 (zero stock modules):"
+        echo "  sudo grub-reboot 'Ubuntu — nvidia_rs Desktop (Stage 2)'"
+    fi
+fi
+if [ "${NV_RS_FORM}" != 580 ]; then
     echo "No Stage 2 entry: Stage 2 (own nvidia_rs_modeset.ko) is 580-only."
 fi
