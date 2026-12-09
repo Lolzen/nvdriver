@@ -139,7 +139,7 @@ checked in a capture before H0 is enabled.
 - **Interrupt.** Stock maps the `MC_ENGINE_IDX_REPLAYABLE_FAULT` vector (`intrGetVectorFromEngineId`); H0 can poll first,
   as `nv_rs_uvm_fault_work_fn` does on GV100.
 
-### 8.1 H0 implementation state (offline only, not run on hardware)
+### 8.1 H0 implementation state (offline; first hardware trial in 8.2)
 
 - Core: `uvm/replayable_faults.rs` consumes a GSP-RM-owned buffer (`RingRegs::Vf`, `attach_gsp_owned`,
   `issue_vf_replay`). Unit tests 15/15 on the user's machine.
@@ -158,3 +158,21 @@ checked in a capture before H0 is enabled.
 - Open for the trial: whether CUDA's VA spaces on AD10x fault replayably at all (the faulting flag of the VA space
   UVM registers); what GSP-RM logs on register/unregister; the Xid 31 print for a cancelled fault shows channel 0
   on GA10x (`nv_rs_rmapi_rc_recover_fault` knows only native GPUs).
+
+### 8.2 H0 hardware trial (2026-12-09, RTX 4090 AD102, 615.71.09 GSP-RM, [HW])
+
+Run `run-20261209-155907` of `tools/ada_single_gpu_trial.sh` with `ga10x_replayable_faults=1` on `342ceb62`
+(through `wip-stuff`).
+
+- Registration: `fault buffer registered (DMA address, bytes, status) … 54000 0 0`. GSP-RM reported 0x54000 bytes
+  (84 pages, 10 752 packets of 32 bytes), `0x20800a9b` returned `NV_OK`.
+- Service: one pass during the parity suite, `UVM replayable fault batch serviced: raw=128 mapped=1 replays=1`. The
+  open question from 8.1 is answered: CUDA's VA spaces on AD10x do fault replayably, packets arrive in the VF-window
+  ring, and a replay through `PRIV_MMU_INVALIDATE` lets the faulting work continue.
+- Result: `uvm_managed_ok` true, `uvm_managed_digest` `0x5050221f` equal to stock 615, `concurrent_managed_access` 1
+  as in stock. All other parity digests equal stock. No `TLB invalidate timed out`, no `service pass failed`, no Xid,
+  taint unchanged, no stuck task.
+- Not covered by this run: teardown (`0x20800a9c` and `release`); the trial leaves `nvidia_rs` loaded. The cancel
+  path (non-replayable outcome) did not occur.
+- Still open: the REA pass against the closed 615 binaries; whether the 128 raw packets for a single mapped page are
+  duplicates of one fault (the coalescing count is not logged).
