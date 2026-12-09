@@ -3623,10 +3623,12 @@ pub fn forward_escape(
             let client = idx::u32(top, 0);
             let object = idx::u32(top, 4);
             let cmd = idx::u32(top, 8);
+            // SET_INTERLEAVE_LEVEL: stock CPU-RM as a GSP client answers NOT_SUPPORTED for any failure of the RPC to
+            // GSP-RM, the level check included (it runs in GSP-RM after the RPC); see `gsp_route::pre`.
             let st = if matches!(cmd, 0xa06c_0107 | 0xa06f_0109) && params.len() >= 4 {
                 let req_level = idx::u32(params, 0);
                 if req_level > 2 {
-                    NvStatus::INVALID_ARGUMENT
+                    NvStatus::NOT_SUPPORTED
                 } else {
                     #[cfg(not(nv_rs_edu_guest))]
                     let (has_nice_cap, can_unpriv_high, eff_level) = unsafe {
@@ -3674,7 +3676,10 @@ pub fn forward_escape(
                                 },
                                 _ => {}
                             }
-                            rpc_res.unwrap_or_else(|(e, _)| e)
+                            match rpc_res {
+                                Ok(NvStatus::OK) => NvStatus::OK,
+                                _ => NvStatus::NOT_SUPPORTED,
+                            }
                         };
                         #[cfg(nv_rs_edu_guest)]
                         let st = session
