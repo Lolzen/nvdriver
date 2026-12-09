@@ -17,8 +17,14 @@ fn region(base: u64, limit: u64, reserved: u64, performance: u32) -> FbRegion {
 fn rtx4090_reserved_heap_parts() {
     // the RTX 4090's heap region as GSP-RM 615 reported it in trial 615-8
     let usable = 0x5_f243_0000 - 0x61e_0000;
-    // PTEs 0x2f62000 + 0x17c000, 1 + 2 MiB, 448 KiB runlists, 39 MiB contexts, 1 MiB UVM, rounded to 64 KiB
-    assert_eq!(reserved_heap(usable), 0x5c5_0000);
+    // PTEs 0x2f62000 + 0x2f7000 (64 KiB big pages), 1 + 2 MiB, 448 KiB runlists, 39 MiB contexts, 1 MiB UVM, rounded
+    // to 64 KiB
+    assert_eq!(reserved_heap(usable), 0x5dd_0000);
+    // stock's PAGE_PTE entry on this card [O] (`NV_FB_ALLOC_RM_INTERNAL_OWNER_PAGE_PTE`, FB_STATS_GET) for its usable
+    // size, 0x3c0000 (console region) smaller at the bottom
+    let stock_usable = 0x5_f243_0000 - 0x65a_0000;
+    let pte = |u: u64| round_up(u / 0x1000 * 8, 0x1000) + round_up(u / BIG_PAGE * 8, 0x1000);
+    assert_eq!(pte(stock_usable), 52_781_056);
 }
 
 #[test]
@@ -29,9 +35,10 @@ fn pma_total_carves_the_reservation_from_the_usable_region() {
         region(0x5_f243_0000, 0x5_ff3f_ffff, 0xcfd_0000, 0),
     ];
     let usable = 0x5_f243_0000 - 0x61e_0000;
-    assert_eq!(pma_total(&regions), Some(usable - 0x5c5_0000));
-    // the stock total on this card [O] is 0x5e6010000: 0x5f0000 not yet accounted (see the module notes)
-    assert_eq!(usable - 0x5c5_0000 - 0x5_e601_0000, 0x5f_0000);
+    assert_eq!(pma_total(&regions), Some(usable - 0x5dd_0000));
+    // the stock total on this card [O] is 0x5e6010000: 0x470000 not yet accounted (access map, CPU-RM reserved
+    // memory, console region; see the module notes)
+    assert_eq!(usable - 0x5dd_0000 - 0x5_e601_0000, 0x47_0000);
 }
 
 #[test]
