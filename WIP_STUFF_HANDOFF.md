@@ -731,6 +731,13 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 ### 2026-12-09
 
+- **Fünfter Stage-1-Lauf mit Ablehnungs-Trace [HW] (Nutzer):** `channel refused: subDeviceId 1`. Der X-Treiber
+  übergibt `subDeviceId` 1; 615 `kchannelConstruct_IMPL` (`kernel_channel.c:180`) prüft
+  `~DRF_MASK(NVA06F_DMA_SUBDEVICE_MASK)`, und `DRF_MASK(15:4)` ist ungeschoben 0xfff (`nvmisc.h:223`). Unsere Prüfung
+  nahm 0xfff0 (`DRF_SHIFTMASK`) und lehnte 1..8 ab. Fix `pr/gmc-subdevice-id-mask` (von `upstream/master`), hier per
+  Cherry-Pick; Unit-Test angepasst (kompiliert, nicht ausgeführt). Der USERD-Verdacht von oben war falsch. Ob auch
+  der NVKMS-Kanal beim Laden daran scheiterte, zeigt erst der nächste Lauf (dort lief der Trace noch nicht).
+
 - **Vierter Stage-1-Lauf mit `gsp_route_trace=1` [HW] (Nutzer, `nv1` + `nv4`):** X scheitert gleich
   („Push buffer object allocation failed: 0x1f“). Trace: `channel alloc params (bytes 0x178, R620 0, major 0x267,
   +0x20 0)`, `(+0x24 0x1000012, +0x40 0, +0x44 0, +0x48 0)`, dann `alloc c56f 1f`; keine Zeile „channel memory“, also
