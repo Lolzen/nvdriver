@@ -704,3 +704,16 @@ fn rm_rpc_record_too_short_for_its_header_is_ignored() {
         }
     );
 }
+
+#[test]
+fn reserved_console_size_is_the_stock_console_reservation() {
+    // A firmware console's size wins over the VGA default; stock's console region on the RTX 4090 is 0x3c0000.
+    assert_eq!(reserved_console_size(0x3c_0000, true), 0x3c_0000);
+    assert_eq!(reserved_console_size(0x3c_0000, false), 0x3c_0000);
+    // No firmware console: the boot VGA device keeps the 256 KiB of the VGA text modes, any other GPU nothing.
+    assert_eq!(reserved_console_size(0, true), 0x4_0000);
+    assert_eq!(reserved_console_size(0, false), 0);
+    // Rounded up to 64 KiB.
+    assert_eq!(reserved_console_size(1, false), 0x1_0000);
+    assert_eq!(reserved_console_size(0x1_0001, true), 0x2_0000);
+}
