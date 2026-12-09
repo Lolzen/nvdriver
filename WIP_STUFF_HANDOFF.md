@@ -118,7 +118,7 @@ done
 | `driver_profile.py generate --check` | Agent | ☑ 3 Profile aktuell (`ecc297f2`) |
 | `cargo test --workspace` | Nutzer | ☑ 0 Fehler (2026-12-09, Stand nach Fetch von `c17247e5`) |
 | `make modules` (inkl. `check_kernel_module.py` am `.ko`) | Nutzer | ☑ `passed: true`, Stack 1016, IBT aktiv (2026-12-09); `nvidia_rs.ko` sha256 `46791da3…6ef0` |
-| `sh tools/validate_all.sh` (voller Gate) | Nutzer | ◐ 2212 Tests bestanden, 0 Fehler. Alle Schritte PASS außer **`live` FAIL** (Ursache offen, `target/validate-logs/live.log` angefragt). SKIP: `test_native_compute`, `parity_ledger_strict` (keine Stock-580-Module), `gsp_620_headers`, `gp106_oracles` |
+| `sh tools/validate_all.sh` (voller Gate) | Nutzer | ◐ 2212 Tests bestanden, 0 Fehler. Alle Schritte PASS außer **`live` FAIL** wegen `sudo -n` ohne zwischengespeichertes Passwort, kein Codefehler; Wiederholung nach `sudo -v` offen. SKIP: `test_native_compute`, `parity_ledger_strict` (keine Stock-580-Module), `gsp_620_headers`, `gp106_oracles` |
 
 ## 4. Was funktioniert (Befunde vom 2026-12-09)
 
@@ -351,7 +351,7 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ### 2026-12-09
 
 - **Nutzer-Tests auf `wip-stuff`** (nach dem Fetch von `c17247e5`): `cargo test` und `make modules` sind grün,
-  `validate_all.sh` hat 0 Testfehler. Nur der Schritt `live` ist FAIL, die Ursache ist noch offen (Log angefragt).
+  `validate_all.sh` hat 0 Testfehler. Nur der Schritt `live` ist FAIL: Laut `live.log` lag es an `sudo: a password is required` (`sudo -n` ohne zwischengespeichertes Passwort). Das ist kein Codefehler, und `nvidia_rs` war danach nicht geladen. Den Schritt wiederholt der Nutzer nach `sudo -v`.
   Abschnitt 3 ist nachgetragen.
 - **Importe der Stock-Module 615** ausgewertet (615-3a): `nvidia-modeset` braucht von `nvidia.ko` nur
   `nvidia_get_rm_ops`, `nvidia-drm` nichts.
