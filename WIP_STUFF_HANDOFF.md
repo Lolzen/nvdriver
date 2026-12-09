@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | Merge `pr/fb-heap-gmc-stock-reserve` (`7e578723`, Reserve-Heap mit 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); FB_STATS_GET (`0x2080132f`) für die Heap-Lücke (615-2) **◐ in Arbeit (Agent, zweite Sitzung; H1 bleibt bei der anderen)**. Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen) |
+| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Teil 1 (64-KiB-Big-Pages) behoben; offen: Access-Map, CPU-RM-Reserved, Konsolenregion (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -83,6 +83,7 @@ Upstream (Stand 2026-12-09).
 | – (noch kein Upstream-PR) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), H0 (Replayable Faults auf AD10x, Code `342ceb62`, Trial-Notizen `19af9e6c`); später H1–H4 | `19af9e6c` | `pr/uvm-hmm` (wir) | `7bec34f4` (Code), `f40a2ca2` (Doku) |
 | – (PR öffnet der Nutzer) | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm) | `33111df8` | `pr/trial-health-driver-tasks` (wir) | `c9071814` |
 | – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
+| – (noch kein Upstream-PR) | Reserve-Heap der CPU-RM: 64-KiB-Big-Pages wie AD10x-Stock (615-2, Heap-Lücke Teil 1) | `7e578723` | `pr/fb-heap-gmc-stock-reserve` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | #1122 | UVM: `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS` für R610+-Clients | `7b9986ae` | ChrisMythos | `f5dafd3d` |
 | #1025 | gsp_route: Channel-Groups vor dem Gerätespeicher in GSP-RM freigeben | `d79456d2` | Brian Kelley | `db5679b2` |
 | #1104 | PCI/ReBAR: BAR1/BAR3 nach 64-bit-BAR0, Rollback, `PCI_COMMAND`; VFIO-VM-PCI-Loch | `9bc83788` | GrowDev1 | `77468172` |
@@ -179,7 +180,7 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 |---|---|---|---|---|
 | **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ☑ (2026-12-09, Modul sha256 `46791da3…6ef0`) | Abschnitt 3 komplett grün |
 | **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☑ inhaltlich (`run-20261209-135225`; `result=fail` nur wegen der FB-Sonde, s. 615-2) | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
-| **615-2** | Compute-Lücken von 615 schließen | A, dann N | ◐ (FB_STATS_GET in Arbeit) | jede Lücke unten erledigt oder begründet offen |
+| **615-2** | Compute-Lücken von 615 schließen | A, dann N | ◐ (Heap-Lücke aufgeschlüsselt, 0x180000 von 0x5f0000 behoben) | jede Lücke unten erledigt oder begründet offen |
 | **615-H** | **HMM** (Pflicht, Nutzer 2026-12-09: „HMM sollte definitiv für 6xx Treiber und Modelle, die es unterstützen, implementiert sein“) | A, dann N | ◐ H0 auf der Karte ☑ [HW], H1–H5 offen | `UVM_PAGEABLE_MEM_ACCESS` = 1 und `UVM_MM_INITIALIZE` = `NV_OK` wie Stock 615; `malloc()`-Speicher auf der GPU nutzbar (CUDA-Sample mit Systemspeicher-Zeiger) ohne GPU-Fault; Abschnitt „615-H“ unten |
 | **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
 | **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
@@ -200,6 +201,26 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
   - Im `prepare` lief die Referenz nur durch, weil X die GPU offen hielt.
   - **Fix im Werkzeug:** 0x21b → BDF → Minor → `/dev/nvidiaN` öffnen und offen halten → erst dann 0x215/0x205. Danach
     liefert der nächste Trial die FB-Zahlen für die Heap-Lücke.
+- **Heap-Lücke aufgeschlüsselt (Agent, 2026-12-09) [O]+[OGKM 615]:** Quelle ist `reference-fb-stats.json` (Stock, vom Nutzer
+  hochgeladen). Die 0x5f0000 setzen sich aus vier Teilen zusammen; zusammen ergeben sie den Stock-Wert
+  0x5e6010000 exakt:
+  - **☑ Big-Page-PTEs (0x180000 nach Rundung):** `fb_heap_gmc` rechnete mit 128 KiB. Stock nutzt 64 KiB
+    (`defaultBigPageSize` AD10x, per-VA-space Big Pages aus). Stock-Eintrag PAGE_PTE 52 781 056 passt exakt.
+    Behoben in `7e578723` (`pr/fb-heap-gmc-stock-reserve`); Reserve-Heap 0x5c50000 → 0x5dd0000.
+  - **☐ User-Register-Access-Map (0x80000):** Stock-Eintrag ACCESS_MAP 524 288. Größe kommt aus GSP-RM
+    (`NV2080_CTRL_CMD_INTERNAL_GPU_GET_USER_REGISTER_ACCESS_MAP` `0x20800a41`, wenn der GR-Ucode die Map
+    unterstützt); nvidia_rs fragt das noch nicht ab. Danach ist der Reserve-Heap 0x5e50000 = Stock.
+  - **☐ CPU-RM-Reserved (0x30000):** Stock `cpu.reserved` 196 608: eigene Region oben in der letzten nutzbaren Region
+    (`memmgrPreInitReservedMemory_GM107`: Display-Instanzspeicher 0x10000, BAR1/BAR2-Instanzblöcke, BAR2-PD/PT,
+    64-KiB-aligned). Herleitung von BAR2-PD/PT steht noch aus.
+  - **☐ Konsolenregion von GSP-RM (0x3c0000):** Stock übergibt die UEFI-Konsolengröße (`rm_get_uefi_console_size`
+    → `NVGMC_SI_CONSOLE_MEM_SIZE`, `kernel_gsp.c:5061`); nvidia_rs sendet 0. GSP-RMs nutzbare Region beginnt unter
+    Stock deshalb bei 0x65a0000 statt 0x61e0000 (`misc_reserved` 0x65a0000). Betrifft auch die Konsolen-Erhaltung
+    (BAR1, efifb): **Entscheidung Nutzer**, bevor das geändert wird.
+  - Oben stimmt GSP-RMs Region überein: Stock-Limit 0x5ec5affff + Reserve-Heap 0x5e50000 + CPU-Reserved 0x30000 =
+    0x5f242ffff wie unter nvidia_rs.
+  - FB_STATS_GET (`0x2080132f`) selbst ist damit für den Vergleich nicht mehr nötig; umsetzen erst, wenn eine
+    Anwendung es braucht.
 - **Heap-Lücke bestätigt:** CUDA `total_mem` ist unter nvidia_rs 25 339 887 616, unter Stock 25 333 661 696. Das sind
   genau **0x5f0000 mehr** als Stock.
   - **FB-Sonde im H0-Trial [HW] (2026-12-09):** die Sonde läuft jetzt unter nvidia_rs, aber
@@ -524,6 +545,12 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-2 Heap-Lücke (Agent):** Mit `reference-fb-stats.json` (Stock) vollständig aufgeschlüsselt: Big-Page-PTEs
+  0x180000, Access-Map 0x80000, CPU-RM-Reserved 0x30000, Konsolenregion 0x3c0000 (Abschnitt 5, 615-2). Teil 1 behoben
+  (`pr/fb-heap-gmc-stock-reserve` `7e578723`, gemergt). Checks: fmt, clippy, `--no-run`, IBT-Build, Objekt-Gate
+  (Stack 1016), Profile aktuell; Testsuite nicht ausgeführt. Erwartung im nächsten Trial: HEAP_SIZE/CUDA-Total
+  0x470000 über Stock (vorher 0x5f0000).
 
 - **615-2 (Agent):** FB_STATS_GET (`0x2080132f`) übernommen, Umsetzung nach OGKM 615
   `subdeviceCtrlCmdFbStatsGet_IMPL` (`mem_mgr_ctrl.c:833`). Status ◐, damit H1 und FB_STATS_GET nicht doppelt laufen.
