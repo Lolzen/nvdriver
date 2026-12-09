@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` beim Schreiben | `84ecb421` (danach folgt nur der Commit dieser Datei) |
+| Kopf von `wip-stuff` (Code) | `84ecb421`; danach nur Commits an dieser Datei |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | Abschnitt 5, Stufe **G0**: der Nutzer baut und testet; danach Stufe G1 |
+| Nächster Schritt | Abschnitt 5, Phase 615, Stufe **615-0**: der Nutzer baut und testet; danach 615-1 (Trial) und parallel 615-2/615-3 (Agent) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -147,67 +147,118 @@ done
 
 ## 5. Plan bis zum Spielen
 
+### Reihenfolge der Releases (Entscheidung des Nutzers, 2026-12-09)
+
+1. **615.71.09** (installiert) wird **komplett** gemacht: Compute, Display, Desktop, Spielen.
+2. Danach installiert der Nutzer **620.85.02** stable, und 620 wird komplett gemacht.
+3. Danach **621.73.03**.
+
+Ein Release gilt als komplett, wenn alle Stufen seiner Phase ☑ sind. Erst dann installiert der Nutzer das nächste.
+
+**Leitlinie für den Code:** Alles, was in der 615-Phase für Display und Desktop entsteht, wird von Anfang an **je Profil**
+gebaut: Daten im Profil, keine Versionsvergleiche. 620 und 621 sollen dann vor allem neue Profildaten bringen.
+
 Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owner:** A = Agent, N = Nutzer.
+
+### Phase 615 (aktuell)
 
 | Stufe | Inhalt | Owner | Status | Ausgangskriterium |
 |---|---|---|---|---|
-| **G0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ◐ (Agent-Checks ☑; Nutzerteil offen) | Abschnitt 3 komplett grün |
-| **G1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☐ | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
-| **G2** | Entscheidung über das Zielrelease: 615 (installiert) oder 620 (stable, Update steht an) | N | ☐ **offen** | Empfehlung **620**, damit die Display-Arbeit nur einmal anfällt |
-| **G3** | Zielrelease vollständig für Compute | A, dann N | ☐ | Compute-Trial mit dem Zielrelease grün |
-| **G4** | Kernel-Schnittstelle zu `nvidia-modeset.ko` des Zielrelease | A | ☐ | Offline-Tests und Symbolkonformität grün |
-| **G5** | Display über den GMCAPI-Pfad | A, dann N in VFIO-VM | ☐ | NVKMS bringt den Core-Channel hoch, ein Mode-Set gelingt |
-| **G6** | Desktop-Trial Spur A mit installierter Userspace | N | ☐ | Spur A wie unten |
-| **G7** | Spielen, Spur A2 | N | ☐ | Steam/Proton läuft ohne GPU-Fault |
+| **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ◐ (Agent-Checks ☑; Nutzerteil offen) | Abschnitt 3 komplett grün |
+| **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☐ | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
+| **615-2** | Compute-Lücken von 615 schließen | A, dann N | ☐ | jede Lücke unten erledigt oder begründet offen |
+| **615-3** | Schnittstelle zur Stock-`nvidia-modeset.ko` 615 | A | ☐ | Offline-Tests und Symbolkonformität gegen 615 grün |
+| **615-4** | Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ☐ | Core-Channel hoch, ein Mode-Set gelingt |
+| **615-5** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
+| **615-6** | Spielen, Spur A2 | N | ☐ | Steam/Proton/Vulkan läuft ohne GPU-Fault |
 
-### Einzelheiten zu G3, G5, G6 und G7
+#### 615-2: Compute-Lücken
 
-**G3 (nur wenn das Zielrelease 620 ist):**
-1. Aus `series-cleanup` Plan-PR 7 (`f77e6f11`, `4c393387`, `e8a1b6a9`, `4ff5370e`) in einen PR-Branch und dann hier
-   mergen. `reviewed.json` `function:_issueRpcLarge` ist seit #750 veraltet und muss neu begründet werden.
-2. Aus `future-wip` Plan-PR 8 bis 10 (`44d244a9`, `db6fe461`, `0dd6e016`, `b3f136aa`, `3bb74724`) übernehmen. Der neue
-   Export `nv_rs_profile_driver_version_fit` gehört in die `-u`-Liste.
-3. Die hwmon-Layouts für 620 prüfen; `pr/gmc-hwmon` deckt bisher den 615-Fall ab.
+Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
+- **hwmon:** `gsp_route.rs` `mirror_hwmon = copied_back && !g.gmc()` (~Z. 2155) schaltet den Spiegel im GMC-Modus ab,
+  weil die Parser 580-Layouts lesen (`0x2080a613` ist in 580 16916 Byte groß, in 615 79936).
+  - `pr/gmc-hwmon` (hier enthalten) liefert Temperatur und Leistung aus dem RUSD-Puffer.
+  - Prüfen, ob damit alles abgedeckt ist, was nvidia-smi/NVML von 615 abfragt. Sonst die 615-Layouts aus den
+    OGKM-Headern portieren.
+- **CUDA-Heap 0x5f0000 zu klein:** Der letzte Kandidat ist `userRegisterAccessMapSize`, ein Laufzeitwert. Der Nutzer hat
+  615 installiert und kann `tools/probe_fb_stats.py` mit dem Stock-Treiber laufen lassen; das ergibt
+  `reference-fb-stats.json`.
+- **SET_INTERLEAVE_LEVEL:** Stock macht aus GSP-Fehlern NOT_SUPPORTED; nvidia_rs reicht den Status durch.
+- **Ledger:**
+  - MISSING: `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE`, `GPUACCT_PERFMON_UTIL_SAMPLES`,
+    `MMU_FAULT_QUEUED`;
+  - PARTIAL: RC-Journal, NOCAT, Recovery-Refresh.
+- **Plan-PRs 4 bis 6:** Boot-RPCs, Transport auf #750/#791 und Regops. Hardwaretest #32.
+- **Nie auf der Karte im 615-Modus geprüft:** Display-Instmem, GPU-Nice und MemoryMapper 0xfe.
+- **Changelist:** GMCAPI sendet die letzte offizielle Changelist, die RM-API meldet 0. Was Stock an GSP-RM schickt,
+  zeigt nur ein Stock-Capture.
+- **Bewusst so gelassen:** MEMACCT bleibt NONE (B1).
 
-Bei 615 als Ziel bleibt nur der hwmon-Punkt.
+#### 615-3: Modeset-Schnittstelle [OGKM]
 
-**G4 [OGKM; Befund aus dem Code]:**
-- **Die Lücke:** `modeset_bridge.c` exportiert `nvidia_get_rm_ops` mit dem exakten 580.178.04-Prototyp, und
-  `nv_rs_modeset_get_rm_ops` (`src/nvidia/kernel/modeset_ffi.rs`) lehnt jede andere `NV_MODESET_VERSION_STRING` ab. Der
-  Grund: ab 610/620 haben `open_gpu`/`close_gpu` ein zusätzliches Argument `reset_aware`.
-- **Weg A, empfohlen und zuerst prüfen:** Die Stock-`nvidia-modeset.ko` und `nvidia-drm.ko` des Zielrelease laufen über
-  die Bridge. Dann bringt das Stock-Modul die NVKMS-Userspace-Schnittstelle selbst mit, und wir liefern nur:
-  - `nvidia_modeset_rm_ops_t` des Zielrelease als Tabelle je Profil, mit Versionsstring und Signaturen aus dem
-    OGKM-Header `nv-modeset-interface.h` des Release;
-  - die übrigen `nvidia.ko`-Exports, die diese Module importieren. Liste per `modinfo`/`nm -u` der Stock-Module des
-    Release. Auf dem Kernel des Nutzers ist `CONFIG_MODVERSIONS` aus, also zählen nur Namen und Prototypen.
-- **Weg B, nur falls A nicht trägt:** das eigene `nvidia_rs_modeset` auf die NVKMS-ioctl-Schnittstelle des Zielrelease
-  heben (Diff `nvkms-api.h` 580 ↔ Ziel). Das ist deutlich mehr Arbeit.
-- **Umsetzung:** wie RM-API und UVM als Daten je Profil; Unterscheidung nur über Profildaten, nicht über
-  Versionsnummern.
+Befunde aus B2 auf `future-wip`:
+- `nv-modeset-interface.h` ist in 615, 620 und 621 **identisch**. Gegenüber 580 ändert sich nur `open_gpu`/`close_gpu`
+  um `NvBool reset_aware`. Stock `nvidia_dev_get/put` überspringt bei `reset_aware` den Aufruf
+  `rm_set_external_kernel_client_count` (615 `nv.c:5476-5515`).
+- Stock `nvidia_get_rm_ops` lehnt eine Modeset-Version ab, die nicht gleich `NV_VERSION_STRING` ist.
+- `modeset_ffi.rs` (~Z. 1263/1290) nimmt nur `580.` an.
+- `nvkms-api.h` unterscheidet sich in jedem GMCAPI-Release (492 Diff-Zeilen 580→615, 628 →620/621). Das eigene
+  `nvidia_rs_modeset` (Stage 2) bleibt deshalb 580-only. **Weg A** ist die Stock-`nvidia-modeset.ko` und
+  `nvidia-drm.ko` des Release über die Bridge.
 
-**G5:**
-- NVKMS des Zielrelease spricht über RM-Allokationen und -Controls mit den Display-Klassen, auf Ada `NVC77x`/`NVC67D`.
-  Display-Objekt, Core-, Window- und Cursor-Channels sowie die `0x0073xxxx`-Controls werden auf dem GMCAPI-Pfad an
-  GSP-RM weitergereicht.
-- Prüfen, was `gsp_route.rs` dafür heute durchreicht (Klassenliste 0x800292 und die Control-Tabellen des Profils).
-- Der Push-Buffer-Fortschritt (GET auf Channel-Seite `+0x04`) ist in `docs/display-engine-progress.md` beschrieben. Das
-  stammt aus 580 und ist für das Zielrelease nachzuprüfen.
+Umsetzung, Entwurf aus B2:
+- Variable `NV_RS_MODESET_RELEASE` in Kbuild wählt eine Variante `nv_modeset_abi_<abi>.h` (Form 580 oder 615).
+  `MODULE_VERSION` und der Versionsstring kommen aus dem aktiven Profil.
+- Die Rust-Seite bekommt `reset_aware` (mit Stock-Semantik) und eine Versionsprüfung je Profil.
+- `tools/check_modeset_symbol_conformance.py` prüft gegen das `Module.symvers` des Release. Auf dem Kernel des Nutzers
+  ist `CONFIG_MODVERSIONS` aus, die CRC zählt also nur für andere Rechner.
+- Zusätzlich muss geklärt werden, welche weiteren `nvidia.ko`-Symbole `nvidia-modeset.ko` und `nvidia-drm.ko` von 615
+  importieren (`nm -u` der Stock-Module), und ob `modeset_iface_exports.c` sie alle hat.
+
+Die Bridge allein reicht nicht: Über `op` schickt die Stock-NVKMS 615 ihre RM-Allokationen und -Controls (NV0073 usw.).
+Das ist 615-4.
+
+#### 615-4: Display auf dem GMCAPI-Pfad
+
+- Laut B1 lehnt nvidia_rs im GMC-Modus die Klasse 0x73 (NV04_DISPLAY_COMMON) ab, und NVML weicht auf die
+  0x2081-BINAPI-Aufrufe aus. **[ANN]** Im aktuellen Code steht die Ablehnung nicht mehr wörtlich da; `gsp_route.rs`
+  reicht Display-Klassen über `is_gsp_display_class` (~Z. 170, ~Z. 5120) an GSP-RM weiter. Ob das im GMC-Modus greift,
+  ist zuerst zu prüfen.
+- AD102-Display-Klassen laut `g_gpu_class_list.c`: 0x73, 0xc372, 0xc67a, 0xc67b, 0xc67e, 0xc770, 0xc771, 0xc773,
+  0xc77d, 0xc77f. `gpu/display.rs` und `display_channels.rs` passen dazu.
+- Gebraucht werden die 615-Layouts der NV0073- und NV5070-Controls, die NVKMS 615 sendet. Die Control-Tabelle des
+  Profils ist dafür der Ort.
+- Der Push-Buffer-Fortschritt (GET auf der Channel-Seite `+0x04`, `docs/display-engine-progress.md`) ist aus 580
+  belegt und für 615 nachzuprüfen.
 - Vblank-/Flip-Events laufen über die Event-Infrastruktur aus #964.
-- Zuerst offline (Oracle-Tests in `tests/offline/test_display_*`), dann in der VFIO-VM. Der Nutzer hat nur eine GPU,
-  die zugleich seine Anzeige ist; Display-Experimente laufen deshalb erst nach grünen Offline-Tests und mit seinem OK.
+- DCB, Link-Training, EDID und HPD wurden bisher nicht geprüft.
+- Reihenfolge: zuerst offline (`tests/offline/test_display_*`, Oracles), dann der Nutzer. Die 4090 ist seine einzige
+  GPU und seine Anzeige; jedes Display-Experiment braucht vorher sein OK.
 
-**G6, Desktop-Trial Spur A** aus `ada-desktop`, Plan-PR 11: `2e0fc926`, `87983fd3`, `a72fc8e5`, `6bcda4f4`, `66c79e22`,
-`f726f91a`.
-- Spur A: Stage 1/2, X11-Sitzung, Hotplug, Suspend/FBDEV, Referenz.
-- Bisher nutzt der Trial eine privat abgelegte 580-Userspace. Er muss auf die installierte Userspace des Zielrelease
-  umgestellt werden; einen Dauerbetrieb mit 580 will der Nutzer nicht.
-- Konflikte mit Plan-PR 9 im Trial-Skript sind zu erwarten.
-- Die Hardware-Tests A1/A3 liefen noch nie.
+#### 615-5 und 615-6: Desktop und Spielen
 
-**G7, Spur A2:** Steam/Proton/Vulkan mit `ada_gaming_bench.py` und `gpu_fault_probe.py` aus Plan-PR 12 (`b3a6072a`,
-`a5c61f6b`, Branch `ada-desktop`). Vorher die Ledger-Lücken aus Abschnitt 6 schließen, die 3D und Vulkan treffen
-können: `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE`, `MMU_FAULT_QUEUED`.
+- **Desktop-Trial Spur A**, aus `ada-desktop` Plan-PR 11: `2e0fc926`, `87983fd3`, `a72fc8e5`, `6bcda4f4`, `66c79e22`,
+  `f726f91a`.
+  - Spur A umfasst Stage 1/2, die X11-Sitzung, Hotplug, Suspend/FBDEV und die Referenz.
+  - Der Trial muss von der privaten 580-Userspace auf die installierte 615-Userspace mit den Stock-Modulen
+    `nvidia-modeset`/`nvidia-drm` 615 umgestellt werden.
+- **Spur A2:** Steam/Proton/Vulkan mit `ada_gaming_bench.py` und `gpu_fault_probe.py` aus Plan-PR 12 (`b3a6072a`,
+  `a5c61f6b`).
+
+### Phase 620 (danach; der Nutzer installiert 620.85.02)
+
+| Stufe | Inhalt | Owner | Status |
+|---|---|---|---|
+| **620-1** | Release-Tabelle, `GSP_RM=auto`, Desktop-Boot über die Tabelle (Plan-PR 8–10: fw `44d244a9`, `db6fe461`, `0dd6e016`, `b3f136aa`, `3bb74724`; Export `nv_rs_profile_driver_version_fit` in die `-u`-Liste). Am besten noch vor dem Wechsel, damit Trial und Boot 620 sofort erkennen | A | ☐ |
+| **620-2** | Restliche 620-Profilarbeit (Plan-PR 7: sc `f77e6f11`, `4c393387`, `e8a1b6a9`, `4ff5370e`); `reviewed.json` `function:_issueRpcLarge` seit #750 neu begründen | A | ☐ |
+| **620-3** | Compute-Trial 620 auf der Karte (Hardwarepunkt #19) | N | ☐ |
+| **620-4** | Modeset und Display: `nv-modeset-interface.h` ist gleich wie 615, also nur Versionsstring und Profildaten; NV0073-/NVKMS-Controls von 620 als Profildaten | A, dann N | ☐ |
+| **620-5** | Desktop und Spielen wie 615-5/615-6 | N | ☐ |
+
+### Phase 621 (danach)
+
+Wie Phase 620 mit dem Profil 621.73.03. Es ist schon in Upstream und erbt die Punkte von 620. Nur die Hardware-Läufe
+und eventuelle Display-Unterschiede kommen dazu.
 
 ## 6. Noch nachzureichen oder zu implementieren
 
@@ -218,10 +269,10 @@ können: `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE`, `MMU_FAULT_QU
 | 4 | GA10x-Boot-RPCs wie Stock (IDLE_CHANNELS, SWITCH_TO_VGA, SET_GUEST_SYSTEM_INFO, RATS) | sc `1d893604`, `8434054f`, `10a0e5a5`, `10ba7c06` | nein |
 | 5 | GSP-Transport: Header zählt weniger als er trägt; auf #750/#791 neu aufsetzen | sc `ff301eb2` | nein |
 | 6 | GPU_EXEC_REG_OPS wie Stock | sc `ca074b63`, `5fe3da9e`, `521e3e87`, `7cc7ef32` | nein |
-| 7 | Profile 620/621: GMCAPI-Send, Interleave, Review | sc `f77e6f11`, `4c393387`, `e8a1b6a9`, `4ff5370e` | nein (G3) |
-| 8–10 | Release-Tabelle, `GSP_RM=auto`, Desktop-Boot über die Tabelle | fw `44d244a9`, `db6fe461`, `0dd6e016`, `b3f136aa`, `3bb74724` | nein (G3) |
-| 11 | Ada-Desktop-Trial | ad (s. G6) | nein (G6) |
-| 12 | GPU-Fault-Probe, Gaming-Benchmark | ad `b3a6072a`, `a5c61f6b` | nein (G7) |
+| 7 | Profile 620/621: GMCAPI-Send, Interleave, Review | sc `f77e6f11`, `4c393387`, `e8a1b6a9`, `4ff5370e` | nein (620-2) |
+| 8–10 | Release-Tabelle, `GSP_RM=auto`, Desktop-Boot über die Tabelle | fw `44d244a9`, `db6fe461`, `0dd6e016`, `b3f136aa`, `3bb74724` | nein (620-1) |
+| 11 | Ada-Desktop-Trial | ad (s. 615-5) | nein (615-5) |
+| 12 | GPU-Fault-Probe, Gaming-Benchmark | ad `b3a6072a`, `a5c61f6b` | nein (615-6) |
 
 ### Lücken im Code (offline zu schließen)
 
@@ -242,7 +293,7 @@ können: `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE`, `MMU_FAULT_QU
 - Desktop A1/A3;
 - #32 Regops (nach Plan-PR 6);
 - #19 alle Profile auf der Karte (620 und 621);
-- G1 mit dem Inhalt von `wip-stuff`.
+- 615-1 mit dem Inhalt von `wip-stuff`.
 
 Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der Trial startet per sysrq neu, außer mit
 `sudo NO_REBOOT=1 …`; eine Kernel-Panic startet über `panic=30` trotzdem neu.
@@ -271,12 +322,17 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
   - RTX 4090 (AD102, `0000:0d:00.0`) als einzige GPU und zugleich Anzeige;
   - Void Linux, Kernel 7.3.1, IBT an, `CONFIG_MODVERSIONS` aus, X11;
   - installiert ist 615.71.09 (Beta); 620 stable steht als Update an, 621 ist verfügbar;
+  - Reihenfolge laut Nutzer: erst 615 komplett, dann 620 installieren und komplettieren, dann 621;
   - **kein Downgrade auf 580.**
 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
 
+- **Entscheidung des Nutzers:** 615 bleibt vorerst installiert. Er will 615 komplett, dann 620, dann 621. Abschnitt 5
+  ist danach in die Phasen 615, 620 und 621 umgebaut.
+- **Befunde aus `future-wip` B1/B2 übernommen** (615-Lücken, Modeset-Schnittstelle).
+- **[ANN]:** Ob die Klasse 0x73 im GMC-Modus noch abgelehnt wird, ist offen (615-4).
 - **`wip-stuff` erfasst:** Kopf `84ecb421` mit 11 integrierten PRs (Abschnitt 2.1); alle Köpfe gegen die Upstream-PR-Köpfe
   geprüft und aktuell.
 - **Upstream unverändert** seit `980e5454`. Probe: `post_event_target`, `rpc_declared`, `gz_inflate`, `context_send`,
@@ -287,6 +343,6 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
     Code im Auge behalten);
   - `generate --check`: 3 Profile aktuell.
 
-  Die Testsuite, `make modules` und `validate_all.sh` stehen beim Nutzer aus (G0).
+  Die Testsuite, `make modules` und `validate_all.sh` stehen beim Nutzer aus (615-0).
 - **Ältere Dubletten:** #1006 deckt `le32`/`get`/`quad`/`copy_block`/`clear` nicht ab (Abschnitt 6).
 - **Diese Datei angelegt.**
