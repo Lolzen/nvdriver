@@ -8,7 +8,7 @@ hier weiterarbeitet.
 | Zuletzt aktualisiert | 2026-12-09 |
 | Kopf von `wip-stuff` (Code) | `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | **Nutzer:** H0-Trial (Kommandos in Abschnitt 5, 615-H, „Nächster Schritt H0“); `prepare` brach am 2026-12-09 an einem Fehlalarm ab und läuft neu mit `SKIP_PERF=1`. Der Trial misst nebenbei die Heap-Lücke (615-2). **Agent:** danach Auswertung H0, dann H1; offen Vorschlag Trial-Skript-Fix (Gesundheitsprüfung) |
+| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); FB_STATS_GET (`0x2080132f`) für die Heap-Lücke (615-2). Offen: Vorschlag Trial-Skript-Fix (Gesundheitsprüfung), Nutzer fragen |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -171,7 +171,7 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 | **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ☑ (2026-12-09, Modul sha256 `46791da3…6ef0`) | Abschnitt 3 komplett grün |
 | **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☑ inhaltlich (`run-20261209-135225`; `result=fail` nur wegen der FB-Sonde, s. 615-2) | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
 | **615-2** | Compute-Lücken von 615 schließen | A, dann N | ☐ | jede Lücke unten erledigt oder begründet offen |
-| **615-H** | **HMM** (Pflicht, Nutzer 2026-12-09: „HMM sollte definitiv für 6xx Treiber und Modelle, die es unterstützen, implementiert sein“) | A, dann N | ◐ H0 offline fertig [OFF], H0-Trial ausstehend | `UVM_PAGEABLE_MEM_ACCESS` = 1 und `UVM_MM_INITIALIZE` = `NV_OK` wie Stock 615; `malloc()`-Speicher auf der GPU nutzbar (CUDA-Sample mit Systemspeicher-Zeiger) ohne GPU-Fault; Abschnitt „615-H“ unten |
+| **615-H** | **HMM** (Pflicht, Nutzer 2026-12-09: „HMM sollte definitiv für 6xx Treiber und Modelle, die es unterstützen, implementiert sein“) | A, dann N | ◐ H0 auf der Karte ☑ [HW], H1–H5 offen | `UVM_PAGEABLE_MEM_ACCESS` = 1 und `UVM_MM_INITIALIZE` = `NV_OK` wie Stock 615; `malloc()`-Speicher auf der GPU nutzbar (CUDA-Sample mit Systemspeicher-Zeiger) ohne GPU-Fault; Abschnitt „615-H“ unten |
 | **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
 | **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
 | **615-5** | Spielen, Spur A2 | N | ☐ | Steam/Proton/Vulkan läuft ohne GPU-Fault |
@@ -193,6 +193,15 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
     liefert der nächste Trial die FB-Zahlen für die Heap-Lücke.
 - **Heap-Lücke bestätigt:** CUDA `total_mem` ist unter nvidia_rs 25 339 887 616, unter Stock 25 333 661 696. Das sind
   genau **0x5f0000 mehr** als Stock.
+  - **FB-Sonde im H0-Trial [HW] (2026-12-09):** die Sonde läuft jetzt unter nvidia_rs, aber
+    `NV2080_CTRL_CMD_FB_STATS_GET` (`0x2080132f`) liefert `0xffff` (bei uns nicht umgesetzt; Stock: 0) → `fb_stats rc=2`.
+  - `FB_GET_INFO_V2`: TOTAL_RAM_SIZE gleich (25 153 536 KiB); HEAP_SIZE nvidia_rs 24 745 984 KiB, Stock 24 739 904
+    KiB, also **+0x5f0000** wie bei CUDA. HEAP_FREE nicht vergleichbar (Belegung).
+  - `FB_GET_FB_REGION_INFO`: nvidia_rs `0x61e0000`–`0x5f242ffff`, Stock `0x65a0000`–`0x5ec5affff`. Basis 0x3c0000
+    tiefer, Limit 0x5e80000 höher. [ANN] Die Limit-Differenz liegt nahe am CPU-RM-`reserved_heap` des Stock
+    (98 893 824 = 0x5e50000); prüfen, wie Stock die Region kürzt, bevor etwas geändert wird.
+  - Stock-Aufschlüsselung (`reference-fb-stats.json`): `gsp_carveout` 166 723 584, `misc_reserved` 106 561 536,
+    CPU `reserved_heap` 98 893 824. Nächster Schritt: FB_STATS_GET wie Stock umsetzen, dann beide Seiten vergleichen.
 - **`pageable_memory_access`: ☑ geklärt, fehlendes Feature → Stufe 615-H.** nvidia_rs meldet 0, Stock 615 meldet 1.
   - Ursache: `uvm_node.rs` (~Z. 2404 und 2494) nutzt `Environment::PROPRIETARY_BUILD` (`va_space_mm: false`,
     `pageable_memory: false`), also das Verhalten des geschlossenen 580-`nvidia-uvm.ko` ohne MMU-Notifier und HMM.
@@ -307,7 +316,21 @@ die 7-Schritte-Schleife (REA gegen das 615-`nvidia-uvm.ko`, soweit vorhanden).
   dauert länger als die 10-s-Stichprobe von `stuck_pids`. Taint 12288 = nur O+E. Kein Neustart nötig.
   - **Vorschlag (offen, Nutzer fragen):** `stuck_pids` zählt nur Tasks mit Treiber-Frame (`nvidia`, `nv_`, `uvm`)
     oder Treiber-Threads, wie AGENTS.md §2; Abbruchmeldung nennt comm und Stack. Eigener PR, nicht Teil von H0.
-- **Nächster Schritt H0 (Nutzer), Trial mit `ga10x_replayable_faults=1`:**
+- **H0-Trial ☑ [HW] (2026-12-09, `run-20261209-155907`, `wip-stuff` ab `bb3f223d`, `ga10x_replayable_faults=Y`):**
+  - `fault buffer registered (DMA address, bytes, status) … 54000 0 0`: GSP-RM nennt 0x54000 Byte (84 Seiten,
+    10 752 Pakete), `0x20800a9b` → `NV_OK`.
+  - Während der Parity-Suite: `UVM replayable fault batch serviced: raw=128 mapped=1 replays=1`. Damit ist die offene
+    Frage beantwortet: CUDAs VA-Spaces faulten auf AD10x replayable, die Pakete kommen im VF-Ring an, Replay per
+    `PRIV_MMU_INVALIDATE` lässt die Arbeit weiterlaufen.
+  - `uvm_managed_ok` true, `uvm_managed_digest` `0x5050221f` = Stock 615, `concurrent_managed_access` 1 = Stock; alle
+    übrigen Parity-Digests = Stock. Kein Timeout, kein `service pass failed`, kein Xid, Taint 12288 unverändert,
+    keine hängenden Tasks. `result=fail` nur wegen der FB-Sonde (615-2, `fb_stats rc=2`, siehe dort).
+  - Nicht abgedeckt: Teardown (`0x20800a9c`, `release`; der Trial lässt `nvidia_rs` geladen) und der Cancel-Pfad.
+    Offen: ob die 128 Rohpakete Duplikate eines Faults sind; REA-Pass gegen die 615-Binaries. Details:
+    `reports/hmm-rea/README.md` 8.2 (`19af9e6c` auf `pr/uvm-hmm`).
+  - Weitere RM-Meldungen im Lauf (vorher nicht geprüft, ob neu): `0x20808546` und `0x3d0e` je mit `0x56`
+    (NOT_SUPPORTED), 14-mal; UVM `0x4b` (`UVM_MM_INITIALIZE`) → `0x10006`, erwartet bis H2.
+- **H0-Trial-Anleitung (erledigt, für Wiederholungen), Trial mit `ga10x_replayable_faults=1`:**
   1. Normaler Boot, `wip-stuff` ab `cbb8644a`, sauberer Baum:
      `SKIP_PERF=1 bash tools/ada_single_gpu_trial.sh prepare` (Gate wird wiederverwendet; `SKIP_PERF=1` lässt den
      Benchmark weg, der den Fehlalarm auslöste).
@@ -481,6 +504,11 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-H/H0 Trial [HW] (Nutzer, Auswertung Agent):** `run-20261209-155907` mit `ga10x_replayable_faults=1`:
+  Fault-Puffer bei GSP-RM registriert (Status 0, 0x54000 Byte), ein Fault-Batch bedient (raw=128, mapped=1,
+  replays=1), `uvm_managed_ok` und alle Parity-Digests = Stock 615. FB-Sonde: FB_STATS_GET fehlt bei uns (`0xffff`),
+  Heap +0x5f0000 auch in `FB_GET_INFO_V2`. HMM-Bericht 8.2 (`19af9e6c`, Merge `f40a2ca2`). Nächster Schritt H1.
 
 - **615-H/H0 (Agent + Nutzer):**
   - H0-Kern `ca8d7202` (VF-Ring, Replay per Register) und H0-Kernel `342ceb62` (`ga10x_faults.rs`, Parameter
