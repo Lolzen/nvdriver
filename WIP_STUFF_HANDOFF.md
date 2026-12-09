@@ -731,6 +731,12 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 ### 2026-12-09
 
+- **Siebter Stage-1-Versuch (`nvsddm`, Rot-Test mit `-noreset`, sddm mit Trace)** [HW, RTX 4090, 615.71.09]:
+  - `glxinfo -B` auf dem nackten X (als root): direktes Rendering, OpenGL 4.6.0 / ES 3.2 NVIDIA 615.71.09, 24564 MB. Kernel-Seite sauber: TSG `a06c`, Kanaele `c56f`, `c997`, `9072`, `902d`, `c7b5` alle Status 0, keine Ablehnung.
+  - Der vorige Rot-Test war fehlerhaft: X ohne `-noreset` setzt sich nach dem Ende von `xsetroot` zurueck und malt schwarz (zweites "Setting mode" in `xorg-red.log`).
+  - sddm: Der Login-Bildschirm (`sddm-greeter-qt6`) beendet sich unter nvidia_rs reproduzierbar nach ~0,3 s ("sddm-helper exited with 6"); unter Stock startet er normal. Im Trace legt er Client, Device, Subdevice, `0x73`, RUSD, `9096`, VA-Space und `2081` an (gleiche Folge wie `glxinfo`), danach keinen Kanal und kein TSG; dann Client-Free. Kein `rt RM_`-Fehler. Der Abbruch liegt also vor dem ersten Kanal und ausserhalb der RM-Aufrufe, die der Trace zeigt; Geraeteknoten sind 0666.
+  - Unterschied zu `glxinfo`: Der Login-Bildschirm laeuft als Benutzer `sddm`, nicht root. Naechster Test: `glxinfo` und `sddm-greeter-qt6 --test-mode` als `sddm` und als `gee` gegen ein nacktes X, mit stderr.
+
 - **Sechster Stage-1-Lauf mit `pr/gmc-subdevice-id-mask` [HW] (Nutzer, `nvdbg`): X läuft unter nvidia_rs 615.**
   Xorg 615 mit Stock-DDX: „Setting mode DP-0/DP-4/DP-2 1920x1080_144“ (5760×1080, ForceCompositionPipeline),
   DRI2 (VDPAU nvidia), DRI3, GLX und NV-GLX initialisiert, kein `(EE)`. Lief 20 s bis zum `timeout`, dann sauber
