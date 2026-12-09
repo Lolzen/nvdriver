@@ -506,6 +506,17 @@ identisch.
 
 ##### 3b: Display auf dem GMCAPI-Pfad
 
+- **Befund 2026-12-09 [ANN]/[OGKM]:** Auf GSP-GPUs gehen Display-Allocs und NV0073-Controls aus NVKMS nicht ins lokale
+  Modell (`display_channels.rs`, 580-Layouts, nur für GPUs ohne GSP), sondern über `has_live_gsp_display()`
+  (`modeset_ffi.rs:897`) an GSP-RM. Im GMC-Modus prüft `validate` gegen die 615-Tabelle des Profils, die Layouts
+  liefert GSP-RM selbst. Ein Umbau des lokalen Modells auf 615 ist **nicht** nötig.
+- Stock 615 reicht 144 von 159 NV0073-Controls an GSP-RM weiter (`ROUTE_TO_PHYSICAL`). Die 15 übrigen beantwortet der
+  CPU-Teil selbst: 0x730105, 0x730106, 0x730117, 0x730120, 0x73012d, 0x730143, 0x730154, 0x730160, 0x730161,
+  0x730284, 0x731160, 0x731163, 0x73136b, 0x731371, 0x73138c. Im NVKMS-/DP-Quelltext 615 kommen 0x73012d, 0x730143,
+  0x730161, 0x730284, 0x731160, 0x731163, 0x73138c vor. Offen: was nvidia_rs im GMC-Modus darauf antwortet.
+- Für Modeset heißt das: Weg A (Stock-`nvidia-modeset.ko` über die Bridge) braucht je Release keine eigenen
+  Display-Layouts, nur Versionsstring, Profiltabelle, die CPU-seitigen Controls und den Vblank-Callback (NVOS61).
+  Stage 2 bleibt 580-only, weil `nvkms-api.h` sich je Release ändert.
 - Laut B1 lehnt nvidia_rs im GMC-Modus die Klasse 0x73 (NV04_DISPLAY_COMMON) ab, und NVML weicht auf die
   0x2081-BINAPI-Aufrufe aus. **[ANN]** Im aktuellen Code steht die Ablehnung nicht mehr wörtlich da; `gsp_route.rs`
   reicht Display-Klassen über `is_gsp_display_class` (~Z. 170, ~Z. 5120) an GSP-RM weiter. Ob das im GMC-Modus greift,
