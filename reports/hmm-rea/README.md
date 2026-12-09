@@ -138,3 +138,23 @@ checked in a capture before H0 is enabled.
   observable (it is not visible to userspace, only in timing and in which engine carries the replay).
 - **Interrupt.** Stock maps the `MC_ENGINE_IDX_REPLAYABLE_FAULT` vector (`intrGetVectorFromEngineId`); H0 can poll first,
   as `nv_rs_uvm_fault_work_fn` does on GV100.
+
+### 8.1 H0 implementation state (offline only, not run on hardware)
+
+- Core: `uvm/replayable_faults.rs` consumes a GSP-RM-owned buffer (`RingRegs::Vf`, `attach_gsp_owned`,
+  `issue_vf_replay`). Unit tests 15/15 on the user's machine.
+- Kernel: `src/nvidia/kernel/ga10x_faults.rs`, behind `ga10x_replayable_faults=1` (default 0), Ampere GA10x and Ada
+  only (`!mem.v3`).
+  - `link` (from `ga10x::publish_facts`, after `rusd_link`): `0x20800a59` -> size; coherent sysmem buffer
+    (`nv_rs_uvm_alloc_fault_buffer`); `0x20800a9b` with GSP-RM's internal client/subdevice and one address per 4 KiB
+    page; ring attached to the VF window; poll worker started. A lost register answer leaves the buffer to GSP-RM.
+  - `unlink` (in `Ga10xGpu::teardown`, before `gsp.fini`): stop consuming, `0x20800a9c`. `release` after `gsp.fini`:
+    free only when GSP-RM's DMA is confirmed stopped; a quarantined GPU keeps the buffer.
+  - Service: the GV100 poll worker (`nv_rs_uvm_fault_work_fn`) now also walks the GA10x buffers
+    (`rmapi_node::service_replayable_faults`), with the existing `ManagedFaultMapper`.
+- Deviations from stock, all on purpose: registration at GSP-RM boot instead of at UVM's first GPU retain, internal
+  handles instead of the `MMU_FAULT_BUFFER` object's, polling instead of the replayable-fault interrupt, replay by
+  register instead of a host push.
+- Open for the trial: whether CUDA's VA spaces on AD10x fault replayably at all (the faulting flag of the VA space
+  UVM registers); what GSP-RM logs on register/unregister; the Xid 31 print for a cancelled fault shows channel 0
+  on GA10x (`nv_rs_rmapi_rc_recover_fault` knows only native GPUs).

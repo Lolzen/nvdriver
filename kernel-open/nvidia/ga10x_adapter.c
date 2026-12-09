@@ -38,6 +38,10 @@ MODULE_PARM_DESC(ga10x_gsp, "GA10x: boot GSP-RM and run the kernel-side RM in ga
 static bool ga10x_events = true;
 module_param(ga10x_events, bool, 0444);
 MODULE_PARM_DESC(ga10x_events, "GA10x and GV100: RM events from the engines' non-stall interrupts (default: 1)");
+static bool ga10x_replayable_faults;
+module_param(ga10x_replayable_faults, bool, 0444);
+MODULE_PARM_DESC(ga10x_replayable_faults, "GA10x and Ada under GSP-RM: register a replayable fault buffer with GSP-RM "
+                 "and service UVM GPU faults (615-H step H0); managed memory is then mapped on fault (default: 0)");
 static bool gsp_route_trace;
 module_param(gsp_route_trace, bool, 0644);
 MODULE_PARM_DESC(gsp_route_trace, "Log GA10x GSP-RM routing: controls, mirrored allocs and frees (default: 0)");
@@ -174,6 +178,12 @@ bool nv_rs_firmware_installed(const u8 *name)
     kfree(custom);
     kfree(full);
     return found;
+}
+
+bool nv_rs_ga10x_replayable_faults_enabled(void);
+bool nv_rs_ga10x_replayable_faults_enabled(void)
+{
+    return ga10x_replayable_faults;
 }
 
 bool nv_rs_ga10x_events_enabled(void);

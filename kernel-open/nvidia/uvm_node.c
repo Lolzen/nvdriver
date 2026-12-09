@@ -323,6 +323,48 @@ void nv_rs_uvm_free_fault_ring(void *dev_ptr, void *cpu_ptr, u64 dma_addr)
     }
 }
 
+/* A replayable fault buffer that GSP-RM programs (src/nvidia/kernel/ga10x_faults.rs): `bytes` (at most 1 MiB, the
+ * 256 pages of NV2080_CTRL_INTERNAL_GMMU_FAULT_BUFFER_MAX_PAGES) of zeroed coherent system memory, which is where
+ * 615.71.09 CPU-RM puts it (kgmmuFaultBufferGetAddressSpace: ADDR_SYSMEM, cached). Contiguous, so page i of the
+ * buffer is at dma + i * 4 KiB. */
+int nv_rs_uvm_alloc_fault_buffer(u32 gpu_id, u32 bytes, u64 *dma_out, void **cpu_out,
+                                 void **dev_out);
+int nv_rs_uvm_alloc_fault_buffer(u32 gpu_id, u32 bytes, u64 *dma_out, void **cpu_out,
+                                 void **dev_out)
+{
+    struct device *dev;
+    dma_addr_t dma = 0;
+    size_t len = PAGE_ALIGN((size_t)bytes);
+    void *cpu;
+
+    if (!dma_out || !cpu_out || !dev_out || bytes == 0 || bytes > (1u << 20))
+        return -EINVAL;
+    dev = nv_rs_uvm_dev_get(gpu_id);
+    if (!dev)
+        return -ENODEV;
+    cpu = dma_alloc_coherent(dev, len, &dma, GFP_KERNEL);
+    if (!cpu) {
+        put_device(dev);
+        return -ENOMEM;
+    }
+    memset(cpu, 0, len);
+    *dma_out = (u64)dma;
+    *cpu_out = cpu;
+    *dev_out = dev;
+    return 0;
+}
+
+void nv_rs_uvm_free_fault_buffer(void *dev_ptr, void *cpu_ptr, u64 dma_addr, u32 bytes);
+void nv_rs_uvm_free_fault_buffer(void *dev_ptr, void *cpu_ptr, u64 dma_addr, u32 bytes)
+{
+    struct device *dev = dev_ptr;
+
+    if (dev && cpu_ptr)
+        dma_free_coherent(dev, PAGE_ALIGN((size_t)bytes), cpu_ptr, (dma_addr_t)dma_addr);
+    if (dev)
+        put_device(dev);
+}
+
 u64 nv_rs_uvm_cpu_to_phys(void *cpu_ptr)
 {
     if (!cpu_ptr)
