@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). **Agent:** 615-3 ◐ 3a in Arbeit (Modeset-Bridge 615, Branch `pr/modeset-bridge-615`) |
+| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). 615-3a Modeset-Bridge 615 ☑ offline (`pr/modeset-bridge-615` `809be5f9`, gemergt); **Nutzer:** 3a auf der Karte prüfen (Abschnitt 5, 615-3, „Auf der Karte“); danach 3b |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -83,6 +83,7 @@ Upstream (Stand 2026-12-09).
 | – (noch kein Upstream-PR) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), H0 (Replayable Faults auf AD10x, Code `342ceb62`, Trial-Notizen `19af9e6c`); später H1–H4 | `19af9e6c` | `pr/uvm-hmm` (wir) | `7bec34f4` (Code), `f40a2ca2` (Doku) |
 | – (PR öffnet der Nutzer) | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm) | `33111df8` | `pr/trial-health-driver-tasks` (wir) | `c9071814` |
 | – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
+| – (noch kein Upstream-PR) | Modeset-Bridge für die Stock-`nvidia-modeset.ko` eines Treiberprofils (615-Form: `reset_aware`, `is_soc_disp`, Version je Profil; 615-3a) | `809be5f9` | `pr/modeset-bridge-615` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR) | Konsolengröße an GSP-RM wie Stock (`NVGMC_SI_CONSOLE_MEM_SIZE`, 615-2, Heap-Lücke) | `d9fb1c99` | `pr/gmc-console-mem-size` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR) | Reserve-Heap der CPU-RM wie Stock: 64-KiB-Big-Pages, User-Register-Access-Map (615-2, Heap-Lücke) | `a5d711a3` | `pr/fb-heap-gmc-stock-reserve` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | #1122 | UVM: `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS` für R610+-Clients | `7b9986ae` | ChrisMythos | `f5dafd3d` |
@@ -183,7 +184,7 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 | **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☑ inhaltlich (`run-20261209-135225`; `result=fail` nur wegen der FB-Sonde, s. 615-2) | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
 | **615-2** | Compute-Lücken von 615 schließen | A, dann N | ◐ (Heap-Lücke: 0x200000 von 0x5f0000 behoben, Reserve-Heap = Stock) | jede Lücke unten erledigt oder begründet offen |
 | **615-H** | **HMM** (Pflicht, Nutzer 2026-12-09: „HMM sollte definitiv für 6xx Treiber und Modelle, die es unterstützen, implementiert sein“) | A, dann N | ◐ H0 auf der Karte ☑ [HW], H1–H5 offen | `UVM_PAGEABLE_MEM_ACCESS` = 1 und `UVM_MM_INITIALIZE` = `NV_OK` wie Stock 615; `malloc()`-Speicher auf der GPU nutzbar (CUDA-Sample mit Systemspeicher-Zeiger) ohne GPU-Fault; Abschnitt „615-H“ unten |
-| **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N |◐ 3a in Arbeit (Agent) | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
+| **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ◐ 3a ☑ offline (`809be5f9`, Karte steht aus), 3b ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
 | **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
 | **615-5** | Spielen, Spur A2 | N | ☐ | Steam/Proton/Vulkan läuft ohne GPU-Fault |
 
@@ -407,37 +408,84 @@ Es gibt zwei PRs, damit sie schlank bleiben und sich nicht gegenseitig aufhalten
 Beide werden **je Profil** gebaut, damit 620 und 621 nur Daten brauchen. Die Schnittstelle ist in 615, 620 und 621
 identisch.
 
-##### 3a: Modeset-Schnittstelle (Bridge) [OGKM]
+##### 3a: Modeset-Schnittstelle (Bridge) [OGKM] — ☑ offline (`809be5f9`), Karte steht aus
 
-Befunde aus B2 auf `future-wip`:
-- `nv-modeset-interface.h` ist in 615, 620 und 621 **identisch**. Gegenüber 580 ändert sich nur `open_gpu`/`close_gpu`
-  um `NvBool reset_aware`. Stock `nvidia_dev_get/put` überspringt bei `reset_aware` den Aufruf
-  `rm_set_external_kernel_client_count` (615 `nv.c:5476-5515`).
-- Stock `nvidia_get_rm_ops` lehnt eine Modeset-Version ab, die nicht gleich `NV_VERSION_STRING` ist.
-- `modeset_ffi.rs` (~Z. 1263/1290) nimmt nur `580.` an.
+**Befunde** (B2 auf `future-wip`, bei der Umsetzung nachgeprüft und ergänzt):
+- `nv-modeset-interface.h` ist in 615, 620 und 621 **identisch**. Gegenüber 580 ändern sich **zwei** Stellen
+  (B2 nannte nur die erste):
+  - `open_gpu`/`close_gpu` bekommen `NvBool reset_aware` (615 `nv-modeset-interface.h:117-118`). Stock
+    `nvidia_dev_get/put` überspringt bei `reset_aware` den Aufruf `rm_set_external_kernel_client_count`
+    (615 `nv.c:5476-5519`; 580 zählt immer, `nv.c:5191-5229`). NVKMS 615 öffnet mit `NV_TRUE` (`nvkms-rm.c:4178`,
+    `:4253`, `nvkms-kapi.c:938`) und mit `NV_FALSE` (`nvkms.c:1277`).
+  - `nv_gpu_info_t` bekommt `NvBool is_soc_disp` nach `needs_numa_setup` (615 `nv-gpu-info.h:36`), im 580er
+    Füllbyte (Offset 13; Größe 24 und übrige Offsets gleich). Stock setzt es aus `NV_FLAG_SOC_DISPLAY`
+    (`nv-modeset-interface.c:101`), das nur das Tegra-Plattformgerät hat (`nv-platform.c:860`); NVKMS liest es nur
+    für den Override-Schlüssel `rm-soc-disp` (`nvkms-conf.c:195`).
+- Stock `nvidia_get_rm_ops` lehnt eine Modeset-Version ab, die nicht `NV_VERSION_STRING` gleicht
+  (580 `nv-modeset-interface.c:160`, 615/620/621 `:162`).
+- `nvidia_stack_t` ist in 580 und 615/620/621 gleich (`nv.h`).
 - `nvkms-api.h` unterscheidet sich in jedem GMCAPI-Release (492 Diff-Zeilen 580→615, 628 →620/621). Das eigene
   `nvidia_rs_modeset` (Stage 2) bleibt deshalb 580-only. **Weg A** ist die Stock-`nvidia-modeset.ko` und
   `nvidia-drm.ko` des Release über die Bridge.
-
-Umsetzung, Entwurf aus B2:
-- Variable `NV_RS_MODESET_RELEASE` in Kbuild wählt eine Variante `nv_modeset_abi_<abi>.h` (Form 580 oder 615).
-  `MODULE_VERSION` und der Versionsstring kommen aus dem aktiven Profil.
-- Die Rust-Seite bekommt `reset_aware` (mit Stock-Semantik) und eine Versionsprüfung je Profil.
-- `tools/check_modeset_symbol_conformance.py` prüft gegen das `Module.symvers` des Release. Auf dem Kernel des Nutzers
-  ist `CONFIG_MODVERSIONS` aus, die CRC zählt also nur für andere Rechner.
 - **Importe der Stock-Module 615** [O], aus `nm -u` der installierten Module des Nutzers, 2026-12-09:
-  - `nvidia-modeset.ko` 615.71.09 braucht von `nvidia.ko` **nur `nvidia_get_rm_ops`**; alles andere ist
-    Kernel-Kern (u. a. `acpi_video_register_backlight`, `filp_open`, `kernel_read`). `depends: video,nvidia`.
-  - `nvidia-drm.ko` 615.71.09 braucht von `nvidia.ko` **nichts**, nur `nvKmsKapi*` aus `nvidia-modeset` und DRM-Helfer.
-    `depends: drm_kms_helper,drm,drm_display_helper,drm_client_lib,nvidia-modeset,drm_ttm_helper`.
-  - Folgerung: 3a ist genau `nvidia_get_rm_ops` mit der 615-Form von `nvidia_modeset_rm_ops_t`. Bisher exportiert
-    `modeset_bridge.c` (Z. 145) das Symbol in der 580-Form.
-- **Achtung beim Laden:** `depends: …,nvidia` im Stock-Modul lässt `modprobe nvidia-modeset` die Stock-`nvidia.ko`
-  laden wollen. Wie `tools/install_desktop_boot.sh` und `tools/reload_stage1.sh` das heute lösen, ist für 615 zu
-  prüfen; sonst über `insmod` oder eine modprobe-Regel.
+  `nvidia-modeset.ko` 615.71.09 braucht von `nvidia.ko` **nur `nvidia_get_rm_ops`** (sonst Kernel-Kern, u. a.
+  `acpi_video_register_backlight`); `depends: video,nvidia`. `nvidia-drm.ko` 615.71.09 braucht von `nvidia.ko`
+  nichts.
 
-Die Bridge allein reicht nicht: Über `op` schickt die Stock-NVKMS 615 ihre RM-Allokationen und -Controls (NV0073 usw.).
-Das ist 3b.
+**Umsetzung** (`pr/modeset-bridge-615` `809be5f9`, Merge in `wip-stuff` siehe Logbuch) [OFF]:
+- `nv_rs_core::gpu::display::ModesetInterface` (`R580`/`R615`) folgt der RM-API-Schnittstelle: 580-Pfad → 580,
+  aktives Treiberprofil → 615. `expected_version` ist die Versionsregel: mit Profil dessen Release, ohne Profil die
+  bisherige 580.x-Regel (konfiguriertes `driver_version`, wenn `580.`, sonst `580.178.04`).
+- `nv_rs_modeset_get_rm_ops` prüft die Version nach dieser Regel und trägt `open_gpu`/`close_gpu` der passenden Form
+  ein. Neue Exporte `nv_rs_modeset_open_gpu_reset_aware`, `nv_rs_modeset_close_gpu_reset_aware`,
+  `nv_rs_modeset_interface` (in der `-u`-Liste und als `EXPORT_SYMBOL`); `nv_rs_modeset_open_gpu`/`close_gpu`
+  (580-Form, auch von `nvidia_rs_modeset.c` benutzt) sind dünne Adapter mit `reset_aware = 0`.
+- `ModesetRegistry` zählt die externen Kernel-Clients von `nvidia-modeset` (Öffnungen ohne `reset_aware`,
+  `kernel_clients`), mit dem Stock-Unterlauf-Schutz (`gpu_rmapi.c:52`). `NvGpuInfo` schreibt `is_soc_disp = 0`.
+- Bridge: eine Kbuild-Variable `NV_RS_MODESET_RELEASE` (Vorgabe `REFERENCE_DRIVER_VERSION`, d. h. 580.178.04)
+  - `580.x` → Form 580; Release mit Profil (`src/nvidia/src/profile/v<release>.rs`) → Form 615; sonst Abbruch;
+  - **ein** Header `nv_modeset_abi.h` mit `#if NV_RS_MODESET_INTERFACE == 615` an den zwei Stellen statt zweier
+    Header-Kopien (Entwurf `nv_modeset_abi_<abi>.h` verworfen, AGENTS.md §4);
+  - `MODULE_VERSION` = Release; `module_init` lehnt ab (`-EINVAL`), wenn `nv_rs_modeset_interface()` nicht die
+    gebaute Form meldet (nvidia_rs legt die Form beim Laden fest und ist bei geladener Bridge nicht entladbar).
+- `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` baut die 615-Form; `check_modeset_symbol_conformance.py
+  --release` nimmt das Release als Referenz für den exakten Stock-Gate (sonst wie bisher `version.mk`); erwartete
+  Rust-FFI-Importe der Bridge jetzt 9 (beide Formen). Tests: `display.rs` (3 neue),
+  `test_bridge_conformance_version_gate.py` (neuer Fall `--release 615.71.09`), Zähler 8→9 in beiden Gate-Tests.
+- **580-Pfad unverändert:** gleiche Versionsregel, gleiche Funktionstabelle, gleiche Prototypen der Bridge; der
+  Zähler hat noch keinen Leser. Einzige sichtbare Änderung im 580-Build: die Bridge importiert die
+  `_reset_aware`-Funktionen (mit 0) und `nv_rs_modeset_interface`, `debug_trace` zeigt `reset_aware`.
+
+**Offen** (nicht geraten, bewusst weggelassen):
+- Der Zähler `kernel_clients` speist noch nicht das IN_USE-Bit (`gpuIsInUse`, `node.rs` bei `CMD_ID_INFO`). Stock
+  580 zählt jede `nvidia-modeset`-Öffnung; das Einspeisen änderte also auch den 580-Pfad (in Richtung Stock) und
+  braucht eine Entscheidung des Nutzers.
+- Die Form 615 ist im Code an „Profil aktiv“ gebunden, nicht an ein Profilfeld: alle drei Profile haben sie
+  [OGKM 615/620/621]. Ein künftiges Release mit anderer Schnittstelle braucht ein Profil-Faktum
+  (`tools/gmc_facts.py`/`driver_profile.py add` aus `nv-modeset-interface.h`); ohne `.run`-Pakete hier nicht machbar.
+- Eigenes `nvidia_rs_modeset.ko` (Stage 2, 580) meldet mit aktivem Profil jetzt einen Versionsfehler beim Handshake
+  (nur `pr_warn`, lädt weiter); vorher fiel die Regel dort auf 580.178.04 zurück.
+- `reports/modeset-symbol-conformance.json` (Ausgabe von `make modeset-bridge`) ist nicht neu erzeugt
+  (`rust_ffi_backing_count` steht noch auf 8).
+- `make modeset-bridge` lief hier nicht (kein Kernel-Baum in der Sitzung); geprüft sind die Bridge-C-Datei in
+  beiden Formen per `gcc -fsyntax-only` gegen Stub-Header und die Kbuild-Auswahl.
+
+**Auf der Karte / beim Nutzer zu prüfen** (vorher `HANDOFF.md`, Gesundheitsprüfung; Display-Experimente nur mit OK):
+1. `make modules && make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` (baut, Konformität gegen die installierten
+   615-Module; `CONFIG_MODVERSIONS` ist aus, die CRC-Prüfung ist daher leer, `stock_nvidia_version` muss
+   `615.71.09` sein, `skipped_exact_gate: false`). Mit `--stock-symvers <Module.symvers des 615-Builds>` zusätzlich
+   das nvKmsKapi-Paar.
+2. `nvidia_rs` mit `ga10x_gsp_rm=615` laden, dann die Bridge: `dmesg` zeigt „615.71.09 RM<->Modeset bridge,
+   interface 615“. Gegenprobe: die 580-Bridge muss dann mit `-EINVAL` abgelehnt werden.
+3. **Laden der Stock-`nvidia-modeset.ko` 615 ohne die Stock-`nvidia.ko`:** nicht `modprobe` (wegen
+   `depends: video,nvidia` würde es `nvidia.ko` laden), sondern `insmod <Pfad der 615-nvidia-modeset.ko>` nach
+   der Bridge, wie es `tools/reload_stage1.sh` (Z. 319-320) und `tools/install_desktop_boot.sh` (Z. 165-166) für
+   580 tun. `insmod` löst keine Abhängigkeiten auf: `video` muss vorher geladen sein (`modprobe video`), sonst
+   fehlt `acpi_video_register_backlight`. Beide Skripte sind noch auf 580 (`nvidia-580-open`, `gsp_abi=580`) und
+   für 615 umzustellen (615-4). Alternativ eine modprobe-Regel (`install nvidia /bin/true` o. ä.) — Entscheidung
+   des Nutzers.
+4. Erwartung: NVKMS 615 lädt (`nvidia_get_rm_ops` liefert `NV_OK`), scheitert aber spätestens am ersten Mode-Set,
+   weil der Display-Pfad (3b) fehlt. `debug_trace=1` der Bridge zeigt `open_gpu(…, reset_aware=1)`.
 
 ##### 3b: Display auf dem GMCAPI-Pfad
 
@@ -564,8 +612,15 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
   `rmapi_node.c` stock-genau aufgelöst (nur erstes BAR-Kind, BAR-Index aus #1104 bleibt). Checks: fmt, clippy,
   `--no-run`, IBT-Build, Objekt-Gate (Stack 1016), Profile aktuell; C-Shim nicht gebaut (kein `make modules`).
 
-- **615-3a (Agent):** übernommen, ◐ 3a in Arbeit auf `pr/modeset-bridge-615` (von `upstream-master`). Modeset-Bridge
-  in 580- und 615-Form nach OGKM; nur offline.
+- **615-3a (Agent):** ☑ offline. `809be5f9` auf `pr/modeset-bridge-615` (von `upstream-master`), mit `--no-ff`
+  gemergt. Bridge in 580- und 615-Form nach OGKM (Abschnitt 5, „##### 3a“); B2-Befund ergänzt: auch
+  `nv_gpu_info_t.is_soc_disp` ist neu. Konflikt in `src/nvidia/Makefile` (`-u`-Liste) aufgelöst: Stand
+  `wip-stuff` plus die drei neuen Exporte. Checks auf Branch und gemergtem Stand: fmt, clippy, `--no-run`,
+  IBT-Build, Objekt-Gate (Stack 1016, 0 memcpy/memset/memmove, IBT aktiv), Profile aktuell, `gsp_rpc_profile
+  --base --check` (nur `wip-stuff`), rustfmt-Hunks `modeset_ffi.rs` 4 = Upstream; Bridge-C per `gcc -fsyntax-only`
+  in beiden Formen. Nicht ausgeführt: Testsuiten, `make modeset-bridge`/`make modules` (kein Kernel-Baum),
+  `validate_all.sh`. Offen: IN_USE-Einspeisung des Zählers (Entscheidung Nutzer), Profil-Faktum für die Form,
+  Ladeweg der Stock-615-Module.
 
 - **615-2 Heap-Lücke, Access-Map (Agent):** `a5d711a3` auf `pr/fb-heap-gmc-stock-reserve`, gemergt. Reserve-Heap
   jetzt = Stock (0x5e50000); Erwartung im nächsten Trial: HEAP_SIZE/CUDA-Total 0x3f0000 über Stock. Offen:
