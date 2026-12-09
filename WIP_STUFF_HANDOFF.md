@@ -8,7 +8,7 @@ hier weiterarbeitet.
 | Zuletzt aktualisiert | 2026-12-09 |
 | Kopf von `wip-stuff` (Code) | `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); FB_STATS_GET (`0x2080132f`) für die Heap-Lücke (615-2). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen) |
+| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); FB_STATS_GET (`0x2080132f`) für die Heap-Lücke (615-2) **◐ in Arbeit (Agent, zweite Sitzung; H1 bleibt bei der anderen)**. Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -179,7 +179,7 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 |---|---|---|---|---|
 | **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ☑ (2026-12-09, Modul sha256 `46791da3…6ef0`) | Abschnitt 3 komplett grün |
 | **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☑ inhaltlich (`run-20261209-135225`; `result=fail` nur wegen der FB-Sonde, s. 615-2) | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
-| **615-2** | Compute-Lücken von 615 schließen | A, dann N | ☐ | jede Lücke unten erledigt oder begründet offen |
+| **615-2** | Compute-Lücken von 615 schließen | A, dann N | ◐ (FB_STATS_GET in Arbeit) | jede Lücke unten erledigt oder begründet offen |
 | **615-H** | **HMM** (Pflicht, Nutzer 2026-12-09: „HMM sollte definitiv für 6xx Treiber und Modelle, die es unterstützen, implementiert sein“) | A, dann N | ◐ H0 auf der Karte ☑ [HW], H1–H5 offen | `UVM_PAGEABLE_MEM_ACCESS` = 1 und `UVM_MM_INITIALIZE` = `NV_OK` wie Stock 615; `malloc()`-Speicher auf der GPU nutzbar (CUDA-Sample mit Systemspeicher-Zeiger) ohne GPU-Fault; Abschnitt „615-H“ unten |
 | **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
 | **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
@@ -524,6 +524,9 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-2 (Agent):** FB_STATS_GET (`0x2080132f`) übernommen, Umsetzung nach OGKM 615
+  `subdeviceCtrlCmdFbStatsGet_IMPL` (`mem_mgr_ctrl.c:833`). Status ◐, damit H1 und FB_STATS_GET nicht doppelt laufen.
 
 - **Übergabe bereinigt (Agent, Hinweis des Nutzers):** Abschnitt 3 auf `bd01c153` neu geprüft (fmt, clippy,
   `--no-run`, IBT-Build, Objekt-Gate Stack 1016, Profile aktuell) und mit dem Gate aus dem H0-Trial ergänzt;
