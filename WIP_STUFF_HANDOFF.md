@@ -116,9 +116,9 @@ done
 | `cargo test --workspace --no-run` | Agent | ☑ baut (`ecc297f2`) |
 | `make -C src/nvidia NV_RS_KERNEL_IBT=1` + `check_kernel_module.py --object-only` (GOT, memcpy, Stack) | Agent | ☑ grün (`ecc297f2`): 0 GOT, 0 memcpy/memset/memmove, IBT-Gate aktiv; **größter Stack 1016 von 1024 Byte**, kaum Luft |
 | `driver_profile.py generate --check` | Agent | ☑ 3 Profile aktuell (`ecc297f2`) |
-| `cargo test --workspace` | Nutzer | offen |
-| `make modules` (inkl. `check_kernel_module.py` am `.ko`) | Nutzer | offen |
-| `sh tools/validate_all.sh` (voller Gate) | Nutzer | offen |
+| `cargo test --workspace` | Nutzer | ☑ 0 Fehler (2026-12-09, Stand nach Fetch von `c17247e5`) |
+| `make modules` (inkl. `check_kernel_module.py` am `.ko`) | Nutzer | ☑ `passed: true`, Stack 1016, IBT aktiv (2026-12-09); `nvidia_rs.ko` sha256 `46791da3…6ef0` |
+| `sh tools/validate_all.sh` (voller Gate) | Nutzer | ◐ 2212 Tests bestanden, 0 Fehler. Alle Schritte PASS außer **`live` FAIL** (Ursache offen, `target/validate-logs/live.log` angefragt). SKIP: `test_native_compute`, `parity_ledger_strict` (keine Stock-580-Module), `gsp_620_headers`, `gp106_oracles` |
 
 ## 4. Was funktioniert (Befunde vom 2026-12-09)
 
@@ -225,8 +225,16 @@ Umsetzung, Entwurf aus B2:
 - Die Rust-Seite bekommt `reset_aware` (mit Stock-Semantik) und eine Versionsprüfung je Profil.
 - `tools/check_modeset_symbol_conformance.py` prüft gegen das `Module.symvers` des Release. Auf dem Kernel des Nutzers
   ist `CONFIG_MODVERSIONS` aus, die CRC zählt also nur für andere Rechner.
-- Zusätzlich muss geklärt werden, welche weiteren `nvidia.ko`-Symbole `nvidia-modeset.ko` und `nvidia-drm.ko` von 615
-  importieren (`nm -u` der Stock-Module), und ob `modeset_iface_exports.c` sie alle hat.
+- **Importe der Stock-Module 615** [O], aus `nm -u` der installierten Module des Nutzers, 2026-12-09:
+  - `nvidia-modeset.ko` 615.71.09 braucht von `nvidia.ko` **nur `nvidia_get_rm_ops`**; alles andere ist
+    Kernel-Kern (u. a. `acpi_video_register_backlight`, `filp_open`, `kernel_read`). `depends: video,nvidia`.
+  - `nvidia-drm.ko` 615.71.09 braucht von `nvidia.ko` **nichts**, nur `nvKmsKapi*` aus `nvidia-modeset` und DRM-Helfer.
+    `depends: drm_kms_helper,drm,drm_display_helper,drm_client_lib,nvidia-modeset,drm_ttm_helper`.
+  - Folgerung: 3a ist genau `nvidia_get_rm_ops` mit der 615-Form von `nvidia_modeset_rm_ops_t`. Bisher exportiert
+    `modeset_bridge.c` (Z. 145) das Symbol in der 580-Form.
+- **Achtung beim Laden:** `depends: …,nvidia` im Stock-Modul lässt `modprobe nvidia-modeset` die Stock-`nvidia.ko`
+  laden wollen. Wie `tools/install_desktop_boot.sh` und `tools/reload_stage1.sh` das heute lösen, ist für 615 zu
+  prüfen; sonst über `insmod` oder eine modprobe-Regel.
 
 Die Bridge allein reicht nicht: Über `op` schickt die Stock-NVKMS 615 ihre RM-Allokationen und -Controls (NV0073 usw.).
 Das ist 3b.
@@ -341,6 +349,12 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **Nutzer-Tests auf `wip-stuff`** (nach dem Fetch von `c17247e5`): `cargo test` und `make modules` sind grün,
+  `validate_all.sh` hat 0 Testfehler. Nur der Schritt `live` ist FAIL, die Ursache ist noch offen (Log angefragt).
+  Abschnitt 3 ist nachgetragen.
+- **Importe der Stock-Module 615** ausgewertet (615-3a): `nvidia-modeset` braucht von `nvidia.ko` nur
+  `nvidia_get_rm_ops`, `nvidia-drm` nichts.
 
 - **#1011 nachgezogen** (`ecc297f2`, auf Wunsch des Nutzers): Auslastung gilt als gültig, wenn `samplingPeriodUs`
   gesetzt ist, auch bei `bValid = 0`; neu `in0_input` (Kernspannung) im GSP-Pfad. Die Herleitung im PR ist [D] aus
