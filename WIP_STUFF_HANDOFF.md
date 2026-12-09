@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | Abschnitt 5, Phase 615: **615-2** Rest (Agent), **615-H** HMM (Agent, Pflicht laut Nutzer), dann **615-3a**; nächster Trial (Nutzer) misst die Heap-Lücke mit der reparierten Sonde |
+| Nächster Schritt | **Nutzer:** H0-Trial (Kommandos in Abschnitt 5, 615-H, „Nächster Schritt H0“); `prepare` brach am 2026-12-09 an einem Fehlalarm ab und läuft neu mit `SKIP_PERF=1`. Der Trial misst nebenbei die Heap-Lücke (615-2). **Agent:** danach Auswertung H0, dann H1; offen Vorschlag Trial-Skript-Fix (Gesundheitsprüfung) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -171,7 +171,7 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 | **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ☑ (2026-12-09, Modul sha256 `46791da3…6ef0`) | Abschnitt 3 komplett grün |
 | **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☑ inhaltlich (`run-20261209-135225`; `result=fail` nur wegen der FB-Sonde, s. 615-2) | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
 | **615-2** | Compute-Lücken von 615 schließen | A, dann N | ☐ | jede Lücke unten erledigt oder begründet offen |
-| **615-H** | **HMM** (Pflicht, Nutzer 2026-12-09: „HMM sollte definitiv für 6xx Treiber und Modelle, die es unterstützen, implementiert sein“) | A, dann N | ☐ | `UVM_PAGEABLE_MEM_ACCESS` = 1 und `UVM_MM_INITIALIZE` = `NV_OK` wie Stock 615; `malloc()`-Speicher auf der GPU nutzbar (CUDA-Sample mit Systemspeicher-Zeiger) ohne GPU-Fault; Abschnitt „615-H“ unten |
+| **615-H** | **HMM** (Pflicht, Nutzer 2026-12-09: „HMM sollte definitiv für 6xx Treiber und Modelle, die es unterstützen, implementiert sein“) | A, dann N | ◐ H0 offline fertig [OFF], H0-Trial ausstehend | `UVM_PAGEABLE_MEM_ACCESS` = 1 und `UVM_MM_INITIALIZE` = `NV_OK` wie Stock 615; `malloc()`-Speicher auf der GPU nutzbar (CUDA-Sample mit Systemspeicher-Zeiger) ohne GPU-Fault; Abschnitt „615-H“ unten |
 | **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
 | **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
 | **615-5** | Spielen, Spur A2 | N | ☐ | Steam/Proton/Vulkan läuft ohne GPU-Fault |
@@ -300,10 +300,27 @@ die 7-Schritte-Schleife (REA gegen das 615-`nvidia-uvm.ko`, soweit vorhanden).
   `sudo -n` (Passwort verlangt) scheitert, nicht am Modul. `live` von Hand per `sudo python3 tools/run_live_control.py`:
   **passed** (Modul `164ecc0d…`, insmod/rmmod sauber, alle Checks ok, keine Handles übrig, GPU `0d:00.0` blieb bei
   Stock-`nvidia`). Gate damit vollständig grün.
-- **Nächster Schritt H0:** Trial mit `ga10x_replayable_faults=1`:
-  dmesg-Zeile „fault buffer registered (… status)“, Managed-Memory-Test (`cudaMallocManaged` + Kernel), auf
-  „UVM replayable fault batch serviced“ achten. Offen: ob CUDAs VA-Spaces auf AD10x replayable faulten; REA-Pass
-  gegen die 615-Binaries, sobald die Tools da sind. Danach H1.
+- **`prepare` für den H0-Trial abgebrochen (2026-12-09, Stock-615-Treiber, `nvidia_rs` nicht geladen):** „kernel
+  unhealthy after the reference perf run 3 (tainted 12288, new bits 0, stuck tasks [1096 1099 21344])“. Befund des
+  Nutzers: 1096 = `f2fs_ckpt-259:7` (`issue_checkpoint_thread`), 21344 = `kworker/u64:1`, 1099 schon beendet; danach
+  keine Tasks in D, kein Treiber-Frame in den Stacks. **Fehlalarm:** der Benchmark schreibt viel, der f2fs-Checkpoint
+  dauert länger als die 10-s-Stichprobe von `stuck_pids`. Taint 12288 = nur O+E. Kein Neustart nötig.
+  - **Vorschlag (offen, Nutzer fragen):** `stuck_pids` zählt nur Tasks mit Treiber-Frame (`nvidia`, `nv_`, `uvm`)
+    oder Treiber-Threads, wie AGENTS.md §2; Abbruchmeldung nennt comm und Stack. Eigener PR, nicht Teil von H0.
+- **Nächster Schritt H0 (Nutzer), Trial mit `ga10x_replayable_faults=1`:**
+  1. Normaler Boot, `wip-stuff` ab `cbb8644a`, sauberer Baum:
+     `SKIP_PERF=1 bash tools/ada_single_gpu_trial.sh prepare` (Gate wird wiederverwendet; `SKIP_PERF=1` lässt den
+     Benchmark weg, der den Fehlalarm auslöste).
+  2. Testboot mit `module_blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm,nouveau panic=30
+     sysrq_always_enabled=1 nvtest`, Textkonsole.
+  3. `sudo GSP_RM=615 SKIP_PERF=1 EXTRA_INSMOD="ga10x_replayable_faults=1" bash tools/ada_single_gpu_trial.sh run`
+  4. Normaler Boot: `report`; dann aus dem neuesten `~/nvdriver-baseline/nvrs-ada/run-*` die `kmsg-live.txt`-Zeilen
+     zu `replayable fault|fault buffer|REGISTER_FAULT_BUFFER|service pass failed|TLB invalidate timed out|Xid`,
+     `summary.txt` (`rc=`, `finished`) und `uvm_managed_ok` der Parity-Suite (`cuMemAllocManaged`-Test; mit dem
+     Parameter wird Managed Memory erst beim Fault gemappt, der Test prüft H0 also direkt). Tarball nicht teilen (UUID).
+  - Erwartet: „fault buffer registered (…, status 0)“, „UVM replayable fault batch serviced“, `uvm_managed_ok` true.
+  - Offen: ob CUDAs VA-Spaces auf AD10x replayable faulten (keine „batch serviced“-Zeile trotz Lauf → dort ansetzen);
+    REA-Pass gegen die 615-Binaries, sobald die Tools da sind. Danach H1.
 
 #### 615-3: Display 615 (eine Stufe, zwei PRs)
 
@@ -464,6 +481,14 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-H/H0 (Agent + Nutzer):**
+  - H0-Kern `ca8d7202` (VF-Ring, Replay per Register) und H0-Kernel `342ceb62` (`ga10x_faults.rs`, Parameter
+    `ga10x_replayable_faults`), gemergt `08860fae`/`7bec34f4` [OFF].
+  - Nutzer: Unit-Tests `replayable_faults` 15/15; `make modules` mit voller `.ko`-Prüfung grün; `validate_all.sh`
+    2163 Tests ok, `live` per Hand mit sudo bestanden (Modul `164ecc0d…`) [OFF].
+  - H0-Trial-`prepare` brach im Stock-Referenzlauf an einem f2fs-Fehlalarm der Gesundheitsprüfung ab (Abschnitt 5,
+    615-H); Neustart von `prepare` mit `SKIP_PERF=1` steht aus.
 
 - **615-2 (Agent):**
   - FB-Sonde repariert (`c6306e05`, Merge `a50166e1`).
