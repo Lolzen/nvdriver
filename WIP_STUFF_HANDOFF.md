@@ -8,7 +8,7 @@ hier weiterarbeitet.
 | Zuletzt aktualisiert | 2026-12-09 |
 | Kopf von `wip-stuff` (Code) | `ecc297f2` (Merge #1011); danach nur Commits an dieser Datei |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | Abschnitt 5, Phase 615, Stufe **615-0**: der Nutzer baut und testet; danach 615-1 (Trial) und parallel 615-2/615-3a (Agent) |
+| Nächster Schritt | Abschnitt 5, Phase 615: **615-1** Compute-Trial (Nutzer); parallel 615-3a, dann 615-2 (Agent, nach Go des Nutzers) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -118,7 +118,7 @@ done
 | `driver_profile.py generate --check` | Agent | ☑ 3 Profile aktuell (`ecc297f2`) |
 | `cargo test --workspace` | Nutzer | ☑ 0 Fehler (2026-12-09, Stand nach Fetch von `c17247e5`) |
 | `make modules` (inkl. `check_kernel_module.py` am `.ko`) | Nutzer | ☑ `passed: true`, Stack 1016, IBT aktiv (2026-12-09); `nvidia_rs.ko` sha256 `46791da3…6ef0` |
-| `sh tools/validate_all.sh` (voller Gate) | Nutzer | ◐ 2212 Tests bestanden, 0 Fehler. Alle Schritte PASS außer **`live` FAIL** wegen `sudo -n` ohne zwischengespeichertes Passwort, kein Codefehler; Wiederholung nach `sudo -v` offen. SKIP: `test_native_compute`, `parity_ledger_strict` (keine Stock-580-Module), `gsp_620_headers`, `gp106_oracles` |
+| `sh tools/validate_all.sh` (voller Gate) | Nutzer | ◐ 2212 Tests bestanden, 0 Fehler. Alle Schritte PASS außer `live` nach `sudo -v` wiederholt: **PASS** (`passed: true`, `rc=0`, Modul entladen, GPU blieb bei `nvidia`). Damit ist der Gate komplett grün. SKIP: `test_native_compute`, `parity_ledger_strict` (keine Stock-580-Module), `gsp_620_headers`, `gp106_oracles` |
 
 ## 4. Was funktioniert (Befunde vom 2026-12-09)
 
@@ -165,7 +165,7 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 
 | Stufe | Inhalt | Owner | Status | Ausgangskriterium |
 |---|---|---|---|---|
-| **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ◐ (Agent-Checks ☑; Nutzerteil offen) | Abschnitt 3 komplett grün |
+| **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ☑ (2026-12-09, Modul sha256 `46791da3…6ef0`) | Abschnitt 3 komplett grün |
 | **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☐ | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
 | **615-2** | Compute-Lücken von 615 schließen | A, dann N | ☐ | jede Lücke unten erledigt oder begründet offen |
 | **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
@@ -180,9 +180,10 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
   - `pr/gmc-hwmon` (hier enthalten) liefert Temperatur und Leistung aus dem RUSD-Puffer.
   - Prüfen, ob damit alles abgedeckt ist, was nvidia-smi/NVML von 615 abfragt. Sonst die 615-Layouts aus den
     OGKM-Headern portieren.
-- **CUDA-Heap 0x5f0000 zu klein:** Der letzte Kandidat ist `userRegisterAccessMapSize`, ein Laufzeitwert. Der Nutzer hat
-  615 installiert und kann `tools/probe_fb_stats.py` mit dem Stock-Treiber laufen lassen; das ergibt
-  `reference-fb-stats.json`.
+- **CUDA-Heap 0x5f0000 zu klein:** Der letzte Kandidat ist `userRegisterAccessMapSize`, ein Laufzeitwert.
+  - `ada_single_gpu_trial.sh prepare` zeichnet mit dem Stock-615-Treiber `reference-fb-stats.json` auf (Z. 513), und
+    `run` macht dasselbe mit nvidia_rs (Schritt `fb_stats`, Z. 1064).
+  - 615-1 liefert also beide Seiten für den Vergleich; eine eigene Messung ist nicht nötig.
 - **SET_INTERLEAVE_LEVEL:** Stock macht aus GSP-Fehlern NOT_SUPPORTED; nvidia_rs reicht den Status durch.
 - **Ledger:**
   - MISSING: `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE`, `GPUACCT_PERFMON_UTIL_SAMPLES`,
@@ -350,6 +351,8 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 ### 2026-12-09
 
+- **615-0 abgeschlossen:** Der Schritt `live` ist nach `sudo -v` PASS. `tainted` war danach 12288, also nur O+E
+  (out-of-tree und unsignierte Module, gesetzt auch durch den Stock-Treiber). Es gibt kein Oops- oder Warn-Bit.
 - **Nutzer-Tests auf `wip-stuff`** (nach dem Fetch von `c17247e5`): `cargo test` und `make modules` sind grün,
   `validate_all.sh` hat 0 Testfehler. Nur der Schritt `live` ist FAIL: Laut `live.log` lag es an `sudo: a password is required` (`sudo -n` ohne zwischengespeichertes Passwort). Das ist kein Codefehler, und `nvidia_rs` war danach nicht geladen. Den Schritt wiederholt der Nutzer nach `sudo -v`.
   Abschnitt 3 ist nachgetragen.
