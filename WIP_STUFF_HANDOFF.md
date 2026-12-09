@@ -730,6 +730,13 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 ### 2026-12-09
 
+- **Build auf dem Rechner des Nutzers (Nutzer, Kernel 7.3.1_1):** `make modules` mit Modul-Gate bestanden
+  (IBT erzwungen, größter Stack 1016 B, keine `memcpy`/GOT); `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09`
+  mit Symbolprüfung gegen Stock 615.71.09 bestanden (`nvidia_get_rm_ops` exportiert, 9 Rust-FFI-Handler gelinkt,
+  MODVERSIONS aus). Stage 1 wird von Hand gestartet: eigener GRUB-Eintrag (Stock-`nvidia`, `nvidia_uvm`, nouveau per
+  `module_blacklist=`, `nvidia_drm`/`nvidia_modeset` nur per `modprobe.blacklist=`, weil `module_blacklist=` auch
+  `insmod` sperrt), danach `reload_stage1.sh` mit `NV_RS_PCI_TARGET=0000:0d:00.0`.
+
 - **615-4 runit/Void (Agent, Nutzer: runit zusätzlich unterstützen, gpu_unlock nicht sperren):** `cc68e1b1` auf
   `pr/desktop-boot-615`, hier gemergt. Hook über `/etc/rc.local`, sddm über `sv`, GRUB-Eintrag nach Void-Form
   (Auswahl im Menü statt `grub-reboot`, `/boot` liegt auf f2fs), Signatur nur wenn nötig (Abschnitt 5, 615-4,
