@@ -364,6 +364,14 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
   `serverFreeResourceRpcUnderLock` (zitiert seit #1025), dazu der neue Digest in `facts.json`. Sonst unverändert:
   `rpc.json`, Klassen-DB, Keys, Facts-Werte, Vektoren und Berichte (620: 38 zu portieren, 621: 0). [OFF]
   `generate --check` grün. Upstream bringen #980 und #1025 die Einträge nicht mit; dort beim nächsten `add`.
+- **615-1 `prepare`, erster Versuch:** Abbruch, weil der Offline-Gate bei `test_dma_bridge` scheiterte.
+  - Ursache war ein **ICE von rustc 1.100.0** beim Bauen eines rlib der Fixture
+    (`rustc_resolve/src/ident.rs:1174`, `!module.has_unexpanded_invocations`), kein Codefehler. Die
+    DMA-C-Fixture selbst lief grün (4411 Prüfungen).
+  - Gleicher Quellstand und gleiches Modul wie beim vorherigen grünen Gate.
+  - Danach liefen 5 Einzelläufe von `tools/test_dma_bridge.sh` alle mit rc=0: ein seltener, nichtdeterministischer
+    Compilerabsturz.
+  - Wenn er wiederkehrt, das Fixture-Bauen robuster machen, z. B. mit einem Wiederholungsversuch nur bei ICE.
 - **615-0 abgeschlossen:** Der Schritt `live` ist nach `sudo -v` PASS. `tainted` war danach 12288, also nur O+E
   (out-of-tree und unsignierte Module, gesetzt auch durch den Stock-Treiber). Es gibt kein Oops- oder Warn-Bit.
 - **Nutzer-Tests auf `wip-stuff`** (nach dem Fetch von `c17247e5`): `cargo test` und `make modules` sind grün,
