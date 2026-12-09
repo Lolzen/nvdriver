@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | `ecc297f2` (Merge #1011); danach nur Profil-Referenzen (Logbuch) und Commits an dieser Datei |
+| Kopf von `wip-stuff` (Code) | `8e32c8f8` (Merge #863-Branch mit dem Firmware-Prüfungs-Fix `56cef886`); davor `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | Abschnitt 5, Phase 615: **615-2** (Befunde aus 615-1, Agent) und **615-3a** (Agent), jeweils nach Go des Nutzers |
+| Nächster Schritt | Abschnitt 5, Phase 615: **615-2** Rest (Agent), **615-H** HMM (Agent, Pflicht laut Nutzer), dann **615-3a**; nächster Trial (Nutzer) misst die Heap-Lücke mit der reparierten Sonde |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -168,6 +168,7 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 | **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ☑ (2026-12-09, Modul sha256 `46791da3…6ef0`) | Abschnitt 3 komplett grün |
 | **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☑ inhaltlich (`run-20261209-135225`; `result=fail` nur wegen der FB-Sonde, s. 615-2) | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
 | **615-2** | Compute-Lücken von 615 schließen | A, dann N | ☐ | jede Lücke unten erledigt oder begründet offen |
+| **615-H** | **HMM** (Pflicht, Nutzer 2026-12-09: „HMM sollte definitiv für 6xx Treiber und Modelle, die es unterstützen, implementiert sein“) | A, dann N | ☐ | `UVM_PAGEABLE_MEM_ACCESS` = 1 und `UVM_MM_INITIALIZE` = `NV_OK` wie Stock 615; `malloc()`-Speicher auf der GPU nutzbar (CUDA-Sample mit Systemspeicher-Zeiger) ohne GPU-Fault; Abschnitt „615-H“ unten |
 | **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
 | **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | N | ☐ | Bild, Hotplug, Suspend; A1/A3 grün |
 | **615-5** | Spielen, Spur A2 | N | ☐ | Steam/Proton/Vulkan läuft ohne GPU-Fault |
@@ -178,6 +179,7 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
 
 **Neu aus dem 615-Trial `run-20261209-135225` [HW]:**
 - **FB-Sonde `tools/probe_fb_stats.py` scheitert unter nvidia_rs** mit `id info 0xd00: 0x1f`. Das ist kein Treiberfehler.
+  **☑ erledigt:** `pr/fb-probe-hold-device` (`c6306e05`, von `upstream/master`, im Fork), gemergt als `a50166e1`.
   - Die Sonde fragt 0x215 (ATTACH_IDS) und 0x205 (ID_INFO_V2) ab, **ohne `/dev/nvidia0` offen zu halten**.
     nvidia-smi öffnet den Knoten vorher (Capture: Seq. 8 vor 0x215).
   - [OGKM 615] `cliresCtrlCmdGpuAttachIds_IMPL` prüft nur gegen die Probe-Liste. Der Aufruf
@@ -188,14 +190,25 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
     liefert der nächste Trial die FB-Zahlen für die Heap-Lücke.
 - **Heap-Lücke bestätigt:** CUDA `total_mem` ist unter nvidia_rs 25 339 887 616, unter Stock 25 333 661 696. Das sind
   genau **0x5f0000 mehr** als Stock.
-- **`pageable_memory_access`:** nvidia_rs meldet 0, Stock 615 meldet 1 (Kernel 7.3, HMM). Das ist eine Abweichung;
-  P1-c galt als erledigt, also klären, ob #1122 oder die Kernel-Seite (HMM/ATS-Meldung) das verändert hat.
+- **`pageable_memory_access`: ☑ geklärt, fehlendes Feature → Stufe 615-H.** nvidia_rs meldet 0, Stock 615 meldet 1.
+  - Ursache: `uvm_node.rs` (~Z. 2404 und 2494) nutzt `Environment::PROPRIETARY_BUILD` (`va_space_mm: false`,
+    `pageable_memory: false`), also das Verhalten des geschlossenen 580-`nvidia-uvm.ko` ohne MMU-Notifier und HMM.
+  - Folge: `UVM_PAGEABLE_MEM_ACCESS` = 0 und `UVM_MM_INITIALIZE` = `NV_WARN_NOTHING_TO_DO` (0x10006). Stock 615 ist
+    das offene Modul mit HMM auf Kernel 7.3: 1 und `NV_OK`. Weder #1122 noch P1-c haben das verändert.
 - **Irreführende Warnung beim Laden:**
   - Die Meldung lautet „driver profile 615.71.09: its firmware (…) is not installed; the first open … fails“.
   - Der erste Open hat danach trotzdem mit genau dieser Firmware gebootet, und `check_fw615` fand sie in
     `/lib/firmware/nvidia/615.71.09/`.
-  - `nv_rs_firmware_installed` (`ga10x_adapter.c`) sucht über die Root von `init_task.fs` anders als
-    `request_firmware`. Ursache klären, z. B. Void-`/lib`-Symlink oder Initramfs-Root.
+  - **☑ Ursache und Fix:** Kernel 7.x trennt den Root von Userspace-Init (`userspace_init_fs`, GPL-exportiert) von
+    `init_task.fs`, das auf dem internen rootfs bleibt (dort gibt es kein `/lib/firmware`). `request_firmware`
+    öffnet über `scoped_with_init_fs()` aus `userspace_init_fs` (`fs/kernel_read_file.c`, 7.3.1). Die Prüfung nahm
+    `init_task.fs` (eingeführt mit #863, `8d9ef62e`; `upstream/master` nutzt noch `kern_path` und hat den Fehler
+    nicht).
+  - Fix `56cef886` auf `pr/ga10x-gmcapi-boot-review-fixes` (#863): `userspace_init_fs`, wenn der Kernel es deklariert
+    und exportiert (`NV_RS_HAVE_USERSPACE_INIT_FS` aus `compat_probes.mk`), sonst `init_task.fs`. Beide Varianten
+    gegen 7.3.1 kompiliert [OFF]. Doku: `DRIVER_PROFILES.md` (kein `/usr/lib/firmware`), `KERNEL_COMPAT.md`.
+  - Gemergt in `wip-stuff` (`8e32c8f8`). **Noch nicht auf den #863-Branch gepusht** (wartet auf Freigabe des Nutzers).
+    Prüfung im nächsten Trial: die Warnung fehlt im `dmesg`.
 - Rest ohne Befund: alle Parity-Digests (inkl. Kernel-Digests) sind **gleich Stock 615**; Leistung gleich oder besser;
   hwmon Temperatur und Leistung vorhanden; keine Fehler im `dmesg`.
 - **hwmon:** `gsp_route.rs` `mirror_hwmon = copied_back && !g.gmc()` (~Z. 2155) schaltet den Spiegel im GMC-Modus ab,
@@ -217,6 +230,40 @@ Quelle der Analysen: `reports/future-wip-log.md` auf `future-wip`, Abschnitt B1.
 - **Changelist:** GMCAPI sendet die letzte offizielle Changelist, die RM-API meldet 0. Was Stock an GSP-RM schickt,
   zeigt nur ein Stock-Capture.
 - **Bewusst so gelassen:** MEMACCT bleibt NONE (B1).
+
+#### 615-H: HMM (Pflicht für 6xx und unterstützte GPUs)
+
+Ziel: das Verhalten des offenen Stock-`nvidia-uvm` 615 (und später 620/621) für pageable Speicher, nicht das des
+geschlossenen 580-Moduls. Quelle bisher [OGKM 615], `kernel-open/nvidia-uvm/` (Scratchpad `ogkm615/src`); vor dem Code
+die 7-Schritte-Schleife (REA gegen das 615-`nvidia-uvm.ko`, soweit vorhanden).
+
+- **Bedingungen in Stock** [OGKM 615]:
+  - `uvm_hmm_is_enabled_system_wide()`: nicht `uvm_disable_hmm`, kein Confidential Computing, und
+    `uvm_va_space_mm_enabled_system()` = `UVM_CAN_USE_MMU_NOTIFIERS() && uvm_enable_va_space_mm`.
+  - Build-Bedingung `UVM_IS_CONFIG_HMM()`: `CONFIG_HMM_MIRROR && CONFIG_DEVICE_PRIVATE && migrate_device_range`.
+    Void 7.3 hat `CONFIG_MMU_NOTIFIER=y`, `CONFIG_HMM_MIRROR=y`, `CONFIG_DEVICE_PRIVATE=y`.
+  - `uvm_hmm_is_enabled(va_space)` zusätzlich: `va_space_mm` aktiv (kein Multi-Process-Sharing-Modus),
+    `pageable.access_enabled`, `pageable.cdmm_enabled`.
+  - Device-Private-Speicher (`uvm_devmem.c`) nur mit `gpu->parent->devmem`.
+  - Welche GPUs: laut NVIDIA-Doku Turing und neuer mit offenem Modul [ANN]; im Code prüfen, nicht übernehmen.
+- **Umfang in Stock 615:** `uvm_hmm.c` 4045 Zeilen, `uvm_migrate_pageable.c` 1572, `uvm_va_space_mm.c` 516,
+  `uvm_ats*.c` ~1400. Vorhanden bei uns: nur `src/nvidia/src/uvm/hmm.rs` (192 Zeilen, Zustands-Skelett ohne
+  Kernel-Anbindung).
+- **Schritte (je ein PR von `upstream/master`):**
+  1. **H1 Umgebung:** `Environment` aus Profil und Kernel ableiten statt fest `PROPRIETARY_BUILD`: 580-Profil bleibt
+     wie das geschlossene Modul, 6xx-Profile mit HMM-fähigem Kernel wie das offene. C-Seite meldet
+     `CONFIG_HMM_MIRROR`/`CONFIG_DEVICE_PRIVATE`/`CONFIG_MMU_NOTIFIER` und Modulparameter `uvm_disable_hmm`.
+     Erst zusammen mit H2 aktivieren (sonst meldet der Treiber eine Fähigkeit, die er nicht hat).
+  2. **H2 va_space_mm:** `UVM_MM_INITIALIZE`, `mmgrab`/`mmu_interval_notifier` im C-Shim (neuer
+     `hmm_adapter.c` + Rust-Modul + Mock unter `tests/hmm-mock/`), Abbau beim Schließen wie `uvm_va_space_mm.c`.
+  3. **H3 GPU-Faults auf pageable Adressen:** Fault-Service über `hmm_range_fault` und GPU-PTEs auf Systemseiten
+     (`uvm_hmm.c` Service-Pfad), Invalidierung über den Notifier.
+  4. **H4 Migration:** Device-Private-Seiten (`memremap_pages`, `migrate_vma_*`), `UVM_MIGRATE` für HMM-Bereiche,
+     `uvm_migrate_pageable.c`.
+  5. **H5 Tests:** Offline (Mocks, QEMU-Gast), dann Trial mit einem CUDA-Test, der `malloc()`-Speicher direkt im Kernel
+     nutzt; Vergleich gegen Stock 615.
+- Offene Fragen: Wie viel davon geht durch GSP-RM (Device-Private-Speicher braucht FB-Reservierung)? Welche UVM-Ioctls
+  fragt die 615-libcuda bei HMM zusätzlich ab (Capture von Stock 615 nötig)?
 
 #### 615-3: Display 615 (eine Stufe, zwei PRs)
 
@@ -377,6 +424,13 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-2 (Agent):**
+  - FB-Sonde repariert (`c6306e05`, Merge `a50166e1`).
+  - `pageable_memory_access` geklärt: fehlendes HMM (`PROPRIETARY_BUILD`). Nutzer: HMM ist Pflicht → neue Stufe
+    **615-H** mit Plan H1–H5.
+  - Falsche Firmware-Warnung: Ursache `init_task.fs` vs. `userspace_init_fs` auf Kernel 7.x; Fix `56cef886` auf dem
+    #863-Branch (lokal), gemergt `8e32c8f8`.
 
 - **615-1 auf der Karte [HW], `run-20261209-135225`, `GSP_RM=615`:**
   - **Ablauf:** Code `af04a89a` (= `wip-stuff`-Code), Modul `46791da3…`. GSP-RM 615.71.09 bootet (GSP_INIT
