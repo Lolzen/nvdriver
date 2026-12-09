@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | `90fd8436` Merge `pr/desktop-boot-615` (`b3602ace`: Stage-1-Desktop-Skripte für 615.71.09, 615-4); davor Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | Merge `pr/disp-event-actions` (`1f775cdf`: NvDispApi-Event-Aktionen für den RG_SEM-Vblank-Pfad, 615-3b; gestapelt auf #964); davor `90fd8436` Merge `pr/desktop-boot-615` (`b3602ace`: Stage-1-Desktop-Skripte für 615.71.09, 615-4); davor Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). 615-3a Modeset-Bridge 615 ☑ offline (`pr/modeset-bridge-615` `809be5f9`, gemergt); **Nutzer:** 3a auf der Karte prüfen (Abschnitt 5, 615-3, „Auf der Karte“); danach 3b. 615-4 Stage-1-Skripte für 615 ☑ offline (`pr/desktop-boot-615` `b3602ace`, gemergt); **Achtung:** die Desktop-Skripte sind Ubuntu-spezifisch (systemd, MOK, `initrd.img-*`, `grub.d`) und laufen auf dem Void-Rechner des Nutzers so nicht (Abschnitt 5, 615-4, „Stage-1-Skripte“); Entscheidung Nutzer nötig |
+| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). 615-3a Modeset-Bridge 615 ☑ offline (`pr/modeset-bridge-615` `809be5f9`, gemergt); **Nutzer:** 3a auf der Karte prüfen (Abschnitt 5, 615-3, „Auf der Karte“). 615-3b: NvDispApi-Event-Aktionen ☑ offline (`pr/disp-event-actions` `1f775cdf`); offen: CPU-seitige NV0073-Controls, Klasse 0x73 im GMC-Modus (Abschnitt 5, 3b). 615-4 Stage-1-Skripte für 615 ☑ offline (`pr/desktop-boot-615` `b3602ace`, gemergt); **Achtung:** die Desktop-Skripte sind Ubuntu-spezifisch (systemd, MOK, `initrd.img-*`, `grub.d`) und laufen auf dem Void-Rechner des Nutzers so nicht (Abschnitt 5, 615-4, „Stage-1-Skripte“); Entscheidung Nutzer nötig |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -87,6 +87,7 @@ Upstream (Stand 2026-12-09).
 | – (noch kein Upstream-PR; braucht `pr/modeset-bridge-615`) | Stage-1-Desktop (`install_desktop_boot.sh`, `reload_stage1.sh`) je installiertem Release 580.x/615.71.09, gemeinsame Regel `tools/desktop_release.sh` (615-4) | `b3602ace` | `pr/desktop-boot-615` (wir) | `90fd8436` |
 | – (noch kein Upstream-PR) | Konsolengröße an GSP-RM wie Stock (`NVGMC_SI_CONSOLE_MEM_SIZE`, 615-2, Heap-Lücke) | `d9fb1c99` | `pr/gmc-console-mem-size` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | – (noch kein Upstream-PR) | Reserve-Heap der CPU-RM wie Stock: 64-KiB-Big-Pages, User-Register-Access-Map (615-2, Heap-Lücke) | `a5d711a3` | `pr/fb-heap-gmc-stock-reserve` (wir) | dieser Merge (Logbuch 2026-12-09) |
+| – (noch kein Upstream-PR; gestapelt auf #964 `42d3dfc3`) | NvDispApi `0xc3700901` EVENT_SET_NOTIFICATION CPU-seitig wie Stock, Aktionen für RG_SEM/WIN_SEM bei der Auslieferung (615-3b) | `1f775cdf` | `pr/disp-event-actions` (wir) | dieser Merge (Logbuch 2026-12-09) |
 | #1122 | UVM: `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS` für R610+-Clients | `7b9986ae` | ChrisMythos | `f5dafd3d` |
 | #1025 | gsp_route: Channel-Groups vor dem Gerätespeicher in GSP-RM freigeben | `d79456d2` | Brian Kelley | `db5679b2` |
 | #1104 | PCI/ReBAR: BAR1/BAR3 nach 64-bit-BAR0, Rollback, `PCI_COMMAND`; VFIO-VM-PCI-Loch | `9bc83788` | GrowDev1 | `77468172` |
@@ -525,6 +526,21 @@ identisch.
   (615 `nvkms.c:1388`), die Bindung ans Release ist also natürlich. 580→615: 16 Zeilen der 71 ioctl-Befehle in
   `nvkms-api.h` geändert, `nvkms-kapi.h` (Schnittstelle für `nvidia-drm`) 215 Diff-Zeilen. Umfang Stock-NVKMS 615
   ~112k Zeilen plus DP-Bibliothek ~46k, Stage 2 ~7,9k.
+- **NvDispApi-Event-Aktionen ☑ [OFF]/[OGKM] (`pr/disp-event-actions` `1f775cdf`):** nvidia-drm 615 bekommt Vblank auf
+  AD10x über das RG-Semaphor-Event der NvDispApi-Klasse (`NVC370_NOTIFIERS_RG_SEM_NOTIFICATION` = 1, WIN_SEM = 2,
+  MAXCOUNT = 3). Stock beantwortet `NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION` (`0xc3700901`) CPU-seitig
+  (`dispapiCtrlCmdEventSetNotification_IMPL`): ohne Event-Liste INVALID_STATE, `event >= numNotifiers` oder
+  `subDeviceInstance >= 1` INVALID_ARGUMENT, SINGLE/REPEAT nur aus DISABLE und nur mit gebundenem `hEvent`
+  (sonst INVALID_STATE), DISABLE speichert, sonst INVALID_ARGUMENT. nvidia_rs reichte den Control bisher an GSP-RM
+  weiter und lieferte RG_SEM/WIN_SEM ohne Aktion aus. Jetzt: gleiche Prüfreihenfolge in `disp_set_notification`
+  (`gsp_route.rs`), Aktion in der Tabelle der Notification-Aktionen, Auslieferung nur bei gesetzter Aktion, SINGLE
+  fällt nach der ersten Auslieferung auf DISABLE. Gilt für 580 und 615 (Stock-Verhalten ist in beiden gleich).
+  Checks: fmt, clippy, `test --no-run`, Kernel-Objekt mit Gate (Stack 1016 B), Profil-Checks, §4-Scan ohne Treffer.
+  **Auf der Karte zu zeigen:** nvidia-drm-Vblank läuft (z. B. `drmWaitVBlank`/Flip ohne Timeout), DISABLE beim
+  Abbau liefert OK.
+- **Noch CPU-seitig offen:** `GET_HOTPLUG_UNPLUG_STATE` (Stock ruft intern 0x730401 und hält Masken je DispCommon),
+  `ALLOCATE_DISPLAY_BANDWIDTH`, `CALCULATE_DP_IMP` u. a. gehen weiter an GSP-RM, wie unter 580, wo Stage 1 lief.
+  Ein Port wäre Parität für beide Releases, kein 615-Blocker. DispCommon `0x00730301` unverändert.
 - Laut B1 lehnt nvidia_rs im GMC-Modus die Klasse 0x73 (NV04_DISPLAY_COMMON) ab, und NVML weicht auf die
   0x2081-BINAPI-Aufrufe aus. **[ANN]** Im aktuellen Code steht die Ablehnung nicht mehr wörtlich da; `gsp_route.rs`
   reicht Display-Klassen über `is_gsp_display_class` (~Z. 170, ~Z. 5120) an GSP-RM weiter. Ob das im GMC-Modus greift,
@@ -683,6 +699,11 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **615-3b NvDispApi-Event-Aktionen (Agent):** `1f775cdf` auf `pr/disp-event-actions` (gestapelt auf #964
+  `42d3dfc3`), hier gemergt. `0xc3700901` CPU-seitig wie Stock, RG_SEM/WIN_SEM nur mit gesetzter Aktion, SINGLE
+  einmalig; Einträge fallen mit dem Objekt (Abschnitt 5, 3b). Merge ohne Konflikt; alle erlaubten Checks grün.
+  Befund dazu: Für Weg A ist kein 615-Umbau des lokalen Display-Modells nötig.
 
 - **615-4 Stage-1-Skripte (Agent):** `b3602ace` auf `pr/desktop-boot-615` (von `upstream-master`; die 615-Bridge
   kommt aus `pr/modeset-bridge-615`), gemergt `90fd8436`. `install_desktop_boot.sh` und `reload_stage1.sh` wählen
