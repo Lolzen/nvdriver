@@ -16,6 +16,13 @@ Checks:
 5. `nvidia_rs.ko` itself does NOT export `nvidia_get_rm_ops` directly (preserving
    side-by-side Dual-GPU Parity compatibility with stock `nvidia.ko` on the host).
 
+`--release` (`make modeset-bridge NV_RS_MODESET_RELEASE=<release>`) names the release the
+bridge is built for (580.178.04, another 580.x, or a driver profile's such as 615.71.09); the
+exact stock gate runs when the stock nvidia.ko is that release (default: `REFERENCE_DRIVER_VERSION`
+of version.mk). Without CONFIG_MODVERSIONS the CRC checks pass vacuously; `--stock-symvers` then
+still compares the stock nvidia-drm.ko <- nvidia-modeset.ko pair against the release's
+Module.symvers.
+
 By default the stock modules are the ones installed on the host
 (`modinfo -n nvidia-modeset` / `nvidia-drm` / `nvidia`).  `--stock-modeset-ko`,
 `--stock-drm-ko` and `--stock-nvidia-ko` (or the `NV_RS_STOCK_MODESET_KO`,
@@ -51,6 +58,9 @@ BRIDGE_SYMVERS = ROOT / "kernel-open/modeset_bridge/Module.symvers"
 UVM_BRIDGE_KO = ROOT / "kernel-open/uvm_bridge/nvidia_rs_uvm_bridge.ko"
 UVM_BRIDGE_SYMVERS = ROOT / "kernel-open/uvm_bridge/Module.symvers"
 REPORT_OUT = ROOT / "reports/modeset-symbol-conformance.json"
+# nv_rs_modeset_* the bridge imports in either interface form: get_rm_ops, alloc_stack, free_stack,
+# enumerate_gpus, open_gpu_reset_aware, close_gpu_reset_aware, op, set_callbacks, interface.
+BRIDGE_RUST_FFI_COUNT = 9
 
 
 def find_tool(name: str) -> str:
@@ -338,7 +348,7 @@ def evaluate_conformance(
             and (stock_pair_checked or not require_stock_pair_check)
         ),
         "all_bridge_rust_ffi_handlers_linked_and_exported": (
-            len(bridge_nv_rs_imports) == 8
+            len(bridge_nv_rs_imports) == BRIDGE_RUST_FFI_COUNT
             and len(missing_rust_defs) == 0
             and len(missing_nv_rs_exports) == 0
         ),
@@ -411,6 +421,13 @@ def main() -> int:
         help="stock nvidia.ko that provides the RM ops (default: modinfo -n nvidia)",
     )
     parser.add_argument(
+        "--release",
+        help=(
+            "release the bridge is built for (NV_RS_MODESET_RELEASE; default: "
+            "REFERENCE_DRIVER_VERSION of version.mk)"
+        ),
+    )
+    parser.add_argument(
         "--report",
         help="report path (default: reports/modeset-symbol-conformance.json)",
     )
@@ -451,7 +468,7 @@ def main() -> int:
         if not p.exists():
             print(f"ERROR: missing stock module: {p}", file=sys.stderr)
             return 2
-    reference_version = read_reference_driver_version()
+    reference_version = args.release or read_reference_driver_version()
     stock_nvidia_version = run(modinfo_bin, "-F", "version", str(stock_nv_ko)).strip()
     strict_conformance = (
         os.environ.get("NV_RS_STRICT_CONFORMANCE") == "1"

@@ -13,9 +13,11 @@ modules:
 uvm-bridge: modules
 	$(MAKE) -C $(KERNEL_OUTPUT) $(if $(LLVM),LLVM=$(LLVM)) M=$(ROOT)/kernel-open/uvm_bridge KBUILD_EXTRA_SYMBOLS=$(ROOT)/kernel-open/Module.symvers modules
 	cd $(ROOT) && python3 tools/check_uvm_symbol_conformance.py $(UVM_CONFORMANCE_ARGS)
+# NV_RS_MODESET_RELEASE: release of the stock nvidia-modeset.ko the bridge serves (580.x or a driver profile's).
+NV_RS_MODESET_RELEASE ?= $(REFERENCE_DRIVER_VERSION)
 modeset-bridge: modules
-	$(MAKE) -C $(KERNEL_OUTPUT) $(if $(LLVM),LLVM=$(LLVM)) M=$(ROOT)/kernel-open/modeset_bridge KBUILD_EXTRA_SYMBOLS=$(ROOT)/kernel-open/Module.symvers modules
-	cd $(ROOT) && python3 tools/check_modeset_symbol_conformance.py $(MODESET_CONFORMANCE_ARGS)
+	$(MAKE) -C $(KERNEL_OUTPUT) $(if $(LLVM),LLVM=$(LLVM)) M=$(ROOT)/kernel-open/modeset_bridge KBUILD_EXTRA_SYMBOLS=$(ROOT)/kernel-open/Module.symvers NV_RS_MODESET_RELEASE=$(NV_RS_MODESET_RELEASE) modules
+	cd $(ROOT) && python3 tools/check_modeset_symbol_conformance.py --release $(NV_RS_MODESET_RELEASE) $(MODESET_CONFORMANCE_ARGS)
 # Staging is mandatory: this project must never replace the working driver.
 modules_install: modules
 	@stage=$(call nv_rs_shell_quote,$(INSTALL_MOD_PATH)); \
@@ -30,7 +32,7 @@ clean:
 help:
 	@echo "make modules: build the nvidia_rs kernel module"
 	@echo "make uvm-bridge: build nvidia_rs and the nvidia_rs_uvm_bridge module"
-	@echo "make modeset-bridge: build nvidia_rs and the nvidia_rs_modeset_bridge module"
+	@echo "make modeset-bridge [NV_RS_MODESET_RELEASE=615.71.09]: build nvidia_rs and the nvidia_rs_modeset_bridge module"
 	@echo "make test: run the Rust workspace tests on the host"
 	@echo "make modules_install INSTALL_MOD_PATH=/absolute/staging: stage only"
 	@echo "make clean; override KERNEL_UNAME/KERNEL_SOURCES/KERNEL_OUTPUT as needed"

@@ -113,7 +113,7 @@ class TestBridgeConformanceVersionGate(unittest.TestCase):
                 (tmp / name).write_text("dummy\n")
             report_path = tmp / "report.json"
 
-            ffi_syms = {f"nv_rs_modeset_fn{i}" for i in range(8)}
+            ffi_syms = {f"nv_rs_modeset_fn{i}" for i in range(9)}
             symvers_map = {s: "0x22222222" for s in ffi_syms}
 
             def fake_run(*args: str) -> str:
@@ -184,6 +184,69 @@ class TestBridgeConformanceVersionGate(unittest.TestCase):
 
                 with mock.patch.dict(os.environ, {"NV_RS_STRICT_CONFORMANCE": "1"}):
                     self.assertEqual(ms.main(), 1)
+
+    def test_modeset_release_selects_the_reference_for_the_exact_gate(self) -> None:
+        """`--release` (NV_RS_MODESET_RELEASE) replaces version.mk's reference: a 615 bridge against the installed
+        615 stock modules runs the exact gate, here without CONFIG_MODVERSIONS (no CRC records anywhere)."""
+        ms = load_module("check_modeset_symbol_conformance", "tools/check_modeset_symbol_conformance.py")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            for name in ("rust.o", "nv_rs.ko", "nv_rs.symvers", "bridge.ko", "bridge.symvers",
+                         "stock-ms.ko", "stock-drm.ko", "stock-nv.ko"):
+                (tmp / name).write_text("dummy\n")
+            report_path = tmp / "report.json"
+            ffi_syms = {f"nv_rs_modeset_fn{i}" for i in range(ms.BRIDGE_RUST_FFI_COUNT)}
+
+            def fake_run(*args: str) -> str:
+                if args[1:] == ("-n", "nvidia-modeset"):
+                    return str(tmp / "stock-ms.ko")
+                if args[1:] == ("-n", "nvidia-drm"):
+                    return str(tmp / "stock-drm.ko")
+                if args[1:] == ("-n", "nvidia"):
+                    return str(tmp / "stock-nv.ko")
+                if args[1] == "-F" and args[2] == "version":
+                    return "615.71.09\n"
+                raise AssertionError(f"unexpected run args: {args}")
+
+            def fake_elf(path: Path):
+                return {
+                    "stock-ms.ko": (set(), {"nvidia_get_rm_ops"}),
+                    "stock-drm.ko": (set(), set()),
+                    "stock-nv.ko": ({"nvidia_get_rm_ops"}, set()),
+                    "bridge.ko": ({"nvidia_get_rm_ops"}, set(ffi_syms)),
+                    "rust.o": (set(ffi_syms), set()),
+                }[path.name]
+
+            def fake_symvers(path: Path):
+                return {
+                    "bridge.symvers": {"nvidia_get_rm_ops": "0x00000000"},
+                    "nv_rs.symvers": {s: "0x00000000" for s in ffi_syms},
+                }[path.name]
+
+            with (
+                mock.patch.object(ms, "RUST_OBJ", tmp / "rust.o"),
+                mock.patch.object(ms, "NVIDIA_RS_KO", tmp / "nv_rs.ko"),
+                mock.patch.object(ms, "NVIDIA_RS_SYMVERS", tmp / "nv_rs.symvers"),
+                mock.patch.object(ms, "BRIDGE_KO", tmp / "bridge.ko"),
+                mock.patch.object(ms, "BRIDGE_SYMVERS", tmp / "bridge.symvers"),
+                mock.patch.object(ms, "UVM_BRIDGE_KO", tmp / "missing-uvm.ko"),
+                mock.patch.object(ms, "UVM_BRIDGE_SYMVERS", tmp / "missing-uvm.symvers"),
+                mock.patch.object(ms, "REPORT_OUT", report_path),
+                mock.patch.object(ms, "find_tool", side_effect=lambda name: name),
+                mock.patch.object(ms, "run", side_effect=fake_run),
+                mock.patch.object(ms, "parse_elf_symbols", side_effect=fake_elf),
+                mock.patch.object(ms, "parse_modversions", return_value=None),
+                mock.patch.object(ms, "parse_symvers", side_effect=fake_symvers),
+                mock.patch.object(sys, "argv", ["check_modeset_symbol_conformance.py", "--release", "615.71.09"]),
+                mock.patch.dict(os.environ, {}, clear=True),
+            ):
+                self.assertEqual(ms.main(), 0)
+                report = json.loads(report_path.read_text())
+                self.assertTrue(report["passed"])
+                self.assertFalse(report["skipped_exact_gate"])
+                self.assertFalse(report["modversions_enabled"])
+                self.assertEqual(report["reference_driver_version"], "615.71.09")
+                self.assertEqual(report["required_from_nvidia"], ["nvidia_get_rm_ops"])
 
 
 if __name__ == "__main__":
