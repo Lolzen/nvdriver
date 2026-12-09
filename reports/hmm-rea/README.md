@@ -1,0 +1,114 @@
+# HMM for the 6xx driver profiles: architecture map (step 1 of the REA loop)
+
+Status: **analysis only, no code yet.** Written 2026-12-09 for the AD10x (RTX 4090) path under the 615.71.09 profile.
+
+Evidence classes, as AGENTS.md §1.3 asks:
+
+- **[OGKM]**: the open kernel modules source of the release, here `open-gpu-kernel-modules` 615.71.09
+  (`kernel-open/nvidia-uvm/`, `src/nvidia/src/kernel/gpu/mmu/`, `src/nvidia/src/kernel/rmapi/nv_gpu_ops.c`). Stock 615
+  on the user's machine *is* this open module, so its source is the behaviour to match. The REA MCP tools were not
+  available in the session that wrote this; every function named below still needs the REA pass against the
+  615.71.09 `nvidia-uvm.ko`/`nv-kernel.o_binary` before its port (step 2).
+- **[HW]**: trial `run-20261209-135225` on the 4090 (stock 615 reference and nvidia_rs, same userspace).
+- **[CODE]**: the nvidia_rs tree at `upstream/master` `980e5454`.
+
+## 1. What differs today
+
+[HW] Stock 615 answers `UVM_PAGEABLE_MEM_ACCESS` with 1 and `UVM_MM_INITIALIZE` with `NV_OK`. nvidia_rs answers 0 and
+`NV_WARN_NOTHING_TO_DO` (0x10006).
+
+[CODE] `kernel/uvm_node.rs` passes `Environment::PROPRIETARY_BUILD` (`va_space_mm: false`, `pageable_memory: false`)
+to every ioctl and mmap (`uvm/va_space.rs`), i.e. the closed 580 package's `nvidia-uvm.ko`, whose `uvm_linux.h` has
+`UVM_CAN_USE_MMU_NOTIFIERS() == 0`.
+
+## 2. When stock enables HMM [OGKM 615]
+
+| Function | Condition |
+|---|---|
+| `UVM_IS_CONFIG_HMM()` (`uvm_linux.h:90`) | `CONFIG_HMM_MIRROR && CONFIG_DEVICE_PRIVATE && NV_MIGRATE_DEVICE_RANGE_PRESENT` |
+| `UVM_CAN_USE_MMU_NOTIFIERS()` (`uvm_linux.h:100-124`) | `CONFIG_HMM_MIRROR && NV_MMU_INTERVAL_NOTIFIER` |
+| `uvm_va_space_mm_enabled_system()` (`uvm_va_space_mm.c:167`) | `UVM_CAN_USE_MMU_NOTIFIERS() && uvm_enable_va_space_mm` (module parameter, default 1) |
+| `uvm_va_space_mm_enabled(va_space)` | the above, and not `UVM_INIT_FLAGS_MULTI_PROCESS_SHARING_MODE` |
+| `uvm_hmm_is_enabled_system_wide()` (`uvm_hmm.c:130`) | not `uvm_disable_hmm` (module parameter, default false), not Confidential Computing, `uvm_va_space_mm_enabled_system()` |
+| `uvm_va_space_init_pageable_access` (`uvm_va_space.c:201`) | `pageable.access_enabled` = ATS enabled **or** `uvm_hmm_is_enabled_system_wide()` |
+| `uvm_hmm_is_enabled(va_space)` (`uvm_hmm.c:147`) | system-wide, `va_space_mm` enabled, `pageable.access_enabled`, `pageable.cdmm_enabled` |
+| `uvm_api_pageable_mem_access` (`uvm.c:989`) | returns `pageable.access_enabled` |
+
+The user's kernel (Void 7.3.1) has `CONFIG_MMU_NOTIFIER=y`, `CONFIG_HMM_MIRROR=y`, `CONFIG_DEVICE_PRIVATE=y`.
+
+Which GPUs: NVIDIA documents HMM for Turing and newer with the open module [ANN]. That has to be found in the code
+(fault-buffer and devmem support per `parent_gpu`), not copied from the documentation.
+
+## 3. What HMM is built on [OGKM 615]
+
+`uvm_hmm.c` (4045 lines) does not stand alone. It works on the same `uvm_va_block_t` as managed memory:
+
+- **Populate on GPU fault.** A kernel touching `malloc()` memory raises a replayable GPU fault. The fault service
+  (`uvm_gpu_replayable_faults.c` → `uvm_hmm_va_block_service_locked`) makes the pages CPU-resident with
+  `hmm_range_fault()` (`uvm_hmm.c:2477-2540`) and maps them into the GPU page tables of the VA space.
+- **Invalidation.** Every HMM `va_block` has an `mmu_interval_notifier` (`mmu_interval_notifier_insert`,
+  `uvm_hmm.c:663`). A CPU-side unmap, `munmap`, `fork` COW etc. invalidates the GPU mappings.
+- **Migration to vidmem.** Device-private pages (`uvm_devmem.c`, `memremap_pages`) and `migrate_vma_setup()`
+  (`uvm_hmm.c:557`), with copy-engine pushes, for `cudaMemPrefetchAsync`/`UVM_MIGRATE` and access-counter or
+  fault-driven migration.
+- **The mm.** `UVM_MM_INITIALIZE` and `uvm_va_space_mm_register` (`uvm_va_space_mm.c:182`) bind the VA space to
+  `current->mm` (`mmgrab`) and tear it down on close.
+
+There is no ioctl that announces a `malloc()` range in advance. **Without GPU fault servicing, HMM cannot work.**
+
+## 4. What nvidia_rs has on AD10x [CODE]
+
+- **No UVM GPU fault servicing on the GA10x/AD10x path.**
+  - `uvm/replayable_faults.rs` and `kernel/fault_ring.rs` / `fault_owner.rs` drive the GV100 replayable fault buffer
+    directly (`NV_PFB_PRI_MMU_FAULT_BUFFER_*(1)`, `0x100e38..`), polled by `nv_rs_uvm_fault_work_fn`
+    (`kernel-open/nvidia/uvm_node.c`). That is the pre-GSP path.
+  - On the GSP path `ga10x_gsp.rs` logs `MMU_FAULT_QUEUED` and does nothing: "nvidia_rs registers no UVM interrupt
+    callback on this path; the fault stays in GSP-RM's buffer".
+  - The `nvUvmInterfaceInitFaultInfo` export (`uvm_interface_ffi.rs` / `interface_dispatch.rs::init_fault_info`) hands
+    out the GV100 ring; on AD10x there is none.
+- **Managed memory is populated eagerly, not on fault.** `va_space.rs` "Not modelled: … managed memory (a range created
+  by `mmap` is tracked but never populated)"; the backend hooks `managed_map_cpu_gpu` / `managed_prefetch_gpu` /
+  `managed_unmap_gpu` map whole ranges up front. That is probably why the CUDA parity suite's managed-memory key
+  passes without faults (not checked).
+- `uvm/hmm.rs` (192 lines) is a state skeleton with no kernel side.
+
+## 5. How stock gets replayable faults on a GSP client [OGKM 615]
+
+1. UVM's `nvUvmInterfaceInitFaultInfo` → `nvGpuOpsInitFaultInfo` (`nv_gpu_ops.c:~9420`):
+   - allocates the `MMU_FAULT_BUFFER` class (`NVB069_ALLOCATION_PARAMETERS`);
+   - `NVB069_CTRL_CMD_FAULTBUFFER_GET_SIZE`, maps the buffer to the CPU;
+   - `NVB069_CTRL_CMD_FAULTBUFFER_GET_REGISTER_MAPPINGS` for GET/PUT/INFO and the hub interrupt registers.
+   - With Hopper CC and GSP-owned fault buffers a shadow buffer is used instead; not on AD10x.
+2. The class constructor → `kgmmuFaultBufferReplayableAllocate` (`kern_gmmu.c:~1225`):
+   - allocates `replayableFaultBufferSize` (from `NV2080_CTRL_INTERNAL_GMMU_GET_STATIC_INFO`) in CPU-RM;
+   - as a GSP client, sends `NV2080_CTRL_CMD_INTERNAL_GMMU_REGISTER_FAULT_BUFFER` with the buffer's PTE array
+     (`faultBufferPteArray`, `faultBufferSize`, `hClient`, `hObject`) to GSP-RM, which programs the HW buffer.
+3. `kgmmuGetFaultRegisterMappings_TU102` (`arch/turing/kern_gmmu_tu102.c:~190`): GET/PUT/INFO are
+   `NV_VIRTUAL_FUNCTION_PRIV_MMU_FAULT_BUFFER_{GET,PUT,INFO}(index)` in the BAR0 VF window; the interrupt is the
+   `MC_ENGINE_IDX_REPLAYABLE_FAULT` vector. UVM then reads and replays the buffer itself (Ampere/Ada fault buffer
+   HALs), as on Volta.
+
+## 6. Plan (replaces H1–H5 in `WIP_STUFF_HANDOFF.md`)
+
+Each step is a PR from `upstream/master`, REA-first (AGENTS.md §1), and only enabled when the step before it works.
+
+| Step | Content | Depends on |
+|---|---|---|
+| **H0** | **Replayable GPU faults on AD10x.** Allocate the replayable buffer in the kernel side, `INTERNAL_GMMU_REGISTER_FAULT_BUFFER` to GSP-RM (615 and 580 layouts), read/replay through the VF window, AD10x fault-packet format, poll (as today on GV100) before an interrupt path; `nvUvmInterfaceInitFaultInfo` hands it to a stock `nvidia-uvm.ko` too. Test: a fault on an unmapped managed page is serviced instead of hanging. | — |
+| **H1** | `Environment` from profile and kernel: 580 keeps the closed module's behaviour, a 6xx profile on a kernel with HMM support behaves like the open module (`uvm_disable_hmm`, `uvm_enable_va_space_mm`). Lands together with H2/H3, never alone. | H0 |
+| **H2** | `va_space_mm`: `UVM_MM_INITIALIZE`, `mmgrab`, teardown, `mmu_interval_notifier` in a new `hmm_adapter.c` + Rust module + `tests/hmm-mock/`. | H1 |
+| **H3** | Fault service for pageable addresses: `hmm_range_fault()`, GPU PTEs to the system pages, invalidation from the notifier. **First point at which `malloc()` memory works on the GPU.** | H0, H2 |
+| **H4** | Migration: device-private pages, `migrate_vma_*`, `UVM_MIGRATE` on HMM ranges. | H3 |
+| **H5** | Tests: mocks, QEMU guest, then a trial with a CUDA kernel on `malloc()` memory, against stock 615. | each step |
+
+H0 also lets managed memory work on demand (faults) instead of only through eager population, which is how stock runs
+it on Pascal and newer. Whether the 615 libcuda changes behaviour when `concurrentManagedAccess` changes has to be
+checked in a capture before H0 is enabled.
+
+## 7. Open questions
+
+- The exact `NV2080_CTRL_INTERNAL_GMMU_REGISTER_FAULT_BUFFER` params layout in 580.178.04 and 615.71.09 (REA, and the
+  profile tables).
+- The AD10x fault packet (`clc369.h`): same 32-byte `NVC369_BUF_ENTRY` as Volta?
+- Whether GSP-RM forwards the replayable-fault interrupt vector to CPU-RM on AD10x, or CPU-RM owns it (`intrGetVectorFromEngineId`).
+- What the 615 libcuda queries additionally once `pageableMemAccess` is 1 (stock 615 capture with an HMM workload).
