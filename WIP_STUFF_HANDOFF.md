@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | Merge `pr/desktop-boot-615` (`c3c107f5`: Abhängigkeiten der Stock-Module vor `insmod`; `cc68e1b1`: Desktop-Skripte auch unter runit/Void, 615-4); davor Merge `pr/disp-event-actions` (`1f775cdf`: NvDispApi-Event-Aktionen für den RG_SEM-Vblank-Pfad, 615-3b; gestapelt auf #964); davor `90fd8436` Merge `pr/desktop-boot-615` (`b3602ace`: Stage-1-Desktop-Skripte für 615.71.09, 615-4); davor Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
+| Kopf von `wip-stuff` (Code) | Cherry-Pick `pr/compat-sysfs-nvidia-link` (`3c185b8d`: `/sys/module/nvidia` auch mit `compat_chardev_major=1`; der Branch basiert auf dem neueren `upstream/master` `31338120`, deshalb kein Merge); davor Merge `pr/desktop-boot-615` (`c3c107f5`: Abhängigkeiten der Stock-Module vor `insmod`; `cc68e1b1`: Desktop-Skripte auch unter runit/Void, 615-4); davor Merge `pr/disp-event-actions` (`1f775cdf`: NvDispApi-Event-Aktionen für den RG_SEM-Vblank-Pfad, 615-3b; gestapelt auf #964); davor `90fd8436` Merge `pr/desktop-boot-615` (`b3602ace`: Stage-1-Desktop-Skripte für 615.71.09, 615-4); davor Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
 | Basis `upstream/master` | `980e5454` (#1079) |
-| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). 615-3a Modeset-Bridge 615 ☑ offline (`pr/modeset-bridge-615` `809be5f9`, gemergt); **Nutzer:** 3a auf der Karte prüfen (Abschnitt 5, 615-3, „Auf der Karte“). 615-3b: NvDispApi-Event-Aktionen ☑ offline (`pr/disp-event-actions` `1f775cdf`); offen: CPU-seitige NV0073-Controls, Klasse 0x73 im GMC-Modus (Abschnitt 5, 3b). 615-4 Stage-1-Skripte für 615 ☑ offline (`pr/desktop-boot-615` `b3602ace`, gemergt); Desktop-Skripte laufen jetzt auch unter runit/Void (`cc68e1b1`, Abschnitt 5, 615-4, „runit/Void“); **Nutzer:** Installation und erster Stage-1-Boot auf Void |
+| Nächster Schritt | **H0 läuft auf der Karte** (Trial `run-20261209-155907`: Fault-Puffer registriert, Batch bedient, `uvm_managed_ok` wie Stock). **Agent:** H1 (Abschnitt 5, 615-H); Heap-Lücke (615-2) mit der Stock-Referenz vollständig aufgeschlüsselt, Big-Pages, Access-Map und Konsolenregion behoben (Reserve-Heap = Stock); offen: CPU-RM-Reserved (Herleitung BAR2) (Abschnitt 5, 615-2, Heap-Lücke). Trial-Skript-Fix Gesundheitsprüfung ☑ (`pr/trial-health-driver-tasks`, PR upstream noch zu öffnen). 615-3a Modeset-Bridge 615 ☑ offline (`pr/modeset-bridge-615` `809be5f9`, gemergt); **Nutzer:** 3a auf der Karte prüfen (Abschnitt 5, 615-3, „Auf der Karte“). 615-3b: NvDispApi-Event-Aktionen ☑ offline (`pr/disp-event-actions` `1f775cdf`); offen: CPU-seitige NV0073-Controls, Klasse 0x73 im GMC-Modus (Abschnitt 5, 3b). 615-4 Stage-1-Skripte für 615 ☑ offline (`pr/desktop-boot-615` `b3602ace`, gemergt); Desktop-Skripte laufen jetzt auch unter runit/Void (`cc68e1b1`, Abschnitt 5, 615-4, „runit/Void“); **Nutzer:** Stage 1 auf Void erneut mit dem sysfs-Fix (`make modules`, „GPU DESKTOP“, `reload_stage1.sh`; erwartet: `/sys/module/nvidia/initstate` = `live`, `nvidia-smi` läuft, sddm/X startet) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -730,6 +730,18 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-09
+
+- **Zweiter Stage-1-Versuch auf der Karte [HW] (Nutzer, „GPU DESKTOP“, `reload_stage1.sh` mit `c3c107f5`):**
+  Ganzer Stapel geladen (GSP-RM 615 bootet, „GeForce RTX 4090“, Taint 12288 = O+E, kein Oops, kein `D`-Prozess).
+  `nvidia-drm` initialisiert, fbcon läuft auf `nvidia-drmdrmfb`: Display-/Modeset-Pfad funktioniert für die
+  Konsole. Knoten 195:255/195:0/195:254 und `/proc/driver/nvidia` vorhanden. Gescheitert: `nvidia-smi` „GPU access
+  blocked by the operating system“ (rc 17) und Xorg-DDX 615 4× „Failed to initialize the NVIDIA kernel module“,
+  „no screens found“; im Kernel-Log kein einziges Öffnen bei nvidia_rs. Ursache (belegt für NVML, HANDOFF.md
+  NVML-Blocker; für den DDX [ANN]): `nvidia-modprobe` 10.1.1.200 prüft `access("/sys/module/nvidia/initstate")`,
+  und nvidia_rs legte den Link nur bei der Standard-Registrierung an, nicht mit `compat_chardev_major=1`, das die
+  Stage-1-Skripte setzen. Fix `3c185b8d` auf `pr/compat-sysfs-nvidia-link` (von `upstream/master`), hier per
+  Cherry-Pick: Link immer, wenn `nv_rs_rmapi_owns_standard_nodes()`. [OFF] nur Durchsicht; der C-Shim ist hier nicht
+  baubar (kein Kernel-Baum), `make modules` beim Nutzer.
 
 - **Erster Stage-1-Versuch auf der Karte [HW] (Nutzer, Void, Eintrag „GPU DESKTOP“, `reload_stage1.sh`):**
   Signieren (DKMS-Schlüssel, nicht eingeschrieben; Secure Boot aus), sddm per `sv` gestoppt, `nvidia_rs`, Bridge und
