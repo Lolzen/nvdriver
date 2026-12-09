@@ -547,6 +547,16 @@ pub mod mmu_v1 {
         pub write_disable: bool,
     }
 
+    /// Whether [`encode_pte`] represents `phys_addr` with `aperture` exactly: `ADDRESS_SYS` holds 28 bits of page
+    /// number (40-bit addresses), `ADDRESS_VID` 25 (37-bit); the encoder masks the rest away.
+    pub const fn pte_addr_fits(aperture: PteAperture, phys_addr: u64) -> bool {
+        let page = phys_addr >> 12;
+        match aperture {
+            PteAperture::VideoMemory | PteAperture::Peer => page <= 0x01ff_ffff,
+            PteAperture::SysMemCoh | PteAperture::SysMemNcoh => page <= 0x0fff_ffff,
+        }
+    }
+
     /// Exact `_nv040780rm` (`gmmuFmtInitPte_GM10X`) 8-byte PTE encoder.
     /// - `VALID`: bit 0, `PRIVILEGE`: bit 1, `READ_ONLY`: bit 2, `ENCRYPTED`: bit 3
     /// - `ADDRESS_SYS`: bits `31:4` (phys >> 12); `ADDRESS_VID`: bits `28:4`, `VID_PEER`: bits `31:29`
@@ -1947,6 +1957,39 @@ mod tests {
     use super::*;
     use std::{vec, vec::Vec};
     include!("legacy_hal_original.rs");
+
+    #[test]
+    fn mmu_v1_pte_addr_fits_matches_encoder_masks() {
+        use mmu_v1::{decode_pte, encode_pte, pte_addr_fits, PteAperture, PteParams};
+        for (aperture, top) in [
+            (PteAperture::SysMemCoh, 0xff_ffff_f000u64),
+            (PteAperture::VideoMemory, 0x1f_ffff_f000u64),
+        ] {
+            assert!(pte_addr_fits(aperture, top));
+            assert!(!pte_addr_fits(aperture, top + 0x1000));
+            let p = PteParams {
+                valid: true,
+                privilege: false,
+                read_only: false,
+                encrypted: false,
+                phys_addr: top,
+                peer_id: 0,
+                volatile: false,
+                aperture,
+                lock: false,
+                kind: 0,
+                comptagline: 0,
+                read_disable: false,
+                write_disable: false,
+            };
+            assert_eq!(decode_pte(encode_pte(p)).phys_addr, top);
+            let over = PteParams {
+                phys_addr: top + 0x1000,
+                ..p
+            };
+            assert_ne!(decode_pte(encode_pte(over)).phys_addr, top + 0x1000);
+        }
+    }
 
     struct Backend {
         bytes: Vec<u8>,
