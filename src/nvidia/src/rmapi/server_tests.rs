@@ -730,6 +730,38 @@ fn a_client_share_lets_only_the_named_client_dup() {
         status::OK
     );
     assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(mine)));
+    // With COMPOSE (what the X driver sends) the targets add up, and a COMPOSE revoke takes
+    // only the one it names away.
+    for target in [mine, second] {
+        assert_eq!(
+            node.server
+                .share_resource(&other, theirs, 0xcb33_0001, target, 3, 4),
+            status::OK
+        );
+    }
+    assert!(node.gsp_forward_allowed(&caller, 0x34, &dup(mine)));
+    assert!(node.gsp_forward_allowed(&caller, 0x34, &dup(second)));
+    assert_eq!(
+        node.server
+            .share_resource(&other, theirs, 0xcb33_0001, second, 3, 5),
+        status::OK
+    );
+    assert!(node.gsp_forward_allowed(&caller, 0x34, &dup(mine)));
+    assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(second)));
+    // A plain share replaces the list.
+    assert_eq!(
+        node.server
+            .share_resource(&other, theirs, 0xcb33_0001, second, 3, 0),
+        status::OK
+    );
+    assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(mine)));
+    assert!(node.gsp_forward_allowed(&caller, 0x34, &dup(second)));
+    // The policy goes with the client it names.
+    assert!(node.server.free_client_by_handle(second, &mut objects));
+    let again = client_for(&mut node.server, &mut objects, &caller);
+    if again == second {
+        assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(again)));
+    }
 }
 #[test]
 fn may_share_follows_the_dup_share_policy() {
@@ -842,18 +874,27 @@ fn may_share_follows_the_dup_share_policy() {
         server.share_resource(&CALLER, root, 0x200, 0, 99, 0),
         status::NOT_SUPPORTED
     );
-    // REQUIRE and COMPOSE are refused and leave the grants alone; an unsupported type is
-    // refused before a revoke clears anything.
+    // REQUIRE is refused and leaves the grants alone; an unsupported type is refused before
+    // a revoke clears anything.
     assert_eq!(
         server.share_resource(&CALLER, root, 0x200, 0, 1, 0),
         status::OK
     );
-    for action in [2u16, 4, 5, 6] {
+    for action in [2u16, 6] {
         assert_eq!(
             server.share_resource(&CALLER, root, 0x200, 99, 4, action),
             status::NOT_SUPPORTED
         );
     }
+    // COMPOSE adds a PID to the ALL grant and, with REVOKE, takes only that PID away.
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 99, 4, 4),
+        status::OK
+    );
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 99, 4, 5),
+        status::OK
+    );
     assert_eq!(
         server.share_resource(&CALLER, root, 0x200, 0, 99, 1),
         status::NOT_SUPPORTED

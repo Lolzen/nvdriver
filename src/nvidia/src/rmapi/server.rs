@@ -27,6 +27,9 @@ pub const CLIENT_BUCKET_COUNT: u32 = 0x400;
 /// Generated resource handles: RsClient+0xa0 (start) and +0xa4 (count).
 pub const RESOURCE_HANDLE_BASE: u32 = 0xcaf0_0000;
 pub const RESOURCE_HANDLE_COUNT: u32 = 0x0008_0000;
+/// `RS_SHARE_TYPE_CLIENT` policies one object holds at once (stock keeps a list; the X driver
+/// shares its per-screen objects with every GLX client it serves).
+pub const SHARE_CLIENTS: usize = 16;
 /// Range a caller may not choose handles from: RsClient+0xa8..=+0xb0, set by the RmClient
 /// constructor `_nv054356rm` through `_nv019566rm(client, 0xc9f00000, 0x80000)`.
 pub const RESTRICTED_FIRST: u32 = 0xc9f0_0000;
@@ -235,8 +238,8 @@ struct Resource {
     /// Explicit cross-client share policy (`NV_ESC_RM_SHARE` / `_nv000663rm`).
     shared_all: bool,
     shared_pid: u32,
-    /// `RS_SHARE_TYPE_CLIENT` target: the client handle that may dup this object (0: none).
-    shared_client: u32,
+    /// `RS_SHARE_TYPE_CLIENT` targets: the client handles that may dup this object (0: free slot).
+    shared_clients: [u32; SHARE_CLIENTS],
     /// Number of live direct child resources (`parent == self.handle`), used to skip
     /// scanning the resource slab in `update_pending` for leaf objects.
     child_count: u32,
@@ -759,7 +762,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             || src.is_some_and(|r| {
                 r.shared_all
                     || (r.shared_pid != 0 && caller.pid != 0 && r.shared_pid == caller.pid)
-                    || (r.shared_client != 0 && r.shared_client == invoking)
+                    || (invoking != 0 && r.shared_clients.contains(&invoking))
             })
     }
     /// `may_share_from` for a dup of `(src_client, src_handle)` into `dst_client`, using the
@@ -877,7 +880,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             invalidated: false,
             shared_all: false,
             shared_pid: 0,
-            shared_client: 0,
+            shared_clients: [0; SHARE_CLIENTS],
             child_count: 0,
         };
         self.insert_resource_at(slot, dup);
@@ -928,7 +931,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             invalidated: false,
             shared_all: false,
             shared_pid: 0,
-            shared_client: 0,
+            shared_clients: [0; SHARE_CLIENTS],
             child_count: 0,
         };
         self.insert_resource_at(slot, res);
@@ -968,15 +971,21 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         // may dup, `resShareCallback_IMPL`; it must be a live client, else
         // `_serverLockDualClientWithLockInfo` gives INVALID_OBJECT_HANDLE),
         // RS_SHARE_TYPE_PID = 4 (target = non-zero PID).
-        // The policy here is one ALL flag plus one PID and one client, so REQUIRE (a restriction, never a
-        // grant) and COMPOSE (adds to or removes from a policy list) are refused without
-        // touching the existing grants. Everything is validated before anything changes.
-        if action & !0x7 != 0 {
+        // `clientShareResource_IMPL`: without COMPOSE the object's policy list is replaced by
+        // this one policy; with COMPOSE it is added to (or, with REVOKE, removed from) the
+        // list. The list here is one ALL flag, one PID and SHARE_CLIENTS client targets.
+        // REQUIRE (a restriction, never a grant) is refused. Everything is validated before
+        // anything changes.
+        const REVOKE: u16 = 0x1;
+        const REQUIRE: u16 = 0x2;
+        const COMPOSE: u16 = 0x4;
+        if action & !(REVOKE | REQUIRE | COMPOSE) != 0 {
             return status::INVALID_ARGUMENT;
         }
-        if action & 0x6 != 0 {
+        if action & REQUIRE != 0 {
             return status::NOT_SUPPORTED;
         }
+        let (revoke, compose) = (action & REVOKE != 0, action & COMPOSE != 0);
         match share_type {
             1 => {}
             3 => {
@@ -985,7 +994,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                 }
             }
             4 => {
-                if action == 0 && target == 0 {
+                if !revoke && target == 0 {
                     return status::INVALID_ARGUMENT;
                 }
             }
@@ -994,18 +1003,49 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let Some(res) = self.resources[slot].as_mut() else {
             return status::OBJECT_NOT_FOUND;
         };
-        if action & 0x1 != 0 {
+        // a client target needs a free slot (stock: listAppendValue, NV_ERR_NO_MEMORY)
+        if share_type == 3
+            && compose
+            && !revoke
+            && !res.shared_clients.contains(&target)
+            && !res.shared_clients.contains(&0)
+        {
+            return status::NO_MEMORY;
+        }
+        if !compose {
             res.shared_all = false;
             res.shared_pid = 0;
-            res.shared_client = 0;
-        } else if share_type == 3 {
-            res.shared_client = target;
-        } else if share_type == 4 {
-            res.shared_pid = target;
-        } else {
-            res.shared_all = true;
+            res.shared_clients = [0; SHARE_CLIENTS];
+        }
+        match (share_type, revoke) {
+            (1, false) => res.shared_all = true,
+            (1, true) => res.shared_all = false,
+            (4, false) => res.shared_pid = target,
+            (4, true) => {
+                if res.shared_pid == target {
+                    res.shared_pid = 0;
+                }
+            }
+            (3, false) => {
+                if !res.shared_clients.contains(&target) {
+                    if let Some(free) = res.shared_clients.iter_mut().find(|c| **c == 0) {
+                        *free = target;
+                    }
+                }
+            }
+            (_, true) => Self::forget_share_client(res, target),
+            _ => {}
         }
         status::OK
+    }
+
+    /// Removes the `RS_SHARE_TYPE_CLIENT` policy for `client` from `res`.
+    fn forget_share_client(res: &mut Resource, client: u32) {
+        for entry in res.shared_clients.iter_mut() {
+            if *entry == client {
+                *entry = 0;
+            }
+        }
     }
 
     /// Returns `(class, internal_class, high_priority)` for a live resource handle.
@@ -1065,7 +1105,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             invalidated: false,
             shared_all: false,
             shared_pid: 0,
-            shared_client: 0,
+            shared_clients: [0; SHARE_CLIENTS],
             child_count: 0,
         };
         self.insert_resource_at(slot, dup);
@@ -1363,7 +1403,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             invalidated: false,
             shared_all: false,
             shared_pid: 0,
-            shared_client: 0,
+            shared_clients: [0; SHARE_CLIENTS],
             child_count: 0,
         };
         let clients = &self.clients;
@@ -1467,7 +1507,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                         invalidated: false,
                         shared_all: false,
                         shared_pid: 0,
-                        shared_client: 0,
+                        shared_clients: [0; SHARE_CLIENTS],
                         child_count: 0,
                     },
                 );
@@ -1529,7 +1569,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                 invalidated: false,
                 shared_all: false,
                 shared_pid: 0,
-                shared_client: 0,
+                shared_clients: [0; SHARE_CLIENTS],
                 child_count: 0,
             },
         );
@@ -1795,6 +1835,13 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let client = self.clients[client_slot].expect("client slot is live");
         self.build_free_order(client.handle, None, objects);
         self.destroy_listed(None, objects);
+        // clientFreeAccessBackRefs_IMPL: the RS_SHARE_TYPE_CLIENT policies naming this client
+        // go with it, so a later client of the same handle does not inherit them.
+        for slot in 0..self.resources.len() {
+            if let Some(res) = self.resources[slot].as_mut() {
+                Self::forget_share_client(res, client.handle);
+            }
+        }
         objects.destruct(&ObjectRef {
             client: client.handle,
             handle: client.handle,
