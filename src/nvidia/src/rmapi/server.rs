@@ -235,6 +235,8 @@ struct Resource {
     /// Explicit cross-client share policy (`NV_ESC_RM_SHARE` / `_nv000663rm`).
     shared_all: bool,
     shared_pid: u32,
+    /// `RS_SHARE_TYPE_CLIENT` target: the client handle that may dup this object (0: none).
+    shared_client: u32,
     /// Number of live direct child resources (`parent == self.handle`), used to skip
     /// scanning the resource slab in `update_pending` for leaf objects.
     child_count: u32,
@@ -740,22 +742,39 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
     /// `serverDupResource` -> `clientCanShareResource`): same owner, same non-zero PID,
     /// admin, or explicitly shared via `NV_ESC_RM_SHARE` (`_nv000663rm`). `src` is the
     /// source object when this table holds it; without it only the client-level rules apply.
-    fn may_share_from(&self, caller: &Caller, src_client: u32, src: Option<&Resource>) -> bool {
+    /// `invoking` is the client that takes the reference (the destination client of a dup,
+    /// `clientCopyResource`'s `pClientDst`), which an `RS_SHARE_TYPE_CLIENT` policy names
+    /// (`resShareCallback_IMPL`); 0 when there is none.
+    fn may_share_from(
+        &self,
+        caller: &Caller,
+        invoking: u32,
+        src_client: u32,
+        src: Option<&Resource>,
+    ) -> bool {
         let src_pid = self.client_pid(src_client).unwrap_or(0);
         self.client_owned_by(src_client, caller)
             || caller.admin
             || (caller.pid != 0 && src_pid == caller.pid)
             || src.is_some_and(|r| {
-                r.shared_all || (r.shared_pid != 0 && caller.pid != 0 && r.shared_pid == caller.pid)
+                r.shared_all
+                    || (r.shared_pid != 0 && caller.pid != 0 && r.shared_pid == caller.pid)
+                    || (r.shared_client != 0 && r.shared_client == invoking)
             })
     }
-    /// `may_share_from` for `(src_client, src_handle)`, using the object's share flags when
-    /// this table holds it.
-    pub fn may_dup_from(&self, caller: &Caller, src_client: u32, src_handle: u32) -> bool {
+    /// `may_share_from` for a dup of `(src_client, src_handle)` into `dst_client`, using the
+    /// object's share flags when this table holds it.
+    pub fn may_dup_from(
+        &self,
+        caller: &Caller,
+        dst_client: u32,
+        src_client: u32,
+        src_handle: u32,
+    ) -> bool {
         let src = self
             .resource_slot(src_client, src_handle)
             .and_then(|slot| self.resources[slot]);
-        self.may_share_from(caller, src_client, src.as_ref())
+        self.may_share_from(caller, dst_client, src_client, src.as_ref())
     }
     /// Parent and class of a live object; the client's root object has parent 0.
     pub fn object(&self, client: u32, handle: u32) -> Option<ObjectRef> {
@@ -780,14 +799,20 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
 
     /// Whether `caller` may take a reference to `(client, handle)` under the share policy in
     /// [`Self::may_share_from`], after checking the object exists. Returns the resource slot.
-    fn share_check(&self, caller: &Caller, client: u32, handle: u32) -> Result<usize, NvStatus> {
+    fn share_check(
+        &self,
+        caller: &Caller,
+        invoking: u32,
+        client: u32,
+        handle: u32,
+    ) -> Result<usize, NvStatus> {
         let Some(slot) = self.resource_slot(client, handle) else {
             return Err(status::OBJECT_NOT_FOUND);
         };
         let Some(res) = self.resources[slot] else {
             return Err(status::OBJECT_NOT_FOUND);
         };
-        if !self.may_share_from(caller, client, Some(&res)) {
+        if !self.may_share_from(caller, invoking, client, Some(&res)) {
             return Err(status::INSUFFICIENT_PERMISSIONS);
         }
         Ok(slot)
@@ -797,7 +822,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
     /// a user's object without an RM dup of their own (the integrated UVM node's
     /// `uvm_rm_user_object_t` arguments, which the original dups through RM).
     pub fn may_share(&self, caller: &Caller, client: u32, handle: u32) -> Result<(), NvStatus> {
-        self.share_check(caller, client, handle).map(|_| ())
+        self.share_check(caller, 0, client, handle).map(|_| ())
     }
 
     /// `serverDupResource` (`NV_ESC_RM_DUP_OBJECT`): duplicates `(src_client, src_handle)`
@@ -820,7 +845,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         if !self.object_exists(dst_client, dst_parent) {
             return Err(status::INVALID_OBJECT_PARENT);
         }
-        let src_slot = self.share_check(caller, src_client, src_handle)?;
+        let src_slot = self.share_check(caller, dst_client, src_client, src_handle)?;
         let Some(src) = self.resources[src_slot] else {
             return Err(status::OBJECT_NOT_FOUND);
         };
@@ -852,6 +877,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             invalidated: false,
             shared_all: false,
             shared_pid: 0,
+            shared_client: 0,
             child_count: 0,
         };
         self.insert_resource_at(slot, dup);
@@ -902,6 +928,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             invalidated: false,
             shared_all: false,
             shared_pid: 0,
+            shared_client: 0,
             child_count: 0,
         };
         self.insert_resource_at(slot, res);
@@ -932,13 +959,16 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let Some(slot) = self.resource_slot(client, handle) else {
             return status::OBJECT_NOT_FOUND;
         };
-        let Some(res) = self.resources[slot].as_mut() else {
+        if self.resources[slot].is_none() {
             return status::OBJECT_NOT_FOUND;
-        };
+        }
         // rs_access.h: RS_SHARE_ACTION_FLAG_REVOKE = NVBIT(0), _REQUIRE = NVBIT(1),
         // _COMPOSE = NVBIT(2); action 0 = plain share (what CUDA IPC sends).
-        // RS_SHARE_TYPE_ALL = 1, RS_SHARE_TYPE_PID = 4 (target = non-zero PID).
-        // The policy here is one ALL flag plus one PID, so REQUIRE (a restriction, never a
+        // RS_SHARE_TYPE_ALL = 1, RS_SHARE_TYPE_CLIENT = 3 (target = the client handle that
+        // may dup, `resShareCallback_IMPL`; it must be a live client, else
+        // `_serverLockDualClientWithLockInfo` gives INVALID_OBJECT_HANDLE),
+        // RS_SHARE_TYPE_PID = 4 (target = non-zero PID).
+        // The policy here is one ALL flag plus one PID and one client, so REQUIRE (a restriction, never a
         // grant) and COMPOSE (adds to or removes from a policy list) are refused without
         // touching the existing grants. Everything is validated before anything changes.
         if action & !0x7 != 0 {
@@ -949,6 +979,11 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         }
         match share_type {
             1 => {}
+            3 => {
+                if self.client_slot(target).is_none() {
+                    return status::INVALID_OBJECT_HANDLE;
+                }
+            }
             4 => {
                 if action == 0 && target == 0 {
                     return status::INVALID_ARGUMENT;
@@ -956,9 +991,15 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             }
             _ => return status::NOT_SUPPORTED,
         }
+        let Some(res) = self.resources[slot].as_mut() else {
+            return status::OBJECT_NOT_FOUND;
+        };
         if action & 0x1 != 0 {
             res.shared_all = false;
             res.shared_pid = 0;
+            res.shared_client = 0;
+        } else if share_type == 3 {
+            res.shared_client = target;
         } else if share_type == 4 {
             res.shared_pid = target;
         } else {
@@ -1024,6 +1065,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             invalidated: false,
             shared_all: false,
             shared_pid: 0,
+            shared_client: 0,
             child_count: 0,
         };
         self.insert_resource_at(slot, dup);
@@ -1321,6 +1363,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             invalidated: false,
             shared_all: false,
             shared_pid: 0,
+            shared_client: 0,
             child_count: 0,
         };
         let clients = &self.clients;
@@ -1424,6 +1467,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                         invalidated: false,
                         shared_all: false,
                         shared_pid: 0,
+                        shared_client: 0,
                         child_count: 0,
                     },
                 );
@@ -1485,6 +1529,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                 invalidated: false,
                 shared_all: false,
                 shared_pid: 0,
+                shared_client: 0,
                 child_count: 0,
             },
         );

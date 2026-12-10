@@ -677,6 +677,60 @@ fn gsp_dup_forwarding_follows_the_dup_share_policy() {
     // Too short to carry the source handles.
     assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(theirs, shared)[..16]));
 }
+
+#[test]
+fn a_client_share_lets_only_the_named_client_dup() {
+    let mut node = std::boxed::Box::new(super::node::ControlNode::<4, 16>::new());
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let caller = Caller { pid: 100, ..CALLER };
+    let other = Caller {
+        owner: 8,
+        pid: 200,
+        ..CALLER
+    };
+    let mine = client_for(&mut node.server, &mut objects, &caller);
+    let second = client_for(&mut node.server, &mut objects, &caller);
+    let theirs = client_for(&mut node.server, &mut objects, &other);
+    let dup = |dst: u32| escape_top(&[dst, dst, 0, theirs, 0xcb33_0001, 0, 0]);
+    let size = resources::parameter_size(0xcb33, true).unwrap() as usize;
+    let mut params = std::vec![0u8; size];
+    let mut request = Alloc {
+        root: theirs,
+        parent: theirs,
+        new: 0xcb33_0001,
+        class: 0xcb33,
+        flags: 0,
+    };
+    assert_eq!(
+        node.server
+            .alloc(&other, &mut request, true, &mut params, &mut objects),
+        status::OK
+    );
+    // RS_SHARE_TYPE_CLIENT (3) names a live client; a handle that is no client is refused.
+    assert_eq!(
+        node.server
+            .share_resource(&other, theirs, 0xcb33_0001, 0xc1d0_7777, 3, 0),
+        status::INVALID_OBJECT_HANDLE
+    );
+    assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(mine)));
+    assert_eq!(
+        node.server
+            .share_resource(&other, theirs, 0xcb33_0001, mine, 3, 0),
+        status::OK
+    );
+    // Only the named client may dup it, not another client of the same process.
+    assert!(node.gsp_forward_allowed(&caller, 0x34, &dup(mine)));
+    assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(second)));
+    // A revoke withdraws it.
+    assert_eq!(
+        node.server
+            .share_resource(&other, theirs, 0xcb33_0001, mine, 3, 1),
+        status::OK
+    );
+    assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(mine)));
+}
 #[test]
 fn may_share_follows_the_dup_share_policy() {
     let mut server = std::boxed::Box::new(Server::<4, 64>::new());
