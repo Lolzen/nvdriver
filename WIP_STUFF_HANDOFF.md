@@ -6,9 +6,9 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-10 |
-| Kopf von `wip-stuff` (Code) | `a0da141e` (Cherry-Pick `pr/gmc-hwmon` `a4acc659`, #1244: Neustart des Beobachters dokumentiert); davor `3f228aee` (Cherry-Pick `0071e419`, #1244: Beobachter-Takt, Leermasken-Fallback); davor `6dcb7c52` (Cherry-Pick `9d1ac934`, #1244 Runde: RUSD-Frische, Live-Limits, Objekt-Fallback); davor `f577731d` (Cherry-Pick `pr/trial-health-driver-tasks` `270c3023`, #1247). Ältere Köpfe stehen im Logbuch (Abschnitt 9); welcher PR-Kopf wie in `wip-stuff` steckt, in Abschnitt 2.1 |
+| Kopf von `wip-stuff` (Code) | `6184ce80` (Cherry-Pick `pr/gmc-compute-mode-host` `828e7b63`: Compute-Mode-Reservierung auf der CPU-RM-Seite); davor `a0da141e` (Cherry-Pick `pr/gmc-hwmon` `a4acc659`, #1244: Neustart des Beobachters dokumentiert); davor `3f228aee` (Cherry-Pick `0071e419`, #1244: Beobachter-Takt, Leermasken-Fallback); davor `6dcb7c52` (Cherry-Pick `9d1ac934`, #1244 Runde: RUSD-Frische, Live-Limits, Objekt-Fallback); davor `f577731d` (Cherry-Pick `pr/trial-health-driver-tasks` `270c3023`, #1247). Ältere Köpfe stehen im Logbuch (Abschnitt 9); welcher PR-Kopf wie in `wip-stuff` steckt, in Abschnitt 2.1 |
 | Basis `upstream/master` | zuletzt gemergt `7f9cbe7d` (#1221); aktuelles `upstream/master` `f2ccce07` ist 3 Commits weiter (#1176, #1194, #1220), noch nicht gemergt (Stand 2026-12-10) |
-| Nächster Schritt | **Stand 2026-12-10 abends:** Stage 1 unter 615 auf der RTX 4090 läuft als Desktop [HW]: X und sddm mit Composition Pipeline, drei Monitore, Vsync 144 Hz (NV9010-Fix), OpenGL ohne root, Vulkan (vkcube, MTG Arena über Proton ~30 min), hwmon über RUSD (sensors: Temperatur, Leistung, Limit). **Nutzer:** nach `git pull` und `make modules` + `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` einmal `nv1` prüfen (Neuladen arbeitet mit privaten Kopien und verlangt eine Signatur; ohne MOK-Schlüssel `NV_RS_ALLOW_UNSIGNED=1` in nvdiag Fall 1); `sensors` einmal und mit `watch -n5` prüfen (#1244-Runde); dann Diagnose-Fall 11 (CUDA `cuInit` 999, VDPAU, mpv/libplacebo-Vulkan). **Agent:** `0x20800146` → `STATE_IN_USE` gegen Stock prüfen; nach Fall 11 die CUDA-Ursache; `upstream/master` (3 Commits) und die neuen Köpfe von #1096 und #1218 nachziehen. **PRs:** offene eigene Upstream-PRs und noch nicht eingereichte Branches stehen in Abschnitt 2.1 (Spalte „Upstream-PR“) |
+| Nächster Schritt | **Stand 2026-12-10 abends:** Stage 1 unter 615 auf der RTX 4090 läuft als Desktop [HW]: X und sddm mit Composition Pipeline, drei Monitore, Vsync 144 Hz (NV9010-Fix), OpenGL ohne root, Vulkan (vkcube, MTG Arena über Proton ~30 min), hwmon über RUSD (sensors: Temperatur, Leistung, Limit). **Nutzer:** nach `git pull` und `make modules` + `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` einmal `nv1` prüfen (Neuladen arbeitet mit privaten Kopien und verlangt eine Signatur; ohne MOK-Schlüssel `NV_RS_ALLOW_UNSIGNED=1` in nvdiag Fall 1); `sensors` einmal und mit `watch -n5` prüfen (#1244-Runde); dann Diagnose-Fall 11 (CUDA `cuInit` 999, VDPAU, mpv/libplacebo-Vulkan). **Agent:** nach Fall 11 die CUDA-Ursache; `upstream/master` (3 Commits) und die neuen Köpfe von #1096 und #1218 nachziehen. **PRs:** offene eigene Upstream-PRs und noch nicht eingereichte Branches stehen in Abschnitt 2.1 (Spalte „Upstream-PR“) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -87,6 +87,7 @@ rustfmt in `rmapi_engine.rs` und `uvm_interface_ffi.rs`). Stand 2026-12-10: Kopf
 | #1247 | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm), Stacks hängender Tasks, maskierte Namen | `270c3023` | `pr/trial-health-driver-tasks` (wir) | Merge `c9071814`, danach Cherry-Pick `f577731d` |
 | #1248 | FB-Sonde öffnet `/dev/nvidiaN` vor ATTACH_IDS/ID_INFO_V2 (615-2) | `c6306e05` | `pr/fb-probe-hold-device` (wir) | `a50166e1` |
 | – (PR noch nicht geöffnet) | NV9010_VBLANK_CALLBACK als Vblank-Callback, Parametergröße aus der Klasse (Vsync 144 Hz [HW]) | `d1c866c3` | `pr/gmc-vblank-trace` (wir) | Cherry-Picks `11eeff6d`, `29f9f7c5` |
+| – (PR noch nicht geöffnet) | Compute-Mode-Reservierung (`0x20800145`/`0x146`) und Regel-Abfrage (`0x131`) auf der CPU-RM-Seite wie Stock; Regeln (`0x130`) an GSP-RM und nach dessen OK lokal | `828e7b63` | `pr/gmc-compute-mode-host` (wir) | Cherry-Pick `6184ce80` |
 | – (PR noch nicht geöffnet) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), H0 (Replayable Faults auf AD10x, Code `342ceb62`, Trial-Notizen `19af9e6c`); später H1–H4 | `19af9e6c` | `pr/uvm-hmm` (wir) | `7bec34f4` (Code), `f40a2ca2` (Doku) |
 | – (PR noch nicht geöffnet; Konflikt mit `master` in `rmapi_node.c`, #1104) | Konsolengröße an GSP-RM wie Stock (`NVGMC_SI_CONSOLE_MEM_SIZE`, 615-2, Heap-Lücke) | `d9fb1c99` | `pr/gmc-console-mem-size` (wir) | Merge (Logbuch 2026-12-09) |
 | – (PR noch nicht geöffnet; Konflikt mit `master` in `ga10x.rs`) | Reserve-Heap der CPU-RM wie Stock: 64-KiB-Big-Pages, User-Register-Access-Map (615-2, Heap-Lücke) | `a5d711a3` | `pr/fb-heap-gmc-stock-reserve` (wir) | Merge (Logbuch 2026-12-09) |
@@ -203,7 +204,8 @@ Kopf. Seitdem baut der Nutzer `make modules` für jeden Desktop-Lauf selbst; ein
   in0 liefern `-ENODATA`. Die #1244-Runde vom Abend (Frische, Beobachter) lief noch nicht auf der Karte.
 - **Offen [HW]:** CUDA `cuInit` 999 (in 615-1 lief `cuda_basic.py` noch), VDPAU fällt auf Software zurück,
   mpv/libplacebo `VK_ERROR_INITIALIZATION_FAILED`; Diagnose-Fall 11 steht aus. `0x20800146` → `STATE_IN_USE`
-  (6× in der Steam/Chromium-Sitzung) noch nicht gegen Stock geprüft.
+  (6× in der Steam/Chromium-Sitzung) ist Stock-Semantik (siehe Logbuch 2026-12-10); der Zustand liegt jetzt wie bei Stock
+  auf der CPU-RM-Seite (`pr/gmc-compute-mode-host`).
 
 **[OFF] nur offline:**
 - **#964:** Events je Release, RC-Error-Benachrichtigung, Hotplug-Notifier 1, RPC-Profile je Release.
@@ -793,6 +795,18 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-10
+
+- **`0x20800146` → `STATE_IN_USE` geklärt, `pr/gmc-compute-mode-host` (`828e7b63`, von `upstream/master`; hier `6184ce80`):**
+  `0x20800146` ist `RELEASE_COMPUTE_MODE_RESERVATION`. Stock 615 (`subdeviceReleaseComputeModeReservation_IMPL`,
+  `subdevice.c:449`) antwortet `STATE_IN_USE`, wenn der Client die Reservierung nicht hält; im Default-Modus übernimmt
+  jedes ACQUIRE sie (`subdevice_ctrl_gpu_kernel.c:2178ff`). Mehrere Clients (Steam, Chromium) erklären die 6 Antworten,
+  unsere Logik in `gpu.rs` ist gleich. Abweichung gefunden: ACQUIRE/RELEASE (Flags 0x118) und QUERY_RULES (0x109) sind
+  bei Stock CPU-RM-eigen (kein ROUTE_TO_PHYSICAL, kein GSP-Aufruf), nvidia_rs schickte sie an GSP-RM. Jetzt
+  `gsp_host_side_control`; SET_RULES (0x130) geht weiter an GSP-RM und setzt nach dessen OK die lokale Kopie
+  (`set_compute_mode_rules`, GMCAPI- und 580-Pfad). Konflikt beim Cherry-Pick nur in der Liste (`0x2080_0122`), beide
+  behalten. Geprüft: fmt, clippy, `--no-run`, IBT-Build, Gate (Branch 1008 B, hier 1016 B), Profile; §4-Scan leer.
+  **HW:** beim nächsten Desktop-Lauf darauf achten, dass `0x20800145/146` nicht mehr als `control -> GSP-RM` im Trace
+  stehen.
 
 - **#1244 Runde 3 (`a4acc659`, hier `a0da141e`, nur Kommentar):** Nach einem Ausfall des Providers (z. B. GSP-RM-Neustart) stoppt
   der Beobachter; er startet mit dem nächsten Sysfs-Lesezugriff neu (neue Baseline), nicht beim Relink. So dokumentiert
