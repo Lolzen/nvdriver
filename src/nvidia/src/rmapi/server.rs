@@ -662,10 +662,24 @@ pub fn control_info_in(abi: abi::Abi, cmd: u32) -> Option<&'static ControlMethod
 /// offset (`gpuValidateRegOps`) and sends the operations inline in `NV_RM_RPC_GPU_EXEC_REG_OPS`
 /// (`subdeviceCtrlCmdGpuExecRegOps_cmn`). Until that is ported it is answered here, so GSP-RM is
 /// never handed a pointer into the caller's address space.
+/// The compute-mode reservation and the rules query, 0x20800145 ACQUIRE, 0x20800146 RELEASE
+/// (flags 0x118) and 0x20800131 QUERY_COMPUTE_MODE_RULES (flags 0x109), are the CPU-RM's own as well:
+/// 615 `subdeviceCtrlCmdGpuAcquireComputeModeReservation_IMPL`, `..ReleaseComputeModeReservation_IMPL`
+/// and `..QueryComputeModeRules_IMPL` (`subdevice_ctrl_gpu_kernel.c`) read and write the CPU-RM's
+/// `ComputeModeState` and send nothing to GSP-RM, and `subdeviceDestruct` drops a client's
+/// reservation with its subdevice (`subdevice.c:238`).
 pub fn gsp_host_side_control(cmd: u32) -> bool {
     matches!(
         cmd,
-        0x0080_1401 | 0x0080_1402 | 0x2080_8165 | 0x2080_183c | 0x2080_0195 | 0x2080_0122
+        0x0080_1401
+            | 0x0080_1402
+            | 0x2080_8165
+            | 0x2080_183c
+            | 0x2080_0195
+            | 0x2080_0122
+            | 0x2080_0131
+            | 0x2080_0145
+            | 0x2080_0146
     )
 }
 

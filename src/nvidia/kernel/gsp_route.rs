@@ -1128,6 +1128,9 @@ pub(crate) fn pre(
             if st == 0x69 && try_unlock_nvenc_acquire(g, m.class, client, object, cmd, params) {
                 st = 0;
             }
+            if st == 0 {
+                note_compute_mode_rules(node, m.gpu, cmd, params);
+            }
             wr(top, 28, st);
             return Some(0);
         }
@@ -2199,6 +2202,7 @@ pub(crate) fn pre(
         wr(top, 28, ST_NOT_SUPPORTED);
         return Some(0);
     }
+    let gsp_ok = matches!(r, Ok((0, _)));
     let copied_back = match fw::route_control_copyback(r, params.len())? {
         Ok(copied) => copied,
         Err(st) => {
@@ -2206,6 +2210,9 @@ pub(crate) fn pre(
             return Some(0);
         }
     };
+    if gsp_ok {
+        note_compute_mode_rules(node, m.gpu, cmd, params);
+    }
     // the hwmon parsers read 580.178.04 reply layouts (0x2080a613 grew from 16916 to 79936 bytes in 615): in 615
     // mode the replies go to the caller untouched and nothing is mirrored into hwmon
     let mirror_hwmon = copied_back && !g.gmc();
@@ -2758,6 +2765,19 @@ fn get_pid_info(node: &mut Node, gpu: u32, params: &mut [u8]) -> u32 {
 /// from the current reply via a field-masked `HwmonSample` so partial replies (such as clocks)
 /// never republish stale cached fields or touch unrelated hwmon sensors.
 #[inline(never)]
+/// NV2080_CTRL_CMD_GPU_SET_COMPUTE_MODE_RULES that GSP-RM took: the CPU-RM's copy, which the reservation follows
+/// ([`nv_rs_core::rmapi::server::gsp_host_side_control`]), changes too, as 615
+/// `subdeviceCtrlCmdGpuSetComputeModeRules_IMPL` sets `computeModeRules` after GSP-RM's OK. Any other `cmd` is
+/// ignored.
+fn note_compute_mode_rules(node: &mut Node, gpu_id: u32, cmd: u32, params: &[u8]) {
+    if cmd != nv_rs_core::rmapi::gpu::CMD_SET_COMPUTE_MODE_RULES || params.len() < 4 {
+        return;
+    }
+    if let Some(f) = node.gpus.facts_mut(gpu_id) {
+        let _ = nv_rs_core::rmapi::gpu::set_compute_mode_rules(&mut f.props, rd(params, 0));
+    }
+}
+
 fn sync_hwmon_from_gsp_reply(node: &mut Node, gpu_id: u32, cmd: u32, params: &[u8]) {
     use nv_rs_core::gpu::hwmon_telemetry as ht;
     use nv_rs_core::rmapi::nvml_ctrl;

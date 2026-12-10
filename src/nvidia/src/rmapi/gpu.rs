@@ -4734,6 +4734,19 @@ pub fn cc_capabilities(system: &SystemProps, params: &mut [u8]) -> NvStatus {
     status::OK
 }
 
+/// 0x20800130: the compute mode rules (0..4) the reservation follows. A GPU run by GSP-RM is told
+/// first, and the CPU-RM's copy changes only when GSP-RM took them (615
+/// `subdeviceCtrlCmdGpuSetComputeModeRules_IMPL`: `IS_GSP_CLIENT` forwards, then sets
+/// `computeModeRules`): the kernel's `gsp_route` calls this after GSP-RM's OK.
+pub fn set_compute_mode_rules(gpu: &mut GpuProps, rules: u32) -> NvStatus {
+    if rules < 4 {
+        gpu.compute_mode_rules = rules;
+        status::OK
+    } else {
+        status::INVALID_ARGUMENT
+    }
+}
+
 /// 0x20800145: the client takes the compute-mode reservation of the GPU.
 pub fn acquire_reservation(gpu: &mut GpuProps, client: u32) -> NvStatus {
     match gpu.compute_mode_rules {
@@ -11562,15 +11575,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 status::OK
             }
             // 0x20800130 `_nv057895rm` [A]: sets GPU+0x1e2c compute mode rules (0..4).
-            CMD_SET_COMPUTE_MODE_RULES => {
-                let rules = get(params, 0);
-                if rules < 4 {
-                    gpu.props.compute_mode_rules = rules;
-                    status::OK
-                } else {
-                    status::INVALID_ARGUMENT
-                }
-            }
+            CMD_SET_COMPUTE_MODE_RULES => set_compute_mode_rules(&mut gpu.props, get(params, 0)),
             // 0x2080013c `_nv057856rm` [A]: returns NV_OK when OBJGCX (GPU+0x22c0) is present.
             CMD_GPU_QUERY_GCX_PRESENT => status::OK,
             // 0x2080014c `_nv057905rm` [A]: marks FB+0x422 if params[0] != 0, returns NV_OK.

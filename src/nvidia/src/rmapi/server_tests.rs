@@ -1065,9 +1065,18 @@ fn gsp_host_side_controls_keep_cpu_rm_compute_policy_off_gsp_rm() {
         0x2080_8165,
         0x2080_183c,
         0x2080_0195,
+        0x2080_0131,
+        0x2080_0145,
+        0x2080_0146,
     ] {
         assert!(gsp_host_side_control(cmd), "{cmd:#x}");
     }
+    // the compute-mode reservation and rules query are the CPU-RM's (615 flags 0x118 / 0x109); the rules
+    // themselves go to GSP-RM too
+    for cmd in [0x2080_0131, 0x2080_0145, 0x2080_0146] {
+        assert_eq!(control_info(cmd).unwrap().flags & 0x40, 0, "{cmd:#x}");
+    }
+    assert!(!gsp_host_side_control(0x2080_0130));
     let flags = control_info(0x2080_0195).unwrap().flags;
     assert_eq!(flags & 0x40, 0, "no ROUTE_TO_PHYSICAL");
     // GPU_EXEC_REG_OPS: a user pointer never goes to GSP-RM
