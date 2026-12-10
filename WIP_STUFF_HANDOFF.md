@@ -732,6 +732,7 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ### 2026-12-09
 
 - **PR #1200 (`pr/desktop-boot-615`), CodeRabbit-Runde 1** (`059fcd65`): Boot-Hook unter runit jetzt als eigener Core-Service `/etc/runit/core-services/99-nvidia-rs-boot.sh` statt Zeile in `/etc/rc.local` (ein `exit` in rc.local kann ihn nicht mehr überspringen, rc.local bleibt unverändert). `reload_stage1.sh` prüft die Bridge-Version vor dem Ersetzen und lädt die Stock-Abhängigkeiten vor dem Abbau. Stage-2-Module werden erst nach GRUB-Update entfernt. Secure-Boot-Erkennung fällt bei mokutil-Fehler auf die EFI-Variable zurück. Tests angepasst (nur `py_compile`, nicht ausgeführt).
+- **PR #1200, Runde 2** (`7a349710`): `reload_stage1.sh` verweigert, wenn das laufende `nvidia-modeset` ein anderes Release ist als das zu ladende; Rollback meldet fehlgeschlagene Wiederherstellungen und startet den Display-Manager dann nicht neu. Stock-Modul-Overrides müssen absolute Pfade sein.
 
 - **Siebter Stage-1-Versuch (`nvsddm`, Rot-Test mit `-noreset`, sddm mit Trace)** [HW, RTX 4090, 615.71.09]:
   - `glxinfo -B` auf dem nackten X (als root): direktes Rendering, OpenGL 4.6.0 / ES 3.2 NVIDIA 615.71.09, 24564 MB. Kernel-Seite sauber: TSG `a06c`, Kanaele `c56f`, `c997`, `9072`, `902d`, `c7b5` alle Status 0, keine Ablehnung.
