@@ -5399,22 +5399,23 @@ fn free_channel_groups_first(
         engine,
         nested: &mut [],
     };
-    let gpu_nice = &mut node.gpu_nice;
-    node.server
-        .for_each_high_priority_free_root(owner, client, object, &bound, |handle| {
-            // host-side objects are the native walk's alone
-            let Some(m) = find(client, handle) else {
-                return;
-            };
-            if !failed.contains(m.gpu)
-                && matches!(
-                    rm_free_object(gpu_nice, client, m.parent, handle, false),
-                    Some(Err(_))
-                )
-            {
-                failed.insert(m.gpu);
-            }
-        });
+    let roots = node
+        .server
+        .high_priority_free_roots(owner, client, object, &bound);
+    for &handle in roots.as_slice() {
+        // host-side objects are the native walk's alone
+        let Some(m) = find(client, handle) else {
+            continue;
+        };
+        if !failed.contains(m.gpu)
+            && matches!(
+                rm_free_object(&mut node.gpu_nice, client, m.parent, handle, false),
+                Some(Err(_))
+            )
+        {
+            failed.insert(m.gpu);
+        }
+    }
 }
 
 /// Before the last release of `gpu`'s device node, which frees every device of the GPU: [`free_channel_groups_first`]
