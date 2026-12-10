@@ -231,10 +231,7 @@ fn high_priority_free_roots_are_the_topmost_groups_and_channels_in_free_order() 
         }
         let handle = if target == 0 { root } else { target };
         let resources = server.resource_count();
-        let mut roots = Vec::new();
-        server.for_each_high_priority_free_root(Some(CALLER.owner), root, handle, &objects, |h| {
-            roots.push(h)
-        });
+        let roots = server.high_priority_free_roots(Some(CALLER.owner), root, handle, &objects);
         assert_eq!(server.resource_count(), resources);
         assert!(objects.destroyed.is_empty());
 
@@ -249,7 +246,7 @@ fn high_priority_free_roots_are_the_topmost_groups_and_channels_in_free_order() 
             .copied()
             .filter(|h| topmost.contains(h))
             .collect();
-        assert_eq!(roots, in_free_order, "target {target:#x}");
+        assert_eq!(roots.as_slice(), in_free_order, "target {target:#x}");
         assert_eq!(roots.len(), 3);
         // Each of them, with its subtree, goes before the memory and the VA space.
         let position = |h: u32| objects.destroyed.iter().position(|d| *d == h).unwrap();
@@ -268,9 +265,9 @@ fn high_priority_free_roots_are_the_topmost_groups_and_channels_in_free_order() 
     };
     let (root, _) = workload_tree(&mut server, &mut objects);
     let mut count = |owner: Option<u64>, client: u32, handle: u32| {
-        let mut n = 0;
-        server.for_each_high_priority_free_root(owner, client, handle, &objects, |_| n += 1);
-        n
+        server
+            .high_priority_free_roots(owner, client, handle, &objects)
+            .len()
     };
     assert_eq!(count(None, root, 0x100), 2);
     // Another file's client: its free would be refused.
@@ -281,6 +278,26 @@ fn high_priority_free_roots_are_the_topmost_groups_and_channels_in_free_order() 
     assert_eq!(count(None, root, 0x101), 0);
     assert_eq!(count(None, root, 0x999), 0);
     assert_eq!(count(None, root ^ 1, root ^ 1), 0);
+}
+
+/// The kernel frees the roots one by one, and each free can free in this server again, which
+/// rebuilds the scratch list the roots were found in (a walk of that list across the frees read
+/// past its end).
+#[test]
+fn high_priority_free_roots_outlive_a_free_between_them() {
+    let mut server = std::boxed::Box::new(Server::<4, 64>::new());
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let (root, _) = workload_tree(&mut server, &mut objects);
+    let roots = server.high_priority_free_roots(Some(CALLER.owner), root, 0x100, &objects);
+    assert!(server.free_object(root, 0x121, &mut objects));
+    assert_eq!(roots.as_slice(), [0x130, 0x160]);
+    for &h in roots.as_slice() {
+        assert!(server.free_object(root, h, &mut objects));
+    }
+    assert!(server.resource_meta(root, 0x130).is_none());
+    assert!(server.resource_meta(root, 0x160).is_none());
 }
 
 #[test]
@@ -307,18 +324,15 @@ fn high_priority_free_roots_skip_invalidated_dependants() {
             "{handle:#x}"
         );
     }
-    let mut roots = Vec::new();
-    server.for_each_high_priority_free_root(Some(CALLER.owner), root, root, &objects, |h| {
-        roots.push(h)
-    });
+    let mut roots = server
+        .high_priority_free_roots(Some(CALLER.owner), root, root, &objects)
+        .as_slice()
+        .to_vec();
     roots.sort();
     // Freeing the whole client frees both groups.
     assert_eq!(roots, [0x130, 0x230]);
-    roots.clear();
-    server.for_each_high_priority_free_root(Some(CALLER.owner), root, 0x100, &objects, |h| {
-        roots.push(h)
-    });
-    assert_eq!(roots, [0x130]);
+    let roots = server.high_priority_free_roots(Some(CALLER.owner), root, 0x100, &objects);
+    assert_eq!(roots.as_slice(), [0x130]);
     assert_eq!(
         server.free(&CALLER, root, 0x100, &mut objects).status,
         status::OK

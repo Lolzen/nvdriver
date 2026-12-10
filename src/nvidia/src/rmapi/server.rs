@@ -1767,21 +1767,21 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         true
     }
 
-    /// Passes to `each`, in pending-free-list order, the high-priority resources (class record
-    /// `freePriority` 1) whose parent is not high-priority, below `handle` (`handle == client`: in
-    /// the whole client), that a free of `handle` through file `owner` (`None`: any) would free.
-    /// Invalidated dependants outside the subtree are not passed. Changes nothing but the scratch
-    /// list.
-    pub fn for_each_high_priority_free_root<O: Objects>(
+    /// In pending-free-list order, the high-priority resources (class record `freePriority` 1)
+    /// whose parent is not high-priority, below `handle` (`handle == client`: in the whole client),
+    /// that a free of `handle` through file `owner` (`None`: any) would free. Invalidated dependants
+    /// outside the subtree are not listed. Changes nothing but the scratch list, which a free
+    /// rebuilds: the caller frees them from the returned copy. Out of memory: the ones found so far.
+    pub fn high_priority_free_roots<O: Objects>(
         &mut self,
         owner: Option<u64>,
         client: u32,
         handle: u32,
         objects: &O,
-        mut each: impl FnMut(u32),
-    ) {
+    ) -> DynVec<u32, A> {
+        let mut roots = DynVec::new();
         let Ok((_, target)) = self.free_target(owner, client, handle) else {
-            return;
+            return roots;
         };
         self.build_free_order(client, target, objects);
         for position in 0..self.order.len() {
@@ -1798,10 +1798,11 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             let parent_high = self
                 .resource_meta(resource.client, resource.parent)
                 .is_some_and(|(_, _, high)| high);
-            if !parent_high {
-                each(resource.handle);
+            if !parent_high && !roots.try_push(resource.handle) {
+                break;
             }
         }
+        roots
     }
 
     /// Whether `slot` holds a client allocated through file `owner`.
