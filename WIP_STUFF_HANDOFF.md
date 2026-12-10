@@ -731,6 +731,9 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 
 ### 2026-12-09
 
+- **Nicht-root-OpenGL, Lauf 10:** Der neue Trace zeigt, dass der X-Server seine Objekte mit `RS_SHARE_TYPE_CLIENT` + COMPOSE (Typ 3, Aktion 4, Ziel = GLX-Client) freigibt, und nvidia_rs antwortete 0x56. COMPOSE ist jetzt nach `clientShareResource_IMPL` umgesetzt, mit bis zu 16 Client-Zielen pro Objekt; beim Freigeben eines Clients verschwinden seine Ziele (`clientFreeAccessBackRefs_IMPL`). Commit `e2a5113f` auf `pr/rm-share-type-client`. Nächster Lauf: `nvstrace`, erwartet wird OpenGL 4.6 auch als gee.
+- **PR #1200, Runde 4** (`65a34da2`): Override-Snapshots liegen jetzt in `/var/lib/nvidia-rs/stock`, außerhalb des depmod-Index, und werden erst nach der Prüfung ersetzt. `reload_stage1.sh` nutzt für den ganzen Lauf einen Snapshot in `/run`.
+
 - **Nicht-root-OpenGL (sddm-Greeter), Lauf 9 (`nvstrace`):** Gerätedateien passen (0666, `card0` 0660 video+ACL, gee/sddm in `video`). Root und gee laufen im strace gleich bis zu einem `NV_ESC_RM_DUP_OBJECT` (0x34) auf ein Objekt des X-Server-Clients. Danach folgt bei root die nächste NV-GLX-Anfrage samt `MAP_MEMORY_DMA`, gee dagegen sendet gleich `X_GLXMakeCurrent` → `BadAlloc`. Root kommt über die Admin-Regel in `may_share_from` durch. nvidia_rs lehnte `NV_ESC_RM_SHARE` mit `RS_SHARE_TYPE_CLIENT` (3) bisher mit NOT_SUPPORTED ab. Stock erlaubt den Dup damit in genau den genannten Client (`resShareCallback_IMPL`, `_serverShareResourceAccessClient`). Fix auf `pr/rm-share-type-client` (`5eea9c95`): Typ 3 unterstützt, und Trace-Zeilen `dup refused` und `share` zeigen, welchen Typ und welche Aktion der X-Treiber schickt. Unbestätigt bleibt, ob der X-Treiber Typ 3 nutzt; nutzt er COMPOSE (Aktion 4), ist das weiter abgelehnt, und der Trace zeigt es.
 - **PR #1200, Runde 3** (`2347adcc`): Stock-Modul-Overrides werden als root-eigene Kopie in `updates/nvidia-rs/stock/` abgelegt, und der Boot-Hook lädt die Kopie.
 
