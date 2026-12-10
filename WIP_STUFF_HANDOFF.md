@@ -6,7 +6,7 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-10 |
-| Kopf von `wip-stuff` (Code) | `6184ce80` (Cherry-Pick `pr/gmc-compute-mode-host` `828e7b63`: Compute-Mode-Reservierung auf der CPU-RM-Seite); davor `a0da141e` (Cherry-Pick `pr/gmc-hwmon` `a4acc659`, #1244: Neustart des Beobachters dokumentiert); davor `3f228aee` (Cherry-Pick `0071e419`, #1244: Beobachter-Takt, Leermasken-Fallback); davor `6dcb7c52` (Cherry-Pick `9d1ac934`, #1244 Runde: RUSD-Frische, Live-Limits, Objekt-Fallback); davor `f577731d` (Cherry-Pick `pr/trial-health-driver-tasks` `270c3023`, #1247). Ältere Köpfe stehen im Logbuch (Abschnitt 9); welcher PR-Kopf wie in `wip-stuff` steckt, in Abschnitt 2.1 |
+| Kopf von `wip-stuff` (Code) | `c97cb8d5` (Cherry-Pick `pr/modeset-bridge-615` `88e8d626`: später Close ohne Open dieser Registrierung gibt nichts frei); davor `6184ce80` (Cherry-Pick `pr/gmc-compute-mode-host` `828e7b63`: Compute-Mode-Reservierung auf der CPU-RM-Seite); davor `a0da141e` (Cherry-Pick `pr/gmc-hwmon` `a4acc659`, #1244: Neustart des Beobachters dokumentiert); davor `3f228aee` (Cherry-Pick `0071e419`, #1244: Beobachter-Takt, Leermasken-Fallback); davor `6dcb7c52` (Cherry-Pick `9d1ac934`, #1244 Runde: RUSD-Frische, Live-Limits, Objekt-Fallback); davor `f577731d` (Cherry-Pick `pr/trial-health-driver-tasks` `270c3023`, #1247). Ältere Köpfe stehen im Logbuch (Abschnitt 9); welcher PR-Kopf wie in `wip-stuff` steckt, in Abschnitt 2.1 |
 | Basis `upstream/master` | zuletzt gemergt `7f9cbe7d` (#1221); aktuelles `upstream/master` `f2ccce07` ist 3 Commits weiter (#1176, #1194, #1220), noch nicht gemergt (Stand 2026-12-10) |
 | Nächster Schritt | **Stand 2026-12-10 abends:** Stage 1 unter 615 auf der RTX 4090 läuft als Desktop [HW]: X und sddm mit Composition Pipeline, drei Monitore, Vsync 144 Hz (NV9010-Fix), OpenGL ohne root, Vulkan (vkcube, MTG Arena über Proton ~30 min), hwmon über RUSD (sensors: Temperatur, Leistung, Limit). **Nutzer:** nach `git pull` und `make modules` + `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` einmal `nv1` prüfen (Neuladen arbeitet mit privaten Kopien und verlangt eine Signatur; ohne MOK-Schlüssel `NV_RS_ALLOW_UNSIGNED=1` in nvdiag Fall 1); `sensors` einmal und mit `watch -n5` prüfen (#1244-Runde); dann Diagnose-Fall 11 (CUDA `cuInit` 999, VDPAU, mpv/libplacebo-Vulkan). **Agent:** nach Fall 11 die CUDA-Ursache; `upstream/master` (3 Commits) und die neuen Köpfe von #1096 und #1218 nachziehen. **PRs:** offene eigene Upstream-PRs und noch nicht eingereichte Branches stehen in Abschnitt 2.1 (Spalte „Upstream-PR“) |
 
@@ -795,6 +795,13 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-10
+
+- **#1199 Runde (`88e8d626`, hier `c97cb8d5`), ohne Prüfung auf Wunsch des Nutzers sofort gepusht:** `ModesetRegistry::close_gpu`
+  verweigert einen Close, für den die aktuelle Registrierung kein Open hält (`-EINVAL`), damit ein später Close einer
+  Sitzung von vor Entfernen + Reprobe am selben PCI-Platz nicht das Open und den IN_USE-Beitrag des Nachfolgers abzieht.
+  Vorher: Branch-Merge von `master` `b7fa05ac` (`28fd408c`), ebenso #980 (`12ab5610`) und #1254 (`cb283c3f`).
+  Offen: Wiederverwendung der Sitzung im Standalone-DRM ohne frisches Open (älter als der PR); Finding 1 (Stage-1-Loader)
+  betrifft die Skripte von #1200.
 
 - **`0x20800146` → `STATE_IN_USE` geklärt, `pr/gmc-compute-mode-host` (`828e7b63`, von `upstream/master`; hier `6184ce80`):**
   `0x20800146` ist `RELEASE_COMPUTE_MODE_RESERVATION`. Stock 615 (`subdeviceReleaseComputeModeReservation_IMPL`,
