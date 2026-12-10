@@ -88,6 +88,7 @@ const ST_INVALID_ARGUMENT: u32 = 0x1f;
 const ST_INVALID_OBJECT_HANDLE: u32 = nv_rs_core::rmapi::status::INVALID_OBJECT_HANDLE.0;
 const ST_INVALID_STATE: u32 = 0x40;
 const ST_NOT_SUPPORTED: u32 = 0x56;
+const ST_OBJECT_NOT_FOUND: u32 = nv_rs_core::rmapi::status::OBJECT_NOT_FOUND.0;
 const ST_INVALID_PARAM_STRUCT: u32 = 0x3a;
 const ST_NO_MEMORY: u32 = 0x51;
 const ST_TIMEOUT: u32 = 0x65;
@@ -598,6 +599,8 @@ fn drop_mirror_slot(
         }
         if release_fw {
             objs::obj_free(g, client, e.object);
+        } else if is_gsp_channel_class(e.class) {
+            objs::retire_channels_host(g, client, Some(e.object));
         }
     }
 }
@@ -1285,6 +1288,44 @@ pub(crate) fn pre(
                 b"kernel-side: set work submit token notif index (channel, index, status)\0",
                 object,
                 idx,
+                st,
+                0,
+            );
+            return Some(0);
+        }
+        // NVA06F_CTRL_CMD_GET_CONTEXT_ID (`0xa06f_0113`, 4 B, flags 0x109, no ROUTE_TO_PHYSICAL):
+        // host-side on GSP-RM (`kchannelCtrlCmdGetContextId_IMPL`); GSP-RM has its own counter,
+        // so return the CPU-RM channel cid that `channel_alloc` handed back to the caller.
+        fw::CMD_CHANNEL_GET_CONTEXT_ID if is_gsp_channel_class(m.class) && params.len() >= 4 => {
+            let (cid, st) = match objs::channel_chid(g, client, object) {
+                Some(cid) => {
+                    wr(params, 0, cid);
+                    (cid, 0)
+                }
+                None => (0, ST_OBJECT_NOT_FOUND),
+            };
+            wr(top, 28, st);
+            trace(
+                b"kernel-side: get context id (channel, cid, status)\0",
+                object,
+                cid,
+                st,
+                0,
+            );
+            return Some(0);
+        }
+        // NVA06F_CTRL_CMD_SET_ERROR_NOTIFIER (`0xa06f_0108`, 1 B, flags 0x8, no ROUTE_TO_PHYSICAL):
+        // host-side on GSP-RM (`kchannelCtrlCmdSetErrorNotifier_IMPL` -> `krcErrorSetNotifier_IMPL`).
+        fw::CMD_CHANNEL_SET_ERROR_NOTIFIER
+            if is_gsp_channel_class(m.class) && !params.is_empty() =>
+        {
+            let each_in_tsg = params[0] != 0;
+            let st = objs::set_error_notifier(g, client, object, each_in_tsg);
+            wr(top, 28, st);
+            trace(
+                b"kernel-side: set error notifier (channel, each_in_tsg, status)\0",
+                object,
+                u32::from(each_in_tsg),
                 st,
                 0,
             );
@@ -5268,9 +5309,15 @@ fn channel(
                             err_size = 0;
                         }
                     }
-                    nv_rs_core::rmapi::memory::Backing::Video { offset, bytes, .. }
-                        if ctx_off < bytes =>
-                    {
+                    nv_rs_core::rmapi::memory::Backing::Video {
+                        offset,
+                        bytes,
+                        scatter_id,
+                        ..
+                    } if ctx_off < bytes => {
+                        if scatter_id != 0 || m.gpu != g.gpu_id {
+                            return Ok(ST_INVALID_ARGUMENT);
+                        }
                         if let Some(pa) = offset.checked_add(ctx_off) {
                             let avail = bytes - ctx_off;
                             err_pa = pa;
@@ -6196,6 +6243,8 @@ fn free_client(gpu_nice: &mut nv_rs_core::gpu_nice::GpuNiceTable, client: u32) {
             );
             if r == Ok(0) {
                 objs::client_free(g, client);
+            } else {
+                objs::retire_channels_host(g, client, None);
             }
         }
         drop_client(gpu, client);
