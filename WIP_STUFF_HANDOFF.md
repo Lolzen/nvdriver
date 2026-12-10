@@ -5,10 +5,10 @@ hier weiterarbeitet.
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-09 |
-| Kopf von `wip-stuff` (Code) | `6dcb7c52` (Cherry-Pick `pr/gmc-hwmon` `9d1ac934`, #1244 Runde: RUSD-Frische, Live-Limits, Objekt-Fallback); davor `f577731d` (Cherry-Pick `pr/trial-health-driver-tasks` `270c3023`, #1247); davor `d7ff9e5d` (Cherry-Pick `pr/gmc-hwmon` `dc86df15`, #1244); davor Cherry-Picks `pr/desktop-boot-615` bis `a4818504` (#1200); davor Cherry-Pick `pr/gmc-vblank-trace` (`d1c866c3`: NV9010 ohne `paramsSize`, hier `29f9f7c5`); davor Cherry-Pick `pr/desktop-boot-615` (`f36c5b97`: `module.sig_enforce` wie kstrtobool, hier `5e377aaf`); davor Cherry-Pick `pr/gmc-vblank-trace` (`f742895f`: NV9010_VBLANK_CALLBACK als Vblank-Callback, hier `11eeff6d`); davor Cherry-Pick `pr/desktop-boot-615` (`aa16339d`: Signaturpflicht aus der Kommandozeile des neuen Eintrags, hier `82611697`); davor Cherry-Pick `pr/desktop-boot-615` (`39f6b6eb`: Overrides entfernt, hier `cc657dcb`); davor Cherry-Pick `pr/desktop-boot-615` (`b6e5884e`: #1200 Runde 9, hier `0345652a`); davor Cherry-Picks von Upstream-PR #1226 (`2635932a`…`07ffe2be`, ohne Merge; Profile neu erzeugt); davor Cherry-Pick `pr/desktop-boot-615` (`68dfa17f`: #1200 Runde 8, hier `70af3648`); davor Merge Upstream-PR #1206 (`9248126a`, ersetzt `pr/rm-share-type-client`; mit Gate-Fix `MAX_SHARED_PIDS = 4`); davor Cherry-Pick `pr/desktop-boot-615` (`d44c1987`: #1200 Runde 7); davor `056316fc` (#1200 Runde 6); davor Cherry-Pick `e4ccff0b` (#1200 Runde 5); davor Merges der Upstream-PRs #1205, #1218, #1215, #1217 und von `upstream/master` `7f9cbe7d` (#1221), 2026-12-10; davor Cherry-Pick `pr/compat-sysfs-nvidia-link` (`3c185b8d`: `/sys/module/nvidia` auch mit `compat_chardev_major=1`; der Branch basiert auf dem neueren `upstream/master` `31338120`, deshalb kein Merge); davor Merge `pr/desktop-boot-615` (`c3c107f5`: Abhängigkeiten der Stock-Module vor `insmod`; `cc68e1b1`: Desktop-Skripte auch unter runit/Void, 615-4); davor Merge `pr/disp-event-actions` (`1f775cdf`: NvDispApi-Event-Aktionen für den RG_SEM-Vblank-Pfad, 615-3b; gestapelt auf #964); davor `90fd8436` Merge `pr/desktop-boot-615` (`b3602ace`: Stage-1-Desktop-Skripte für 615.71.09, 615-4); davor Merge `pr/modeset-bridge-615` (`809be5f9`: Modeset-Bridge 615); davor Merge `pr/gmc-console-mem-size` (`d9fb1c99`: Konsolengröße an GSP-RM); davor Merge `pr/fb-heap-gmc-stock-reserve` (`a5d711a3`: Access-Map im Reserve-Heap; `7e578723`: 64-KiB-Big-Pages); davor `7bec34f4` (Merge `pr/uvm-hmm`, H0-Kernel `ga10x_faults.rs`; danach nur Doku-Commits); `08860fae` (H0-Kern im Fault-Ring); `3790249a` (Merge `pr/uvm-hmm`, nur Doku); `4051a09b` (Merge `pr/interleave-gsp-not-supported`); davor `8e32c8f8` (Firmware-Prüfung, #863) und `a50166e1` (FB-Sonde) |
-| Basis `upstream/master` | zuletzt gemergt `7f9cbe7d` (#1221); aktuelles `upstream/master` `f2ccce07` (#1220) noch nicht gemergt |
-| Nächster Schritt | **Stand 2026-12-10 abends:** Stage 1 unter 615 auf der RTX 4090 läuft als Desktop [HW]: X und sddm mit Composition Pipeline, Vsync 144 Hz (NV9010-Fix), OpenGL ohne root, Vulkan (vkcube, MTG Arena über Proton ~30 min), hwmon über RUSD (sensors: Temperatur, Leistung, Limit). **Nutzer:** nach `git pull` und `make modules` + `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` einmal `nv1` prüfen (Neuladen arbeitet jetzt mit privaten Kopien und verlangt eine Signatur; ohne MOK-Schlüssel `NV_RS_ALLOW_UNSIGNED=1` in nvdiag Fall 1), dann Diagnose-Fall 11 (CUDA `cuInit` 999, VDPAU, mpv/libplacebo-Vulkan). **Agent:** `0x20800146` → `STATE_IN_USE` gegen Stock prüfen; nach Fall 11 die CUDA-Ursache. **PRs:** offen #1197, #1198, #1199, #1200, #1244, #1247 (+ #964, #980, #863); noch zu öffnen: `pr/gmc-vblank-trace`, `pr/gmc-console-mem-size` und `pr/fb-heap-gmc-stock-reserve` (beide mit Konflikt zu `master`), `pr/uvm-hmm`; vom Nutzer geöffnet bzw. zu öffnen: `pr/interleave-gsp-not-supported`, `pr/gmc-channel-refusal-trace`, `pr/fb-probe-hold-device` (Texte geliefert) |
+| Zuletzt aktualisiert | 2026-12-10 |
+| Kopf von `wip-stuff` (Code) | `6dcb7c52` (Cherry-Pick `pr/gmc-hwmon` `9d1ac934`, #1244 Runde: RUSD-Frische, Live-Limits, Objekt-Fallback); davor `f577731d` (Cherry-Pick `pr/trial-health-driver-tasks` `270c3023`, #1247). Ältere Köpfe stehen im Logbuch (Abschnitt 9); welcher PR-Kopf wie in `wip-stuff` steckt, in Abschnitt 2.1 |
+| Basis `upstream/master` | zuletzt gemergt `7f9cbe7d` (#1221); aktuelles `upstream/master` `f2ccce07` ist 3 Commits weiter (#1176, #1194, #1220), noch nicht gemergt (Stand 2026-12-10) |
+| Nächster Schritt | **Stand 2026-12-10 abends:** Stage 1 unter 615 auf der RTX 4090 läuft als Desktop [HW]: X und sddm mit Composition Pipeline, drei Monitore, Vsync 144 Hz (NV9010-Fix), OpenGL ohne root, Vulkan (vkcube, MTG Arena über Proton ~30 min), hwmon über RUSD (sensors: Temperatur, Leistung, Limit). **Nutzer:** nach `git pull` und `make modules` + `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` einmal `nv1` prüfen (Neuladen arbeitet mit privaten Kopien und verlangt eine Signatur; ohne MOK-Schlüssel `NV_RS_ALLOW_UNSIGNED=1` in nvdiag Fall 1); `sensors` einmal und mit `watch -n5` prüfen (#1244-Runde); dann Diagnose-Fall 11 (CUDA `cuInit` 999, VDPAU, mpv/libplacebo-Vulkan). **Agent:** `0x20800146` → `STATE_IN_USE` gegen Stock prüfen; nach Fall 11 die CUDA-Ursache; `upstream/master` (3 Commits) und die neuen Köpfe von #1096 und #1218 nachziehen. **PRs:** offene eigene Upstream-PRs und noch nicht eingereichte Branches stehen in Abschnitt 2.1 (Spalte „Upstream-PR“) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -65,10 +65,9 @@ Lesen, in dieser Reihenfolge:
 
 ## 2. Aufbau des Branches
 
-`wip-stuff` = `upstream/master` (`980e5454`) plus die unten stehenden offenen PRs, je als Merge-Commit, plus ein
-rustfmt-Fixup (`84ecb421`: Zeilen aus #980 in `rmapi_engine.rs` und `uvm_interface_ffi.rs`). Der Code-Stand ist
-`7bec34f4` (H0-Kernel) plus das Trial-Skript aus `c9071814`; der Kopf `bd01c153` ist 116 Commits vor und 0 hinter
-Upstream (Stand 2026-12-09).
+`wip-stuff` = `upstream/master` bis `7f9cbe7d` (#1221) plus die unten stehenden PRs, je als Merge-Commit oder (seit
+der Divergenz-Entscheidung vom 2026-12-10, Abschnitt 2.2) als Cherry-Pick, plus Integrations-Fixups (z. B. `84ecb421`,
+rustfmt in `rmapi_engine.rs` und `uvm_interface_ffi.rs`). Stand 2026-12-10: Kopf `615c33ba` (Code `6dcb7c52`).
 
 ### 2.1 Integrierte PRs
 
@@ -78,38 +77,50 @@ Upstream (Stand 2026-12-09).
 | #964 | GSP-RPC-Schnittstelle und Events je Release (POST_EVENT nach `bNotifyList`, Hotplug 1 statt 0x70, RC-Events, GOT-Gate, `tools/gsp_rpc_profile.py`, `profile/v*/rpc.rs`) | `42d3dfc3` | `pr/gsp-rpc-events-per-release` (wir) | `d2a0060e` |
 | #980 | UVM-Mappings erst nach bestätigtem Erfolg, Rollback, VA-Cursor, Maxwell-v1-Tabellen | `84f21441` | `pr/uvm-map-confirmed` (wir) | `b2644b14` |
 | #1006 | Dubletten aus der Zeit vor §4 | `2bfafb10` | `pre-guideline-cleanliness-cleanup` (wir) | `e71b56ba` |
-| – (noch kein Upstream-PR) | FB-Sonde öffnet `/dev/nvidiaN` vor ATTACH_IDS/ID_INFO_V2 (615-2) | `c6306e05` | `pr/fb-probe-hold-device` (wir) | `a50166e1` |
-| – (noch kein Upstream-PR) | SET_INTERLEAVE_LEVEL: GSP-Fehler → NOT_SUPPORTED wie Stock (615-2) | `b27f61a7` | `pr/interleave-gsp-not-supported` (wir) | `4051a09b` |
-| – (noch kein Upstream-PR) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), H0 (Replayable Faults auf AD10x, Code `342ceb62`, Trial-Notizen `19af9e6c`); später H1–H4 | `19af9e6c` | `pr/uvm-hmm` (wir) | `7bec34f4` (Code), `f40a2ca2` (Doku) |
-| – (PR öffnet der Nutzer) | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm) | `33111df8` | `pr/trial-health-driver-tasks` (wir) | `c9071814` |
-| – (noch kein Upstream-PR) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `bcfbecb5` (`f0730c4e`) | `pr/gmc-hwmon` (wir) | `afdea3ef` |
-| – (noch kein Upstream-PR) | Modeset-Bridge für die Stock-`nvidia-modeset.ko` eines Treiberprofils (615-Form: `reset_aware`, `is_soc_disp`, Version je Profil; 615-3a) | `809be5f9` | `pr/modeset-bridge-615` (wir) | dieser Merge (Logbuch 2026-12-09) |
-| – (noch kein Upstream-PR; braucht `pr/modeset-bridge-615`) | Stage-1-Desktop (`install_desktop_boot.sh`, `reload_stage1.sh`) je installiertem Release 580.x/615.71.09, gemeinsame Regel `tools/desktop_release.sh` (615-4) | `c3c107f5` (Abhängigkeiten; davor `cc68e1b1` runit/Void, `b3602ace`) | `pr/desktop-boot-615` (wir) | `90fd8436`, dieser Merge (Logbuch 2026-12-09) |
-| – (noch kein Upstream-PR) | Konsolengröße an GSP-RM wie Stock (`NVGMC_SI_CONSOLE_MEM_SIZE`, 615-2, Heap-Lücke) | `d9fb1c99` | `pr/gmc-console-mem-size` (wir) | dieser Merge (Logbuch 2026-12-09) |
-| – (noch kein Upstream-PR) | Reserve-Heap der CPU-RM wie Stock: 64-KiB-Big-Pages, User-Register-Access-Map (615-2, Heap-Lücke) | `a5d711a3` | `pr/fb-heap-gmc-stock-reserve` (wir) | dieser Merge (Logbuch 2026-12-09) |
-| – (noch kein Upstream-PR; gestapelt auf #964 `42d3dfc3`) | NvDispApi `0xc3700901` EVENT_SET_NOTIFICATION CPU-seitig wie Stock, Aktionen für RG_SEM/WIN_SEM bei der Auslieferung (615-3b) | `1f775cdf` | `pr/disp-event-actions` (wir) | dieser Merge (Logbuch 2026-12-09) |
+| #1197 | `/sys/module/nvidia`-Symlink: wie Stock auch bei `--unbind` nicht anlegen (`compat_chardev_major=1`) | `d2e2139d` | `pr/compat-sysfs-nvidia-link` (wir) | Cherry-Picks `149ecbd5` (aus `3c185b8d`), `eaaf694d` (aus `d2e2139d`) |
+| #1198 | `subDeviceId` innerhalb von `DRF_MASK` annehmen wie 615 `kchannelConstruct` | `f034243e` | `pr/gmc-subdevice-id-mask` (wir) | Cherry-Pick `da7573d2` |
+| #1199 | Modeset-Bridge für die Stock-`nvidia-modeset.ko` eines Treiberprofils (615-Form: `reset_aware`, `is_soc_disp`, Version je Profil; 615-3a) | `66053ef9` | `pr/modeset-bridge-615` (wir) | Merge `809be5f9`, danach Cherry-Picks bis `8e690f20` |
+| #1200 | Stage-1-Desktop (`install_desktop_boot.sh`, `reload_stage1.sh`) je installiertem Release 580.x/615.71.09, gemeinsame Regel `tools/desktop_release.sh`; Signaturpflicht mit `NV_RS_ALLOW_UNSIGNED`, private Kopien (615-4) | `a4818504` | `pr/desktop-boot-615` (wir) | Merges `90fd8436` u. a., danach Cherry-Picks bis `5ecdd551` |
+| #1244 | hwmon aus dem RUSD-Puffer im GMCAPI-Modus (Kernel-Maske beim Link, Frische je Sektion, Live-Limits, periodischer Beobachter im Adapter, Objekt-Fallback) | `9d1ac934` | `pr/gmc-hwmon` (wir) | Merge `afdea3ef`, danach Cherry-Picks `d7ff9e5d`, `6dcb7c52` |
+| #1245 | SET_INTERLEAVE_LEVEL: GSP-Fehler → NOT_SUPPORTED wie Stock (615-2) | `b27f61a7` | `pr/interleave-gsp-not-supported` (wir) | `4051a09b` |
+| #1246 | Trace, warum GSP-RM eine GA10x-Kanal-Allokation ablehnt | `601aa9d7` | `pr/gmc-channel-refusal-trace` (wir) | Cherry-Pick `344c1234` |
+| #1247 | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm), Stacks hängender Tasks, maskierte Namen | `270c3023` | `pr/trial-health-driver-tasks` (wir) | Merge `c9071814`, danach Cherry-Pick `f577731d` |
+| #1248 | FB-Sonde öffnet `/dev/nvidiaN` vor ATTACH_IDS/ID_INFO_V2 (615-2) | `c6306e05` | `pr/fb-probe-hold-device` (wir) | `a50166e1` |
+| – (PR noch nicht geöffnet) | NV9010_VBLANK_CALLBACK als Vblank-Callback, Parametergröße aus der Klasse (Vsync 144 Hz [HW]) | `d1c866c3` | `pr/gmc-vblank-trace` (wir) | Cherry-Picks `11eeff6d`, `29f9f7c5` |
+| – (PR noch nicht geöffnet) | HMM: Architektur-Abbildung (`reports/hmm-rea/`), H0 (Replayable Faults auf AD10x, Code `342ceb62`, Trial-Notizen `19af9e6c`); später H1–H4 | `19af9e6c` | `pr/uvm-hmm` (wir) | `7bec34f4` (Code), `f40a2ca2` (Doku) |
+| – (PR noch nicht geöffnet; Konflikt mit `master` in `rmapi_node.c`, #1104) | Konsolengröße an GSP-RM wie Stock (`NVGMC_SI_CONSOLE_MEM_SIZE`, 615-2, Heap-Lücke) | `d9fb1c99` | `pr/gmc-console-mem-size` (wir) | Merge (Logbuch 2026-12-09) |
+| – (PR noch nicht geöffnet; Konflikt mit `master` in `ga10x.rs`) | Reserve-Heap der CPU-RM wie Stock: 64-KiB-Big-Pages, User-Register-Access-Map (615-2, Heap-Lücke) | `a5d711a3` | `pr/fb-heap-gmc-stock-reserve` (wir) | Merge (Logbuch 2026-12-09) |
+| – (PR wartet auf #964, gestapelt auf `42d3dfc3`) | NvDispApi `0xc3700901` EVENT_SET_NOTIFICATION CPU-seitig wie Stock, Aktionen für RG_SEM/WIN_SEM bei der Auslieferung (615-3b) | `1f775cdf` | `pr/disp-event-actions` (wir) | Merge (Logbuch 2026-12-09) |
 | #1122 | UVM: `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS` für R610+-Clients | `7b9986ae` | ChrisMythos | `f5dafd3d` |
 | #1025 | gsp_route: Channel-Groups vor dem Gerätespeicher in GSP-RM freigeben | `d79456d2` | Brian Kelley | `db5679b2` |
-| #1104 | PCI/ReBAR: BAR1/BAR3 nach 64-bit-BAR0, Rollback, `PCI_COMMAND`; VFIO-VM-PCI-Loch | `9bc83788` | GrowDev1 | `77468172` |
+| #1104 (in `master` gemergt als `33d6f785`) | PCI/ReBAR: BAR1/BAR3 nach 64-bit-BAR0, Rollback, `PCI_COMMAND`; VFIO-VM-PCI-Loch | `9bc83788` | GrowDev1 | `77468172`; über `master` `7f9cbe7d` ebenfalls enthalten |
 | #390 | UVM: 2-MiB-PTE vor einem 4-KiB-Schreibzugriff aufteilen | `ed299c06` | ChrisMythos | `b1daab54` |
 | #1081 | gsp_rpc: RM-Header-Encode/Decode teilen | `f335fb55` | packysauce | `17d98adb` |
-| #1096 | gpu/nvkv: GMCAPI-Header mit gsp_rpc teilen | `80378667` | packysauce | `db7aea2e` |
+| #1096 (**neuer Kopf `fbbcb17f`, nicht nachgezogen**) | gpu/nvkv: GMCAPI-Header mit gsp_rpc teilen | `80378667` | packysauce | `db7aea2e` |
 | #1011 | hwmon/rmapi: Gültigkeit von `0x2080_a097` (Auslastung) über `samplingPeriodUs`; `in0_input` (Kernspannung) über `0x2080_b201`/`b202` | `63b3ca14` | Anis Abdellatif | `ecc297f2` |
 | #1217 | ga10x: Warten auf den FB-Flush zeitlich begrenzt (100 ms) statt 1000 Lesezugriffe | `0061dff8` | upstream | `d696d5ae` |
 | #1215 | rmapi: Wurzeln der hochprioren Freigabe erst sammeln, dann freigeben (Panic in `free_channel_groups_first` beim Ende eines CUDA-Prozesses) | `0302432d` | upstream | `30632fb4` |
-| #1218 | rmapi: Event-Registrierungen fallen weg, wenn ihre Quelle freigegeben wird | `28d53ecd` | upstream | `eb7043ea` |
+| #1218 (**neuer Kopf `f64dec0f`, nicht nachgezogen**) | rmapi: Event-Registrierungen fallen weg, wenn ihre Quelle freigegeben wird (neu: in einem Durchgang) | `28d53ecd` | upstream | `eb7043ea` |
 | #1205 | gsp_route: NVA06F `GET_CONTEXT_ID` / `SET_ERROR_NOTIFIER` host-seitig (615-Tabelle: Flags 0x109 / 0x8, ohne ROUTE_TO_PHYSICAL) | `f16d970a` | upstream | `634d47d9` |
 | #1226 (per Cherry-Pick, kein Merge) | 620-Profil: `gmcapiDispatch`, 620-Anfragegrenze (nur ab 620, `DriverProfile::major`), vier neue GMCAPI-Kommandos, SET_INTERLEAVE_LEVEL ab 620 ohne RS_ACCESS_NICE (`interleave_level_permitted`), `GPU_CXL_DEVICE` 0x48 nur bei 588-Byte-Puffer, `IS_MIRRORED` nur vor 620. Unter 615 ändert sich nichts | `a9fbc08e` | ChrisMythos | `2635932a`, `4332c2d8`, `b4025899`, `07ffe2be` |
 | #1206 | `NV_ESC_RM_SHARE`: `RS_SHARE_TYPE_CLIENT` und COMPOSE, geerbte Freigabeliste mit Zugriffsmaske, PID-/Client-Ziellisten. Ersetzt unseren `pr/rm-share-type-client`; in `wip-stuff` zusätzlich unsere Trace-Zeilen, unser Knoten-Test und der Gate-Fix (siehe 2.3) | `0298c251` | Will Sparks | `9248126a` |
+| – (überholt, wird nicht eingereicht) | `RS_SHARE_TYPE_CLIENT` (ersetzt durch #1206; Zusätze siehe 2.3) | `e2a5113f` | `pr/rm-share-type-client` (wir) | Cherry-Pick `382e5617` |
 
-Stand der Köpfe am 2026-12-09: Alle Upstream-PR-Köpfe entsprechen dem aktuellen PR-Kopf in Upstream (#863 neu: `56cef886`).
+Stand der Köpfe am 2026-12-10: Alle Köpfe der Tabelle stecken in `wip-stuff` (als Vorfahre oder per Cherry-Pick),
+außer den neuen Köpfen von #1096 und #1218. #1104 ist in `master` gemergt. „Cherry-Pick“ heißt: Der PR-Kopf ist kein
+Vorfahre von `wip-stuff`; `git log wip-stuff --grep "cherry picked from commit <kopf>"` findet die Übernahme.
 
-PR-Köpfe holen und prüfen:
+PR-Köpfe holen und prüfen (vollständige Ref-Namen, weil es lokale `upr/*`-Branches gleichen Namens geben kann):
 
 ```bash
-for n in 863 964 980 1006 1011 1025 1081 1096 1104 1122 390; do
+for n in 390 863 964 980 1006 1011 1025 1081 1096 1122 1197 1198 1199 1200 1205 1206 1215 1217 1218 1226 1244 1245 1246 1247 1248; do
   git fetch -q https://github.com/nvdriver/nvdriver pull/$n/head:refs/remotes/upr/$n
-  git merge-base --is-ancestor upr/$n wip-stuff && echo "#$n aktuell" || echo "#$n NEUER KOPF"
+  h=$(git rev-parse refs/remotes/upr/$n)
+  if git merge-base --is-ancestor "$h" wip-stuff || git log -1 --format=%h --grep "cherry picked from commit $h" wip-stuff | grep -q .; then
+    echo "#$n aktuell"
+  else
+    echo "#$n NEUER KOPF"
+  fi
 done
 ```
 
@@ -138,23 +149,28 @@ Beim Neuaufbau von `wip-stuff` auf ein neueres `master` diese Punkte wieder anwe
 | #1206 plus unsere Zusätze | `9248126a`: #1206 gemergt; unser `pr/rm-share-type-client` (`5eea9c95`, `e2a5113f`) ist überholt und wird nicht als PR geöffnet | #1206 (oder `master`, falls gemergt) übernehmen, dann als Nachzügler-PR: (1) Trace-Zeilen `share (…)` / `dup refused (…)` in `gsp_route.rs`; (2) Knoten-Test `a_client_share_lets_only_the_named_client_dup` in `server_tests.rs` (spielt das COMPOSE-Muster des X-Treibers durch `gsp_forward_allowed`); (3) **Gate-Fix** `MAX_SHARED_PIDS = 4`: `Resource` wird per Wert kopiert, mit zwei 16er-Listen (168 B) erzeugt LLVM `memcpy` in `insert_resource_at`, `remove_resource_at`, `dup_object`, `gsp_forward_allowed`, `uvm_may_use_rm_object`, und das Modul-Gate schlägt fehl. Ob #1206 allein das Gate verfehlt, ist nicht gebaut, nur im Merge-Stand beobachtet |
 | §4 zwischen #1205 und #964 | beide gemergt | `set_error_notifier` (#1205, NvNotification-Layout über einen Context-DMA) und `rc_write_notifier` (#964, ContextDma-Layout) setzen beide `krcErrorSetNotifier` Slot 0 um. Zusammenführen, sobald beide auf `master` sind; das Layout nach Stock 615 klären |
 | #1226 | per Cherry-Pick; Konflikte nur in den generierten Profilen (neu erzeugt) | Wird #1226 gemergt: über `master` übernehmen, die Cherry-Picks entfallen. Im Fork zählt 620 danach 0 offene Punkte, in `wip-stuff` 8: sie stammen aus unserem RPC-Profil (#964) und der Referenz-Auffrischung (`_issueRpcLarge`, `_gpushareddataGetPollDataUnion`, `vgpuGspSetupBuffers`, die vier RPC-Handler `NVLINK_ABM_…`, `OS_ERROR_LOG`, `POST_EVENT`, `RC_TRIGGERED`, `rpc_init_gsp_trace_crash_buffer`); sie bleiben für die 620-Arbeit. Überschneidet sich mit #1202 (gleiche 620-Punkte, dort ohne Release-Bindung) |
-| `pr/desktop-boot-615` (#1200) | per Cherry-Pick bis Runde 7+ | Branch neu auf `master` mergen, PR-Kopf übernehmen |
+| Cherry-Picks eigener PRs (#1197, #1198, #1199, #1200, #1244, #1246, #1247, `pr/gmc-vblank-trace`) | per Cherry-Pick, Köpfe siehe 2.1 | Branch-Köpfe neu auf `master` mergen; die Cherry-Picks entfallen |
 
 ## 3. Prüfstand von `wip-stuff`
 
 | Prüfung | Wer | Ergebnis (Kopf) |
 |---|---|---|
-| `cargo fmt --check` | Agent | ☑ grün (`bd01c153`, 2026-12-09) |
-| `cargo clippy -D warnings` | Agent | ☑ grün (`bd01c153`) |
-| `cargo test --workspace --no-run` | Agent | ☑ baut (`bd01c153`) |
-| `make -C src/nvidia NV_RS_KERNEL_IBT=1` + `check_kernel_module.py --object-only` (GOT, memcpy, Stack) | Agent | ☑ grün (`bd01c153`): 0 GOT, 0 memcpy/memset/memmove, IBT-Gate aktiv, 0 nicht zuordenbare Namen; **größter Stack 1016 von 1024 Byte**, kaum Luft |
-| `driver_profile.py generate --check` | Agent | ☑ 3 Profile aktuell (`bd01c153`) |
+| `cargo fmt --check` | Agent | ☑ grün (`6dcb7c52`, 2026-12-10) |
+| `cargo clippy -D warnings` | Agent | ☑ grün (`6dcb7c52`) |
+| `cargo test --workspace --no-run` | Agent | ☑ baut (`6dcb7c52`) |
+| `make -C src/nvidia NV_RS_KERNEL_IBT=1` + `check_kernel_module.py --object-only` (GOT, memcpy, Stack) | Agent | ☑ grün (`6dcb7c52`): 0 GOT, 0 memcpy/memset/memmove, IBT-Gate aktiv; **größter Stack 1016 von 1024 Byte**, kaum Luft |
+| `driver_profile.py generate --check` | Agent | ☑ 3 Profile aktuell (`6dcb7c52`) |
+| hwmon-Fixture (`tests/hwmon-mock`) | Agent | ☑ kompiliert (`6dcb7c52`), nicht ausgeführt |
 | `cargo test --workspace` | Nutzer | ☑ 0 Fehler, als Teil von `validate_all.sh` (unten) |
 | `make modules` (inkl. `check_kernel_module.py` am `.ko`) | Nutzer | ☑ `passed: true`, Stack 1016, IBT aktiv, auf `342ceb62` (2026-12-09); der Trial baute auf `cbb8644a` `nvidia_rs.ko` sha256 `8760f706…`, Gate dort bestanden |
 | `sh tools/validate_all.sh` (voller Gate) | Nutzer | ☑ im `prepare` des H0-Trials auf `cbb8644a` (Code `7bec34f4`, Arbeitsbaum als `-dirty` markiert): 2216 Tests bestanden, 0 Fehler; `live` dort per `--offline` übersprungen, auf `342ceb62` von Hand per `sudo python3 tools/run_live_control.py` **passed**. SKIP: `parity_ledger_strict` (keine Stock-580-Module), `gsp_620_headers`, `gp106_oracles` |
-| Trial-Skript `pr/trial-health-driver-tasks` | Agent | ☑ `bash -n`, shellcheck ohne neue Befunde, `driver_task` gegen nachgebautes `/proc`; nicht auf der Maschine gelaufen |
+| Trial-Skript `pr/trial-health-driver-tasks` (#1247) | Agent | ☑ `bash -n`, shellcheck ohne neue Befunde (Stand `270c3023`); nicht auf der Maschine gelaufen |
+| Desktop-Skripte `pr/desktop-boot-615` (#1200) | Agent | ☑ `bash -n`, shellcheck nur bekannte SC1090/SC1091, `py_compile` der Offline-Tests (Stand `a4818504`); Tests nicht ausgeführt |
 
-## 4. Was funktioniert (Befunde vom 2026-12-09)
+Die Nutzer-Zeilen (`cargo test`, `make modules`, `validate_all.sh`) stammen vom 2026-12-09 und gelten für den damaligen
+Kopf. Seitdem baut der Nutzer `make modules` für jeden Desktop-Lauf selbst; ein voller Gate auf dem aktuellen Kopf steht aus.
+
+## 4. Was funktioniert (Befunde vom 2026-12-09 und 2026-12-10)
 
 ### In Upstream und damit auch hier
 
@@ -177,14 +193,24 @@ Beim Neuaufbau von `wip-stuff` auf ein neueres `master` diese Punkte wieder anwe
 - R620/R595-Userspace über die GSP-RM-Firmware von 580 (#992, #1013, #1014) und der Ada-Modeset-Fix mit der
   580-Schnittstelle (#1027).
 
-### Zusätzlich nur in `wip-stuff` (alles [OFF], nichts davon lief auf der Karte)
+### Zusätzlich nur in `wip-stuff`
 
+**[HW] auf der RTX 4090 (2026-12-10, Stage 1: `nvidia_rs` + Modeset-Bridge + Stock-`nvidia-modeset`/`nvidia-drm` 615):**
+- X mit drei Monitoren, sddm, Openbox-Desktop; 10 X-Neustarts hintereinander ohne Fehler.
+- OpenGL ohne root (glmark2 26009), Vsync 144 Hz nach dem NV9010-Fix (`pr/gmc-vblank-trace`).
+- Vulkan: vkcube, MTG Arena über Proton ~30 min.
+- hwmon über RUSD (`pr/gmc-hwmon`, #1244): `sensors` zeigt Temperatur, Leistung und das 500-W-Limit; temp max/crit und
+  in0 liefern `-ENODATA`. Die #1244-Runde vom Abend (Frische, Beobachter) lief noch nicht auf der Karte.
+- **Offen [HW]:** CUDA `cuInit` 999 (in 615-1 lief `cuda_basic.py` noch), VDPAU fällt auf Software zurück,
+  mpv/libplacebo `VK_ERROR_INITIALIZATION_FAILED`; Diagnose-Fall 11 steht aus. `0x20800146` → `STATE_IN_USE`
+  (6× in der Steam/Chromium-Sitzung) noch nicht gegen Stock geprüft.
+
+**[OFF] nur offline:**
 - **#964:** Events je Release, RC-Error-Benachrichtigung, Hotplug-Notifier 1, RPC-Profile je Release.
 - **#863:** NV2082-Fix und Core-Resume-Deadline. Der NV2082-Fix fehlt in Upstream noch.
-- **`pr/gmc-hwmon`:** hwmon-Werte (Temperatur, Leistung) aus dem RUSD-Puffer im GMCAPI-Modus.
 - **UVM-Korrekturen:** #980, #390, #1122. #1122 ist für die 615/620-libcuda relevant.
-- **#1104:** ReBAR- und BAR-Korrekturen; betrifft die 4090 mit großem BAR1.
 - **#1025:** Freigabereihenfolge in GSP-RM.
+- **HMM** jenseits von H0 (H1–H5).
 
 ## 5. Plan bis zum Spielen
 
@@ -207,11 +233,11 @@ Statuswerte: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. **Owne
 |---|---|---|---|---|
 | **615-0** | `wip-stuff` baut und besteht Tests und Gate | A + N | ☑ (2026-12-09, Modul sha256 `46791da3…6ef0`) | Abschnitt 3 komplett grün |
 | **615-1** | Compute-Trial 615 auf der 4090 mit `wip-stuff` | N | ☑ inhaltlich (`run-20261209-135225`; `result=fail` nur wegen der FB-Sonde, s. 615-2) | wie in der 615-Trial-Doku; zusätzlich hwmon-Werte in `nvidia-smi -q -d TEMPERATURE,POWER` plausibel und keine RC-/Event-Fehler im `dmesg` |
-| **615-2** | Compute-Lücken von 615 schließen | A, dann N | ◐ (Heap-Lücke: 0x200000 von 0x5f0000 behoben, Reserve-Heap = Stock) | jede Lücke unten erledigt oder begründet offen |
+| **615-2** | Compute-Lücken von 615 schließen | A, dann N | ◐ (Heap-Lücke: 0x200000 von 0x5f0000 behoben, Reserve-Heap = Stock; neu offen seit 2026-12-10: CUDA `cuInit` 999 im Desktop-Betrieb) | jede Lücke unten erledigt oder begründet offen |
 | **615-H** | **HMM** (Pflicht, Nutzer 2026-12-09: „HMM sollte definitiv für 6xx Treiber und Modelle, die es unterstützen, implementiert sein“) | A, dann N | ◐ H0 auf der Karte ☑ [HW], H1–H5 offen | `UVM_PAGEABLE_MEM_ACCESS` = 1 und `UVM_MM_INITIALIZE` = `NV_OK` wie Stock 615; `malloc()`-Speicher auf der GPU nutzbar (CUDA-Sample mit Systemspeicher-Zeiger) ohne GPU-Fault; Abschnitt „615-H“ unten |
-| **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (Prüfung: Offline-Tests und Symbolkonformität gegen 615), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls) | A, dann N | ◐ 3a ☑ offline (`809be5f9`, Karte steht aus), 3b ☐ | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
-| **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | A, dann N | ◐ Stage-1-Skripte für 615 ☑ offline (`b3602ace`), Karte steht aus; auf Void nicht direkt nutzbar (unten) | Bild, Hotplug, Suspend; A1/A3 grün |
-| **615-5** | Spielen, Spur A2 | N | ☐ | Steam/Proton/Vulkan läuft ohne GPU-Fault |
+| **615-3** | **Display 615**, zwei Teil-PRs: **3a** Bridge zur Stock-`nvidia-modeset.ko` (#1199), **3b** Display über den GMCAPI-Pfad (Klassen, Channels, NV0073-Controls; NV9010-Fix `pr/gmc-vblank-trace`, `pr/disp-event-actions`) | A, dann N | ☑ [HW] 2026-12-10: Stock-`nvidia-modeset`/`nvidia-drm` 615 laden über die Bridge, Core-Channel und Mode-Set auf drei Monitoren, Vsync 144 Hz | Stock-`nvidia-modeset`/`nvidia-drm` 615 laden, der Core-Channel kommt hoch, ein Mode-Set gelingt |
+| **615-4** | Desktop-Trial Spur A mit der installierten 615-Userspace | A, dann N | ◐ [HW] Desktop läuft (sddm, Openbox, X-Neustarts) mit den Stage-1-Skripten (#1200); offen: Hotplug, Suspend, A1/A3 formal | Bild, Hotplug, Suspend; A1/A3 grün |
+| **615-5** | Spielen, Spur A2 | N | ◐ [HW] Vulkan/Proton läuft (MTG Arena ~30 min); offen: CUDA `cuInit` 999, VDPAU, mpv-Vulkan (Diagnose-Fall 11) | Steam/Proton/Vulkan läuft ohne GPU-Fault |
 
 #### 615-2: Compute-Lücken
 
@@ -709,12 +735,14 @@ und eventuelle Display-Unterschiede kommen dazu.
 
 ### Hardware (Nutzer), noch nie gelaufen
 
-- Desktop A1/A3;
+- Diagnose-Fall 11 (CUDA, VDPAU, mpv-Vulkan);
+- hwmon nach der #1244-Runde (`sensors` einmal und mit `watch -n5`);
+- Desktop Hotplug, Suspend, A1/A3 formal;
 - #32 Regops (nach Plan-PR 6);
-- #19 alle Profile auf der Karte (620 und 621; erst nach den 32 offenen Profilpunkten, Abschnitt 4).
+- #19 alle Profile auf der Karte (620 und 621; erst nach den offenen Profilpunkten, Abschnitt 4).
 
-Gelaufen und damit hier gestrichen: 615-1 mit `wip-stuff` (`run-20261209-135225`) und der H0-Trial
-(`run-20261209-155907`), beide Abschnitt 5.
+Gelaufen und damit hier gestrichen: 615-1 mit `wip-stuff` (`run-20261209-135225`), der H0-Trial
+(`run-20261209-155907`) und der Stage-1-Desktop (2026-12-10), alle Abschnitt 5.
 
 Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der Trial startet per sysrq neu, außer mit
 `sudo NO_REBOOT=1 …`; eine Kernel-Panic startet über `panic=30` trotzdem neu.
@@ -727,19 +755,21 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 | #1037 | `24c07836` | Der Live-Gate akzeptiert 580.196.07-Firmware. Hilft dem Nutzer, der keine 580.178.04-Firmware hat |
 | #1082 | `79bc43d5` | Integrationspläne je Generation; ändert die Zahl der Gate-Schritte (AGENTS.md nennt 36/36) |
 | #1128 | `d110e443` | #1034-Serie: Auswahl von Display-, Media- und Link-Schnittstellen in `display.rs`/`nvlink.rs`/`multi_gpu.rs` umgebaut. Reiner Umbau, für die 4090 nicht nötig. Mergt sauber |
-| #1129 | `34898ae8` | #1034-Serie: gemeinsamer Firmware-Probe (`gsp_image::probe_firmware`) für `ga10x_gsp`/`gsp_bringup`. Umbau des GSP-Startpfads der 4090 ohne neue Fähigkeit; nicht ohne Not übernehmen. Mergt sauber |
-| #1130 | `d054e24a` | #1034-Serie: Engine-Freigabe aus begrenzten Masken (`ExposedEngines`, `filter_ce_caps`). Berührt die CE-Caps-Antwort `0x2080_2a0a` der 4090 (dort laut [O] stock `e2` für die Async-CEs); Gleichwertigkeit nicht geprüft. Mergt sauber, kollidiert mit #1131 |
-| #1131 | `0dfeb20d` | #1034-Serie: Split-RM-Init über `StartupPlan`. Umbau der Init-Reihenfolge der 4090; Konflikt mit `wip-stuff` in `ga10x.rs` und mit #1130 |
-| #1227 | `1029c968` | GSP-RM-Kanäle und -Geräte vor dem Abbau der Client-DMA freigeben (abruptes Prozessende: IO_PAGE_FAULT, MMU_FAULT_QUEUED, RC), nicht bestätigte Clients bleiben gepinnt, `drop_subtree` von unten nach oben. **Nicht übernommen:** Es ist eine Alternative zu #1025, das `wip-stuff` schon hat (Channel-Groups zuerst), und baut den Abbau in `gsp_route.rs` um; vier Konflikte mit #964 (Zustellung vor dem Free, Nonstall-Aktionen, `gsp_forget_posts`, `retire_channels_host`). Wieder ansehen, sobald beim Beenden eines Programms auf der 4090 IOMMU- oder MMU-Faults auftreten, oder wenn #1227 auf `master` landet |
-| #1224 | `a57dc43b` | CONTINUATION_RECORD auf dem GMC-Pfad. Unter 615 bisher nicht gebraucht; vor allem für 620 |
-| #1230 | `93714125` | Reine UVM-Push-Encoder für AD10x (CE-Copy/Memset/Semaphore, Host-WFI/Membar/TLB-Invalidate/Replay/Cancel, GPFIFO-Arithmetik) mit Oracle-Vektoren aus den Stock-Quellen (620.73.04), ohne Aufrufer. Baustein für einen UVM-Kernel-Kanal auf GSP-RM-GPUs (den nvidia_rs dort nicht hat), also für HMM H2+ und Migration; für Display/Vsync nicht nötig. Die Encoder sind unter 615 gleich (615→620 nur toter Code `turing_membar_after_transfer` und das Lesen des Work-Submit-Tokens, beides nicht im PR). §4: `method_inc`/`method_noninc` und `DMA_SEC_OP_*` gibt es schon in `uvm/pushbuffer.rs`. Übernehmen, wenn der Kernel-Kanal drankommt |
+| #1130 | `3e3bdab2` | #1034-Serie: Engine-Freigabe aus begrenzten Masken (`ExposedEngines`, `filter_ce_caps`). Berührt die CE-Caps-Antwort `0x2080_2a0a` der 4090 (dort laut [O] stock `e2` für die Async-CEs); Gleichwertigkeit nicht geprüft. Mergt sauber, kollidiert mit #1131 |
+| #1131 | `a5740277` | #1034-Serie: Split-RM-Init über `StartupPlan`. Umbau der Init-Reihenfolge der 4090; Konflikt mit `wip-stuff` in `ga10x.rs` und mit #1130 |
+| #1227 | `30eb948c` | GSP-RM-Kanäle und -Geräte vor dem Abbau der Client-DMA freigeben (abruptes Prozessende: IO_PAGE_FAULT, MMU_FAULT_QUEUED, RC), nicht bestätigte Clients bleiben gepinnt, `drop_subtree` von unten nach oben. **Nicht übernommen:** Es ist eine Alternative zu #1025, das `wip-stuff` schon hat (Channel-Groups zuerst), und baut den Abbau in `gsp_route.rs` um; vier Konflikte mit #964 (Zustellung vor dem Free, Nonstall-Aktionen, `gsp_forget_posts`, `retire_channels_host`). Wieder ansehen, sobald beim Beenden eines Programms auf der 4090 IOMMU- oder MMU-Faults auftreten, oder wenn #1227 auf `master` landet |
+| #1224 | `0346ac22` | CONTINUATION_RECORD auf dem GMC-Pfad. Unter 615 bisher nicht gebraucht; vor allem für 620 |
+| #1230 | `7a3a7efd` | Reine UVM-Push-Encoder für AD10x (CE-Copy/Memset/Semaphore, Host-WFI/Membar/TLB-Invalidate/Replay/Cancel, GPFIFO-Arithmetik) mit Oracle-Vektoren aus den Stock-Quellen (620.73.04), ohne Aufrufer. Baustein für einen UVM-Kernel-Kanal auf GSP-RM-GPUs (den nvidia_rs dort nicht hat), also für HMM H2+ und Migration; für Display/Vsync nicht nötig. Die Encoder sind unter 615 gleich (615→620 nur toter Code `turing_membar_after_transfer` und das Lesen des Work-Submit-Tokens, beides nicht im PR). §4: `method_inc`/`method_noninc` und `DMA_SEC_OP_*` gibt es schon in `uvm/pushbuffer.rs`. Übernehmen, wenn der Kernel-Kanal drankommt |
 | #1234 | `ee93a71a` | Gemeinsamer Kernel-CE-Kanal-Konstruktor (`kchan`, `ga10x_kchan`, nach `ceutilsConstruct_IMPL`, R580 und GMCAPI), per Default unbenutzt, plus „retained“-VA-Einträge in `ga10x_objects` für dessen Rollback (ändert auch `drop_mirror_slot` bei unbestätigtem Free). Zusammen mit #1230 der Baustein für den UVM-Kernel-Kanal (HMM ab H2). Konflikte mit `wip-stuff` in `ga10x.rs`, `ga10x_objects.rs`, `gsp_route.rs`. Übernehmen, wenn der Kernel-Kanal drankommt |
 | #1231, #1232 | `9a8a3535`, `54a156ad` | Neue reine UVM-Module (`r620_irq`/`r620_faults`, `managed` mit LRU-Eviction), bei uns nicht vorhanden und nicht verdrahtet; für H1+ beobachten |
 | #1233, #1236, #1240, #1241 | – | Stage 2 (eigenes `nvidia_rs_modeset`/`nvidia_rs_drm`): R620-Explicit-Sync/VRR/LUT, DP-1.4a-DSC, PRIME-Staging, Ada-D0b/620-NVKMS-ABI. Für Stage 1 (Stock-`nvidia-modeset`) nicht relevant |
 | #1237 | `4b2c6c00` | Fork-Merge (GA102/GA106-Arbeit), nicht für uns |
-| #1239 | `1f60a613` | Ist `wip-stuff` selbst (Kopf zum Zeitpunkt der Durchsicht), als Upstream-PR geöffnet |
+| #1239 | `615c33ba` | Ist `wip-stuff` selbst, als Upstream-PR geöffnet; der Kopf folgt `wip-stuff` |
 | #1188 | `533242df` | GR-Puffer mit Copyback, Budget für 40 GR-Kontexte. Erst bei vielen gleichzeitigen GL/CUDA-Kontexten |
-| #1214, #1225 | | 620/621: Interrupt-Tabelle, `DISP_LOW`, NV0073-Größen, GMCAPI-Dispatch. 615 hat laut #1214 die 580-Größen |
+| #1202 | `0ec28c53` | Fuzz-Abdeckung der 621.73.03-Control-Tabelle auf modelliertem AD102; überschneidet sich mit #1226 bei den 620-Punkten |
+| #1250 | `f2890b36` | `ga10x_gsp`: Radix3-Firmware-Image seitenweise allokieren, PCI-Leases mit dem DMA-Kontext aufgeben. Berührt den GSP-Start der 4090; noch nicht durchgesehen |
+| #1242, #1243, #1249 | – | Doku (GB203-Feldbericht, Übernahme-Anleitung, GB203-Smoke). Nicht für uns |
+| #1214, #1225 | `93de7894`, `85e695df` | 620/621: Interrupt-Tabelle, `DISP_LOW`, NV0073-Größen, GMCAPI-Dispatch. 615 hat laut #1214 die 580-Größen |
 
 ## 8. Fakten für die Arbeit am Code
 
@@ -763,6 +793,12 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-10
+
+- **Handoff-Listen nachgezogen:** Kopfblock (Basis: `master` 3 Commits weiter), Abschnitt 2 (Aufbau; 2.1 mit den
+  Upstream-Nummern der eigenen PRs #1197–#1200, #1244–#1248, den noch nicht geöffneten Branches, #1104 in `master`
+  gemergt, neue Köpfe von #1096 und #1218 noch nicht nachgezogen; Prüfschleife zählt Cherry-Picks), Abschnitt 3
+  (Agent-Prüfungen auf `6dcb7c52`), Abschnitt 4 (Desktop-Befunde [HW] vom 2026-12-10), Abschnitt 5 (615-3 ☑ [HW],
+  615-4/615-5 ◐ [HW]), Abschnitt 6 (Hardware-Liste), Abschnitt 7 (#1129 in `master` gemergt, neue Köpfe, #1202, #1250).
 
 - **#1244 Runde (`pr/gmc-hwmon` `9d1ac934`, hier `6dcb7c52`):** (1) Eine RUSD-Sektionsänderung wird auf den Lesezugriff davor datiert; nach einer Lesepause über der Altersgrenze (bei 500 ms Intervall 2 s) wird sie nicht ausgeliefert. Damit langsame Leser (`watch -n5 sensors`, einmaliges `sensors`) trotzdem Werte sehen, pollt der hwmon-Adapter einen Live-Limits-Provider (RUSD) selbst alle `hwmon_poll_ms` (Delayed Work, stoppt ohne Provider, wird beim Unregister abgebrochen). Das erste `sensors` direkt nach dem Link bleibt leer (Baseline). (2) Live-Limits (temp1_max/crit, power1_cap) verfallen mit der Live-Altersgrenze und fallen bei Fehlschlag und `-ENODEV` weg; statische Limits (580-Pfad) bleiben. (3) Lehnt GSP-RM die Union wegen der hwmon-Bits ab, schickt ein Objekt-Update die Objekt-Union allein und verwirft die Kernel-Maske (hwmon fragt nach 10 s erneut). Geprüft: fmt, clippy, `--no-run`, IBT-Build, Gate True 1016, hwmon-Fixture kompiliert. **HW offen:** `sensors` einmal und mit `watch -n5` prüfen.
 
