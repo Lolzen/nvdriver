@@ -389,20 +389,15 @@ impl<A: RmAlloc> Table<A> {
         status::OK
     }
 
-    /// `eventDestruct_IMPL`: the registration leaves the source's list.
-    /// Returns the removed [`Event`] (if any) so callers can cancel/drain any queued
-    /// kernel callbacks for that registration.
-    pub fn destruct(&mut self, client: u32, handle: u32) -> Option<Event> {
-        let mut removed = None;
-        let len = self.events.len();
-        for idx in 0..len {
-            if self.events[idx]
-                .is_some_and(|event| event.client == client && event.handle == handle)
-            {
-                removed = self.events.clear_slot(idx).or(removed);
-            }
-        }
-        removed
+    /// `eventDestruct_IMPL` and `CliDelObjectEvents`: one registration that is the event
+    /// `handle`, or is on the freed object `handle`, leaves its list.
+    pub fn release(&mut self, client: u32, handle: u32) -> Option<Event> {
+        let idx = self.events.iter().position(|slot| {
+            slot.is_some_and(|event| {
+                event.client == client && (event.handle == handle || event.source == handle)
+            })
+        })?;
+        self.events.clear_slot(idx)
     }
 }
 

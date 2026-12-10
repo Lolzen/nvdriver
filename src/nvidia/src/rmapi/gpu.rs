@@ -8678,7 +8678,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         }
         let result = self.child(object, Kind::Event);
         if result != status::OK {
-            self.classes.events.destruct(client, object.handle);
+            self.classes.events.release(client, object.handle);
         }
         result
     }
@@ -9750,18 +9750,17 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
     fn destruct(&mut self, object: &ObjectRef) {
         #[cfg(test)]
         self.classes.destroyed.push(object.handle);
+        // An event's own registration, and (rmapiFreeResourcePrologue) those on a freed source.
+        while let Some(ev) = self.classes.events.release(object.client, object.handle) {
+            if ev.callback_fn != 0 {
+                self.os.cancel_kernel_event(ev.gpu_id, ev.client, ev.handle);
+            }
+        }
         match self
             .classes
             .find(object.client, object.handle)
             .map(|entry| entry.kind)
         {
-            Some(Kind::Event) => {
-                if let Some(ev) = self.classes.events.destruct(object.client, object.handle) {
-                    if ev.callback_fn != 0 {
-                        self.os.cancel_kernel_event(ev.gpu_id, ev.client, ev.handle);
-                    }
-                }
-            }
             Some(Kind::EngineObject) => {
                 let classes = &mut *self.classes;
                 let view = View {
