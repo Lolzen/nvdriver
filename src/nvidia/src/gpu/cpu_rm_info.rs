@@ -20,7 +20,7 @@
 //!
 //! `NV2080_CTRL_CMD_GPU_GET_INFO_V2` (subdevice_ctrl_gpu_kernel.c `getGpuInfos`): `DMABUF_CAPABILITY` (0x3d) is YES
 //! when `osDmabufIsSupported()` (`CONFIG_DMA_SHARED_BUFFER`; nvidia_rs always builds its dma-buf exporter, so the
-//! kernel has it) and the CPU is not ppc64le.
+//! kernel has it) and the CPU is not ppc64le; `GPU_CXL_DEVICE` (0x48, added in 620) is NO (0) on PCIe GPUs.
 
 /// The registers the CPU-RM reads from PCI config space for the link-capability indices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,6 +39,7 @@ pub const BUS_INFO_INDEX_COHERENT_DMA_FLAGS: u32 = 0x0b;
 pub const BUS_INFO_INDEX_NONCOHERENT_DMA_FLAGS: u32 = 0x0c;
 pub const BUS_INFO_INDEX_PCIE_BOARD_LINK_CAPS: u32 = 0x16;
 pub const GPU_INFO_INDEX_DMABUF_CAPABILITY: u32 = 0x3d;
+pub const GPU_INFO_INDEX_GPU_CXL_DEVICE: u32 = 0x48;
 
 /// CTXDMA (0:0) | GPUGART (2:2)
 const DMA_FLAGS_CTXDMA_GPUGART: u32 = 0x5;
@@ -76,6 +77,7 @@ pub const fn bus_info(index: u32, caps: LinkCaps) -> Option<u32> {
 pub const fn gpu_info(index: u32) -> Option<u32> {
     match index {
         GPU_INFO_INDEX_DMABUF_CAPABILITY => Some(1),
+        GPU_INFO_INDEX_GPU_CXL_DEVICE => Some(0),
         _ => None,
     }
 }
