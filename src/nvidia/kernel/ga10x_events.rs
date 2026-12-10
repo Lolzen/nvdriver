@@ -187,6 +187,8 @@ pub(crate) struct Events {
     /// Consecutive level-triggered stall fires without hardware source ack; masks slot at 8 to prevent IRQ storms.
     unhandled_gsp: AtomicU32,
     unhandled_disp: AtomicU32,
+    /// Times the hard IRQ masked `SLOT_DISP` after unacknowledged fires (diagnostic, read by `set_vblank_intr`).
+    disp_masked: AtomicU32,
 }
 
 const INTR: u32 = 0xb8_0000;
@@ -635,6 +637,7 @@ unsafe extern "C" fn ga10x_top(ctx: *mut c_void, _vector: u32) -> u32 {
             } else if e.unhandled_disp.fetch_add(1, Ordering::Relaxed) >= 7 {
                 // Unacknowledged level-triggered display vector: mask its leaf bit so it cannot storm.
                 e.mask_slot(SLOT_DISP);
+                e.disp_masked.fetch_add(1, Ordering::Relaxed);
             }
         }
         // Queue non-DISP slots into `e.pending`, plus `SLOT_DISP` only when AWAKEN/WIN_SEM/RG_SEM
@@ -966,6 +969,20 @@ pub(crate) fn set_vblank_intr(g: &mut Ga10xGpu, head: u32, enable: bool) {
     } else {
         wr(g.ev.pci, en_reg, cur & !PDISP_HEAD_TIMING_VBLANK_BIT);
     }
+    crate::gsp_route::trace(
+        b"vblank intr (head, enable, EN before, EN after)\0",
+        head,
+        u32::from(enable),
+        cur,
+        rd(g.ev.pci, en_reg),
+    );
+    crate::gsp_route::trace(
+        b"vblank intr state (DISP seen, unhandled DISP, DISP masked, armed)\0",
+        g.ev.seen[SLOT_DISP].load(Ordering::Relaxed) as u32,
+        g.ev.unhandled_disp.load(Ordering::Relaxed),
+        g.ev.disp_masked.load(Ordering::Relaxed),
+        u32::from(g.ev.armed.load(Ordering::Acquire)),
+    );
 }
 
 /// The deferred retry (rmapi_node.c's work item, under the RM API node's lock): every slot still pending on a GA10x
@@ -1126,6 +1143,7 @@ const GSP_EVENT_EMPTY: core::cell::UnsafeCell<Events> = core::cell::UnsafeCell::
     busy: AtomicU64::new(0),
     unhandled_gsp: AtomicU32::new(0),
     unhandled_disp: AtomicU32::new(0),
+    disp_masked: AtomicU32::new(0),
 });
 const GSP_SLOT_FREE: u32 = 0;
 const GSP_SLOT_INIT: u32 = 1;
