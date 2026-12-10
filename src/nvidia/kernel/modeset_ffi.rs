@@ -229,6 +229,7 @@ unsafe fn vblank_cb_add(
             crate::rmapi_node::query_object_gpu_id(h_client, h_parent)
         };
         let Some(gpu_id) = gpu_id_opt else {
+            vblank_trace(b"vblank cb add refused: parent (client, parent)\0", h_client, h_parent, 0, 0);
             return nv_rs_core::rmapi::status::INVALID_OBJECT_PARENT.0;
         };
         if p_proc == 0 || head >= 8 {
@@ -348,7 +349,8 @@ unsafe fn handle_nvos61_vblank_cb(nvos61: *mut u8, guard: LockGuard) {
 /// here for both GSP-RM and non-GSP GPUs. Stock `nvidia-modeset.ko` registers every VBLANK callback this way
 /// (`nvRmAddVBlankCallback`, `nvkms-rm.c`). Params (32 bytes): `pProc` +0x00, `LogicalHead` +0x08, `pParm1` +0x10,
 /// `pParm2` +0x18. `nvos64` is `NVOS64_PARAMETERS`: `hRoot` +0x00, `hObjectParent` +0x04, `hObjectNew` +0x08,
-/// `pAllocParms` +0x10, `paramsSize` +0x20.
+/// `pAllocParms` +0x10. Its `paramsSize` is not read: stock takes the size from the class (`rmapiParamsCopyInit`,
+/// 615 `alloc_free.c:138`), and `nvRmApiAlloc` leaves it 0 (`nvkms-rmapi-dgpu.c:37-45`).
 #[inline(never)]
 unsafe fn alloc_vblank_callback(nvos64: *const u8) -> u32 {
     unsafe {
@@ -356,11 +358,12 @@ unsafe fn alloc_vblank_callback(nvos64: *const u8) -> u32 {
         let h_parent = ptr::read_unaligned(nvos64.add(0x04) as *const u32);
         let h_object = ptr::read_unaligned(nvos64.add(0x08) as *const u32);
         let params = ptr::read_unaligned(nvos64.add(0x10) as *const u64) as *const u8;
-        let size = ptr::read_unaligned(nvos64.add(0x20) as *const u32);
-        if params.is_null() || size < 32 {
+        if params.is_null() {
+            vblank_trace(b"vblank cb alloc refused: no params (client, handle)\0", h_client, h_object, 0, 0);
             return 0x1f; // NV_ERR_INVALID_ARGUMENT
         }
         if h_object == 0 || vblank_cb_registered(h_client, h_object) {
+            vblank_trace(b"vblank cb alloc refused: handle (client, handle)\0", h_client, h_object, 0, 0);
             return nv_rs_core::rmapi::status::INSERT_DUPLICATE_NAME.0;
         }
         vblank_cb_add(
