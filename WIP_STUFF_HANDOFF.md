@@ -6,7 +6,7 @@ hier weiterarbeitet.
 | | |
 |---|---|
 | Zuletzt aktualisiert | 2026-12-10 |
-| Kopf von `wip-stuff` (Code) | `3f228aee` (Cherry-Pick `pr/gmc-hwmon` `0071e419`, #1244: Beobachter-Takt, Leermasken-Fallback); davor `6dcb7c52` (Cherry-Pick `9d1ac934`, #1244 Runde: RUSD-Frische, Live-Limits, Objekt-Fallback); davor `f577731d` (Cherry-Pick `pr/trial-health-driver-tasks` `270c3023`, #1247). Ältere Köpfe stehen im Logbuch (Abschnitt 9); welcher PR-Kopf wie in `wip-stuff` steckt, in Abschnitt 2.1 |
+| Kopf von `wip-stuff` (Code) | `a0da141e` (Cherry-Pick `pr/gmc-hwmon` `a4acc659`, #1244: Neustart des Beobachters dokumentiert); davor `3f228aee` (Cherry-Pick `0071e419`, #1244: Beobachter-Takt, Leermasken-Fallback); davor `6dcb7c52` (Cherry-Pick `9d1ac934`, #1244 Runde: RUSD-Frische, Live-Limits, Objekt-Fallback); davor `f577731d` (Cherry-Pick `pr/trial-health-driver-tasks` `270c3023`, #1247). Ältere Köpfe stehen im Logbuch (Abschnitt 9); welcher PR-Kopf wie in `wip-stuff` steckt, in Abschnitt 2.1 |
 | Basis `upstream/master` | zuletzt gemergt `7f9cbe7d` (#1221); aktuelles `upstream/master` `f2ccce07` ist 3 Commits weiter (#1176, #1194, #1220), noch nicht gemergt (Stand 2026-12-10) |
 | Nächster Schritt | **Stand 2026-12-10 abends:** Stage 1 unter 615 auf der RTX 4090 läuft als Desktop [HW]: X und sddm mit Composition Pipeline, drei Monitore, Vsync 144 Hz (NV9010-Fix), OpenGL ohne root, Vulkan (vkcube, MTG Arena über Proton ~30 min), hwmon über RUSD (sensors: Temperatur, Leistung, Limit). **Nutzer:** nach `git pull` und `make modules` + `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09` einmal `nv1` prüfen (Neuladen arbeitet mit privaten Kopien und verlangt eine Signatur; ohne MOK-Schlüssel `NV_RS_ALLOW_UNSIGNED=1` in nvdiag Fall 1); `sensors` einmal und mit `watch -n5` prüfen (#1244-Runde); dann Diagnose-Fall 11 (CUDA `cuInit` 999, VDPAU, mpv/libplacebo-Vulkan). **Agent:** `0x20800146` → `STATE_IN_USE` gegen Stock prüfen; nach Fall 11 die CUDA-Ursache; `upstream/master` (3 Commits) und die neuen Köpfe von #1096 und #1218 nachziehen. **PRs:** offene eigene Upstream-PRs und noch nicht eingereichte Branches stehen in Abschnitt 2.1 (Spalte „Upstream-PR“) |
 
@@ -81,7 +81,7 @@ rustfmt in `rmapi_engine.rs` und `uvm_interface_ffi.rs`). Stand 2026-12-10: Kopf
 | #1198 | `subDeviceId` innerhalb von `DRF_MASK` annehmen wie 615 `kchannelConstruct` | `f034243e` | `pr/gmc-subdevice-id-mask` (wir) | Cherry-Pick `da7573d2` |
 | #1199 | Modeset-Bridge für die Stock-`nvidia-modeset.ko` eines Treiberprofils (615-Form: `reset_aware`, `is_soc_disp`, Version je Profil; 615-3a) | `66053ef9` | `pr/modeset-bridge-615` (wir) | Merge `809be5f9`, danach Cherry-Picks bis `8e690f20` |
 | #1200 | Stage-1-Desktop (`install_desktop_boot.sh`, `reload_stage1.sh`) je installiertem Release 580.x/615.71.09, gemeinsame Regel `tools/desktop_release.sh`; Signaturpflicht mit `NV_RS_ALLOW_UNSIGNED`, private Kopien (615-4) | `a4818504` | `pr/desktop-boot-615` (wir) | Merges `90fd8436` u. a., danach Cherry-Picks bis `5ecdd551` |
-| #1244 | hwmon aus dem RUSD-Puffer im GMCAPI-Modus (Kernel-Maske beim Link, Frische je Sektion, Live-Limits, periodischer Beobachter im Adapter, Objekt-Fallback) | `0071e419` | `pr/gmc-hwmon` (wir) | Merge `afdea3ef`, danach Cherry-Picks `d7ff9e5d`, `6dcb7c52`, `3f228aee` |
+| #1244 | hwmon aus dem RUSD-Puffer im GMCAPI-Modus (Kernel-Maske beim Link, Frische je Sektion, Live-Limits, periodischer Beobachter im Adapter, Objekt-Fallback) | `a4acc659` | `pr/gmc-hwmon` (wir) | Merge `afdea3ef`, danach Cherry-Picks `d7ff9e5d`, `6dcb7c52`, `3f228aee`, `a0da141e` |
 | #1245 | SET_INTERLEAVE_LEVEL: GSP-Fehler → NOT_SUPPORTED wie Stock (615-2) | `b27f61a7` | `pr/interleave-gsp-not-supported` (wir) | `4051a09b` |
 | #1246 | Trace, warum GSP-RM eine GA10x-Kanal-Allokation ablehnt | `601aa9d7` | `pr/gmc-channel-refusal-trace` (wir) | Cherry-Pick `344c1234` |
 | #1247 | Trial-Skript: Gesundheitsprüfung zählt nur Treiber-Tasks (f2fs-Fehlalarm), Stacks hängender Tasks, maskierte Namen | `270c3023` | `pr/trial-health-driver-tasks` (wir) | Merge `c9071814`, danach Cherry-Pick `f577731d` |
@@ -793,6 +793,10 @@ Davor jeweils `HANDOFF.md` aktualisieren und den vollen Gate laufen lassen. Der 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-10
+
+- **#1244 Runde 3 (`a4acc659`, hier `a0da141e`, nur Kommentar):** Nach einem Ausfall des Providers (z. B. GSP-RM-Neustart) stoppt
+  der Beobachter; er startet mit dem nächsten Sysfs-Lesezugriff neu (neue Baseline), nicht beim Relink. So dokumentiert
+  im Adapter und in `hwmon_poll_ms`.
 
 - **#1244 Runde 2 (`pr/gmc-hwmon` `0071e419`, hier `3f228aee`):** Der RUSD-Beobachter pollt höchstens alle 500 ms
   (`NV_RS_HWMON_OBSERVE_MAX_MS`), unabhängig von `hwmon_poll_ms` (unter der kleinsten Altersgrenze von 1,2 s); Sysfs-Leser
