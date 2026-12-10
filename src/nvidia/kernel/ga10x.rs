@@ -319,6 +319,11 @@ pub(crate) struct Ga10xGpu {
     nvenc_overflow: [NvencOverflowSlot; 64],
     /// Boot-time `gpc_clk_offset_mhz` / `mem_clk_offset_mhz` already applied to this GSP-RM session.
     boot_clk_offsets_applied: bool,
+    /// When each RUSD section the hwmon sample reads last changed (`hwmon_telemetry::RusdFreshness`); reset whenever
+    /// the buffer is linked to a GSP-RM.
+    pub rusd_fresh: nv_rs_core::gpu::hwmon_telemetry::RusdFreshness,
+    /// `ga10x_gsp::now_ns` of the last hwmon retry of the RUSD poll request (0: none yet).
+    pub rusd_poll_retry_ns: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
