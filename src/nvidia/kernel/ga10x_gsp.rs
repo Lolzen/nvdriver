@@ -2931,7 +2931,7 @@ impl Ga10xGsp {
     ///
     /// `end` is the caller's absolute deadline (ns, `u64::MAX`: none). The handoff wait gets `timeout_us`, capped to
     /// what is left until `end` when the wait starts (after the reset and the SEC2 start); a passed deadline is a
-    /// timeout.
+    /// timeout. The reset itself keeps its fixed waits and is not capped.
     #[inline(never)]
     fn core_resume(&mut self, timeout_us: u64, end: u64) -> Result<(), i32> {
         self.reset_riscv()?;
@@ -4428,8 +4428,12 @@ fn status_payload(elem: &[u8]) -> &[u8] {
 const ELEM_GMC_DATA: usize = ELEM_PAYLOAD + nv_rs_core::gpu::gsp_rpc::GMCAPI_HEADER_BYTES;
 
 /// `EXEC_HS_BINARY` on the GSP falcon: register access and the HAL steps of `kgspLoadAndExecuteHsBinary_GA102`.
-/// The second field is the absolute deadline (ns) of the drain that dispatched the request: every wait gets at most
-/// `GPU_TIMEOUT_US` and never more than the drain has left, and a passed deadline is a timeout.
+/// The second field is the absolute deadline (ns) of the drain that dispatched the request. The binary's own waits
+/// (`poll`, `wait_processor_suspend`, `wait_for_halt`, the handoff wait in `core_resume`) get at most `GPU_TIMEOUT_US`
+/// and never more than the drain has left, and a step that starts after the deadline fails as a timeout. The falcon
+/// resets (`falcon_reset`, and the RISC-V reset at the start of `core_resume`) keep their fixed HAL waits once
+/// started (at most about 80 ms and 20 ms), so a drain can end that much after its deadline; it is not a bound on
+/// the whole transition.
 struct GspHs<'a>(&'a mut Ga10xGsp, u64);
 
 impl GspHs<'_> {
@@ -4469,6 +4473,8 @@ impl gsp_gmc::HsFalconIo for GspHs<'_> {
         }
     }
     fn falcon_reset(&mut self) -> Result<(), u32> {
+        // as in `core_resume`: a deadline that has already passed fails before the reset, whose own waits are fixed
+        self.budget()?;
         self.0.flcn_reset(GSP).map_err(|_| NV_ERR_TIMEOUT)
     }
     fn start_cpu(&mut self) {
@@ -4892,7 +4898,8 @@ impl Ga10xGsp {
     /// otherwise wait out its timeout under `nv_rs_rmapi_lock`.
     ///
     /// `end` is the absolute deadline (ns) of the drain that took the record (`u64::MAX`: none): the binary's waits
-    /// are capped to it, and one that runs out fails the request like any other timeout, on the path above.
+    /// are capped to it, and one that runs out fails the request like any other timeout, on the path above. The falcon
+    /// resets keep their fixed waits once started ([`GspHs`]), so the drain can overrun `end` by those.
     #[inline(never)]
     fn gmc_event_gmc(&mut self, command: u32, size: u32, end: u64) -> Result<(), i32> {
         let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };

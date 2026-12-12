@@ -3636,8 +3636,14 @@ pub(crate) fn post(
                 if st != 0 {
                     wr(top, 12, st);
                 }
-            } else {
-                rm_free_object(&mut node.gpu_nice, root, parent, object, true);
+            } else if let Some(r) = rm_free_object(&mut node.gpu_nice, root, parent, object, true) {
+                // as stock: the handle is gone either way (615 `clientFreeResource` deletes the object after
+                // `serverFreeResourceRpcUnderLock` whatever its status), and the free reports GSP-RM's status
+                // (`rmapiFreeWithSecInfo` returns `serverFreeResourceTree`'s, which is the target's `NV_RM_RPC_FREE`)
+                let st = status(r);
+                if st != 0 {
+                    wr(top, 12, st);
+                }
             }
             clear_pre_unmapped_dma();
         }
