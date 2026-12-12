@@ -977,7 +977,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         if !parent_in_server {
             return Err(status::INVALID_OBJECT_PARENT);
         }
-        if !self.may_share_from(caller, src_client, Some(dst_client), Some(&src)) {
+        if !self.may_share_from(caller, src_client, Some(dst_client), Some(src_slot)) {
             return Err(status::INSUFFICIENT_PERMISSIONS);
         }
         Ok(ValidatedDup {
