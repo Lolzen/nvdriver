@@ -7,11 +7,20 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KVER="$(uname -r)"
 DEST_DIR="/lib/modules/${KVER}/updates/nvidia-rs"
+# shellcheck source=tools/desktop_release.sh
+. "${REPO_ROOT}/tools/desktop_release.sh"
+nv_rs_desktop_lock || exit 1
+INIT_SYSTEM="$(nv_rs_init_system)"
+nv_rs_grub_select || exit 1
 
-systemctl disable nvidia-rs-boot.service 2>/dev/null || true
+if [ "${INIT_SYSTEM}" = systemd ]; then
+    systemctl disable nvidia-rs-boot.service 2>/dev/null || true
+fi
 rm -f /etc/systemd/system/nvidia-rs-boot.service
+rm -f "${NV_RS_RUNIT_HOOK}"
 rm -f /usr/local/sbin/nvidia-rs-boot.sh
 rm -f /etc/udev/rules.d/72-nvidia-rs.rules
 rm -f /etc/grub.d/42_nvidia_rs
@@ -25,8 +34,10 @@ fi
 
 depmod -a "${KVER}"
 udevadm control --reload-rules
-systemctl daemon-reload
-update-grub
+if [ "${INIT_SYSTEM}" = systemd ]; then
+    systemctl daemon-reload
+fi
+nv_rs_grub_update
 
 echo "Uninstalled nvidia_rs desktop boot integration cleanly."
-grep -E "^menuentry " /boot/grub/grub.cfg | nl -v 0
+grep -E "^menuentry " "${NV_RS_GRUB_CFG}" | nl -v 0
