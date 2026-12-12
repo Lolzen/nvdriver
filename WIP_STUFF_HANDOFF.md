@@ -288,11 +288,25 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-12
 
+- **CI für Branches:** Der Build-Gate (`build.yml`) läuft per Push nur auf `master`. Für alle anderen Branches wird er per
+  `workflow_dispatch` angestoßen (`gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches -f
+  ref=<branch>`), ohne Änderung an den Workflow-Dateien. Ergebnis der ersten Runde: grün waren
+  uvm-map-confirmed, gmc-vblank, ga10x-gmcapi-boot, fb-heap, desktop-boot-615, uvm-hmm, uvm-hmm-h1, guideline,
+  console-mem-size und modeset-bridge (nach dem Merge von Upstream-`master` wegen eines Konflikts in
+  `build_guest_test.sh`, `2bd4de8c`). Rot waren #964-v2, disp-event-actions und hwmon, behoben in `a5574852`,
+  `d5aee4e8` und `48a8a38e`:
+  - #964-v2: `fw::nv2080_to_rm_engine_type`.
+  - Upstream-Tests verlangen jetzt `open_items == 0`. Die 8 Punkte des 620-Reports (3 Referenzfunktionen, 4
+    RPC-Handler, Crash-Buffer-Request) sind gegen OGKM 615/620 geprüft und in `620.85.02/reviewed.json`
+    eingetragen; keiner braucht Code.
+- `pr/rm-share-trace-v2` sitzt auf #1206, und #1206 kollidiert inzwischen selbst mit Upstream-`master`: wartet auf den
+  Upstream-Autor. Diese Basis hat außerdem kein `workflow_dispatch`.
+- `wip-stuff2`: Upstream-`master` `c1121e07` und die korrigierten Branches gemergt.
 - **HMM H1** auf `pr/uvm-hmm-h1` (gestapelt auf `pr/uvm-hmm-v2`) und in `wip-stuff2` gemergt. Konflikt nur in der
   `-u`-Exportliste (`src/nvidia/Makefile`, `uvm_set_module_config`). Korrektur in `reports/hmm-rea` §2:
   `UVM_CAN_USE_MMU_NOTIFIERS()` ist in 615 nur `CONFIG_MMU_NOTIFIER`.
 - `master` steht jetzt auf `c1121e07` (18 Upstream-Commits nach `6a82d2f0`, ohne Berührung von UVM/HMM). Die v2-Branches
-  basieren weiter auf `6a82d2f0`, `wip-stuff2` ist noch nicht nachgezogen.
+  basieren weiter auf `6a82d2f0`; außer modeset-bridge (Konflikt) mergen alle konfliktfrei.
 - v1-Branches vom Nutzer gelöscht. `pr/gmc-compute-mode-host` (`828e7b63`) ist durch #1308 überholt und kann auch weg.
 - **Alle v2-Branches in `wip-stuff2` gemergt** (je ein Merge-Commit, Reihenfolge wie Tabelle 2.1; `pr/rm-share-trace-v2`
   bringt #1206 mit). Konflikte: Profildaten hwmon/#964 (`references.json` als Vereinigung, Digest in `facts.json`
