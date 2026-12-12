@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test only the isolated Rust control node; never opens a GPU device."""
-import ctypes,os,struct,errno,json,hashlib,pathlib
+import ctypes,os,re,struct,errno,json,hashlib,pathlib
 _LIBC=ctypes.CDLL(None,use_errno=True)
 _LIBC.ioctl.argtypes=[ctypes.c_int,ctypes.c_ulong,ctypes.c_void_p]
 _LIBC.ioctl.restype=ctypes.c_int
@@ -67,14 +67,40 @@ def _firmware_suffixes():
     return suffixes, []
 
 
+# Userspace init's root and working directory: request_firmware() opens firmware with init's fs, not the caller's.
+_INIT_ROOT = '/proc/1/root'
+_INIT_CWD = '/proc/1/cwd'
+
+
+def _kernel_opens_firmware_with_init_cwd(release):
+    """7.3 and later open firmware with filp_open() under scoped_with_init_fs(): a relative firmware_class.path
+    resolves from init's working directory. Before, file_open_root() resolved every path from init's root."""
+    m = re.match(r'(\d+)\.(\d+)', release)
+    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (7, 3)
+
+
 def _gsp_firmware_installed(version):
     # Same directories and order as nv_rs_firmware_installed: firmware_class.path when set, then
-    # /lib/firmware/updates/<release>, /lib/firmware/updates, /lib/firmware/<release>, /lib/firmware.
-    # True or False when known; None when only images of unknown loader support are present.
+    # /lib/firmware/updates/<release>, /lib/firmware/updates, /lib/firmware/<release>, /lib/firmware, looked up as
+    # the firmware loader sees them (init's root and working directory), not from this process's root.
+    # True or False when known; None when only images of unknown loader support are present, or when init's root
+    # cannot be read (then this process cannot tell what the loader sees).
+    try:
+        os.stat(_INIT_ROOT + '/')
+    except OSError:
+        return None
     release = os.uname().release
     custom = _read_optional_text(pathlib.Path('/sys/module/firmware_class/parameters/path'), '').rstrip('\n/')
-    roots = ([custom] if custom else []) + [f'/lib/firmware/updates/{release}', '/lib/firmware/updates',
-                                            f'/lib/firmware/{release}', '/lib/firmware']
+    dirs = [f'/lib/firmware/updates/{release}', '/lib/firmware/updates', f'/lib/firmware/{release}', '/lib/firmware']
+    roots = [_INIT_ROOT + d for d in dirs]
+    if custom:
+        if custom.startswith('/'):
+            base = _INIT_ROOT + custom
+        elif _kernel_opens_firmware_with_init_cwd(release):
+            base = f'{_INIT_CWD}/{custom}'
+        else:
+            base = f'{_INIT_ROOT}/{custom}'
+        roots.insert(0, base)
     names = [f'{ns}/{version}/gsp_{chip}.bin' for ns in ('nvidia', 'nvdriver') for chip in ('ga10x', 'tu10x')]
     supported, unknown = _firmware_suffixes()
 
