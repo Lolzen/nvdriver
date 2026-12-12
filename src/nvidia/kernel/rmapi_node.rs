@@ -3470,7 +3470,8 @@ pub(crate) unsafe fn uvm_bind_channel_resources(
 
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn is_replayable_fault_buffer_enabled() -> bool {
-    unsafe { (&*ptr::addr_of!(LIVE_ENGINES)).any_fault_buffer_enabled() }
+    let native = unsafe { (&*ptr::addr_of!(LIVE_ENGINES)).any_fault_buffer_enabled() };
+    native || crate::ga10x_faults::any_enabled()
 }
 
 #[cfg(nv_rs_edu_guest)]
@@ -3482,7 +3483,29 @@ pub(crate) unsafe fn is_replayable_fault_buffer_enabled() -> bool {
 pub(crate) unsafe fn service_replayable_faults(
     mapper: &mut impl nv_rs_core::uvm::replayable_faults::FaultPageMapper,
 ) -> Option<(nv_rs_core::uvm::replayable_faults::ServiceSummary, u32)> {
-    unsafe { (&mut *ptr::addr_of_mut!(LIVE_ENGINES)).service_all_replayable_faults(mapper) }
+    use nv_rs_core::uvm::replayable_faults::ReplayType;
+    let native =
+        unsafe { (&mut *ptr::addr_of_mut!(LIVE_ENGINES)).service_all_replayable_faults(mapper) };
+    // GA10x/AD10x GPUs run by GSP-RM (`ga10x_faults.rs`); the caller holds the RM API node lock
+    let gsp = crate::ga10x_faults::service_all(mapper);
+    match (native, gsp) {
+        (Some((mut a, mut ga)), Some((b, gb))) => {
+            a.raw_fetched = a.raw_fetched.saturating_add(b.raw_fetched);
+            a.coalesced_count = a.coalesced_count.saturating_add(b.coalesced_count);
+            a.pages_mapped = a.pages_mapped.saturating_add(b.pages_mapped);
+            a.already_mapped = a.already_mapped.saturating_add(b.already_mapped);
+            a.cancelled = a.cancelled.saturating_add(b.cancelled);
+            if b.replay_issued != ReplayType::None {
+                a.replay_issued = b.replay_issued;
+            }
+            if a.first_cancelled.is_none() && b.first_cancelled.is_some() {
+                a.first_cancelled = b.first_cancelled;
+                ga = gb;
+            }
+            Some((a, ga))
+        }
+        (a, b) => a.or(b),
+    }
 }
 
 #[cfg(nv_rs_edu_guest)]

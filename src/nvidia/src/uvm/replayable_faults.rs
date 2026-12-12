@@ -290,7 +290,13 @@ pub fn disable_replayable_fault_buffer(io: &mut impl RegisterIo) -> Result<(), N
 
 /// Reads `NV_PFB_PRI_MMU_FAULT_BUFFER_PUT(1)` (`0x100e44`).
 pub fn read_put(io: &mut impl RegisterIo) -> Result<PutStatus, NvStatus> {
-    let raw = io.read32(FAULT_BUFFER_PUT)?;
+    read_put_at(io, FAULT_BUFFER_PUT)
+}
+
+/// Reads a `PUT` register with the GV100 field layout (`PTR` 19:0, `GETPTR_CORRUPTED` 30, `OVERFLOW` 31), which the
+/// Turing+ `NV_VIRTUAL_FUNCTION_PRIV_MMU_FAULT_BUFFER_PUT` shares (`turing/tu102/dev_vm.h`).
+pub fn read_put_at(io: &mut impl RegisterIo, reg: u32) -> Result<PutStatus, NvStatus> {
+    let raw = io.read32(reg)?;
     Ok(PutStatus {
         index: raw & PTR_MASK,
         getptr_corrupted: (raw & PUT_GETPTR_CORRUPTED) != 0,
@@ -300,7 +306,12 @@ pub fn read_put(io: &mut impl RegisterIo) -> Result<PutStatus, NvStatus> {
 
 /// Reads `NV_PFB_PRI_MMU_FAULT_BUFFER_GET(1)` (`0x100e40`).
 pub fn read_get(io: &mut impl RegisterIo) -> Result<u32, NvStatus> {
-    Ok(io.read32(FAULT_BUFFER_GET)? & PTR_MASK)
+    read_get_at(io, FAULT_BUFFER_GET)
+}
+
+/// Reads a `GET` register's `PTR` field (19:0).
+pub fn read_get_at(io: &mut impl RegisterIo, reg: u32) -> Result<u32, NvStatus> {
+    Ok(io.read32(reg)? & PTR_MASK)
 }
 
 /// Writes `NV_PFB_PRI_MMU_FAULT_BUFFER_GET(1)` (`0x100e40`) using the exact two-step
@@ -309,13 +320,20 @@ pub fn read_get(io: &mut impl RegisterIo) -> Result<u32, NvStatus> {
 /// 2. If `clear_flags` is true, write `index | GETPTR_CORRUPTED_CLEAR | OVERFLOW_CLEAR`
 ///    so clearing overflow cannot race with an arriving fault on the same cycle.
 pub fn write_get(io: &mut impl RegisterIo, index: u32, clear_flags: bool) -> Result<(), NvStatus> {
+    write_get_at(io, FAULT_BUFFER_GET, index, clear_flags)
+}
+
+/// [`write_get`] on the `GET` register at `reg` (the VF window's has the same fields and write-1-to-clear flags).
+pub fn write_get_at(
+    io: &mut impl RegisterIo,
+    reg: u32,
+    index: u32,
+    clear_flags: bool,
+) -> Result<(), NvStatus> {
     let ptr = index & PTR_MASK;
-    io.write32(FAULT_BUFFER_GET, ptr)?;
+    io.write32(reg, ptr)?;
     if clear_flags {
-        io.write32(
-            FAULT_BUFFER_GET,
-            ptr | GET_GETPTR_CORRUPTED_CLEAR | GET_OVERFLOW_CLEAR,
-        )?;
+        io.write32(reg, ptr | GET_GETPTR_CORRUPTED_CLEAR | GET_OVERFLOW_CLEAR)?;
     }
     Ok(())
 }
@@ -389,6 +407,90 @@ pub fn issue_mmu_replay(
     }
 
     Ok(())
+}
+
+/// `NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE_TRIGGER`: set by the write, clear once the invalidate has completed (the
+/// completion poll of `ga10x_mem.rs::invalidate_wait`).
+pub const VF_MMU_INVALIDATE_TRIGGER: u32 = 1 << 31;
+
+/// Where a ring's `GET`/`PUT` and replay registers are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RingRegs {
+    /// GV100 `NV_PFB_PRI_MMU_FAULT_BUFFER_*(1)` and `NV_PFB_PRI_MMU_INVALIDATE`: nvdriver programs the buffer itself.
+    Gv100,
+    /// A GPU run by GSP-RM: the VF register window of a PF (`r620_faults::VF_BASE`,
+    /// `gpuGetVirtRegPhysOffset_TU102`). GSP-RM programs `LO`/`HI`/`SIZE` itself (`kgmmuFaultBufferReplayableSetup`
+    /// -> `kgmmuFaultBufferLoad_HAL` after `NV2080_CTRL_CMD_INTERNAL_GMMU_REGISTER_FAULT_BUFFER`); the client only
+    /// reads `PUT` and moves `GET`, as stock UVM does through its BAR0 mapping of the two registers.
+    Vf,
+}
+
+impl RingRegs {
+    pub const fn get(self) -> u32 {
+        match self {
+            Self::Gv100 => FAULT_BUFFER_GET,
+            Self::Vf => super::r620_faults::VF_FAULT_BUFFER_GET,
+        }
+    }
+
+    pub const fn put(self) -> u32 {
+        match self {
+            Self::Gv100 => FAULT_BUFFER_PUT,
+            Self::Vf => super::r620_faults::VF_FAULT_BUFFER_PUT,
+        }
+    }
+}
+
+/// A replay or cancel through `NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE` (`ga10x_gsp::VF_MMU_INVALIDATE`; `ALL_VA` 0,
+/// `ALL_PDB` 1, `REPLAY` 5:3, `SYS_MEMBAR` 6, `ACK` 8:7, `TRIGGER` 31 in `turing/tu102/dev_vm.h`, the low nine bits
+/// as `NV_PFB_PRI_MMU_INVALIDATE`, so [`encode_mmu_invalidate`] builds the command): wait for a previous command,
+/// then one command that invalidates every PDB's TLB entries (`ALL_VA`, `ALL_PDB`) with `replay`, `SYS_MEMBAR` and a
+/// global ack, as [`issue_mmu_replay`] does on GV100 without a PDB, then wait for it to complete.
+///
+/// Stock UVM sends the replay as a host `MEM_OP` push on one of its own channels, targeted at a dummy PDB so that no
+/// VA is invalidated (`uvm_hal_turing_replay_faults`, 615.71.09 open UVM). nvdriver has no kernel channel on a GPU
+/// run by GSP-RM, so this register path is a deviation (reports/hmm-rea/README.md section 8): the replay reaches the
+/// same MMU, the extra invalidate covers the PTEs the fault service just wrote.
+pub fn issue_vf_replay(io: &mut impl RegisterIo, replay: ReplayType) -> Result<(), NvStatus> {
+    let reg = crate::gpu::ga10x_gsp::VF_MMU_INVALIDATE;
+    let mut idle = || -> Result<bool, NvStatus> {
+        for _ in 0..10_000 {
+            if (io.read32(reg)? & VF_MMU_INVALIDATE_TRIGGER) == 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if !idle()? {
+        return Err(NvStatus(0x65)); // NV_ERR_TIMEOUT
+    }
+    let command = encode_mmu_invalidate(true, true, replay, true, true);
+    io.write32(reg, command)?;
+    let mut done = false;
+    for _ in 0..10_000 {
+        if (io.read32(reg)? & VF_MMU_INVALIDATE_TRIGGER) == 0 {
+            done = true;
+            break;
+        }
+    }
+    if !done {
+        return Err(NvStatus(0x65)); // NV_ERR_TIMEOUT
+    }
+    Ok(())
+}
+
+/// [`issue_mmu_replay`] or [`issue_vf_replay`], by where the ring's registers are. The VF path ignores `pdb_phys`
+/// (it invalidates every PDB).
+pub fn issue_replay(
+    io: &mut impl RegisterIo,
+    regs: RingRegs,
+    pdb_phys: Option<u64>,
+    replay: ReplayType,
+) -> Result<(), NvStatus> {
+    match regs {
+        RingRegs::Gv100 => issue_mmu_replay(io, pdb_phys, replay),
+        RingRegs::Vf => issue_vf_replay(io, replay),
+    }
 }
 
 /// One coalesced replayable fault entry representing one or more hardware faults on
@@ -534,6 +636,8 @@ pub struct ServiceSummary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplayableFaultRing {
     pub enabled: bool,
+    /// Where `GET`/`PUT` and the replay register are ([`RingRegs::Gv100`] unless [`Self::attach_gsp_owned`]).
+    pub regs: RingRegs,
     pub max_entries: u32,
     pub cached_get: u32,
     pub cached_put: u32,
@@ -564,6 +668,7 @@ impl ReplayableFaultRing {
     pub const fn new() -> Self {
         Self {
             enabled: false,
+            regs: RingRegs::Gv100,
             max_entries: 0,
             cached_get: 0,
             cached_put: 0,
@@ -627,13 +732,13 @@ impl ReplayableFaultRing {
             } else {
                 self.pending_replay_pdb
             };
-            issue_mmu_replay(io, target_pdb, ReplayType::Start)?;
+            issue_replay(io, self.regs, target_pdb, ReplayType::Start)?;
             self.clear_pending_replay_start();
             self.total_replays = self.total_replays.saturating_add(1);
             issued = ReplayType::Start;
         }
         if self.pending_cancel_global {
-            issue_mmu_replay(io, None, ReplayType::CancelGlobal)?;
+            issue_replay(io, self.regs, None, ReplayType::CancelGlobal)?;
             cancelled = self.pending_cancel_count;
             first_cancelled = self.pending_first_cancelled.take();
             self.pending_cancel_global = false;
@@ -655,21 +760,48 @@ impl ReplayableFaultRing {
         enable_hub_intr: bool,
     ) -> Result<u32, NvStatus> {
         let rb = enable_replayable_fault_buffer(io, phys_addr, max_entries, enable_hub_intr)?;
+        self.regs = RingRegs::Gv100;
         self.enabled = true;
         self.max_entries = max_entries;
-        self.cached_get = read_get(io)?;
-        self.cached_put = read_put(io)?.index;
+        self.cached_get = read_get_at(io, self.regs.get())?;
+        self.cached_put = read_put_at(io, self.regs.put())?.index;
         self.clear_pending_replay_start();
         self.clear_pending_cancel();
         Ok(rb)
     }
 
-    /// Disables the hardware fault buffer and resets software enable state.
+    /// Consumes a buffer whose owner programs the hardware (GSP-RM, after
+    /// `NV2080_CTRL_CMD_INTERNAL_GMMU_REGISTER_FAULT_BUFFER`): no register but `GET`/`PUT` at `regs` is touched, the
+    /// cached pointers start from the hardware's.
+    pub fn attach_gsp_owned(
+        &mut self,
+        io: &mut impl RegisterIo,
+        regs: RingRegs,
+        max_entries: u32,
+    ) -> Result<(), NvStatus> {
+        if max_entries == 0 || max_entries > PTR_MASK + 1 {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        self.regs = regs;
+        self.max_entries = max_entries;
+        self.cached_get = read_get_at(io, regs.get())? % max_entries;
+        self.cached_put = read_put_at(io, regs.put())?.index % max_entries;
+        self.clear_pending_replay_start();
+        self.clear_pending_cancel();
+        self.enabled = true;
+        Ok(())
+    }
+
+    /// Disables the hardware fault buffer and resets software enable state. A ring attached with
+    /// [`Self::attach_gsp_owned`] only stops being consumed: its owner unloads the hardware buffer.
     pub fn disable(&mut self, io: &mut impl RegisterIo) -> Result<(), NvStatus> {
         self.enabled = false;
         self.clear_pending_replay_start();
         self.clear_pending_cancel();
-        disable_replayable_fault_buffer(io)
+        match self.regs {
+            RingRegs::Gv100 => disable_replayable_fault_buffer(io),
+            RingRegs::Vf => Ok(()),
+        }
     }
 
     /// Checks whether replayable faults are pending (`uvm_parent_gpu_replayable_faults_pending`,
@@ -696,7 +828,7 @@ impl ReplayableFaultRing {
         if idx < ring.len() && FaultPacket::is_valid_raw(&ring[idx]) {
             return Ok(true);
         }
-        let put = read_put(io)?;
+        let put = read_put_at(io, self.regs.put())?;
         if put.overflow {
             self.overflow_count = self.overflow_count.saturating_add(1);
         }
@@ -731,7 +863,7 @@ impl ReplayableFaultRing {
         let mut getptr_corrupted_seen = false;
 
         if self.cached_get == self.cached_put {
-            let put = read_put(io)?;
+            let put = read_put_at(io, self.regs.put())?;
             overflow_seen = put.overflow;
             getptr_corrupted_seen = put.getptr_corrupted;
             if overflow_seen {
@@ -801,7 +933,7 @@ impl ReplayableFaultRing {
 
         if raw_fetched > 0 || overflow_seen || getptr_corrupted_seen {
             self.cached_get = get;
-            write_get(io, get, true)?;
+            write_get_at(io, self.regs.get(), get, true)?;
         }
 
         self.total_fetched = self.total_fetched.saturating_add(u64::from(raw_fetched));
@@ -1659,5 +1791,142 @@ mod tests {
         assert_eq!(ring_state2.pending_cancel_count, 0);
         assert!(ring_state2.pending_first_cancelled.is_none());
         assert_eq!(ring_state2.has_pending_faults(&mut io2, &ring2), Ok(false));
+    }
+
+    /// The VF window of a GPU run by GSP-RM: `GET`/`PUT(1)` and `PRIV_MMU_INVALIDATE` at `0xB80000 + ...`.
+    struct MockVf {
+        writes: Vec<(u32, u32)>,
+        get: u32,
+        put: u32,
+        invalidate: u32,
+    }
+
+    const VF: u32 = 0x00b8_0000;
+
+    impl RegisterIo for MockVf {
+        fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+            Ok(match offset {
+                0x00b8_3028 => self.get,
+                0x00b8_302c => self.put,
+                0x00b8_30b0 => self.invalidate,
+                _ => 0xdead_beef,
+            })
+        }
+
+        fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+            self.writes.push((offset, value));
+            match offset {
+                0x00b8_3028 => {
+                    self.get = value & PTR_MASK;
+                    if (value & GET_OVERFLOW_CLEAR) != 0 {
+                        self.put &= !PUT_OVERFLOW;
+                    }
+                }
+                // the command completes at once: TRIGGER reads back clear
+                0x00b8_30b0 => self.invalidate = value & !VF_MMU_INVALIDATE_TRIGGER,
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn vf_ring_registers_match_dev_vm() {
+        let regs = RingRegs::Vf;
+        assert_eq!(regs.get(), 0x00b8_3028);
+        assert_eq!(regs.put(), 0x00b8_302c);
+        assert_eq!(RingRegs::Gv100.get(), FAULT_BUFFER_GET);
+        assert_eq!(RingRegs::Gv100.put(), FAULT_BUFFER_PUT);
+        // the same registers `FaultBufferRegMap::gh100` names for buffer 1
+        let map = FaultBufferRegMap::gh100(1, VF, 0).unwrap();
+        assert_eq!((map.get, map.put), (regs.get(), regs.put()));
+    }
+
+    #[test]
+    fn gsp_owned_ring_services_through_vf_window_only() {
+        struct OneMapper;
+        impl FaultPageMapper for OneMapper {
+            fn map_fault_page(&mut self, _fault: &CoalescedFault) -> FaultMapResult {
+                FaultMapResult::Mapped {
+                    pdb_phys: 0x1_0000_0000,
+                }
+            }
+        }
+        let mut io = MockVf {
+            writes: Vec::new(),
+            get: 3,
+            put: 3,
+            invalidate: 0,
+        };
+        let mut ring = ReplayableFaultRing::new();
+        ring.attach_gsp_owned(&mut io, RingRegs::Vf, 8).unwrap();
+        assert!(ring.enabled);
+        assert_eq!((ring.cached_get, ring.cached_put), (3, 3));
+        // attaching programs nothing: GSP-RM owns LO/HI/SIZE
+        assert!(io.writes.is_empty());
+
+        let mut buf = [[0u32; 8]; 8];
+        buf[3] = make_pkt(0x7_fdf0_1000, 0x7f00_0001_0000, 2, 0x1, true);
+        io.put = 4;
+        assert_eq!(ring.has_pending_faults(&mut io, &buf), Ok(true));
+        let mut scratch = [CoalescedFault::empty(); 8];
+        let out = ring
+            .service_batch(&mut io, &mut buf, &mut scratch, &mut OneMapper)
+            .unwrap();
+        assert_eq!(out.raw_fetched, 1);
+        assert_eq!(out.pages_mapped, 1);
+        assert_eq!(out.replay_issued, ReplayType::Start);
+        assert_eq!(
+            io.writes,
+            [
+                (0x00b8_3028, 4),
+                (
+                    0x00b8_3028,
+                    4 | GET_GETPTR_CORRUPTED_CLEAR | GET_OVERFLOW_CLEAR
+                ),
+                // TRIGGER | ALL_VA | ALL_PDB | REPLAY_START | SYS_MEMBAR | ACK_GLOBALLY
+                (0x00b8_30b0, 0x8000_00cb),
+            ]
+        );
+        assert_eq!(ring.has_pending_faults(&mut io, &buf), Ok(false));
+
+        // disabling a GSP-owned ring writes nothing
+        io.writes.clear();
+        ring.disable(&mut io).unwrap();
+        assert!(!ring.enabled);
+        assert!(io.writes.is_empty());
+    }
+
+    #[test]
+    fn vf_replay_times_out_while_trigger_stays_set() {
+        struct Stuck;
+        impl RegisterIo for Stuck {
+            fn read32(&mut self, _offset: u32) -> Result<u32, NvStatus> {
+                Ok(VF_MMU_INVALIDATE_TRIGGER)
+            }
+            fn write32(&mut self, _offset: u32, _value: u32) -> Result<(), NvStatus> {
+                panic!("no command while the previous one is pending");
+            }
+        }
+        assert_eq!(
+            issue_vf_replay(&mut Stuck, ReplayType::Start),
+            Err(NvStatus(0x65))
+        );
+    }
+
+    #[test]
+    fn gsp_owned_ring_rejects_bad_entry_count() {
+        let mut io = MockVf {
+            writes: Vec::new(),
+            get: 0,
+            put: 0,
+            invalidate: 0,
+        };
+        let mut ring = ReplayableFaultRing::new();
+        assert_eq!(
+            ring.attach_gsp_owned(&mut io, RingRegs::Vf, 0),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert!(!ring.enabled);
     }
 }
