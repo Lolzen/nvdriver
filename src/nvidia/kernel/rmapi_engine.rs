@@ -1885,6 +1885,16 @@ impl LiveEngine {
         physical_page: impl Fn(u64) -> u64,
     ) -> Result<(), NvStatus> {
         if self.arch_mode.is_maxwell() {
+            let aperture = if is_video {
+                mmu_v1::PteAperture::VideoMemory
+            } else {
+                mmu_v1::PteAperture::SysMemCoh
+            };
+            // the v1 PTE address field holds 28 bits of sysmem and 25 bits of vidmem page number; the encoder masks
+            // the rest away, so a page above it would map another address: refuse before any PTE is written
+            if (0..total_pages).any(|p| !mmu_v1::pte_addr_fits(aperture, physical_page(p))) {
+                return Err(status::INVALID_ADDRESS);
+            }
             for p in 0..total_pages {
                 let va = va_base + p * 0x1000;
                 let walk = mmu_v1::walk_va(va, 16)?;
@@ -1915,11 +1925,7 @@ impl LiveEngine {
                     phys_addr: physical_page(p),
                     peer_id: 0,
                     volatile: !is_video,
-                    aperture: if is_video {
-                        mmu_v1::PteAperture::VideoMemory
-                    } else {
-                        mmu_v1::PteAperture::SysMemCoh
-                    },
+                    aperture,
                     lock: false,
                     kind: mmu_v1::NV_MMU_PTE_KIND_PITCH,
                     comptagline: 0,
