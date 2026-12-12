@@ -694,6 +694,11 @@
   "sha256": "4f42a376252b55e5c3c3912df51cd278613049456ab889aacf3c42fa38ac9680",
   "body_sha256": "4f42a376252b55e5c3c3912df51cd278613049456ab889aacf3c42fa38ac9680"
  },
+ "serverFreeResourceRpcUnderLock": {
+  "file": "src/nvidia/src/libraries/resserv/src/rs_server.c",
+  "sha256": "767a846d48df5414e8103f459f80dcfe2093ce0b0760cf36e1bcb761f8bb43ea",
+  "body_sha256": "767a846d48df5414e8103f459f80dcfe2093ce0b0760cf36e1bcb761f8bb43ea"
+ },
  "stdmemValidateParams": {
   "file": "src/nvidia/src/kernel/mem_mgr/standard_mem.c",
   "sha256": "1f8882b946b6cea9eda02546be23ab54e843124d0ed3a0f75ad8721458281cde",
