@@ -292,6 +292,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-12
 
+- **`wip-stuff2`: noch drei `memcpy` in `ga10x_objects.rs`**, nur in der Kombination: der Kanal-Eintrag `Chan` ist mit
+  den Feldern mehrerer Branches 144 Bytes groß, einzeln bleibt jeder darunter. `chan_release`, `rc_target` und
+  `rc_write_notifier` lesen jetzt nur die Felder, die sie brauchen (`write_notification` nimmt `ErrNotifier`).
+  Lokal geprüft mit `make -C src/nvidia` + `objdump` (0 `memcpy`, 0 GOT). Sonst: ganze Einträge nicht per Wert kopieren.
 - **#1206 / `pr/rm-share-trace-v2` (`1a81692a`):** Die Share-Arrays (2 × 16 `u32`) machten `Resource` 168 Bytes groß;
   jede Kopie wurde ein `memcpy`-Aufruf (12 Stellen), den `check_kernel_module.py` ablehnt, deshalb war `wip-stuff2`
   rot. Die PID-/Client-Ziele liegen jetzt in einer eigenen Tabelle `Server::share_targets`; Verhalten unverändert

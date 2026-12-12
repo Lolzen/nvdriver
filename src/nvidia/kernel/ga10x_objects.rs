@@ -1094,25 +1094,29 @@ pub(crate) fn release_kernel_vas(g: &mut Ga10xGpu, client: u32, handle: u32) {
 #[inline(never)]
 fn chan_release(g: &mut Ga10xGpu, i: usize) {
     rc_forget_channel(g, i);
-    let c = g.objs.chan[i];
-    g.objs.chid_set(c.chid as usize, false);
-    if c.own_mthd != 0 && c.own_mthd_size != 0 {
-        g.sys.free(c.own_mthd, u64::from(c.own_mthd_size));
+    // the fields this needs, not a copy of the whole entry: a copy of that size compiles to a memcpy call, which the
+    // kernel object must not contain (tools/check_kernel_module.py)
+    let c = &g.objs.chan[i];
+    let (chid, inst, client, vas) = (c.chid, c.inst, c.client, c.vas);
+    let (own_mthd, own_mthd_size) = (c.own_mthd, c.own_mthd_size);
+    let (flcn_ctx_pa, flcn_ctx_va, flcn_ctx_size) = (c.flcn_ctx_pa, c.flcn_ctx_va, c.flcn_ctx_size);
+    g.objs.chid_set(chid as usize, false);
+    if own_mthd != 0 && own_mthd_size != 0 {
+        g.sys.free(own_mthd, u64::from(own_mthd_size));
     }
-    if c.flcn_ctx_pa != 0 && c.flcn_ctx_size != 0 {
-        if c.flcn_ctx_va != 0 {
-            if let Some(root) = vas_root(g, c.client, c.vas) {
+    if flcn_ctx_pa != 0 && flcn_ctx_size != 0 {
+        if flcn_ctx_va != 0 {
+            if let Some(root) = vas_root(g, client, vas) {
                 let mut off = 0u64;
-                while off < c.flcn_ctx_size {
-                    g.mem.unmap4k(root, c.flcn_ctx_va + off);
+                while off < flcn_ctx_size {
+                    g.mem.unmap4k(root, flcn_ctx_va + off);
                     off += 0x1000;
                 }
                 let _ = g.mem.tlb_invalidate(root);
             }
         }
-        g.mem.free(c.flcn_ctx_pa, c.flcn_ctx_size);
+        g.mem.free(flcn_ctx_pa, flcn_ctx_size);
     }
-    let inst = c.inst;
     let c = &mut g.objs.chan[i];
     c.handle = 0;
     c.client = 0;
@@ -2505,7 +2509,7 @@ pub(crate) fn work_submit_token(g: &mut Ga10xGpu, client: u32, object: u32) -> O
     // `kchannelUpdateNotifierMem` -> `notifyFillNvNotification` (the channel's error-context memory descriptor)
     let _ = write_notification(
         g,
-        &ch,
+        &ErrNotifier::of(&ch),
         notif_off,
         NvNotificationLayout::NvNotification,
         token,
@@ -2527,19 +2531,43 @@ enum NvNotificationLayout {
     ContextDma,
 }
 
-/// One notification record at `off` in `ch`'s error notifier, timestamped with PTIMER (`tmrGetCurrentTime`), the
+/// A channel's error-notifier backing, the fields [`write_notification`] writes through. Read out of the channel
+/// entry so a caller that also needs `g` mutably does not copy the whole entry: a copy of that size compiles to a
+/// memcpy call, which the kernel object must not contain (tools/check_kernel_module.py).
+#[derive(Clone, Copy)]
+struct ErrNotifier {
+    err: u64,
+    err_off: u64,
+    err_size: u64,
+    err_vram: bool,
+    err_pa: u64,
+}
+
+impl ErrNotifier {
+    fn of(ch: &Chan) -> Self {
+        Self {
+            err: ch.err,
+            err_off: ch.err_off,
+            err_size: ch.err_size,
+            err_vram: ch.err_vram,
+            err_pa: ch.err_pa,
+        }
+    }
+}
+
+/// One notification record at `off` in a channel's error notifier `n`, timestamped with PTIMER (`tmrGetCurrentTime`), the
 /// status written last so a client polling it never sees a half-written record. Nothing is written when the backing
 /// was not resolved or `off + 16` is past it.
 fn write_notification(
     g: &mut Ga10xGpu,
-    ch: &Chan,
+    n: &ErrNotifier,
     off: u64,
     layout: NvNotificationLayout,
     info32: u32,
     info16: u16,
     status: u16,
 ) -> bool {
-    if off.checked_add(16).is_none_or(|end| end > ch.err_size) {
+    if off.checked_add(16).is_none_or(|end| end > n.err_size) {
         return false;
     }
     let ns = ptimer(g);
@@ -2549,8 +2577,8 @@ fn write_notification(
         NvNotificationLayout::ContextDma => (lo, hi),
     };
     let tail = u32::from(info16) | u32::from(status) << 16;
-    if ch.err != 0 {
-        let Some(base) = ch.err_off.checked_add(off) else {
+    if n.err != 0 {
+        let Some(base) = n.err_off.checked_add(off) else {
             return false;
         };
         let mut rec = [0u8; 12];
@@ -2562,17 +2590,17 @@ fn write_notification(
         let _ = fw::wr32(&mut tail_bytes, 0, tail);
         // the record, then info16 + status in one store (status last, as both fills order it); a record not
         // written gets no status, and the fill counts only when the status was written too
-        if unsafe { nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, base, rec.as_ptr(), rec.len()) }
+        if unsafe { nv_rs_rmapi_os_kernel_write(gpu_id, n.err, base, rec.as_ptr(), rec.len()) }
             != 0
         {
             return false;
         }
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
         unsafe {
-            nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, base + 12, tail_bytes.as_ptr(), 4) == 0
+            nv_rs_rmapi_os_kernel_write(gpu_id, n.err, base + 12, tail_bytes.as_ptr(), 4) == 0
         }
-    } else if ch.err_vram && ch.err_pa != 0 {
-        let base = ch.err_pa + off;
+    } else if n.err_vram && n.err_pa != 0 {
+        let base = n.err_pa + off;
         g.mem.wr32(base + 8, info32);
         g.mem.wr32(base, w0);
         g.mem.wr32(base + 4, w1);
@@ -3020,8 +3048,9 @@ fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
             return RcTarget::Nobody;
         };
         (0..g.objs.chan.len()).find(|&c| {
-            let ch = g.objs.chan[c];
-            ch.handle != 0 && ch.chid == rc.chid && chan_runlist(g, c) == Some(rl)
+            // two fields, not a copy of the entry (that would be a memcpy call in the kernel object)
+            let (handle, chid) = (g.objs.chan[c].handle, g.objs.chan[c].chid);
+            handle != 0 && chid == rc.chid && chan_runlist(g, c) == Some(rl)
         })
     } else {
         g.objs.chan.iter().position(|ch| {
@@ -3194,13 +3223,16 @@ fn rc_ctxdma_post(ch: &Chan, rc: &ga10x_gsp::RcRecord) -> ga10x_gsp::PostedEvent
 /// context DMA the write also notifies that context DMA's index-0 events, posted only with `post`. False (and logged)
 /// when the channel has no error context.
 fn rc_write_notifier(g: &mut Ga10xGpu, i: usize, rc: &ga10x_gsp::RcRecord, post: bool) -> bool {
-    let ch = g.objs.chan[i];
-    let ok = if ch.err_ctxdma != 0 {
+    // the fields this needs, not a copy of the entry (a memcpy call in the kernel object)
+    let ch = &g.objs.chan[i];
+    let (client, handle, chid) = (ch.client, ch.handle, ch.chid);
+    let (err_ctxdma, err_mem, n) = (ch.err_ctxdma, ch.err_mem, ErrNotifier::of(ch));
+    let ok = if err_ctxdma != 0 {
         // `krcErrorWriteNotifier_CPU`: `notifyFillNotifier` on the context DMA, its result unused, then
         // `notifyEvents` and NV_OK; only the memory path (`_krcErrorWriteNotifierCpuMemHelper`) fails
         let _ = write_notification(
             g,
-            &ch,
+            &n,
             0,
             NvNotificationLayout::ContextDma,
             rc.except_type,
@@ -3208,15 +3240,15 @@ fn rc_write_notifier(g: &mut Ga10xGpu, i: usize, rc: &ga10x_gsp::RcRecord, post:
             0xffff,
         );
         if post {
-            g.gsp_post(rc_ctxdma_post(&ch, rc));
+            g.gsp_post(rc_ctxdma_post(&g.objs.chan[i], rc));
         }
         true
     } else {
         // `memGetByHandleAndDevice(hErrorContext)`: a channel without one fails krcErrorSetNotifier
-        ch.err_mem != 0
+        err_mem != 0
             && write_notification(
                 g,
-                &ch,
+                &n,
                 0,
                 NvNotificationLayout::NvNotification,
                 rc.except_type,
@@ -3228,9 +3260,9 @@ fn rc_write_notifier(g: &mut Ga10xGpu, i: usize, rc: &ga10x_gsp::RcRecord, post:
         crate::ga10x_gsp::error(
             g.pci,
             b"RC_TRIGGERED: channel has no error notifier (client, channel, chid): clients not notified\0",
-            u64::from(ch.client),
-            u64::from(ch.handle),
-            u64::from(ch.chid),
+            u64::from(client),
+            u64::from(handle),
+            u64::from(chid),
             0,
         );
     }
