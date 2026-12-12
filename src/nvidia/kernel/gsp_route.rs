@@ -3573,6 +3573,21 @@ pub(crate) fn post(
                 }
             }
         }
+        // NV_ESC_RM_ALLOC_OBJECT (NVOS05: hRoot, hParent, hNew, hClass, status at +0x10) allocates through the same
+        // server path as 0x2b, without parameters. NV2081_BINAPI and NV2082_BINAPI_PRIVILEGED take optional ones
+        // (`RS_OPTIONAL` in resource_list.h), so their GSP-RM object is made here as for 0x2b, with the same rollback.
+        0x28 if top.len() >= 0x14 => {
+            let (client, parent, object, class) = (rd(top, 0), rd(top, 4), rd(top, 8), rd(top, 12));
+            if rd(top, 0x10) != 0 || !matches!(class, 0x2081 | 0x2082) {
+                return;
+            }
+            if let Some(st) = post_alloc(node, client, parent, object, class, &mut [], owner) {
+                if st != 0 {
+                    node.drop_failed_alloc(os, owner, client, object);
+                    wr(top, 0x10, st);
+                }
+            }
+        }
         0x29 if top.len() >= 16 => {
             if rd(top, 12) != 0 {
                 clear_pre_unmapped_dma();
@@ -5306,7 +5321,7 @@ fn pre_free_virtual_sparse(
 
 /// The classes that live in GSP-RM on Turing–Blackwell GPUs (nvdriver keeps a placeholder for the handle).
 fn gsp_only(class: u32) -> bool {
-    matches!(class, 0xa06c | 0x9067 | 0x9072 | 0x2081 | 0x9096)
+    matches!(class, 0xa06c | 0x9067 | 0x9072 | 0x2081 | 0x2082 | 0x9096)
         || is_gsp_channel_class(class)
         || is_gsp_gr_class(class)
         || is_gsp_copy_class(class)
@@ -5739,11 +5754,28 @@ fn post_alloc(
         // managed directly in `Node` + `disp_instmem_pa` with zero GSP-RM round-trips.
         0x0002 => None,
         // pure GSP-side objects below a mirrored device / subdevice / display:
-        // NV2081_BINAPI, Display RM classes (0x0073 DispCommon, NvDisplay *70, DispSfUser *71,
+        // NV2081_BINAPI and NV2082_BINAPI_PRIVILEGED (both `RS_FLAGS_ALLOC_RPC_TO_PHYS_RM` in the 580.178.04 and
+        // 615.71.09 resource_list.h; the privileged one's administrator check, `RS_FLAGS_ALLOC_PRIVILEGED`, is done by
+        // the server's class flags before this), Display RM classes (0x0073 DispCommon, NvDisplay *70, DispSfUser *71,
         // DispCapabilities *73, Core/Window/WindowImm/CursorImm channels, DispSw, AnyChannel),
         // and ZBC (0x9096).
-        c if c == 0x2081 || is_gsp_display_class(c) || is_gsp_sync_export_class(c) => {
-            let par = find(client, parent)?;
+        c if c == 0x2081
+            || c == 0x2082
+            || is_gsp_display_class(c)
+            || is_gsp_sync_export_class(c) =>
+        {
+            let Some(par) = find(client, parent) else {
+                // a binary-API object whose parent GSP-RM does not have (e.g. a subdevice allocated through 0x28
+                // without parameters): refuse it rather than leave a handle with no object, as for channels below
+                if matches!(class, 0x2081 | 0x2082) {
+                    return node
+                        .classes
+                        .find(client, object)
+                        .filter(|e| ga10x::is_ga10x(e.gpu_id))
+                        .map(|_| ST_INVALID_STATE);
+                }
+                return None;
+            };
             let g = ga10x::get(par.gpu)?;
             if !has_mirror_slots(1) {
                 return Some(ST_NO_MEMORY);
