@@ -2942,15 +2942,19 @@ const INST_BLOCK_APERTURE_VIDEO_MEMORY: u32 = 0;
 /// `NV*6F_NOTIFIERS_RC` (`CliGetChannelClassInfo`): 0 for every GPFIFO class.
 const CHANNEL_RC_NOTIFIER_INDEX: u32 = 0;
 
-/// The runlist a channel is scheduled on: its TSG's engine, or its own, GR by default (as `work_submit_token`).
-fn chan_runlist(g: &mut Ga10xGpu, c: usize) -> Option<u8> {
+/// The NV2080 engine a channel runs on: its TSG's engine, or its own, GR by default (as `work_submit_token`).
+fn chan_nv2080_engine(g: &mut Ga10xGpu, c: usize) -> u32 {
     let ch = g.objs.chan[c];
-    let nv2080 = match g.objs.chan_tsg(c) {
+    match g.objs.chan_tsg(c) {
         Some(t) if g.objs.tsg[t].engine != 0 => g.objs.tsg[t].engine,
         _ if ch.engine != 0 => ch.engine,
         _ => 1,
-    };
-    let e = nv2080_to_rm_engine_type(nv2080)?;
+    }
+}
+
+/// The runlist a channel is scheduled on ([`chan_nv2080_engine`]).
+fn chan_runlist(g: &mut Ga10xGpu, c: usize) -> Option<u8> {
+    let e = nv2080_to_rm_engine_type(chan_nv2080_engine(g, c))?;
     (e < g.runlist.len() && g.runlist_valid[e]).then(|| g.runlist[e])
 }
 
@@ -3231,6 +3235,49 @@ fn rc_write_notifier(g: &mut Ga10xGpu, i: usize, rc: &ga10x_gsp::RcRecord, post:
         );
     }
     ok
+}
+
+/// `NVA06F_CTRL_CMD_SET_ERROR_NOTIFIER` (`0xa06f_0108`), a CPU-RM control answered host-side on GSP-RM:
+/// `kchannelCtrlCmdSetErrorNotifier_IMPL` calls `krcErrorSetNotifier(.., ROBUST_CHANNEL_GR_EXCEPTION, the channel's
+/// engine type, bNotifyEachChannelInTSG ? RC_NOTIFIER_SCOPE_TSG : RC_NOTIFIER_SCOPE_CHANNEL)`. The same write as an
+/// RC from 615.71.09 ([`rc_write_notifier`]): slot 0 of the channel's error notifier, or of every channel of its TSG
+/// ([`rc_reaches`], every channel registered so far), in slot order. A channel without an error context stops the
+/// writes with `NV_ERR_OBJECT_NOT_FOUND`. The context-DMA events a write raises are posted with `rc_seq` 0: this is
+/// no queued RC record, so every armed event takes them.
+#[inline(never)]
+pub(crate) fn set_error_notifier(
+    g: &mut Ga10xGpu,
+    client: u32,
+    object: u32,
+    each_in_tsg: bool,
+) -> u32 {
+    let Some(c) = g.objs.chan(client, object) else {
+        return ST_OBJECT_NOT_FOUND;
+    };
+    let rc = ga10x_gsp::RcRecord {
+        nv2080_engine: chan_nv2080_engine(g, c),
+        except_type: fw::ROBUST_CHANNEL_GR_EXCEPTION,
+        scope: if each_in_tsg { RC_NOTIFIER_SCOPE_TSG } else { 0 },
+        // `Chan::rc_seq <= gsp_rc_seq()` for every channel registered so far
+        seq: g.gsp_rc_seq().saturating_add(1),
+        ..ga10x_gsp::RcRecord::default()
+    };
+    for i in 0..g.objs.chan.len() {
+        if !rc_reaches(g, c, &rc, i) {
+            continue;
+        }
+        if !rc_write_notifier(g, i, &rc, false) {
+            return ST_OBJECT_NOT_FOUND;
+        }
+        let ch = g.objs.chan[i];
+        if ch.err_ctxdma != 0 {
+            g.gsp_post(ga10x_gsp::PostedEvent {
+                rc_seq: 0,
+                ..rc_ctxdma_post(&ch, &rc)
+            });
+        }
+    }
+    0
 }
 
 /// `rc` named with the chid or instance block of channel `s` instead, if [`rc_target`] then finds `s`.

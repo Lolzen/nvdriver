@@ -3004,6 +3004,17 @@ pub const fn jt_sbios_caps_enabled(jt_caps: u32) -> bool {
     (jt_caps & 1) != 0 && (rev == 0x103 || rev == 0x200)
 }
 
+/// `NVA06F_CTRL_CMD_SET_ERROR_NOTIFIER` (`0xa06f_0108`, 1 B: `NvBool bNotifyEachChannelInTSG`). A CPU-RM control
+/// (flags `0x8`, no `RMCTRL_FLAGS_ROUTE_TO_PHYSICAL`) in 580.178.04 and the GMCAPI releases: answered host-side on
+/// GSP-RM.
+pub const CMD_CHANNEL_SET_ERROR_NOTIFIER: u32 = 0xa06f_0108;
+/// `NVA06F_CTRL_CMD_GET_CONTEXT_ID` (`0xa06f_0113`, 4 B: `NvU32 contextId`). A CPU-RM control (flags `0x109`, no
+/// `RMCTRL_FLAGS_ROUTE_TO_PHYSICAL`): answered host-side on GSP-RM, whose own ChID counter is not the caller's.
+pub const CMD_CHANNEL_GET_CONTEXT_ID: u32 = 0xa06f_0113;
+/// `ROBUST_CHANNEL_GR_EXCEPTION` (`nverror.h`): the `exceptType` `kchannelCtrlCmdSetErrorNotifier_IMPL` passes to
+/// `krcErrorSetNotifier`.
+pub const ROBUST_CHANNEL_GR_EXCEPTION: u32 = 13;
+
 /// `NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE` (`ctrl2080internal.h:1480`).
 pub const CMD_INTERNAL_INTR_GET_KERNEL_TABLE: u32 = 0x2080_0a5c;
 /// Baseline size of `NV2080_CTRL_INTERNAL_INTR_GET_KERNEL_TABLE_PARAMS` on R580 / 615.71.09
@@ -6956,5 +6967,26 @@ mod tests {
         let events_src = include_str!("../../kernel/ga10x_events.rs");
         assert!(events_src.contains("fw::intr_kernel_table_param_size("));
         assert!(events_src.contains("fw::resolve_disp_stall_vector("));
+    }
+
+    #[test]
+    fn nva06f_error_notifier_and_context_id_are_cpu_rm_controls() {
+        // `RMCTRL_FLAGS_ROUTE_TO_PHYSICAL` (`control.h`): neither control goes to GSP-RM in stock, in any release
+        const ROUTE_TO_PHYSICAL: u32 = 0x40;
+        for abi in [crate::rmapi::abi::Abi::R580, crate::rmapi::abi::Abi::Gmc] {
+            let get_cid =
+                crate::rmapi::server::control_info_in(abi, CMD_CHANNEL_GET_CONTEXT_ID).unwrap();
+            assert_eq!(get_cid.param_size, 4);
+            assert_eq!(get_cid.flags & ROUTE_TO_PHYSICAL, 0);
+            let set_err =
+                crate::rmapi::server::control_info_in(abi, CMD_CHANNEL_SET_ERROR_NOTIFIER).unwrap();
+            assert_eq!(set_err.param_size, 1);
+            assert_eq!(set_err.flags & ROUTE_TO_PHYSICAL, 0);
+        }
+        let route = include_str!("../../kernel/gsp_route.rs");
+        assert!(route.contains("fw::CMD_CHANNEL_GET_CONTEXT_ID"));
+        assert!(route.contains("fw::CMD_CHANNEL_SET_ERROR_NOTIFIER"));
+        let objs = include_str!("../../kernel/ga10x_objects.rs");
+        assert!(objs.contains("pub(crate) fn set_error_notifier("));
     }
 }

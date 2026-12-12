@@ -1844,6 +1844,41 @@ pub(crate) fn pre(
             wr(top, 28, st);
             return Some(0);
         }
+        // NVA06F_CTRL_CMD_GET_CONTEXT_ID (4 B, no ROUTE_TO_PHYSICAL): `kchannelCtrlCmdGetContextId_IMPL` on CPU-RM.
+        // GSP-RM has its own ChID counter, so the answer is the ChID `channel_alloc` handed back to the caller.
+        fw::CMD_CHANNEL_GET_CONTEXT_ID if is_gsp_channel_class(m.class) && params.len() >= 4 => {
+            let (cid, st) = match objs::channel_chid(g, client, object) {
+                Some(cid) => {
+                    wr(params, 0, cid);
+                    (cid, 0)
+                }
+                None => (0, objs::ST_OBJECT_NOT_FOUND),
+            };
+            wr(top, 28, st);
+            trace(
+                b"kernel-side: get context id (channel, cid, status)\0",
+                object,
+                cid,
+                st,
+                0,
+            );
+            return Some(0);
+        }
+        // NVA06F_CTRL_CMD_SET_ERROR_NOTIFIER (1 B, no ROUTE_TO_PHYSICAL): `kchannelCtrlCmdSetErrorNotifier_IMPL` ->
+        // `krcErrorSetNotifier` on CPU-RM, which owns the error notifier writes (`objs::set_error_notifier`).
+        fw::CMD_CHANNEL_SET_ERROR_NOTIFIER if is_gsp_channel_class(m.class) && !params.is_empty() => {
+            let each_in_tsg = params[0] != 0;
+            let st = objs::set_error_notifier(g, client, object, each_in_tsg);
+            wr(top, 28, st);
+            trace(
+                b"kernel-side: set error notifier (channel, each_in_tsg, status)\0",
+                object,
+                u32::from(each_in_tsg),
+                st,
+                0,
+            );
+            return Some(0);
+        }
         // NV0080_CTRL_CMD_FIFO_GET_CHANNELLIST: the ChIDs of the listed channels (nvdriver's adapter gives the handle
         // list as nested words and takes the ChIDs back in place); GA10x channels are the kernel side's
         0x0080_170d if m.is_device() && params.len() >= 4 => {
