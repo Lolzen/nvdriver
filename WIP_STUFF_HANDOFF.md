@@ -32,11 +32,15 @@ Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, dann `HANDOFF.md`, `docs/PARITY_AN
 origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
 
 - **Sprache:** Antworten an den Nutzer auf Deutsch.
-- **Tests:** Keine Testsuiten; die laufen beim Nutzer. Erlaubt sind nur:
-  `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace --no-run`, `make -C src/nvidia NV_RS_KERNEL_IBT=1`,
-  `python3 tools/check_kernel_module.py kernel-open/nvidia/nv-rust.o_binary --object-only` (danach
-  `git checkout -- reports/kernel-module-codegen-validation.json`), `python3 tools/driver_profile.py generate --check`.
+- **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
+  der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
+  -f ref=<branch>` (`build.yml` läuft per Push nur auf `master`; die PR-Branches bleiben ohne Workflow-Änderung).
+  Ergebnis: `gh api "repos/Lolzen/nvdriver/actions/workflows/build.yml/runs?event=workflow_dispatch&per_page=5"`,
+  Fehler in den Job-Logs (`.../actions/jobs/<id>/logs`). Keine lokalen Testsuiten (`cargo test`, `validate_all.sh`
+  usw.). Lokal nur, was der Gate nicht liefert und zur Diagnose nötig ist, z. B. `make -C src/nvidia` und
+  `objdump -dr kernel-open/nvidia/nv-rust.o_binary`, um den Aufrufer eines `memcpy` zu finden (der Gate meldet nur
+  den Namen und lädt das Objekt nicht hoch), sowie `cargo fmt --all` und `python3 tools/driver_profile.py generate`
+  zum Erzeugen. Eine Basis ohne `workflow_dispatch` (alte Upstream-PR-Basis, HTTP 422) erst auf `master` heben.
 - **Hardware:** keine Aktion durch den Agenten (kein Neustart, kein GPU-Reset, kein mmiotrace). Alle Läufe macht der
   Nutzer.
 - **Treiberlogik nie raten:** ohne REA MCP ist der Stock-OGKM-Quellcode (615: `kernel-open/`, `src/nvidia/`) der Beleg,
@@ -288,6 +292,13 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-12
 
+- **#1206 / `pr/rm-share-trace-v2` (`1a81692a`):** Die Share-Arrays (2 × 16 `u32`) machten `Resource` 168 Bytes groß;
+  jede Kopie wurde ein `memcpy`-Aufruf (12 Stellen), den `check_kernel_module.py` ablehnt, deshalb war `wip-stuff2`
+  rot. Die PID-/Client-Ziele liegen jetzt in einer eigenen Tabelle `Server::share_targets`; Verhalten unverändert
+  (16 je Art, Plain-Share setzt zurück, Compose-Grant auf voller Liste nimmt tote Clients oder gibt
+  INSUFFICIENT_RESOURCES vor jeder Änderung). Neu: NO_MEMORY, wenn die Tabelle nicht wachsen kann. #1206 bleibt
+  nötig: ohne ihn scheitert der sddm-Greeter (`X_GLXMakeCurrent`/`BadAlloc`, FIELD-REPORT 615 Punkt 4).
+- Regel „Tests immer über den Build gate“ in §1 aufgenommen.
 - **CI für Branches:** Der Build-Gate (`build.yml`) läuft per Push nur auf `master`. Für alle anderen Branches wird er per
   `workflow_dispatch` angestoßen (`gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches -f
   ref=<branch>`), ohne Änderung an den Workflow-Dateien. Ergebnis der ersten Runde: grün waren
