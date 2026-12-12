@@ -89,9 +89,10 @@ Kanäle); Profile neu erzeugt: 620/621 jetzt `open_items: 8` (5 RPC-Items, `_iss
 
 **Fremde offene PRs, die `wip-stuff` enthielt** (beim Integrieren hier wieder übernehmen, solange nicht in `master`):
 #1205 (NVA06F `GET_CONTEXT_ID`/`SET_ERROR_NOTIFIER` host-seitig), #1206 (`NV_ESC_RM_SHARE` CLIENT/COMPOSE; nötig für
-OpenGL ohne root [HW]), #1217 (FB-Flush-Timeout 100 ms). **§4 offen:** #1205 `set_error_notifier` und #964
-`rc_write_notifier` setzen beide `krcErrorSetNotifier` Slot 0 um (NvNotification- vs. ContextDma-Layout); zusammenführen,
-sobald beide auf `master` sind, Layout nach Stock 615.
+OpenGL ohne root [HW]), #1217 (FB-Flush-Timeout 100 ms). Alle drei sind in `wip-stuff2`. #1205 nur schlank
+(`cb3bde23`): `set_error_notifier` nutzt #964s `rc_reaches` + `rc_write_notifier`, ohne eigenen Notifier-Schreiber
+und ohne `alloc_seq`/`host_retired`. Der aktuelle Upstream-Stand `upr/1205` (7 Commits) kollidiert großflächig mit #964
+(etwa 1.400 Konfliktzeilen). Neu bewerten, sobald einer von beiden auf `master` ist.
 
 **Schon in `master`** (nichts mehr zu tun): #390, #1011, #1025 (über #1215), #1081, #1096, #1104, #1122, #1197
 (+#1362), #1198, #1215, #1218, #1225, #1226, #1245, #1246, #1247, #1248, #1254.
@@ -289,7 +290,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   neu, Reports und Profile neu erzeugt, 620/621 `open_items: 8`); GSP-only-Klassenliste (`0x2082` aus
   #863-v2 + Prädikate aus #1006-v2); #1206 auf `master`s `validate_dup`/`commit_dup` gesetzt (Zielclient an
   `may_share_from`, Nicht-kopierbare Klassen bleiben abgelehnt, `Resource`-Literale mit `shared_pids`/`shared_clients`).
-  Noch nicht wieder drin: #1205, #1217.
+  Danach: #1217 als Merge (`04d5d48c`, konfliktfrei); Referenz `serverFreeResourceRpcUnderLock` in die drei
+  `references.json` (aus `wip-stuff` `aed63ede`, Digest und Profile neu, `open_items` bleibt 8); #1205 schlank auf
+  #964 portiert (`cb3bde23`, siehe 2.1). Sonst fehlt aus `wip-stuff` nichts Sinnvolles: die Desktop-Override-Commits
+  `9e0a88a8`/`1f60a613` wurden später wieder entfernt.
 - Die alten v1-Branches löschen kann diese Sitzung nicht (Proxy verweigert Löschen, HTTP 403); Köpfe vor dem Versuch:
   `pr/desktop-boot-615` `a4818504`, `pr/disp-event-actions` `1f775cdf`, `pr/fb-heap-gmc-stock-reserve` `a5d711a3`,
   `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a`, `pr/gmc-console-mem-size` `d9fb1c99`, `pr/gmc-hwmon` `748e9a00`,
