@@ -48,6 +48,12 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
 - **Gate-Ergebnis meldet der Nutzer (2026-12-12):** Nach dem Anstoßen nicht selbst auf das Ergebnis warten oder es
   abfragen, außer der Nutzer bittet darum. Er meldet „grün“ oder „rot“, dann geht es weiter (Vorspulen, Merge).
   Ausnahme: Den Gate auf `review/*`-Branches darf der Agent selbst prüfen und bei Grün den PR-Branch vorspulen.
+- **`review/general` (2026-12-12):** eigener Branch auf `master` mit zusätzlicher Gate-Abdeckung: Kernel-Unit-Tests
+  (`tools/test_kernel_unit.sh`, sonst nur in `validate_all.sh`) als Schritt in `build.yml` und Lifecycle-Tests des
+  GMCAPI-Bootversuchs (`src/nvidia/kernel/ga10x_boot_tests.rs`). Jeder `review/<pr-branch>` bekommt nach den Fix-Commits
+  einen Merge von `review/general` obendrauf, dann den Gate. Bei Grün wird der PR-Branch nur auf den letzten
+  Fix-Commit vorgespult (nicht auf den Merge), damit weder die Workflow-Änderung noch die Tests im PR landen. Neue
+  allgemeine Tests kommen auf `review/general`.
 - **Hardware:** keine Aktion durch den Agenten (kein Neustart, kein GPU-Reset, kein mmiotrace). Alle Läufe macht der
   Nutzer.
 - **Treiberlogik nie raten:** ohne REA MCP ist der Stock-OGKM-Quellcode (615: `kernel-open/`, `src/nvidia/`) der Beleg,
