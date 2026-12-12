@@ -26,7 +26,7 @@ to every ioctl and mmap (`uvm/va_space.rs`), i.e. the closed 580 package's `nvid
 | Function | Condition |
 |---|---|
 | `UVM_IS_CONFIG_HMM()` (`uvm_linux.h:90`) | `CONFIG_HMM_MIRROR && CONFIG_DEVICE_PRIVATE && NV_MIGRATE_DEVICE_RANGE_PRESENT` |
-| `UVM_CAN_USE_MMU_NOTIFIERS()` (`uvm_linux.h:118-122`) | `CONFIG_MMU_NOTIFIER` (`CONFIG_HMM_MIRROR && NV_MMU_INTERVAL_NOTIFIER` is `UVM_HMM_RANGE_FAULT_SUPPORTED()`, lines 99-103; this row said so before 2026-12-12) |
+| `UVM_CAN_USE_MMU_NOTIFIERS()` (`uvm_linux.h:121-125`) | `CONFIG_MMU_NOTIFIER` (`CONFIG_HMM_MIRROR && NV_MMU_INTERVAL_NOTIFIER` is `UVM_HMM_RANGE_FAULT_SUPPORTED()`, lines 100-104; this row said so before 2026-12-12) |
 | `uvm_va_space_mm_enabled_system()` (`uvm_va_space_mm.c:167`) | `UVM_CAN_USE_MMU_NOTIFIERS() && uvm_enable_va_space_mm` (module parameter, default 1) |
 | `uvm_va_space_mm_enabled(va_space)` | the above, and not `UVM_INIT_FLAGS_MULTI_PROCESS_SHARING_MODE` |
 | `uvm_hmm_is_enabled_system_wide()` (`uvm_hmm.c:130`) | not `uvm_disable_hmm` (module parameter, default false), not Confidential Computing, `uvm_va_space_mm_enabled_system()` |

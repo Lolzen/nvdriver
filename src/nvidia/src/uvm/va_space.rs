@@ -134,7 +134,7 @@ pub struct ModuleConfig {
     /// The release's `nvidia-uvm.ko` is the open-module build: a 6xx driver profile is active.
     /// False on the 580.178.04 path, whose proprietary build has no MMU notifiers.
     pub open_module: bool,
-    /// `UVM_CAN_USE_MMU_NOTIFIERS()` (`uvm_linux.h:118-122`): `CONFIG_MMU_NOTIFIER`.
+    /// `UVM_CAN_USE_MMU_NOTIFIERS()` (`uvm_linux.h:121-125`): `CONFIG_MMU_NOTIFIER`.
     pub mmu_notifiers: bool,
     /// `UVM_IS_CONFIG_HMM()` (`uvm_linux.h:90-94`): `CONFIG_HMM_MIRROR`, `CONFIG_DEVICE_PRIVATE` and
     /// `migrate_device_range()` (conftest `NV_MIGRATE_DEVICE_RANGE_PRESENT`).

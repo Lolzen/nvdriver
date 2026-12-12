@@ -853,7 +853,7 @@ static u32 nv_rs_uvm_module_config(void)
 {
     u32 bits = 0;
 
-    /* UVM_CAN_USE_MMU_NOTIFIERS() (uvm_linux.h:118-122) */
+    /* UVM_CAN_USE_MMU_NOTIFIERS() (uvm_linux.h:121-125) */
     if (IS_ENABLED(CONFIG_MMU_NOTIFIER))
         bits |= NV_RS_UVM_CFG_MMU_NOTIFIERS;
     /* UVM_IS_CONFIG_HMM() (uvm_linux.h:90-94); migrate_device_range() probed by kernel-open/compat_probes.mk */
