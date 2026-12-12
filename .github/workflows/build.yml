@@ -67,6 +67,9 @@ jobs:
       # does not run; review/* branches merge review/general so their gate runs these too
       - name: kernel unit tests
         run: sh tools/test_kernel_unit.sh
+      # review/general: test_gate_cases.py runs in make check; its companion is only in validate_all.sh
+      - name: kernel archive tests
+        run: python3 tests/kernel-module-gate/test_kernel_archive.py
 
   offline-python:
     name: offline python tests (py${{ matrix.python }})
@@ -133,6 +136,11 @@ jobs:
           rustc --version | grep -q "^rustc $pin" || { echo "unexpected rustc: $(rustc --version)"; exit 2; }
       - name: make modules
         run: make modules
+      # review/general: validate_all.sh steps audit and native_codegen
+      - name: codegen audit
+        run: make -C src/nvidia audit-codegen
+      - name: native codegen check
+        run: python3 tools/check_native_codegen.py
       - name: IBT rule status of this module
         # make modules runs tools/check_kernel_module.py, which writes this
         # report. A green job is not IBT coverage when the flag is false.
@@ -154,6 +162,63 @@ jobs:
           echo "vermagic: $vermagic"
           built=${vermagic%% *}
           test "$built" = "$KERNEL_UNAME" || { echo "module built for $built, headers are $KERNEL_UNAME"; exit 2; }
+
+  qemu-guest:
+    # review/general: validate_all.sh steps guest_build, initramfs, guest and guest_iommu (make test-vm-adapters):
+    # the production PCI, DMA and IRQ adapters against QEMU's EDU device, without and with an emulated Intel IOMMU.
+    # The guest boots the distribution kernel whose headers the guest module is built against.
+    name: QEMU EDU guest tests (non-IOMMU and --iommu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install QEMU, BusyBox, a generic kernel and its headers
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list*
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential binutils bc bison flex libelf-dev dwarves \
+            zstd kmod cpio busybox-static qemu-system-x86 \
+            linux-headers-generic linux-image-generic
+          hdr=$(ls -d /usr/src/linux-headers-*-generic 2>/dev/null | sort -V | tail -1)
+          test -n "$hdr" || { echo "no generic headers found"; exit 2; }
+          kv=${hdr##*/linux-headers-}
+          test -e "/boot/vmlinuz-$kv" || { echo "no kernel image for $kv"; ls /boot; exit 2; }
+          echo "guest kernel $kv"
+          echo "KERNEL_OUTPUT=$hdr" >> "$GITHUB_ENV"
+          echo "KERNEL_UNAME=$kv" >> "$GITHUB_ENV"
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+              | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            ls -l /dev/kvm
+          else
+            echo "::notice title=No KVM::/dev/kvm is missing; the guests run with NV_RS_VM_ACCEL=tcg"
+            echo "NV_RS_VM_ACCEL=tcg" >> "$GITHUB_ENV"
+          fi
+      - name: Install the pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          pin=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          test -n "$pin"
+          rustup toolchain install "$pin" --profile minimal --target x86_64-unknown-none
+          rustc --version | grep -q "^rustc $pin" || { echo "unexpected rustc: $(rustc --version)"; exit 2; }
+      - name: make test-vm-adapters
+        run: make test-vm-adapters
+      - name: Upload the guest serial logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vm-adapter-reports
+          path: reports/vm-adapter*
+          if-no-files-found: ignore
 
   lint:
     name: actionlint + ruff error subset
@@ -204,7 +269,7 @@ jobs:
   build-gate:
     name: build-gate
     runs-on: ubuntu-24.04
-    needs: [rust-and-fixtures, offline-python, kernel-modules, lint]
+    needs: [rust-and-fixtures, offline-python, kernel-modules, qemu-guest, lint]
     if: always()
     timeout-minutes: 5
     steps:
