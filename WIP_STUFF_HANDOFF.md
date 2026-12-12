@@ -65,6 +65,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 |---|---|---|---|---|
 | `pr/gmc-hwmon-v2` | `4e5e31a6` | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | Profile neu erzeugt |
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
+| `pr/uvm-hmm-h1` | `800dc96a` | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
 | `pr/gmc-vblank-v2` | `0f3767a3` | NV9010_VBLANK_CALLBACK CPU-seitig, Größe aus der Klasse, Trace | `pr/gmc-vblank-trace` `5e7aebc6` | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt |
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
@@ -141,7 +142,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-0 | Build, Tests, Gate | A + N | ☑ auf `wip-stuff`; für `wip-stuff2` neu |
 | 615-1 | Compute-Trial 615 | N | ☑ [HW] |
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
-| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1–H5 offen |
+| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline (inert bis H2/H3); H2–H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] Desktop läuft; offen: Hotplug, Suspend, A1/A3 formal |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton; offen: `cuInit` 999, VDPAU, mpv-Vulkan |
@@ -170,9 +171,11 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 - **Stock-Bedingungen:** `uvm_hmm_is_enabled_system_wide()` = kein `uvm_disable_hmm`, kein CC,
   `UVM_CAN_USE_MMU_NOTIFIERS() && uvm_enable_va_space_mm`; Build `CONFIG_HMM_MIRROR && CONFIG_DEVICE_PRIVATE`
   (Void 7.3: beide y, `CONFIG_MMU_NOTIFIER=y`); je VA-Space zusätzlich `va_space_mm` aktiv, `pageable.access_enabled`.
-- **Heute:** `uvm_node.rs` nutzt `Environment::PROPRIETARY_BUILD` (`va_space_mm: false`, `pageable_memory: false`) →
-  `UVM_PAGEABLE_MEM_ACCESS` 0 (Stock 1), `UVM_MM_INITIALIZE` → `0x10006` (Stock `NV_OK`). Der Kern modelliert `MmState`
-  und `Environment{va_space_mm, pageable_memory}` bereits.
+- **Heute (seit H1):** `uvm_node.rs` baut das `Environment` je Anfrage aus Profil, Kernel-Config (`CONFIG_MMU_NOTIFIER`,
+  `UVM_IS_CONFIG_HMM()`) und den Stock-Parametern `uvm_enable_va_space_mm`/`uvm_disable_hmm` (`Environment::stock`),
+  begrenzt auf `HMM_SUPPORT` (`limited_to`). `HMM_SUPPORT` ist `HmmSupport::NONE`, daher weiter
+  `UVM_PAGEABLE_MEM_ACCESS` 0 (Stock 1) und `UVM_MM_INITIALIZE` → `0x10006` (Stock `NV_OK`). H2 setzt
+  `va_space_mm: true`, H3 `pageable_faults: true`. Details `reports/hmm-rea/README.md` §9.
 - **Stock `va_space_mm`** [OGKM 615]: `uvm_va_space_mm_register` macht `mmgrab` unter dem mmap-Schreiblock bei
   `UVM_INITIALIZE`, Notifier nur mit pageable access. `UVM_MM_INITIALIZE`: `fget` des uvm-fd, `mmget_not_zero`,
   Zustand ALIVE, der MM-fd hält die Referenz auf die uvm-Datei. `uvm_release_mm`: Notifier ab → Shutdown (Kanäle
@@ -181,7 +184,7 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   rmapi → uvm; mmap_lock → uvm.
 - **Schritte:** H0 Replayable Faults auf AD10x ☑ [HW] (Replay per VF-Register `PRIV_MMU_INVALIDATE` 0xB830B0,
   dokumentierte Abweichung vom Stock-Host-Push; offen: Teardown/Cancel auf der Karte, Duplikate der 128 Rohpakete);
-  **H1** `Environment` aus Profil und Kernel (nur mit H2/H3 einschalten); **H2** `va_space_mm` (`hmm_adapter.c` +
+  **H1** `Environment` aus Profil und Kernel ☑ offline (`pr/uvm-hmm-h1`, inert); **H2** `va_space_mm` (`hmm_adapter.c` +
   Mock); **H3** Fault-Service für pageable Adressen über `hmm_range_fault` (ab hier läuft `malloc()`-Speicher auf der
   GPU); **H4** Migration (Device-Private, `migrate_vma_*`); **H5** Tests bis zum Trial gegen Stock 615.
 - **Bausteine in `master`:** #1231 (reine Fault-Buffer-/IRQ-Codecs, mit H0 abgleichen), #1234 (Kernel-CE-Kanal, für
@@ -285,6 +288,12 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-12
 
+- **HMM H1** auf `pr/uvm-hmm-h1` (gestapelt auf `pr/uvm-hmm-v2`) und in `wip-stuff2` gemergt. Konflikt nur in der
+  `-u`-Exportliste (`src/nvidia/Makefile`, `uvm_set_module_config`). Korrektur in `reports/hmm-rea` §2:
+  `UVM_CAN_USE_MMU_NOTIFIERS()` ist in 615 nur `CONFIG_MMU_NOTIFIER`.
+- `master` steht jetzt auf `c1121e07` (18 Upstream-Commits nach `6a82d2f0`, ohne Berührung von UVM/HMM). Die v2-Branches
+  basieren weiter auf `6a82d2f0`, `wip-stuff2` ist noch nicht nachgezogen.
+- v1-Branches vom Nutzer gelöscht. `pr/gmc-compute-mode-host` (`828e7b63`) ist durch #1308 überholt und kann auch weg.
 - **Alle v2-Branches in `wip-stuff2` gemergt** (je ein Merge-Commit, Reihenfolge wie Tabelle 2.1; `pr/rm-share-trace-v2`
   bringt #1206 mit). Konflikte: Profildaten hwmon/#964 (`references.json` als Vereinigung, Digest in `facts.json`
   neu, Reports und Profile neu erzeugt, 620/621 `open_items: 8`); GSP-only-Klassenliste (`0x2082` aus
