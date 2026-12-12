@@ -121,7 +121,7 @@
  },
  "function:_gpushareddataGetPollDataUnion": {
   "evidence": "1056ab018322ac63",
-  "note": "[OGKM 615.71.09 / 620.85.02] kernel/gpu/gpu_user_shared_data.c: 620 walks the GPU's own RUSD object list (pGpu->userSharedData.rusdObjList, under the GPU-group lock) instead of every client's GpuUserSharedData descendants filtered by pGpu. The result is unchanged: the union of the masks and the minimum of the intervals of the RUSD objects on that GPU, starting from the default interval. rusd.rs keeps that rule (objects filtered by GPU, mask union, interval minimum); no code change."
+  "note": "[OGKM 615.71.09 / 620.85.02] kernel/gpu/gpu_user_shared_data.c: 620 walks the GPU's own RUSD object list (pGpu->userSharedData.rusdObjList, under the GPU-group lock) instead of every client's GpuUserSharedData descendants filtered by pGpu. The result is unchanged: the union of the masks and the minimum of the intervals of the RUSD objects on that GPU, starting from the default interval. rusd.rs keeps that rule (objects filtered by GPU, mask union, interval minimum; Rusd::update adds the kernel side's own mask where stock adds its permanent one); no code change."
  },
  "function:_issueRpcLarge": {
   "evidence": "7066a82f278f7f41",
