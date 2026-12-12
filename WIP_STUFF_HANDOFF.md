@@ -56,26 +56,36 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
 Eigene Fixes gehören in den PR-Branch und werden dann hier gemergt; reine Integrations-Fixups stehen im Logbuch.
 Wurde ein ähnlicher Upstream-PR gemergt, kommen unsere Zusätze als eigener Nachzügler-PR.
 
-### 2.1 Neu zu schneidende PR-Branches (von `master` `6a82d2f0`)
+### 2.1 Neu geschnittene PR-Branches (von `master` `6a82d2f0`, Stand 2026-12-12)
 
-Spalte „Alt“: bisheriger Branch und Kopf; „In `master`“: was dort schon in anderer Form steckt.
+Je ein Commit auf `master` (außer wo „gestapelt“ steht). Die alten Branches bleiben unangetastet (offene PRs: nicht darauf
+pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Action.
 
-| Neuer Branch | Inhalt | Alt (Upstream-PR) | In `master` | Status |
+| Neuer Branch | Kopf | Inhalt | Alt (Upstream-PR) | An `master` angepasst |
 |---|---|---|---|---|
-| `pr/gmc-hwmon-v2` | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | – | ☐ |
-| `pr/uvm-hmm-v2` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | #1231 (reine Fault-Codecs), #1234 (Kernel-CE-Kanal) | ☐ |
-| `pr/gmc-vblank-v2` | NV9010_VBLANK_CALLBACK CPU-seitig, Größe aus der Klasse, Trace | `pr/gmc-vblank-trace` `5e7aebc6` | #1310 (Event-Fast-Path) | ☐ |
-| `pr/gmc-console-mem-size-v2` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | #1104 (BAR-Index) | ☐ |
-| `pr/fb-heap-gmc-stock-reserve-v2` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188 prüfen | ☐ |
-| `pr/gmc-compute-mode-host-v2` | Compute-Mode-Reservierung CPU-seitig | `pr/gmc-compute-mode-host` `828e7b63` | #1308 (Host-seitige CPU-RM-Controls) | ☐ |
-| `pr/ga10x-gmcapi-boot-v2` | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | teilweise | ☐ |
-| `pr/modeset-bridge-615-v2` | Bridge zur Stock-`nvidia-modeset.ko` 615 | `pr/modeset-bridge-615` `88e8d626` (#1199) | #1360, #1311 | ☐ |
-| `pr/desktop-boot-615-v2` | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | #1324, #1047 | ☐ |
-| `pr/gsp-rpc-events-v2` | GSP-RPC-Events je Release | `pr/gsp-rpc-events-per-release` `42d3dfc3` (#964) | teilweise | ☐ |
-| `pr/disp-event-actions-v2` | NvDispApi `0xc3700901` CPU-seitig | `pr/disp-event-actions` `1f775cdf` (auf #964) | – | ☐ |
-| `pr/uvm-map-confirmed-v2` | UVM-Mappings erst nach Erfolg, Rollback | `pr/uvm-map-confirmed` `12ab5610` (#980) | #811, #1267 | ☐ |
-| `pr/pre-guideline-dedupe-v2` | Dubletten aus der Zeit vor §4 | `pre-guideline-cleanliness-cleanup` `2bfafb10` (#1006) | #1029, #1212 | ☐ |
-| `pr/rm-share-trace-v2` | Zusätze zu #1206: Trace `share`/`dup refused`, Knoten-Test, `MAX_SHARED_PIDS = 4` | `wip-stuff` `382e5617`, `6ba9c370` | #1206 offen | ☐ |
+| `pr/gmc-hwmon-v2` | `4e5e31a6` | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | Profile neu erzeugt |
+| `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
+| `pr/gmc-vblank-v2` | `0f3767a3` | NV9010_VBLANK_CALLBACK CPU-seitig, Größe aus der Klasse, Trace | `pr/gmc-vblank-trace` `5e7aebc6` | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt |
+| `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
+| `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
+| `pr/ga10x-gmcapi-boot-v2` | `5e6c8044` | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
+| `pr/modeset-bridge-615-v2` | `d3f95f79` | Bridge zur Stock-`nvidia-modeset.ko` 615 | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung |
+| `pr/desktop-boot-615-v2` | `5c2eb8f8` | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
+| `pr/gsp-rpc-events-per-release-v2` | `336b1c86` | GSP-RPC-Events je Release | `pr/gsp-rpc-events-per-release` `42d3dfc3` (#964) | siehe unten |
+| `pr/disp-event-actions-v2` | `4d42bf64` | NvDispApi `0xc3700901` CPU-seitig | `pr/disp-event-actions` `1f775cdf` | gestapelt auf `pr/gsp-rpc-events-per-release-v2`, unverändert |
+| `pr/uvm-map-confirmed-v2` | `1ae9c85c` | nur noch: MMU-v1-PTE-Adressgrenze (`pte_addr_fits`), Maxwell | `pr/uvm-map-confirmed` `12ab5610` (#980) | Rest steckt anders in #811 (Window, bestätigte Clears, Retirement) |
+| `pr/guideline-cleanliness-v2` | `259626f8` | Dubletten aus der Zeit vor §4 | `pre-guideline-cleanliness-cleanup` `2bfafb10` (#1006) | `ctrl_common` (#1029) re-exportiert `le::idx::{fill, zero}` |
+| `pr/rm-share-trace-v2` | `404c974c` | Zusätze zu #1206: Test CLIENT-Share, Trace `share`/`dup refused` | `wip-stuff` `382e5617`, `6ba9c370` | gestapelt auf #1206 (`upr/1206` `0298c251`); eigenes `shared_client` entfällt (#1206 hat `MAX_SHARED_TARGETS`) |
+
+**Entfallen:** `pr/gmc-compute-mode-host-v2`, weil `master` #1308 ACQUIRE/RELEASE `0x20800145/6` CPU-seitig
+(`compute_mode_res_client`), `0x2080_0128`, die Freigabe beim Client-Free, `sync_compute_mode_rules` und den Cache
+für `0x131` schon hat.
+
+**#964-v2 an `master` angepasst:** ContextDma als Event-Quelle wie #1218 (ohne Einschränkung auf GSP-GPUs);
+jede Änderung der Action-Tabelle erhöht `NONSTALL_ACTION_GEN` (Fast-Path #1310); `push_gmc_record` mit
+Sequenz-Argument aus #1224; der CPU-Sequencer-Refuse auf dem GMCAPI-Pfad bleibt; `POSTED_EVENT_RING` 4352 (2048
+Kanäle); Profile neu erzeugt: 620/621 jetzt `open_items: 8` (5 RPC-Items, `_issueRpcLarge`,
+`vgpuGspSetupBuffers`, `_gpushareddataGetPollDataUnion`), noch nicht in `reviewed.json` geprüft.
 
 **Fremde offene PRs, die `wip-stuff` enthielt** (beim Integrieren hier wieder übernehmen, solange nicht in `master`):
 #1205 (NVA06F `GET_CONTEXT_ID`/`SET_ERROR_NOTIFIER` host-seitig), #1206 (`NV_ESC_RM_SHARE` CLIENT/COMPOSE; nötig für
@@ -274,6 +284,9 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-12
 
+- **Alle PR-Branches neu geschnitten** (Tabelle 2.1, je ein Commit auf `master` `6a82d2f0`, zwei gestapelt);
+  `pr/gmc-compute-mode-host` entfällt (#1308). Keine Offline-Checks mehr lokal (GitHub-Action); auf die alten
+  PR-Branches wird nicht gepusht.
 - **`wip-stuff2` angelegt** von `master` `6a82d2f0`. Bestandsaufnahme gegen `wip-stuff`: in `master` gemergt sind die
   PRs aus 2.1 „Schon in `master`“; neu zu schneiden sind die Branches der Tabelle 2.1. Die überflüssigen Branches
   (`pr/fb-probe-hold-device`, `pr/interleave-gsp-not-supported`, `pr/trial-health-driver-tasks`,
