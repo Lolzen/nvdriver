@@ -26,7 +26,7 @@ to every ioctl and mmap (`uvm/va_space.rs`), i.e. the closed 580 package's `nvid
 | Function | Condition |
 |---|---|
 | `UVM_IS_CONFIG_HMM()` (`uvm_linux.h:90`) | `CONFIG_HMM_MIRROR && CONFIG_DEVICE_PRIVATE && NV_MIGRATE_DEVICE_RANGE_PRESENT` |
-| `UVM_CAN_USE_MMU_NOTIFIERS()` (`uvm_linux.h:100-124`) | `CONFIG_HMM_MIRROR && NV_MMU_INTERVAL_NOTIFIER` |
+| `UVM_CAN_USE_MMU_NOTIFIERS()` (`uvm_linux.h:118-122`) | `CONFIG_MMU_NOTIFIER` (`CONFIG_HMM_MIRROR && NV_MMU_INTERVAL_NOTIFIER` is `UVM_HMM_RANGE_FAULT_SUPPORTED()`, lines 99-103; this row said so before 2026-12-12) |
 | `uvm_va_space_mm_enabled_system()` (`uvm_va_space_mm.c:167`) | `UVM_CAN_USE_MMU_NOTIFIERS() && uvm_enable_va_space_mm` (module parameter, default 1) |
 | `uvm_va_space_mm_enabled(va_space)` | the above, and not `UVM_INIT_FLAGS_MULTI_PROCESS_SHARING_MODE` |
 | `uvm_hmm_is_enabled_system_wide()` (`uvm_hmm.c:130`) | not `uvm_disable_hmm` (module parameter, default false), not Confidential Computing, `uvm_va_space_mm_enabled_system()` |
@@ -179,3 +179,33 @@ Run `run-20261209-155907` of `tools/ada_single_gpu_trial.sh` with `ga10x_replaya
   path (non-replayable outcome) did not occur.
 - Still open: the REA pass against the closed 615 binaries; whether the 128 raw packets for a single mapped page are
   duplicates of one fault (the coalescing count is not logged).
+
+## 9. H1: the environment from profile and kernel (offline, inert)
+
+Code on `pr/uvm-hmm-h1` (stacked on `pr/uvm-hmm-v2`). Evidence [OGKM 615]; the REA pass against the closed
+615.71.09 `nvidia-uvm.ko` is still owed, as for every step here.
+
+- Core `uvm/va_space.rs`:
+  - `Environment::stock(ModuleConfig)` gives what the stock module has at load. Without a driver profile it is
+    `PROPRIETARY_BUILD`. With a 6xx profile:
+    - `va_space_mm` = `CONFIG_MMU_NOTIFIER && uvm_enable_va_space_mm`
+    - `pageable_memory` = `UVM_IS_CONFIG_HMM() && !uvm_disable_hmm && va_space_mm`
+    - ATS and Confidential Computing are false: neither is supported.
+  - `Environment::limited_to(HmmSupport)` keeps only what the kernel side implements. An mm needs H2; pageable
+    memory needs H2 and H3.
+  - Tests: `environment_follows_the_stock_module_at_load`, `module_config_bits_name_each_input`,
+    `environment_is_limited_to_the_implemented_hmm_steps`.
+- Kernel:
+  - `uvm_node.c` reports `CONFIG_MMU_NOTIFIER`, `UVM_IS_CONFIG_HMM()` and the stock parameters
+    `uvm_enable_va_space_mm` (int, default 1) and `uvm_disable_hmm` (bool, default false) once at load
+    (`nv_rs_uvm_set_module_config`).
+  - `migrate_device_range()` is probed in `kernel-open/compat_probes.mk` (`NV_RS_HAVE_MIGRATE_DEVICE_RANGE`).
+  - `uvm_node.rs` builds every request's environment from that word and the active profile, limited to
+    `HMM_SUPPORT`.
+- **`HMM_SUPPORT` is `HmmSupport::NONE`**, so H1 changes no reply yet: `UVM_PAGEABLE_MEM_ACCESS` stays 0 and
+  `UVM_MM_INITIALIZE` stays `NV_WARN_NOTHING_TO_DO` until H2 sets `va_space_mm` and H3 sets `pageable_faults`. This is
+  the "never alone" rule of §6 in code.
+- Not modelled yet (H2/H3): the per-VA-space `pageable.cdmm_enabled` (set at `UVM_REGISTER_GPU` from the GPU's NUMA
+  mode, `uvm_va_space.c:845-850`) that `uvm_hmm_is_enabled(va_space)` also needs, and `migrations_enabled`
+  (`uvm_disable_sam_migration`, `UVM_INIT_FLAGS_DISABLE_PAGEABLE_MIGRATIONS`, the `!UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES()` hack).
+
