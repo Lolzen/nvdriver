@@ -63,6 +63,10 @@ jobs:
           python-version: '3.12'
       - name: make check
         run: make check
+      # review/general: the kernel crate's host unit tests (validate_all.sh step test_kernel_unit), which make check
+      # does not run; review/* branches merge review/general so their gate runs these too
+      - name: kernel unit tests
+        run: sh tools/test_kernel_unit.sh
 
   offline-python:
     name: offline python tests (py${{ matrix.python }})

@@ -3282,3 +3282,7 @@ mod tests {
         reset_native_quarantine_for_test();
     }
 }
+
+#[cfg(test)]
+#[path = "ga10x_boot_tests.rs"]
+mod boot_tests;
