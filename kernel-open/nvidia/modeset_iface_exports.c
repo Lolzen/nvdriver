@@ -4,7 +4,8 @@
  * Keeping these in the nv_rs_* namespace avoids colliding with stock nvidia.ko's
  * nvidia_get_rm_ops export during host Dual-GPU Parity runs, while allowing the
  * standalone nvidia_rs_modeset_bridge.ko module to expose nvidia_get_rm_ops with
- * the exact 580.178.04 C prototype and CONFIG_MODVERSIONS CRC to stock
+ * the exact C prototype and CONFIG_MODVERSIONS CRC of the release it is built for
+ * (580.178.04 or a driver profile's, NV_RS_MODESET_RELEASE) to stock
  * nvidia-modeset.ko and nvidia-drm.ko. */
 #include <linux/dma-mapping.h>
 #include <linux/mm.h>
@@ -23,11 +24,15 @@ struct nv_rs_modeset_dma_handle {
 };
 
 extern u32 nv_rs_modeset_get_rm_ops(void *rm_ops);
+extern u32 nv_rs_modeset_get_rm_ops_form(void *rm_ops, u32 form);
 extern int nv_rs_modeset_alloc_stack(void **sp);
 extern void nv_rs_modeset_free_stack(void *sp);
 extern u32 nv_rs_modeset_enumerate_gpus(void *gpu_info);
 extern int nv_rs_modeset_open_gpu(u32 gpu_id, void *sp);
 extern void nv_rs_modeset_close_gpu(u32 gpu_id, void *sp);
+extern int nv_rs_modeset_open_gpu_reset_aware(u32 gpu_id, void *sp, u8 reset_aware);
+extern void nv_rs_modeset_close_gpu_reset_aware(u32 gpu_id, void *sp, u8 reset_aware);
+extern u32 nv_rs_modeset_interface(void);
 extern void nv_rs_modeset_op(void *sp, void *ops_cmd);
 extern int nv_rs_modeset_set_callbacks(const void *cb);
 extern int nv_rs_modeset_query_gpu_caps(u32 gpu_id, void *out_caps);
@@ -360,11 +365,15 @@ void nv_rs_modeset_dma_free(struct nv_rs_modeset_dma_buf *buf)
 }
 
 EXPORT_SYMBOL(nv_rs_modeset_get_rm_ops);
+EXPORT_SYMBOL(nv_rs_modeset_get_rm_ops_form);
 EXPORT_SYMBOL(nv_rs_modeset_alloc_stack);
 EXPORT_SYMBOL(nv_rs_modeset_free_stack);
 EXPORT_SYMBOL(nv_rs_modeset_enumerate_gpus);
 EXPORT_SYMBOL(nv_rs_modeset_open_gpu);
 EXPORT_SYMBOL(nv_rs_modeset_close_gpu);
+EXPORT_SYMBOL(nv_rs_modeset_open_gpu_reset_aware);
+EXPORT_SYMBOL(nv_rs_modeset_close_gpu_reset_aware);
+EXPORT_SYMBOL(nv_rs_modeset_interface);
 EXPORT_SYMBOL(nv_rs_modeset_op);
 EXPORT_SYMBOL(nv_rs_modeset_set_callbacks);
 EXPORT_SYMBOL(nv_rs_modeset_query_gpu_caps);
