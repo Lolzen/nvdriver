@@ -1,0 +1,281 @@
+# `wip-stuff2`: Stand, Befunde und Plan bis zum Spielen
+
+Gilt **nur für den Branch `wip-stuff2`** im Fork `Lolzen/nvdriver`. Er ersetzt `wip-stuff` (dort: alte Geschichte und
+das vollständige Logbuch bis 2026-12-10, `git show origin/wip-stuff:WIP_STUFF_HANDOFF.md`). Diese Datei ist der
+Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upstream-PR.
+
+| | |
+|---|---|
+| Zuletzt aktualisiert | 2026-12-12 |
+| Basis | `master` `6a82d2f0` (Fork = Upstream, Stand 2026-12-12) |
+| Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
+| Nächster Schritt | **Agent:** Abschnitt 2.1 abarbeiten (je PR prüfen, was `master` schon enthält, Rest auf `master` anpassen, Branch pushen), dann die Branches hier integrieren und Abschnitt 3 prüfen. **Nutzer:** die neuen Branches als Upstream-PRs öffnen bzw. die alten PRs schließen (der Agent kann auf `nvdriver/nvdriver` keine PRs anlegen); danach Diagnose-Fall 11 (CUDA `cuInit` 999, VDPAU, mpv-Vulkan) |
+
+## 0. Pflege dieser Datei (Pflicht)
+
+- Nach jedem Arbeitsschritt im selben Commit: Kopfblock, Tabellen in Abschnitt 2 und 5 und das Logbuch (Abschnitt 9).
+  Erledigtes abhaken, Falsches korrigieren statt danebenschreiben, Veraltetes löschen.
+- **Evidenz getrennt halten** (AGENTS.md §1.3): **[HW]** auf der Karte des Nutzers gelaufen; **[OFF]** offline geprüft
+  (Build, Gate, Unit-Tests); **[OGKM]** aus dem Quellcode der Open-GPU-Kernel-Module abgeleitet; **[ANN]** Annahme.
+
+## 1. Schnellstart und Arbeitsregeln
+
+```bash
+cd /home/user/nvdriver
+git fetch -q origin
+git fetch -q https://github.com/nvdriver/nvdriver master:refs/remotes/upstream/master   # kein Remote „upstream“
+git rev-list --count origin/wip-stuff2..upstream/master   # >0: master ist weiter
+```
+
+Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, dann `HANDOFF.md`, `docs/PARITY_AND_UNLOCKS.md`,
+`docs/DRIVER_PROFILES.md`, `docs/GSP_EVENTS.md`. PR-Plan im Detail: `git show
+origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
+
+- **Sprache:** Antworten an den Nutzer auf Deutsch.
+- **Tests:** Keine Testsuiten; die laufen beim Nutzer. Erlaubt sind nur:
+  `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace --no-run`, `make -C src/nvidia NV_RS_KERNEL_IBT=1`,
+  `python3 tools/check_kernel_module.py kernel-open/nvidia/nv-rust.o_binary --object-only` (danach
+  `git checkout -- reports/kernel-module-codegen-validation.json`), `python3 tools/driver_profile.py generate --check`.
+- **Hardware:** keine Aktion durch den Agenten (kein Neustart, kein GPU-Reset, kein mmiotrace). Alle Läufe macht der
+  Nutzer.
+- **Treiberlogik nie raten:** ohne REA MCP ist der Stock-OGKM-Quellcode (615: `kernel-open/`, `src/nvidia/`) der Beleg,
+  und das wird offen gesagt.
+- **Pushen:** nie Force-Push ohne ausdrückliches OK (dann nur `--force-with-lease`); nie auf Branches, die der Nutzer
+  für „clean für CodeRabbit“ erklärt hat. **PRs:** keiner ohne Auftrag; der Agent kann auf `nvdriver/nvdriver` keine
+  anlegen (GitHub-Zugriff nur auf den Fork). Kein Merge ohne CodeRabbit-Freigabe (AGENTS.md §3).
+- **Commit-Trailer:** `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` und `Claude-Session: <eigene
+  Session-URL>`. Keine Modell-IDs; die E-Mail des Nutzers bleibt privat.
+- **Captures und Trial-Tarballs enthalten die GPU-UUID:** nie in PRs anhängen, UUIDs maskieren.
+- **Upstream squash-mergt** mit „(#N)“ im Titel: Enthaltensein über `git log upstream/master --grep "(#N)"` und je Hunk
+  (`git apply -R --check` gegen `master`) prüfen, nicht über Vorfahren.
+
+## 2. Aufbau
+
+`wip-stuff2` = `master` plus die Branches aus 2.1, sobald sie geschnitten und geprüft sind (Merge-Commit je Branch).
+Eigene Fixes gehören in den PR-Branch und werden dann hier gemergt; reine Integrations-Fixups stehen im Logbuch.
+Wurde ein ähnlicher Upstream-PR gemergt, kommen unsere Zusätze als eigener Nachzügler-PR.
+
+### 2.1 Neu zu schneidende PR-Branches (von `master` `6a82d2f0`)
+
+Spalte „Alt“: bisheriger Branch und Kopf; „In `master`“: was dort schon in anderer Form steckt.
+
+| Neuer Branch | Inhalt | Alt (Upstream-PR) | In `master` | Status |
+|---|---|---|---|---|
+| `pr/gmc-hwmon-v2` | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | – | ☐ |
+| `pr/uvm-hmm-v2` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | #1231 (reine Fault-Codecs), #1234 (Kernel-CE-Kanal) | ☐ |
+| `pr/gmc-vblank-v2` | NV9010_VBLANK_CALLBACK CPU-seitig, Größe aus der Klasse, Trace | `pr/gmc-vblank-trace` `5e7aebc6` | #1310 (Event-Fast-Path) | ☐ |
+| `pr/gmc-console-mem-size-v2` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | #1104 (BAR-Index) | ☐ |
+| `pr/fb-heap-gmc-stock-reserve-v2` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188 prüfen | ☐ |
+| `pr/gmc-compute-mode-host-v2` | Compute-Mode-Reservierung CPU-seitig | `pr/gmc-compute-mode-host` `828e7b63` | #1308 (Host-seitige CPU-RM-Controls) | ☐ |
+| `pr/ga10x-gmcapi-boot-v2` | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | teilweise | ☐ |
+| `pr/modeset-bridge-615-v2` | Bridge zur Stock-`nvidia-modeset.ko` 615 | `pr/modeset-bridge-615` `88e8d626` (#1199) | #1360, #1311 | ☐ |
+| `pr/desktop-boot-615-v2` | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | #1324, #1047 | ☐ |
+| `pr/gsp-rpc-events-v2` | GSP-RPC-Events je Release | `pr/gsp-rpc-events-per-release` `42d3dfc3` (#964) | teilweise | ☐ |
+| `pr/disp-event-actions-v2` | NvDispApi `0xc3700901` CPU-seitig | `pr/disp-event-actions` `1f775cdf` (auf #964) | – | ☐ |
+| `pr/uvm-map-confirmed-v2` | UVM-Mappings erst nach Erfolg, Rollback | `pr/uvm-map-confirmed` `12ab5610` (#980) | #811, #1267 | ☐ |
+| `pr/pre-guideline-dedupe-v2` | Dubletten aus der Zeit vor §4 | `pre-guideline-cleanliness-cleanup` `2bfafb10` (#1006) | #1029, #1212 | ☐ |
+| `pr/rm-share-trace-v2` | Zusätze zu #1206: Trace `share`/`dup refused`, Knoten-Test, `MAX_SHARED_PIDS = 4` | `wip-stuff` `382e5617`, `6ba9c370` | #1206 offen | ☐ |
+
+**Fremde offene PRs, die `wip-stuff` enthielt** (beim Integrieren hier wieder übernehmen, solange nicht in `master`):
+#1205 (NVA06F `GET_CONTEXT_ID`/`SET_ERROR_NOTIFIER` host-seitig), #1206 (`NV_ESC_RM_SHARE` CLIENT/COMPOSE; nötig für
+OpenGL ohne root [HW]), #1217 (FB-Flush-Timeout 100 ms). **§4 offen:** #1205 `set_error_notifier` und #964
+`rc_write_notifier` setzen beide `krcErrorSetNotifier` Slot 0 um (NvNotification- vs. ContextDma-Layout); zusammenführen,
+sobald beide auf `master` sind, Layout nach Stock 615.
+
+**Schon in `master`** (nichts mehr zu tun): #390, #1011, #1025 (über #1215), #1081, #1096, #1104, #1122, #1197
+(+#1362), #1198, #1215, #1218, #1225, #1226, #1245, #1246, #1247, #1248, #1254.
+
+**Weiter gültige Sammel-Branches:** `series-cleanup` (Plan-PRs 4–6), `future-wip` (8–10), `ada-desktop` (11–12).
+
+## 3. Prüfstand
+
+| Prüfung | Wer | Ergebnis |
+|---|---|---|
+| fmt, clippy, `test --no-run`, IBT-Build + Objekt-Gate, Profile | Agent | ☐ nach der Integration |
+| `cargo test`, `make modules`, `validate_all.sh` | Nutzer | ☐ |
+
+Zuletzt auf `wip-stuff` [OFF]: größter Stack **1016 von 1024 Byte**; bei neuem Code im Auge behalten.
+
+## 4. Was auf der Karte läuft [HW] (RTX 4090, 615.71.09, Stand `wip-stuff` 2026-12-10)
+
+- **Compute (615-1, `run-20261209-135225`):** GSP-RM 615 bootet; nvidia-smi, `cuda_basic`, Parity-Suite mit allen
+  Digests = Stock 615; Leistung gleich oder besser (HBM D2D 918 GB/s, FP16 ~171 TFLOPS).
+- **H0 (`run-20261209-155907`, `ga10x_replayable_faults=1`):** Fault-Puffer bei GSP-RM (0x54000 B, Status 0), Batch
+  bedient (raw=128, mapped=1, replays=1), `uvm_managed_ok` = Stock.
+- **Stage 1 Desktop** (`nvidia_rs` + Bridge + Stock-`nvidia-modeset`/`nvidia-drm` 615): X auf drei Monitoren mit
+  Composition Pipeline, sddm, Openbox, 10 X-Neustarts sauber; OpenGL ohne root (braucht #1206); Vsync 144 Hz (braucht
+  den NV9010-Fix); Vulkan (vkcube, MTG Arena über Proton ~30 min); glmark2 26009; hwmon über RUSD (`sensors`:
+  Temperatur, Leistung, 500-W-Limit; temp max/crit und in0 `-ENODATA`).
+- **Offen [HW]:** CUDA `cuInit` 999 im Desktop-Betrieb (im Trial lief `cuda_basic`), VDPAU fällt auf Software zurück,
+  mpv/libplacebo `vkCreateDevice` → `VK_ERROR_INITIALIZATION_FAILED` (vkcube geht). Diagnose-Fall 11 (strace + Trace)
+  liegt beim Nutzer.
+- **Bekannte RM-Antworten ≠ 0 in der Desktop-Sitzung:** `UVM_MM_INITIALIZE` → `0x10006` (erwartet bis H2);
+  `0x2080a0a4`/`0x12a` → `0x56`; `0x20800146` → `0x63` `STATE_IN_USE` (Stock-Semantik, mehrere Clients;
+  `pr/gmc-compute-mode-host`); `0x90960101` → `0x80` einmal; `0x2080014b` → `0x57`, `0x20801357` → `0x56` (GeForce
+  ohne InfoROM; Stock-Antwort unbestätigt); im Trial `0x20808546` und `0x3d0e` → `0x56` 14×.
+
+## 5. Plan bis zum Spielen
+
+Reihenfolge (Nutzer, 2026-12-09): **615.71.09** komplett (Compute, Display, Desktop, Spielen), dann installiert der
+Nutzer **620.85.02** und macht es komplett, dann **621.73.03**. Kein Downgrade auf 580. **Leitlinie:** alles je Profil
+(Daten im Profil, keine Versionsvergleiche), damit 620/621 vor allem Profildaten brauchen.
+
+Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = Agent, N = Nutzer.
+
+### Phase 615
+
+| Stufe | Inhalt | Owner | Status |
+|---|---|---|---|
+| 615-0 | Build, Tests, Gate | A + N | ☑ auf `wip-stuff`; für `wip-stuff2` neu |
+| 615-1 | Compute-Trial 615 | N | ☑ [HW] |
+| 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
+| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1–H5 offen |
+| 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
+| 615-4 | Desktop Spur A | A, dann N | ◐ [HW] Desktop läuft; offen: Hotplug, Suspend, A1/A3 formal |
+| 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton; offen: `cuInit` 999, VDPAU, mpv-Vulkan |
+
+#### 615-2: offene Compute-Lücken
+
+- **Heap-Lücke** (CUDA `total_mem` +0x5f0000 gegenüber Stock, aufgeschlüsselt mit `reference-fb-stats.json`):
+  Big-Page-PTEs 0x180000 ☑ und User-Register-Access-Map 0x80000 ☑ (`pr/fb-heap-gmc-stock-reserve`, Reserve-Heap
+  0x5e50000 = Stock); Konsolenregion 0x3c0000 ☑ (`pr/gmc-console-mem-size`, `RmSetConsolePreservationParams`
+  osinit.c:1084 [OGKM]; beim Merge mit #1104 gilt Stock: nur das erste BAR-Kind, 615 nv.c:6620ff).
+  **☐ CPU-RM-Reserved 0x30000** (`memmgrPreInitReservedMemory_GM107`: Display-Instmem 0x10000, BAR1/BAR2-Instanzblöcke,
+  BAR2-PD/PT, 64-KiB-aligned): offen ist, wie die CPU-RM als GSP-Client `bar2.cpuVisibleLimit`/`cpuInvisibleLimit`
+  setzt und welche HAL die PD-Größe liefert. Im nächsten Trial erwartet: Heap nur noch 0x30000 über Stock, `dmesg`
+  „user register access map (bytes, refused)“ = 0x80000, 0.
+- **FB_STATS_GET** (`0x2080132f`) fehlt (`0xffff`; Stock 0); nach `subdeviceCtrlCmdFbStatsGet_IMPL`
+  (`mem_mgr_ctrl.c:833`) [OGKM], erst wenn eine Anwendung es braucht.
+- **hwmon-Spiegel:** `mirror_hwmon = copied_back && !g.gmc()` in `gsp_route.rs`, weil die Parser 580-Layouts lesen
+  (`0x2080a613` 580: 16916 B, 615: 79936 B). `pr/gmc-hwmon` deckt Temperatur und Leistung; ob NVML 615 mehr abfragt,
+  ist offen.
+- Nie im 615-Modus geprüft: Display-Instmem, GPU-Nice, MemoryMapper 0xfe. MEMACCT bleibt bewusst NONE.
+
+#### 615-H: HMM
+
+Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/nvidia-uvm/`.
+
+- **Stock-Bedingungen:** `uvm_hmm_is_enabled_system_wide()` = kein `uvm_disable_hmm`, kein CC,
+  `UVM_CAN_USE_MMU_NOTIFIERS() && uvm_enable_va_space_mm`; Build `CONFIG_HMM_MIRROR && CONFIG_DEVICE_PRIVATE`
+  (Void 7.3: beide y, `CONFIG_MMU_NOTIFIER=y`); je VA-Space zusätzlich `va_space_mm` aktiv, `pageable.access_enabled`.
+- **Heute:** `uvm_node.rs` nutzt `Environment::PROPRIETARY_BUILD` (`va_space_mm: false`, `pageable_memory: false`) →
+  `UVM_PAGEABLE_MEM_ACCESS` 0 (Stock 1), `UVM_MM_INITIALIZE` → `0x10006` (Stock `NV_OK`). Der Kern modelliert `MmState`
+  und `Environment{va_space_mm, pageable_memory}` bereits.
+- **Stock `va_space_mm`** [OGKM 615]: `uvm_va_space_mm_register` macht `mmgrab` unter dem mmap-Schreiblock bei
+  `UVM_INITIALIZE`, Notifier nur mit pageable access. `UVM_MM_INITIALIZE`: `fget` des uvm-fd, `mmget_not_zero`,
+  Zustand ALIVE, der MM-fd hält die Referenz auf die uvm-Datei. `uvm_release_mm`: Notifier ab → Shutdown (Kanäle
+  stoppen/lösen, Replayable-Puffer leeren, Page-Dirs lösen, Zustand RELEASED, auf Retainer warten) → `mmdrop`,
+  `mmput`, `fput`. `register_gpu_va_space` verlangt ALIVE, sonst `PAGE_TABLE_NOT_AVAIL`. Lock-Reihenfolge:
+  rmapi → uvm; mmap_lock → uvm.
+- **Schritte:** H0 Replayable Faults auf AD10x ☑ [HW] (Replay per VF-Register `PRIV_MMU_INVALIDATE` 0xB830B0,
+  dokumentierte Abweichung vom Stock-Host-Push; offen: Teardown/Cancel auf der Karte, Duplikate der 128 Rohpakete);
+  **H1** `Environment` aus Profil und Kernel (nur mit H2/H3 einschalten); **H2** `va_space_mm` (`hmm_adapter.c` +
+  Mock); **H3** Fault-Service für pageable Adressen über `hmm_range_fault` (ab hier läuft `malloc()`-Speicher auf der
+  GPU); **H4** Migration (Device-Private, `migrate_vma_*`); **H5** Tests bis zum Trial gegen Stock 615.
+- **Bausteine in `master`:** #1231 (reine Fault-Buffer-/IRQ-Codecs, mit H0 abgleichen), #1234 (Kernel-CE-Kanal, für
+  H2+ und Migration); #1230 (UVM-Push-Encoder AD10x) ist noch offen.
+- Ausgangskriterium: `UVM_PAGEABLE_MEM_ACCESS` = 1, `UVM_MM_INITIALIZE` = `NV_OK`, CUDA mit Systemspeicher-Zeiger ohne
+  GPU-Fault.
+- H0-Trial wiederholen: `SKIP_PERF=1 bash tools/ada_single_gpu_trial.sh prepare`; Testboot mit
+  `module_blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm,nouveau panic=30 sysrq_always_enabled=1`;
+  `sudo GSP_RM=615 SKIP_PERF=1 EXTRA_INSMOD="ga10x_replayable_faults=1" bash tools/ada_single_gpu_trial.sh run`;
+  normaler Boot, `report`.
+
+#### 615-3: Display (☑ [HW]) – Fakten, die weiter gelten
+
+- **3a Bridge** [OGKM]: `nv-modeset-interface.h` ist in 615/620/621 gleich; gegenüber 580 neu `NvBool reset_aware` in
+  `open_gpu`/`close_gpu` (bei `reset_aware` kein `rm_set_external_kernel_client_count`, 615 nv.c:5476-5519) und
+  `nv_gpu_info_t.is_soc_disp` (Offset 13, nur Tegra). `nvidia_get_rm_ops` verlangt exakt `NV_VERSION_STRING`.
+  `nvidia-modeset.ko` 615 importiert von `nvidia.ko` nur `nvidia_get_rm_ops`, `nvidia-drm.ko` nichts. Öffnungen ohne
+  `reset_aware` zählen ins IN_USE-Bit (Zähler in der GPU-Tabelle). Bridge bauen:
+  `make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09`.
+- **Laden der Stock-Module:** heute per `insmod` nach der Bridge (vorher `modprobe video` und die `depends:` des
+  Stock-Moduls). Entscheidung Nutzer: später per `depmod`-Override `override nvidia * updates/nvdriver` (nur so löst
+  kmod 31 zuverlässig auf; die Bridge muss dann `nvidia.ko` heißen) – erst wenn Stage 1 stabil ist.
+- **3b** [OGKM]: Auf GSP-GPUs gehen Display-Allocs und NV0073-Controls an GSP-RM; ein 615-Umbau des lokalen Modells
+  ist nicht nötig. Stock beantwortet 15 NV0073-Controls CPU-seitig: 0x730105, 0x730106, 0x730117, 0x730120, 0x73012d,
+  0x730143, 0x730154, 0x730160, 0x730161, 0x730284, 0x731160, 0x731163, 0x73136b, 0x731371, 0x73138c (offen, was
+  nvidia_rs darauf im GMC-Modus antwortet). Noch an GSP-RM statt CPU-seitig: `GET_HOTPLUG_UNPLUG_STATE`,
+  `ALLOCATE_DISPLAY_BANDWIDTH`, `CALCULATE_DP_IMP` (Parität, kein Blocker).
+- **Vblank:** Stock-NVKMS meldet Callbacks nur über `NV9010_VBLANK_CALLBACK` an (`nvRmAddVBlankCallback`,
+  nvkms-rm.c:5300) und lässt `paramsSize` 0 (Stock-RM nimmt die Größe aus der Klasse, alloc_free.c:138); die CPU-RM
+  ruft `pProc` aus ihrer Vblank-Behandlung. nvidia-drm 615 bekommt Vblank über RG_SEM der NvDispApi (`0xc3700901`).
+- **Stage 2** (eigenes `nvidia_rs_modeset`) bleibt vorerst 580-only (`nvkms-api.h` ändert sich je Release);
+  Richtung des Nutzers: später je Release eingebaut wie die Profile.
+
+#### 615-4/615-5: Desktop und Spielen
+
+- **Stage-1-Skripte** (`pr/desktop-boot-615`): Release-Regel einmal in `tools/desktop_release.sh` (580.x → Form 580,
+  615.71.09 → Form 615, sonst Abbruch); 615: `gsp_abi=580 ga10x_gsp_rm=<rel> driver_version=<rel>`; Stage 2 nur 580;
+  Signieren Pflicht, `NV_RS_ALLOW_UNSIGNED=1` nur ohne `sig_enforce`/Lockdown/Secure Boot; private Kopien unter
+  `/run`; runit-Core-Service `/etc/runit/core-services/99-nvidia-rs-boot.sh`; Sperre `/run/nvidia-rs-desktop.lock`.
+- **Void des Nutzers:** runit, sddm per `sv`, Root und `/boot` auf f2fs, Secure Boot aus, `CONFIG_MODULE_SIG=y` ohne
+  Zwang, GRUB mit `update-grub`, `GRUB_DEFAULT="0"`, dracut, Stock 615.71.09 als xbps-DKMS (`nvidia-next-dkms`);
+  `NV_RS_PCI_TARGET=0000:0d:00.0`; `nvdiag.sh` Fall 1 braucht `NV_RS_ALLOW_UNSIGNED=1` (kein MOK).
+- **Desktop-Trial Spur A** aus `ada-desktop` Plan-PR 11 (`2e0fc926`, `87983fd3`, `a72fc8e5`, `6bcda4f4`, `66c79e22`,
+  `f726f91a`) auf die installierte 615-Userspace umstellen; **Spur A2** mit `ada_gaming_bench.py` und
+  `gpu_fault_probe.py` (Plan-PR 12, `b3a6072a`, `a5c61f6b`).
+
+### Phase 620 (danach) und 621
+
+| Stufe | Inhalt | Owner | Status |
+|---|---|---|---|
+| 620-1 | Release-Tabelle, `GSP_RM=auto`, Desktop-Boot über die Tabelle (Plan-PR 8–10: fw `44d244a9`, `db6fe461`, `0dd6e016`, `b3f136aa`, `3bb74724`; Export `nv_rs_profile_driver_version_fit` in die `-u`-Liste) | A | ☐ |
+| 620-2 | restliche 620-Profilarbeit: `master` hat mit #1225/#1226 die offenen Punkte abgebaut; neu zählen, sobald #964 (RPC-Profil) wieder drin ist | A | ☐ |
+| 620-3 | Compute-Trial 620 | N | ☐ |
+| 620-4 | Display: gleiche Bridge-Schnittstelle, nur Versionsstring und Profildaten | A, dann N | ☐ |
+| 620-5 | Desktop und Spielen | N | ☐ |
+
+621 wie 620 mit dem Profil 621.73.03.
+
+## 6. Noch nachzureichen
+
+- **PR-Serie** (`series-cleanup`, nicht in `master`): Plan-PR 4 GA10x-Boot-RPCs wie Stock (`1d893604`, `8434054f`,
+  `10a0e5a5`, `10ba7c06`); 5 GSP-Transport-Header auf #750/#791 neu (`ff301eb2`); 6 GPU_EXEC_REG_OPS (`ca074b63`,
+  `5fe3da9e`, `521e3e87`, `7cc7ef32`). Plan-PR 7 ist durch #1225/#1226 überholt (Rest prüfen).
+- **Code-Lücken:** ECC-DBE-Page-Offlining, globale HIGH-Compute-Policy (GPUDB); Ledger MISSING
+  `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE` (615-4/5), `GPUACCT_PERFMON_UTIL_SAMPLES`; PARTIAL RC-Journal,
+  NOCAT, Recovery-Refresh. Ältere Dubletten: Closure `le32` in `gsp_gmc.rs`, `put`/`get`/`quad`/`copy_block`/`clear` in
+  `rmapi/gpu.rs` (durch `le::idx` ersetzen; mit `pr/pre-guideline-dedupe-v2` abgleichen).
+- **Hardware (Nutzer), noch offen:** Diagnose-Fall 11; `sensors` einmal und mit `watch -n5` nach den #1244-Runden;
+  Hotplug, Suspend, A1/A3; Regops (#32, nach Plan-PR 6); 620/621 auf der Karte (#19). Vorher `HANDOFF.md` und voller
+  Gate; der Trial startet per sysrq neu, außer mit `NO_REBOOT=1`.
+
+## 7. Upstream beobachten (offen, nicht in `master`)
+
+| PR | Bedeutung |
+|---|---|
+| #1205, #1206, #1217 | siehe 2.1; #1206 ist für OpenGL ohne root nötig |
+| #1227 | GSP-RM-Kanäle vor dem Abbau der Client-DMA freigeben; Alternative zu #1025, kollidiert mit #964. Wieder ansehen bei IOMMU-/MMU-Faults beim Programmende |
+| #1230 | UVM-Push-Encoder AD10x (Baustein Kernel-Kanal, HMM H2+); §4: `method_inc`/`DMA_SEC_OP_*` gibt es in `uvm/pushbuffer.rs` |
+| #1232 | UVM `managed` mit LRU-Eviction; für H1+ |
+| #1131 | Split-RM-Init über `StartupPlan` (Init-Reihenfolge der 4090) |
+| #1202 | Fuzz-Abdeckung 621-Control-Tabelle |
+| #1233, #1240, #1241 | Stage 2; für Stage 1 nicht relevant |
+
+## 8. Fakten für die Arbeit am Code
+
+- Neue `#[no_mangle] nv_rs_*`-Exports in die `-u`-Liste in `src/nvidia/Makefile`.
+- Kernel-Code: Stack ≤ 1024 B, kein Floating Point, kein `memcpy`/`memset`/`memmove`/`memcmp` (String-`==`/`match`
+  erzeugt `memcmp` über die GOT, `copy_within` `memmove`; stattdessen `le::idx::{copy, zero, fill, eq, copy_within}`
+  bzw. `gsp_event::name_eq`). Große `Copy`-Structs per Wert erzeugen `memcpy` (Beispiel #1206: `Resource` mit zwei
+  16er-Listen).
+- Profile `src/nvidia/src/profile/v*.rs` und der Block `// BEGIN profiles` … `// END profiles` sind generiert; neue
+  Fakten in `tools/gmc_facts.py`, Review-Entscheidungen in `analysis/driver-profiles/<rel>/reviewed.json`.
+  Release-Unterscheidung nur über Profildaten oder Tabellenzeilen.
+- Stock-Status: INVALID_ARGUMENT 0x1f, INSUFFICIENT_PERMISSIONS 0x1b, INVALID_PARAM_STRUCT 0x3a, INVALID_STATE 0x40,
+  NOT_SUPPORTED 0x56, STATE_IN_USE 0x63.
+- Maschine des Nutzers: RTX 4090 (AD102, `0000:0d:00.0`), einzige GPU und Anzeige; Void Linux, Kernel 7.3.1, IBT an,
+  `CONFIG_MODVERSIONS` aus, X11; installiert 615.71.09. Kernel 7.x: Firmware-Prüfung über `userspace_init_fs`, nicht
+  `init_task.fs` (Fix im #863-Branch).
+
+## 9. Logbuch (neueste oben)
+
+### 2026-12-12
+
+- **`wip-stuff2` angelegt** von `master` `6a82d2f0`. Bestandsaufnahme gegen `wip-stuff`: in `master` gemergt sind die
+  PRs aus 2.1 „Schon in `master`“; neu zu schneiden sind die Branches der Tabelle 2.1. Die überflüssigen Branches
+  (`pr/fb-probe-hold-device`, `pr/interleave-gsp-not-supported`, `pr/trial-health-driver-tasks`,
+  `pr/field-report-rtx4090-615`, `pr/rm-share-type-client`, `claude/wizardly-clarke-rpxi5l`) hat der Nutzer gelöscht.
+- Diese Datei neu geschrieben: nur noch gültige Befunde aus `wip-stuff`; das alte Logbuch bleibt dort.
