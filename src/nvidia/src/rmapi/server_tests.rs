@@ -858,6 +858,8 @@ fn gsp_host_side_controls_keep_cpu_rm_compute_policy_off_gsp_rm() {
         0,
         "0x208001a3 has no ROUTE_TO_PHYSICAL"
     );
+    // GPU_EXEC_REG_OPS: a user pointer never goes to GSP-RM
+    assert!(gsp_host_side_control(0x2080_0122));
     assert!(!gsp_host_side_control(0x2080_1303));
     assert!(!gsp_host_side_control(0x90e6_0102));
 
