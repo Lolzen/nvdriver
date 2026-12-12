@@ -969,3 +969,110 @@ fn global_control_index_preserves_first_match_and_misses() {
         );
     }
 }
+
+/// The PID targets of `NV_ESC_RM_SHARE` stop at 16 per resource: a 17th compose grant is refused and leaves the
+/// earlier grants in place, while a plain share starts the list over.
+#[test]
+fn share_targets_stop_at_sixteen_and_a_refusal_changes_nothing() {
+    let mut server = std::boxed::Box::new(Server::<4, 64>::new());
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let mut request = Alloc {
+        root: 0,
+        parent: 0,
+        new: 0,
+        class: 0x41,
+        flags: 0,
+    };
+    assert_eq!(
+        server.alloc(&CALLER, &mut request, false, &mut [], &mut objects),
+        status::OK
+    );
+    let root = request.new;
+    assert_eq!(
+        child(&mut server, &mut objects, root, root, 0x200, 0xcb33),
+        status::OK
+    );
+    let pid = |pid: u32| Caller {
+        owner: 8,
+        pid,
+        ..CALLER
+    };
+    for p in 1000..1016 {
+        assert_eq!(
+            server.share_resource(&CALLER, root, 0x200, p, 4, 4),
+            status::OK
+        );
+    }
+    // Already present: no new entry needed.
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 1003, 4, 4),
+        status::OK
+    );
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 1016, 4, 4),
+        status::INSUFFICIENT_RESOURCES
+    );
+    for p in 1000..1016 {
+        assert_eq!(server.may_share(&pid(p), root, 0x200), Ok(()));
+    }
+    assert_eq!(
+        server.may_share(&pid(1016), root, 0x200),
+        Err(status::INSUFFICIENT_PERMISSIONS)
+    );
+    // A plain share replaces the list.
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 1016, 4, 0),
+        status::OK
+    );
+    assert_eq!(server.may_share(&pid(1016), root, 0x200), Ok(()));
+    assert_eq!(
+        server.may_share(&pid(1000), root, 0x200),
+        Err(status::INSUFFICIENT_PERMISSIONS)
+    );
+}
+
+/// The share targets of a freed resource go with it: an object that later takes its handle (and slot) is not shared.
+#[test]
+fn a_freed_resource_takes_its_share_targets_along() {
+    let mut server = std::boxed::Box::new(Server::<4, 64>::new());
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let mut request = Alloc {
+        root: 0,
+        parent: 0,
+        new: 0,
+        class: 0x41,
+        flags: 0,
+    };
+    assert_eq!(
+        server.alloc(&CALLER, &mut request, false, &mut [], &mut objects),
+        status::OK
+    );
+    let root = request.new;
+    assert_eq!(
+        child(&mut server, &mut objects, root, root, 0x200, 0xcb33),
+        status::OK
+    );
+    let stranger = Caller {
+        owner: 8,
+        pid: 99,
+        ..CALLER
+    };
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 99, 4, 4),
+        status::OK
+    );
+    assert_eq!(server.may_share(&stranger, root, 0x200), Ok(()));
+    server.free(&CALLER, root, 0x200, &mut objects);
+    assert_eq!(
+        child(&mut server, &mut objects, root, root, 0x200, 0xcb33),
+        status::OK
+    );
+    assert_eq!(
+        server.may_share(&stranger, root, 0x200),
+        Err(status::INSUFFICIENT_PERMISSIONS)
+    );
+}
