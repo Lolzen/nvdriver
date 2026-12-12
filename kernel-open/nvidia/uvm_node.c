@@ -35,6 +35,7 @@ struct nv_rs_external_map_diagnostic {
 #define NV_RS_UVM_MM_INITIALIZE 0x4b
 
 extern size_t nv_rs_uvm_file_size(void);
+extern void nv_rs_uvm_set_module_config(u32 bits);
 extern size_t nv_rs_uvm_file_align(void);
 extern int nv_rs_uvm_file_init(void *file);
 extern int nv_rs_uvm_route_size(u32 command, size_t *size);
@@ -828,10 +829,51 @@ MODULE_PARM_DESC(uvm_sysfs_compat,
                  "Expose /sys/module/nvidia_uvm for built-in UVM when nvidia_rs owns major 195 (default 0)");
 static bool nv_rs_sysfs_nvidia_uvm_linked;
 
+/*
+ * The stock open module's switches for the VA space's mm and HMM (OGKM 615.71.09 uvm_va_space_mm.c:159,
+ * uvm_hmm.c:29), same names, types and defaults. They count only with a 6xx driver profile, and only for what the
+ * kernel side implements (uvm_node.rs: HMM_SUPPORT).
+ */
+static int uvm_enable_va_space_mm = 1;
+module_param(uvm_enable_va_space_mm, int, 0444);
+MODULE_PARM_DESC(uvm_enable_va_space_mm,
+                 "Set to 0 to disable UVM from using mmu_notifiers to create an association between a UVM VA space "
+                 "and a process. This will also disable pageable memory access via either ATS or HMM.");
+static bool uvm_disable_hmm;
+module_param(uvm_disable_hmm, bool, 0444);
+MODULE_PARM_DESC(uvm_disable_hmm, "Force-disable HMM functionality in the UVM driver. Default: false.");
+
+/* ModuleConfig bits (nv_rs_core::uvm::va_space). */
+#define NV_RS_UVM_CFG_MMU_NOTIFIERS      0x1u
+#define NV_RS_UVM_CFG_CONFIG_HMM         0x2u
+#define NV_RS_UVM_CFG_ENABLE_VA_SPACE_MM 0x4u
+#define NV_RS_UVM_CFG_DISABLE_HMM        0x8u
+
+static u32 nv_rs_uvm_module_config(void)
+{
+    u32 bits = 0;
+
+    /* UVM_CAN_USE_MMU_NOTIFIERS() (uvm_linux.h:121-125) */
+    if (IS_ENABLED(CONFIG_MMU_NOTIFIER))
+        bits |= NV_RS_UVM_CFG_MMU_NOTIFIERS;
+    /* UVM_IS_CONFIG_HMM() (uvm_linux.h:90-94); migrate_device_range() probed by kernel-open/compat_probes.mk */
+#if defined(CONFIG_HMM_MIRROR) && defined(CONFIG_DEVICE_PRIVATE) && defined(NV_RS_HAVE_MIGRATE_DEVICE_RANGE)
+    bits |= NV_RS_UVM_CFG_CONFIG_HMM;
+#endif
+    if (uvm_enable_va_space_mm)
+        bits |= NV_RS_UVM_CFG_ENABLE_VA_SPACE_MM;
+    if (uvm_disable_hmm)
+        bits |= NV_RS_UVM_CFG_DISABLE_HMM;
+    return bits;
+}
+
 int nv_rs_uvm_node_init(void)
 {
     struct kobject *module = &THIS_MODULE->mkobj.kobj;
-    int status = misc_register(&nv_rs_uvm_device);
+    int status;
+
+    nv_rs_uvm_set_module_config(nv_rs_uvm_module_config());
+    status = misc_register(&nv_rs_uvm_device);
 
     if (status)
         return status;

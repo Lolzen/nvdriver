@@ -17,8 +17,8 @@ use nv_rs_core::uvm::replayable_faults::{CoalescedFault, FaultMapResult, FaultPa
 use nv_rs_core::uvm::status;
 use nv_rs_core::uvm::va_space::{
     map_external_host_pages, Backend, ChannelInfo, ChannelResource, ChannelStop, Environment,
-    GpuProperties, KernelFile, Protection, QuarantineOutcome, RmUserObject, TreeHold, Vma,
-    FILE_CHANNELS, FILE_RANGES,
+    GpuProperties, HmmSupport, KernelFile, ModuleConfig, Protection, QuarantineOutcome, RmUserObject,
+    TreeHold, Vma, FILE_CHANNELS, FILE_RANGES,
 };
 use nv_rs_core::uvm::{mmu_v2, mmu_v3};
 
@@ -2645,6 +2645,33 @@ pub unsafe extern "C" fn nv_rs_uvm_service_replayable_faults(
     }
 }
 
+/// The kernel configuration and stock module parameters `uvm_node.c` reported at load
+/// ([`ModuleConfig::from_bits`]); 0 until then.
+static MODULE_CONFIG: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The HMM steps of `reports/hmm-rea/README.md` §6 this kernel side implements. Neither H2 (the VA
+/// space's mm) nor H3 (GPU faults on pageable addresses) is here yet, so every VA space keeps the
+/// 580.178.04 behaviour (`UVM_PAGEABLE_MEM_ACCESS` 0, `UVM_MM_INITIALIZE` `NV_WARN_NOTHING_TO_DO`)
+/// whatever the profile and kernel would give stock; each step switches its half on here.
+const HMM_SUPPORT: HmmSupport = HmmSupport::NONE;
+
+/// Called once by `nv_rs_uvm_node_init` before the device node exists: the `ModuleConfig` bits.
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_uvm_set_module_config(bits: u32) {
+    MODULE_CONFIG.store(bits, core::sync::atomic::Ordering::Release);
+}
+
+/// The environment of every UVM request: what the stock module of the active release has on this
+/// kernel with these parameters ([`Environment::stock`]; 580.178.04 without a driver profile),
+/// limited to [`HMM_SUPPORT`].
+fn environment() -> Environment {
+    let config = ModuleConfig::from_bits(
+        MODULE_CONFIG.load(core::sync::atomic::Ordering::Acquire),
+        nv_rs_core::profile::active().is_some(),
+    );
+    Environment::stock(config).limited_to(HMM_SUPPORT)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn nv_rs_uvm_file_size() -> usize {
     mem::size_of::<UvmFile>()
@@ -2799,7 +2826,7 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
         let mut backend = KernelUvmBackend::default();
         *ptr::addr_of_mut!(CURRENT_UVM_FILE) = file as usize;
         let rc = match (&mut *file).ioctl(
-            &Environment::PROPRIETARY_BUILD,
+            &environment(),
             &mut backend,
             command,
             slice,
@@ -2889,7 +2916,7 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mmap(
             shared_rw,
             same_mm,
         };
-        let rc = match (&mut *file).mmap(&Environment::PROPRIETARY_BUILD, &mut backend, &desc) {
+        let rc = match (&mut *file).mmap(&environment(), &mut backend, &desc) {
             Ok(rc) => rc,
             Err(_) => EOPNOTSUPP,
         };
