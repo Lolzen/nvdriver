@@ -20,7 +20,7 @@ class DesktopInstallModules(unittest.TestCase):
             installed.mkdir(parents=True)
             signed = work / "signed"
             (work / "tools").mkdir()
-            for script in ("install_desktop_boot.sh", "sign_modules.sh"):
+            for script in ("install_desktop_boot.sh", "desktop_release.sh", "sign_modules.sh"):
                 shutil.copyfile(ROOT / "tools" / script, work / "tools" / script)
             sign_file = work / "sign-file"
             sign_file.write_text('#!/bin/sh\nprintf "%s\\n" "$4" >> /work/signed\n')
@@ -29,7 +29,7 @@ class DesktopInstallModules(unittest.TestCase):
             (work / "fixture.der").touch()
             (work / "hooks.sh").write_text(
                 "uname() { echo test-kernel; }\ndepmod() { return 85; }\n"
-                "mokutil() { :; }\nmodinfo() { echo fixture; }\n"
+                "mokutil() { :; }\nmodinfo() { echo fixture; }\nupdate-grub() { :; }\n"
             )
             for relative in DESKTOP_MODULES:
                 source = work / "kernel-open" / relative
@@ -44,7 +44,11 @@ class DesktopInstallModules(unittest.TestCase):
                  "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                  "--symlink", "usr/lib64", "/lib64", "--dev", "/dev",
                  "--bind", tmp, "/work", "--bind", str(work / "modules"), "/usr/lib/modules",
+                 # systemd (tools/desktop_release.sh, nv_rs_init_system); /run also holds the install lock
+                 "--dir", "/run/systemd/system",
                  "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
+                 # the modinfo stub has no release: the 580 form, as with an installed 580 driver
+                 "--setenv", "NV_RS_DRIVER_VERSION", "580.178.04",
                  "--setenv", "SIGN_FILE", "/work/sign-file",
                  "--setenv", "MOK_KEY", "/work/fixture.key", "--setenv", "MOK_CERT", "/work/fixture.der",
                  "--setenv", "BASH_ENV", "/work/hooks.sh",
@@ -67,7 +71,10 @@ class DesktopInstallModules(unittest.TestCase):
         result, contents, signed = self.exercise()
         self.assertEqual(result.returncode, 85, result.stderr)  # stopped at the depmod stub
         self.assertEqual(contents, {r: "updated " + r for r in DESKTOP_MODULES})
-        self.assertCountEqual(signed, ["/work/kernel-open/" + r for r in DESKTOP_MODULES])
+        # The installer signs and installs private copies of the built modules (one staging directory under /run).
+        self.assertCountEqual([Path(p).name for p in signed], [Path(r).name for r in DESKTOP_MODULES])
+        self.assertEqual(len({str(Path(p).parent) for p in signed}), 1, signed)
+        self.assertTrue(all(p.startswith("/run/nvidia-rs-install.") for p in signed), signed)
 
 
 if __name__ == "__main__":
