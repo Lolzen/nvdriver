@@ -541,9 +541,103 @@ impl Ga10xGpu {
         }
     }
 
-    /// True if any decoded GSP `EVENT_POST_EVENT` records are queued for delivery.
+    /// True if any decoded GSP `EVENT_POST_EVENT` records (or `RC_TRIGGERED` records still to be turned into
+    /// notifications) are queued for delivery.
     pub(crate) fn has_posted_events(&self) -> bool {
-        !self.gsp.is_null() && unsafe { (*self.gsp).has_posted_events() }
+        !self.gsp.is_null() && unsafe { (*self.gsp).has_posted_events() || (*self.gsp).has_rc() }
+    }
+
+    /// Queued `RC_TRIGGERED` records and posted events (see `Ga10xGsp::pending_posts`).
+    pub(crate) fn gsp_pending_posts(&self) -> (u8, u16) {
+        if self.gsp.is_null() {
+            (0, 0)
+        } else {
+            unsafe { (*self.gsp).pending_posts() }
+        }
+    }
+
+    /// Pops the next `RC_TRIGGERED` record for `ga10x_objects::rc_triggered`.
+    pub(crate) fn take_gsp_rc(&mut self) -> Option<ga10x_gsp::RcRecord> {
+        if self.gsp.is_null() {
+            None
+        } else {
+            unsafe { (&mut *self.gsp).take_rc() }
+        }
+    }
+
+    /// The `k`-th queued `RC_TRIGGERED` record, oldest first, without taking it.
+    pub(crate) fn gsp_rc_at(&self, k: usize) -> Option<ga10x_gsp::RcRecord> {
+        if self.gsp.is_null() {
+            None
+        } else {
+            unsafe { (*self.gsp).rc_at(k) }
+        }
+    }
+
+    /// The sequence number of the last `RC_TRIGGERED` record queued (`Ga10xGsp::rc_seq`).
+    pub(crate) fn gsp_rc_seq(&self) -> u64 {
+        if self.gsp.is_null() {
+            0
+        } else {
+            unsafe { (*self.gsp).rc_seq() }
+        }
+    }
+
+    /// Whether an RC notification with a sequence number in (`from`, `to`] is not yet delivered
+    /// (`Ga10xGsp::rc_pending_in`).
+    pub(crate) fn gsp_rc_pending_in(&self, from: u64, to: u64) -> bool {
+        !self.gsp.is_null() && unsafe { (*self.gsp).rc_pending_in(from, to) }
+    }
+
+    /// Replaces the `k`-th queued `RC_TRIGGERED` record in its place.
+    pub(crate) fn gsp_rc_set(&mut self, k: usize, rec: ga10x_gsp::RcRecord) {
+        if !self.gsp.is_null() {
+            unsafe { (&mut *self.gsp).rc_set(k, rec) }
+        }
+    }
+
+    /// Drops the `k`-th queued `RC_TRIGGERED` record.
+    pub(crate) fn gsp_rc_remove(&mut self, k: usize) {
+        if !self.gsp.is_null() {
+            unsafe { (&mut *self.gsp).rc_remove(k) }
+        }
+    }
+
+    /// Drops queued notifications for `client`'s object or event `handle` as it is freed.
+    pub(crate) fn gsp_forget_posts(&mut self, client: u32, handle: u32) {
+        if !self.gsp.is_null() {
+            unsafe { (&mut *self.gsp).forget_posts(client, handle) }
+        }
+    }
+
+    /// Drops queued notifications for `client` as it is freed (see `Ga10xGsp::forget_client_posts`).
+    pub(crate) fn gsp_forget_client_posts(&mut self, client: u32) {
+        if !self.gsp.is_null() {
+            unsafe { (&mut *self.gsp).forget_client_posts(client) }
+        }
+    }
+
+    /// Free entries of the posted-event FIFO the RC pass posts into.
+    pub(crate) fn gsp_posted_room(&self) -> usize {
+        if self.gsp.is_null() {
+            0
+        } else {
+            unsafe { (*self.gsp).posted_room() }
+        }
+    }
+
+    /// Queues a notification CPU-RM raises itself behind GSP-RM's own posted events.
+    pub(crate) fn gsp_post(&mut self, ev: ga10x_gsp::PostedEvent) {
+        if !self.gsp.is_null() && !unsafe { (&mut *self.gsp).post_local(ev) } {
+            ga10x_gsp::error(
+                self.pci,
+                b"posted_events FIFO full: CPU-RM notification dropped (client, object, index)\0",
+                u64::from(ev.client),
+                u64::from(ev.object),
+                u64::from(ev.notify_index),
+                0,
+            );
+        }
     }
 
     /// True if GSP-RM's message queue currently has unread pages.

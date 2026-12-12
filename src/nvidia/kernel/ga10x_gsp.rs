@@ -65,6 +65,7 @@ unsafe extern "C" {
         text: *const u8,
         len: u32,
     );
+    fn nv_rs_ga10x_bug_check(pci: *mut c_void, code: u32, text: *const u8, len: u32);
     fn nv_rs_ga10x_cfg_read32(pci: *mut c_void, offset: u32, value: *mut u32) -> i32;
     fn nv_rs_ga10x_cfg_write32(pci: *mut c_void, offset: u32, value: u32) -> i32;
     fn nv_rs_ga10x_pci_info(pci: *mut c_void, info: *mut PciInfo) -> i32;
@@ -615,9 +616,75 @@ pub(crate) struct PostedEvent {
     pub notify_list: bool,
     pub plug_mask: u32,
     pub unplug_mask: u32,
+    /// Who is notified: [`SCOPE_GSP`] (GSP-RM's `POST_EVENT`), [`SCOPE_OBJECT`] (the events on `client`'s object
+    /// `object`), [`SCOPE_SUBDEVICE`] (every subdevice of the GPU, `gpuNotifySubDeviceEvent`).
+    pub scope: u8,
+    pub object: u32,
+    /// A subdevice-wide RC notification (`ga10x_objects::rc_triggered`): its record's `RcRecord::seq`, so only the
+    /// subdevice actions armed before the record was queued are notified and reset. 0 for every other post.
+    pub rc_seq: u64,
 }
 
-const POSTED_EVENT_RING: usize = 256;
+/// See [`Ga10xGsp::recovery`]. Plain fields: lives in zero-initialised memory.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RecoveryState {
+    pub drain_p2p: bool,
+    /// `PDB_PROP_GPU_BUS_RESET_REQUIRED` (615.71.09+) / the GPU reboot flag (580.178.04).
+    pub gpu_reset: bool,
+    /// `PDB_PROP_SYS_RECOVERY_OS_REBOOT_REQUIRED` (580.178.04: the one SYS_REBOOT flag).
+    pub sys_os_reboot: bool,
+    /// `PDB_PROP_SYS_RECOVERY_SYSTEM_REBOOT_REQUIRED`.
+    pub sys_system_reboot: bool,
+    pub refreshes: u32,
+}
+
+/// [`PostedEvent::scope`]: an `EVENT_POST_EVENT` from GSP-RM (`_kgspRpcPostEvent`).
+pub(crate) const SCOPE_GSP: u8 = 0;
+/// [`PostedEvent::scope`]: CPU-RM notifies the events registered on one object (`notifyEvents` on its list).
+pub(crate) const SCOPE_OBJECT: u8 = 1;
+/// [`PostedEvent::scope`]: CPU-RM notifies every subdevice of the GPU (`gpuNotifySubDeviceEvent`).
+pub(crate) const SCOPE_SUBDEVICE: u8 = 2;
+
+/// Holds an RC record's whole fan-out in an empty FIFO (two posts per channel of the 2048-channel table and one
+/// subdevice post, checked in `ga10x_objects`), with room left for GSP-RM's own posts.
+pub(crate) const POSTED_EVENT_RING: usize = 4352;
+
+/// One `RC_TRIGGERED` (`_kgspRpcRCTriggered`) waiting for the GPU's object state (`ga10x_objects::rc_triggered`).
+/// Plain fields only: the ring lives in zero-initialised memory.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RcRecord {
+    pub nv2080_engine: u32,
+    pub chid: u32,
+    pub gfid: u32,
+    pub except_type: u32,
+    pub scope: u32,
+    pub partition_attribution_id: u16,
+    /// 615.71.09+: `rcChannelInfoType` is in the record (else the channel is always named by `chid`).
+    pub has_info_type: bool,
+    pub info_type: u32,
+    pub instblk: u64,
+    pub instblk_aperture: u32,
+    /// 615.71.09+ (`_kgspRpcRCTriggered`): CPU-RM writes the error notifiers of PF channels and notifies with
+    /// `krcErrorNotifyClients`. 580.178.04 writes them only with confidential compute (not supported here; GSP-RM
+    /// wrote them) and notifies with `krcErrorSendEventNotifications`.
+    pub cpu_writes_notifier: bool,
+    /// [`Ga10xGsp::rc_seq`] once this record was queued: the channels registered before it are those
+    /// `_kgspRpcRCTriggered` would have found when it handled the event.
+    pub seq: u64,
+    /// The CPU's notifier writes were made ahead of the record's notifications, while a channel it reaches was
+    /// still there (`ga10x_objects::rc_forget_channel`): the pass only notifies. With `write_failed` the writes
+    /// stopped at the channel in slot `write_stop`, so only the context-DMA events of the slots below it are owed.
+    pub written: bool,
+    pub write_failed: bool,
+    pub write_stop: u32,
+    /// The channels it named went before it could be delivered and none it reaches survives
+    /// (`ga10x_objects::rc_forget_channel`): only the GPU-wide `NV2080_NOTIFIERS_RC_ERROR` post is still owed.
+    pub subdevices_only: bool,
+}
+
+/// RC records waiting for the deferred pass (`ga10x_objects::rc_triggered`); stock handles each in its event loop,
+/// so this only has to cover the records one burst of MSGQ processing can produce before the pass runs.
+const RC_RING: usize = 128;
 
 /// One GA10x GPU's GSP-RM: boot state, system memory, queues.
 pub(crate) struct Ga10xGsp {
@@ -703,6 +770,24 @@ pub(crate) struct Ga10xGsp {
     posted_events: [PostedEvent; POSTED_EVENT_RING],
     posted_head: u16,
     posted_count: u16,
+    /// Decoded `RC_TRIGGERED` records for the GPU level (`take_rc`).
+    rc_ring: [RcRecord; RC_RING],
+    rc_head: u8,
+    rc_count: u8,
+    /// `RC_TRIGGERED` records queued so far ([`RcRecord::seq`]; a channel takes the value at registration).
+    rc_seq: u64,
+    /// `ECC_NOTIFIER_WRITE_ACK` is due (`_kgspRpcEccPossibleErrFastPath`; 580.178.04: `_kgspRpcRCTriggered` on
+    /// `ROBUST_CHANNEL_FAST_PATH_ERROR`); sent by [`Self::flush_async`] once the message being read is done.
+    ecc_ack_pending: bool,
+    /// `KernelGsp::bFatalError` (`PMU_HALTED`, `FORCED_DRIVER_SHUTDOWN`): no RPC is sent any more
+    /// (`_kgspRpcSanityCheck` returns `NV_ERR_RESET_REQUIRED`).
+    pub fatal: bool,
+    /// The recovery state `RECOVERY_ACTION` sets (`_kgspRpcGspEventRecoveryAction`), by the member name the release
+    /// gives the type: GPU_DRAIN_P2P, then GPU_REBOOT (580.178.04) / GPU_BUS_RESET (615.71.09+), SYS_REBOOT
+    /// (580.178.04) / SYS_OS_REBOOT, SYS_SYSTEM_REBOOT (615.71.09+); and the number of REFRESH requests.
+    pub recovery: RecoveryState,
+    /// Events whose subsystem nvidia_rs does not construct, by `NV_VGPU_MSG_EVENT_*` - 0x1000: logged once each.
+    absent_seen: u64,
     /// GSP-RM 615.71.09 instead of 580.178.04 (`ga10x_gsp_rm=615`).
     pub gmc: bool,
     /// 615: `ucodes_ga10x.bin` under its radix3 table (`GSP_ARGUMENTS_CACHED.bindataArgs`).
@@ -2374,120 +2459,451 @@ impl fw::LargeRpcIo for GmcLargeRpcIo<'_> {
 }
 
 impl Ga10xGsp {
+    /// One message from GSP-RM that is not the reply being waited for: `_kgspProcessRpcEvent` of the release in
+    /// effect (`gsp_event::decode` with its numbering, dispatch and layouts). Replies to requests not waited for
+    /// were dropped before this.
     #[inline(never)]
     fn event(&mut self, m: &fw::RpcReply) -> Result<(), i32> {
+        use nv_rs_core::gpu::gsp_event::{self as ge, Event};
         let n = m.payload_len();
         let elem = unsafe { core::slice::from_raw_parts(self.elem, fw::MAX_ELEMENT_BYTES) };
         let p = &elem[fw::RPC_HEADER_BYTES..fw::RPC_HEADER_BYTES + n];
-        match m.function {
-            function::EVENT_RUN_CPU_SEQUENCER => {
+        let abi = ge::active();
+        if m.function < 0x1000 {
+            // a reply nobody waits for (`GSP_SET_SYSTEM_INFO`/`SET_REGISTRY` are sent without waiting on 580)
+            if m.function != function::GSP_SET_SYSTEM_INFO && m.function != function::SET_REGISTRY {
+                self.note(
+                    b"msg ignored (function, length, result)\0",
+                    u64::from(m.function),
+                    n as u64,
+                    u64::from(m.result),
+                    0,
+                );
+            }
+            return Ok(());
+        }
+        match ge::decode(abi, m.function, p) {
+            Event::RunCpuSequencer => {
                 if let Err(e) = self.run_sequencer(n) {
                     self.error(b"sequencer failed\0", e as u64, 0, 0, 0);
                 }
             }
-            function::EVENT_OS_ERROR_LOG => {
-                // rpc_os_error_log_v17_00: exceptType, prevXid, runlistId, chid, errString
-                if n >= 16 {
-                    self.last_os_error = fw::rd32(p, 0).unwrap_or(0);
-                    let text = &p[16..];
-                    let len = text
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(text.len())
-                        .min(256);
-                    unsafe {
-                        nv_rs_ga10x_text(
-                            self.pci,
-                            b"GSP-RM error log: Xid, runlist, chid\0".as_ptr(),
-                            self.last_os_error,
-                            fw::rd32(p, 8).unwrap_or(0),
-                            fw::rd32(p, 12).unwrap_or(0),
-                            text.as_ptr(),
-                            len as u32,
-                        )
-                    };
-                }
+            Event::InitDone => {}
+            Event::OsErrorLog {
+                except_type,
+                runlist,
+                chid,
+                text,
+            } => {
+                // `_kgspRpcOsErrorLog`: the Xid text goes to the kernel log (`nvErrorLog_va`)
+                self.last_os_error = except_type;
+                unsafe {
+                    nv_rs_ga10x_text(
+                        self.pci,
+                        b"GSP-RM error log: Xid, runlist, chid\0".as_ptr(),
+                        except_type,
+                        runlist,
+                        chid,
+                        text.as_ptr(),
+                        text.len() as u32,
+                    )
+                };
             }
-            function::EVENT_RC_TRIGGERED => {
-                // rpc_rc_triggered_v17_02: engine, chid, gfid, exceptLevel, exceptType, scope, ..., mmuFaultAddrLo / Hi
-                if n >= 0x2c {
-                    let r = |o| u64::from(fw::rd32(p, o).unwrap_or(0));
+            Event::RcTriggered(rc) => self.rc_triggered(abi, rc),
+            Event::MmuFaultQueued => {
+                // `_kgspRpcMMUFaultQueued` (580.178.04) -> `osQueueMMUFaultHandler` -> `nv_schedule_uvm_isr`: UVM's
+                // top half services the shadow fault buffer. nvidia_rs registers no UVM interrupt callback on this
+                // path; the fault stays in GSP-RM's buffer.
+                self.error(
+                    b"GSP-RM: MMU fault queued (no UVM fault handler on the GA10x path)\0",
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+            }
+            Event::PostEvent(pe) => {
+                // `_kgspRpcPostEvent`; the first two words of eventData (`Nv2080HotplugNotification`'s plug and
+                // unplug masks for NV2080_NOTIFIERS_HOTPLUG, passed through as event data for other indices)
+                let (plug_mask, unplug_mask) = if pe.event_data.len() >= 8 {
+                    let w = |off| nv_rs_core::le::idx::u32(&pe.event_data, off);
+                    (w(0), w(4))
+                } else {
+                    (0, 0)
+                };
+                let ev = PostedEvent {
+                    client: pe.client,
+                    event: pe.event,
+                    notify_index: pe.notify_index,
+                    data: pe.data,
+                    info16: pe.info16,
+                    status: pe.status,
+                    notify_list: pe.notify_list,
+                    plug_mask,
+                    unplug_mask,
+                    scope: SCOPE_GSP,
+                    object: 0,
+                    rc_seq: 0,
+                };
+                if !self.push_posted_event(ev) {
                     self.error(
-                        b"GSP-RM: RC triggered (engine, chid, type, fault address)\0",
-                        r(0),
-                        r(4),
-                        r(16),
-                        r(32) << 32 | r(28),
+                        b"msgq: posted_events FIFO full (client, event, notify_index, count)\0",
+                        u64::from(ev.client),
+                        u64::from(ev.event),
+                        u64::from(ev.notify_index),
+                        u64::from(self.posted_count),
                     );
                 }
+                unsafe { nv_rs_rmapi_engine_events_later() };
             }
-            function::EVENT_MMU_FAULT_QUEUED => {
-                self.error(b"GSP-RM: MMU fault queued\0", 0, 0, 0, 0)
+            Event::LockdownNotice { engaging } => {
+                self.in_lockdown = engaging;
+                self.note(
+                    b"GSP-RM: lockdown notice (lockdown)\0",
+                    u64::from(engaging),
+                    0,
+                    0,
+                    0,
+                );
             }
-            function::EVENT_POST_EVENT => {
-                // Exact `rpc_post_event_v17_00` (`_kgspRpcDrainEvents` 0x21c760, 580.178.04):
-                // +0x00 hClient, +0x04 hEvent, +0x08 notifyIndex, +0x0c data,
-                // +0x10 info16 (u16), +0x14 status, +0x18 eventDataSize,
-                // +0x1c bNotifyList (u8), +0x1d eventData[].
-                if n >= 0x1d {
-                    let notify_index = fw::rd32(p, 0x08).unwrap_or(0);
-                    let mut plug_mask = 0u32;
-                    let mut unplug_mask = 0u32;
-                    if n >= 0x1d + 8 {
-                        plug_mask = fw::rd32(p, 0x1d).unwrap_or(0);
-                        unplug_mask = fw::rd32(p, 0x21).unwrap_or(0);
-                    }
-                    let ev = PostedEvent {
-                        client: fw::rd32(p, 0x00).unwrap_or(0),
-                        event: fw::rd32(p, 0x04).unwrap_or(0),
-                        notify_index,
-                        data: fw::rd32(p, 0x0c).unwrap_or(0),
-                        info16: fw::rd16(p, 0x10).unwrap_or(0),
-                        status: fw::rd32(p, 0x14).unwrap_or(0),
-                        notify_list: p[0x1c] != 0,
-                        plug_mask,
-                        unplug_mask,
-                    };
-                    if !self.push_posted_event(ev) {
-                        self.error(
-                            b"msgq: posted_events FIFO full (client, event, notify_index, count)\0",
-                            u64::from(ev.client),
-                            u64::from(ev.event),
-                            u64::from(ev.notify_index),
-                            u64::from(self.posted_count),
-                        );
-                    }
-                    unsafe { nv_rs_rmapi_engine_events_later() };
+            Event::LibosPrint { engine, text } => {
+                // `_kgspRpcUcodeLibosPrint`: a ucode's LibOS print buffer
+                unsafe {
+                    nv_rs_ga10x_text(
+                        self.pci,
+                        b"GSP-RM ucode print: engine\0".as_ptr(),
+                        engine,
+                        0,
+                        0,
+                        text.as_ptr(),
+                        text.len() as u32,
+                    )
+                };
+            }
+            Event::NocatRecord => {
+                self.note(
+                    b"GSP-RM: NOCAT record (length, w0)\0",
+                    n as u64,
+                    u64::from(fw::rd32(p, 0).unwrap_or(0)),
+                    0,
+                    0,
+                );
+            }
+            Event::EccPossibleErrFastPath => {
+                // `_kgspRpcEccPossibleErrFastPath`: NV_RM_RPC_ECC_NOTIFIER_WRITE_ACK (`_issueRpcAsync`)
+                self.ecc_ack_pending = true;
+            }
+            Event::PmuHalted => {
+                // `_kgspRpcGspEventPmuHalted`
+                self.error(b"GSP-RM: PMU halted; no further RPC is sent\0", 0, 0, 0, 0);
+                self.fatal = true;
+            }
+            Event::ForcedDriverShutdown => {
+                // `_kgspRpcGspForcedDriverShutdown`: gpuMarkDeviceForReset (NV_PBUS_SW_SCRATCH(30) GPU_RESET_REQUIRED,
+                // `gpuSetResetScratchBit_GP100` via `gpuWritePBusScratch_TU102`), then bFatalError
+                self.error(b"GSP-RM: forced driver shutdown by error injection test; GPU marked for reset\0", 0, 0,
+                    0, 0);
+                if self.pbus_scratch_tu102() {
+                    let v = self.rd(0x1400 + 30 * 4);
+                    self.wr(0x1400 + 30 * 4, v | 1);
                 }
+                self.fatal = true;
             }
-            function::EVENT_GSP_LOCKDOWN_NOTICE => {
-                if n >= 4 {
-                    self.in_lockdown = fw::rd32(p, 0).unwrap_or(0) != 0;
+            Event::TriggerBugcheck { code } => {
+                // `_kgspRpcGspTriggerBugcheck` -> osBugCheck -> os_bug_check: panic(OS_BUG_CHECK_BUGCODE_STR[code])
+                let why = abi.bugcode(code);
+                unsafe { nv_rs_ga10x_bug_check(self.pci, code, why.as_ptr(), why.len() as u32) };
+            }
+            Event::RecoveryAction { kind, value } => {
+                // `_kgspRpcGspEventRecoveryAction`, the type by the release's member name; an unknown one is
+                // NV_ERR_INVALID_PARAMETER. `gpuRefreshRecoveryAction` (the action nvidia-smi reports, Xid 154) is
+                // not ported: the flags are kept.
+                let r = &mut self.recovery;
+                // names compared with `name_eq`: a string `match` calls `memcmp` through the GOT in the kernel object
+                let ty = abi.recovery_type(kind).unwrap_or("");
+                let is = |s: &str| nv_rs_core::gpu::gsp_event::name_eq(ty, s);
+                let known = if is("REFRESH") {
+                    r.refreshes = r.refreshes.wrapping_add(1);
+                    true
+                } else if is("GPU_DRAIN_P2P") {
+                    r.drain_p2p = value;
+                    true
+                } else if is("GPU_REBOOT") || is("GPU_BUS_RESET") {
+                    r.gpu_reset = value;
+                    true
+                } else if is("SYS_REBOOT") || is("SYS_OS_REBOOT") {
+                    r.sys_os_reboot = value;
+                    true
+                } else if is("SYS_SYSTEM_REBOOT") {
+                    r.sys_system_reboot = value;
+                    true
+                } else {
+                    false
+                };
+                if known {
                     self.note(
-                        b"GSP-RM: lockdown notice (lockdown)\0",
-                        u64::from(self.in_lockdown),
+                        b"GSP-RM: recovery action (type, value)\0",
+                        u64::from(kind),
+                        u64::from(value),
                         0,
+                        0,
+                    );
+                } else {
+                    self.error(
+                        b"GSP-RM: recovery action of unknown type (type, value)\0",
+                        u64::from(kind),
+                        u64::from(value),
                         0,
                         0,
                     );
                 }
             }
-            function::EVENT_GSP_POST_NOCAT_RECORD | function::EVENT_UCODE_LIBOS_PRINT => {
-                self.note(b"boot msg (function, length, w0, w1)\0", u64::from(m.function), n as u64,
-                    u64::from(fw::rd32(p, 0).unwrap_or(0)), u64::from(fw::rd32(p, 4).unwrap_or(0)));
+            Event::FecsError { gr_idx, error_type } => {
+                // `_kgspRpcGspEventFecsError`: BUFFER_RESET_REQUIRED (1) / BUFFER_FULL (2) go to
+                // `fecsHandleFecsLoggingError`, which resets the FECS context-switch trace buffer; nvidia_rs keeps no
+                // such buffer (no FECS trace event buffer is bound)
+                if !matches!(error_type, 1 | 2) {
+                    self.error(
+                        b"GSP-RM: FECS error of unknown type (gr, type)\0",
+                        u64::from(gr_idx),
+                        u64::from(error_type),
+                        0,
+                        0,
+                    );
+                }
             }
-            function::EVENT_PERF_BRIDGELESS_INFO_UPDATE
-            | function::GSP_SET_SYSTEM_INFO
-            | function::SET_REGISTRY => {}
-            f => self.note(
-                b"msg ignored (function, length, result)\0",
-                u64::from(f),
+            Event::UpdateGspTrace { records } => {
+                // `_kgspRpcGspUpdateTrace`: RATS records go to the GSP trace event buffer a client bound; none is
+                let _ = records;
+            }
+            Event::Absent(a) => {
+                let bit = m.function.wrapping_sub(0x1000);
+                if bit >= 64 || self.absent_seen & (1u64 << bit) == 0 {
+                    if bit < 64 {
+                        self.absent_seen |= 1u64 << bit;
+                    }
+                    self.note(b"GSP-RM: event for a subsystem nvidia_rs does not construct (function, length)\0",
+                        u64::from(m.function), n as u64, 0, 0);
+                }
+                let _ = (a.handler, a.subsystem);
+            }
+            Event::Truncated { need, have, .. } => self.error(
+                b"GSP-RM: event shorter than its structure dropped (function, need, have)\0",
+                u64::from(m.function),
+                u64::from(need),
+                u64::from(have),
+                0,
+            ),
+            Event::Unexpected { .. } => self.error(
+                b"GSP-RM: unexpected RPC event (function, sequence, length)\0",
+                u64::from(m.function),
+                u64::from(m.sequence),
                 n as u64,
-                u64::from(m.result),
                 0,
             ),
         }
         Ok(())
+    }
+
+    /// `_kgspRpcRCTriggered` up to the channel's object state (the GPU level finishes it, `take_rc`). 580.178.04
+    /// first acknowledges a `ROBUST_CHANNEL_FAST_PATH_ERROR` record with `ECC_NOTIFIER_WRITE_ACK` and stops there.
+    fn rc_triggered(
+        &mut self,
+        abi: &nv_rs_core::gpu::gsp_event::RpcAbi,
+        rc: nv_rs_core::gpu::gsp_event::RcTriggered,
+    ) {
+        use nv_rs_core::gpu::gsp_event as ge;
+        // 580.178.04 (no `ECC_POSSIBLE_ERR_FAST_PATH` event): the fast-path ack rides on RC_TRIGGERED
+        if abi.event("ECC_POSSIBLE_ERR_FAST_PATH").is_none()
+            && rc.except_type == ge::ROBUST_CHANNEL_FAST_PATH_ERROR
+        {
+            self.ecc_ack_pending = true;
+            return;
+        }
+        self.error(
+            b"GSP-RM: RC triggered (engine, chid, type, fault address)\0",
+            u64::from(rc.nv2080_engine),
+            u64::from(rc.chid),
+            u64::from(rc.except_type),
+            rc.mmu_fault_addr,
+        );
+        let rec = RcRecord {
+            nv2080_engine: rc.nv2080_engine,
+            chid: rc.chid,
+            gfid: rc.gfid,
+            except_type: rc.except_type,
+            scope: rc.scope,
+            partition_attribution_id: rc.partition_attribution_id,
+            has_info_type: rc.channel_info_type.is_some(),
+            info_type: rc
+                .channel_info_type
+                .unwrap_or(ge::RC_CHANNEL_INFO_TYPE_CHANNEL_INFO),
+            instblk: rc.instblk_addr.unwrap_or(0),
+            instblk_aperture: rc.instblk_aperture.unwrap_or(0),
+            cpu_writes_notifier: rc.channel_info_type.is_some(),
+            seq: self.rc_seq + 1,
+            ..RcRecord::default()
+        };
+        if usize::from(self.rc_count) < RC_RING {
+            let tail = (usize::from(self.rc_head) + usize::from(self.rc_count)) % RC_RING;
+            self.rc_ring[tail] = rec;
+            self.rc_seq = rec.seq;
+            self.rc_count += 1;
+            unsafe { nv_rs_rmapi_engine_events_later() };
+        } else {
+            self.error(
+                b"GSP-RM: RC queue full, record dropped (engine, chid, type)\0",
+                u64::from(rc.nv2080_engine),
+                u64::from(rc.chid),
+                u64::from(rc.except_type),
+                0,
+            );
+        }
+    }
+
+    /// True while `RC_TRIGGERED` records wait for [`Self::take_rc`].
+    /// Queued `RC_TRIGGERED` records and posted events, for telling whether a delivery pass took any.
+    pub(crate) fn pending_posts(&self) -> (u8, u16) {
+        (self.rc_count, self.posted_count)
+    }
+
+    pub(crate) fn has_rc(&self) -> bool {
+        self.rc_count > 0
+    }
+
+    /// The next `RC_TRIGGERED` for the GPU level (`ga10x_objects::rc_triggered`).
+    pub(crate) fn take_rc(&mut self) -> Option<RcRecord> {
+        if self.rc_count == 0 {
+            return None;
+        }
+        let r = self.rc_ring[usize::from(self.rc_head)];
+        self.rc_head = ((usize::from(self.rc_head) + 1) % RC_RING) as u8;
+        self.rc_count -= 1;
+        Some(r)
+    }
+
+    /// The [`RcRecord::seq`] of the last record queued (0 before any).
+    pub(crate) fn rc_seq(&self) -> u64 {
+        self.rc_seq
+    }
+
+    /// Whether an RC notification with a sequence number in (`from`, `to`] is still to be delivered: a posted event
+    /// carrying one, or a queued `RC_TRIGGERED` record.
+    pub(crate) fn rc_pending_in(&self, from: u64, to: u64) -> bool {
+        let within = |q: u64| q != 0 && from < q && q <= to;
+        let cap = POSTED_EVENT_RING;
+        let head = usize::from(self.posted_head);
+        (0..usize::from(self.posted_count))
+            .any(|k| within(self.posted_events[(head + k) % cap].rc_seq))
+            || (0..usize::from(self.rc_count)).any(|k| self.rc_at(k).is_some_and(|r| within(r.seq)))
+    }
+
+    /// The `k`-th queued `RC_TRIGGERED` record, oldest first.
+    pub(crate) fn rc_at(&self, k: usize) -> Option<RcRecord> {
+        (k < usize::from(self.rc_count))
+            .then(|| self.rc_ring[(usize::from(self.rc_head) + k) % RC_RING])
+    }
+
+    /// Replaces the `k`-th queued `RC_TRIGGERED` record (renamed to a surviving channel of its TSG).
+    pub(crate) fn rc_set(&mut self, k: usize, rec: RcRecord) {
+        if k < usize::from(self.rc_count) {
+            self.rc_ring[(usize::from(self.rc_head) + k) % RC_RING] = rec;
+        }
+    }
+
+    /// Drops the `k`-th queued `RC_TRIGGERED` record (the channel it names is going away).
+    pub(crate) fn rc_remove(&mut self, k: usize) {
+        let n = usize::from(self.rc_count);
+        if k >= n {
+            return;
+        }
+        for j in k..n - 1 {
+            self.rc_ring[(usize::from(self.rc_head) + j) % RC_RING] =
+                self.rc_ring[(usize::from(self.rc_head) + j + 1) % RC_RING];
+        }
+        self.rc_count -= 1;
+    }
+
+    /// Drops the queued notifications addressed to `client`'s object or event `handle`, which is being freed: stock
+    /// raises each while the object exists, and a later object under the same handle must not receive them.
+    pub(crate) fn forget_posts(&mut self, client: u32, handle: u32) {
+        self.drop_posts(|ev| {
+            ev.client == client
+                && ((ev.scope == SCOPE_OBJECT && ev.object == handle)
+                    || (ev.scope == SCOPE_GSP && ev.event == handle))
+        });
+    }
+
+    /// Drops every queued notification addressed to `client`, which is being freed with all its objects (the RC
+    /// records settled for its channels included); the subdevice-wide ones and other clients' stay.
+    pub(crate) fn forget_client_posts(&mut self, client: u32) {
+        self.drop_posts(|ev| ev.client == client && ev.scope != SCOPE_SUBDEVICE);
+    }
+
+    /// Removes the queued notifications `gone` selects, keeping the others in order.
+    fn drop_posts(&mut self, gone: impl Fn(&PostedEvent) -> bool) {
+        let cap = POSTED_EVENT_RING;
+        let (head, n) = (
+            usize::from(self.posted_head),
+            usize::from(self.posted_count),
+        );
+        let mut kept = 0usize;
+        for k in 0..n {
+            let ev = self.posted_events[(head + k) % cap];
+            if !gone(&ev) {
+                self.posted_events[(head + kept) % cap] = ev;
+                kept += 1;
+            }
+        }
+        self.posted_count = kept as u16;
+    }
+
+    /// Free entries of the posted-event FIFO.
+    pub(crate) fn posted_room(&self) -> usize {
+        POSTED_EVENT_RING - usize::from(self.posted_count)
+    }
+
+    /// Queues a notification CPU-RM raises itself (RC: `krcErrorNotifyClients`) behind GSP-RM's own.
+    pub(crate) fn post_local(&mut self, ev: PostedEvent) -> bool {
+        let ok = self.push_posted_event(ev);
+        unsafe { nv_rs_rmapi_engine_events_later() };
+        ok
+    }
+
+    /// The chips whose `gpuWritePBusScratch` is `gpuWritePBusScratch_TU102` (`NV_PBUS_SW_SCRATCH(i)` at
+    /// `0x1400 + 4 * i`): TU10x, GA10x, AD10x, GH100. GB10x and later use `gpuWritePBusScratch_GB100`.
+    fn pbus_scratch_tu102(&self) -> bool {
+        use nv_rs_core::gpu::chip_arch::ArchFamily;
+        matches!(
+            self.boot_id.arch_family(),
+            Some(ArchFamily::Turing | ArchFamily::Ampere | ArchFamily::Hopper | ArchFamily::Ada)
+        )
+    }
+
+    /// Requests owed to GSP-RM that were raised while one of its messages was being read: sent now, without waiting
+    /// (`_issueRpcAsync`). Called once the message has been handled (the element scratch is free again).
+    pub(crate) fn flush_async(&mut self) {
+        if !self.ecc_ack_pending || !self.running || self.fatal {
+            return;
+        }
+        self.ecc_ack_pending = false;
+        let Some(f) = nv_rs_core::gpu::gsp_event::active().function("ECC_NOTIFIER_WRITE_ACK")
+        else {
+            return;
+        };
+        if let Err(e) = self.send_async(f, &[]) {
+            self.error(
+                b"ECC_NOTIFIER_WRITE_ACK not sent (errno)\0",
+                e as u64,
+                0,
+                0,
+                0,
+            );
+            // a full command queue published nothing: the ack stays owed and goes with the next flush
+            if e == ETIMEDOUT {
+                self.ecc_ack_pending = true;
+            }
+        }
     }
 
     fn push_posted_event(&mut self, ev: PostedEvent) -> bool {
@@ -2510,6 +2926,9 @@ impl Ga10xGsp {
                 && cur.info16 == ev.info16
                 && cur.status == ev.status
                 && cur.notify_list == ev.notify_list
+                && cur.scope == ev.scope
+                && cur.object == ev.object
+                && cur.rc_seq == ev.rc_seq
             {
                 cur.plug_mask |= ev.plug_mask;
                 cur.unplug_mask |= ev.unplug_mask;
@@ -2580,6 +2999,7 @@ impl Ga10xGsp {
                 drained += 1;
             }
         }
+        self.flush_async();
         if self.running && self.msgq_used() >= 1 {
             unsafe { nv_rs_rmapi_engine_events_later() };
         }
@@ -2624,6 +3044,7 @@ impl Ga10xGsp {
                 StatusRecord::Awaited | StatusRecord::Ignored => {}
             }
         }
+        self.flush_async();
         // a record that cannot be read is retried by a few deferred passes, not every millisecond for ever
         if self.has_pending_msgq() && self.gmc_rx_stalls < GMC_RX_STALL_RETRIES {
             unsafe { nv_rs_rmapi_engine_events_later() };
@@ -2634,7 +3055,7 @@ impl Ga10xGsp {
     /// One RPC: the request, then its reply (`(rpc_result, reply payload bytes)`; up to `rx.len()` copied).
     #[inline(never)]
     pub fn rpc(&mut self, function: u32, tx: &[u8], rx: &mut [u8]) -> Result<(u32, usize), i32> {
-        if !self.running {
+        if !self.running || self.fatal {
             return Err(ENODEV);
         }
         if self.gmc {
@@ -2644,7 +3065,9 @@ impl Ga10xGsp {
         let seq = self.rpc_seq;
         self.rpc_seq = self.rpc_seq.wrapping_add(1);
         self.push(function, tx, seq)?;
-        self.wait(function, seq, rx, RPC_TIMEOUT_MS)
+        let r = self.wait(function, seq, rx, RPC_TIMEOUT_MS);
+        self.flush_async();
+        r
     }
 
     /// One RPC with the request in `buf[..tx_len]`; the reply payload replaces it (`(rpc_result, reply bytes)`).
@@ -2670,22 +3093,26 @@ impl Ga10xGsp {
         buf: &mut [u8],
         tx_len: usize,
     ) -> Result<(u32, usize), (i32, bool)> {
-        if !self.running {
+        if !self.running || self.fatal {
             return Err((ENODEV, false));
         }
         let tx_len = tx_len.min(buf.len());
-        if self.gmc {
-            return self.rpc_gmc(function, buf, tx_len);
-        }
-        if tx_len > fw::max_rpc_payload(RPC_ABI) {
-            return self.rpc_large(function, buf, tx_len);
-        }
-        let seq = self.rpc_seq;
-        self.rpc_seq = self.rpc_seq.wrapping_add(1);
-        self.push(function, &buf[..tx_len], seq)
-            .map_err(|e| (e, false))?;
-        self.wait(function, seq, buf, RPC_TIMEOUT_MS)
-            .map_err(|e| (e, true))
+        let r = if self.gmc {
+            self.rpc_gmc(function, buf, tx_len)
+        } else if tx_len > fw::max_rpc_payload(RPC_ABI) {
+            self.rpc_large(function, buf, tx_len)
+        } else {
+            let seq = self.rpc_seq;
+            self.rpc_seq = self.rpc_seq.wrapping_add(1);
+            match self.push(function, &buf[..tx_len], seq) {
+                Err(e) => Err((e, false)),
+                Ok(()) => self
+                    .wait(function, seq, buf, RPC_TIMEOUT_MS)
+                    .map_err(|e| (e, true)),
+            }
+        };
+        self.flush_async();
+        r
     }
 
     /// A request longer than one element, sent as stock rpc.c `_issueRpcLarge` sends it: the first record
@@ -2735,6 +3162,12 @@ impl Ga10xGsp {
         use nv_rs_core::gpu::gsp_rpc::{func, RpcHeader, NVDM_TYPE_RM_RPC, RPC_HEADER_BYTES};
         if payload.len() + RPC_HEADER_BYTES > max {
             return Err((E2BIG, false));
+        }
+        // before the request is staged: the drain below uses the same element scratch
+        self.gmc_head_settled().map_err(|e| (e, false))?;
+        // a record drained above may have stopped the transport or marked GSP-RM fatal (PMU_HALTED, FORCED_DRIVER_SHUTDOWN)
+        if !self.running || self.fatal {
+            return Err((ENODEV, false));
         }
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
         let msg = &mut elem[ELEM_PAYLOAD..ELEM_PAYLOAD + max];
@@ -2915,6 +3348,38 @@ impl Ga10xGsp {
     #[allow(dead_code)]
     pub fn dma_closed(&self) -> bool {
         !self.dma_open
+    }
+
+    /// A request whose reply is not waited for, on either framing (`_issueRpcAsync`; the reply is dropped).
+    #[inline(never)]
+    fn send_async(&mut self, function: u32, tx: &[u8]) -> Result<(), i32> {
+        if !self.running {
+            return Err(ENODEV);
+        }
+        if !self.gmc {
+            return self.send(function, tx);
+        }
+        use nv_rs_core::gpu::gsp_rpc::{RpcHeader, NVDM_TYPE_RM_RPC, RPC_HEADER_BYTES};
+        let max = gsp_gmc::gmc::max_rpc_size() as usize;
+        if tx.len() + RPC_HEADER_BYTES > max {
+            return Err(E2BIG);
+        }
+        self.gmc_head_settled()?;
+        if !self.running || self.fatal {
+            return Err(ENODEV);
+        }
+        let seq = self.rpc_seq;
+        self.rpc_seq = self.rpc_seq.wrapping_add(1);
+        let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
+        let msg = &mut elem[ELEM_PAYLOAD..ELEM_PAYLOAD + max];
+        fw::zero(msg);
+        RpcHeader::request(function, tx.len() as u32, seq, 0)
+            .encode(msg)
+            .map_err(|_| EINVAL)?;
+        fw::copy(&mut msg[RPC_HEADER_BYTES..RPC_HEADER_BYTES + tx.len()], tx);
+        self.send_gmc(NVDM_TYPE_RM_RPC, (RPC_HEADER_BYTES + tx.len()) as u32)?;
+        self.mark_stale(function, seq);
+        Ok(())
     }
 
     /// A request whose reply is not waited for (it is dropped when it comes).
@@ -4854,7 +5319,8 @@ impl Ga10xGsp {
                 return Ok(());
             }
         };
-        if self.take_stale(m.function, m.sequence) {
+        // a reply to a request sent without waiting (ECC_NOTIFIER_WRITE_ACK) or given up on
+        if m.function < 0x1000 && self.take_stale(m.function, m.sequence) {
             if m.result != 0 {
                 self.error(
                     b"gmc: dropped reply carried an error (function, result, private, seq)\0",
