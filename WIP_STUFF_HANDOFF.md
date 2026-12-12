@@ -284,6 +284,17 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-12
 
+- **Alle v2-Branches in `wip-stuff2` gemergt** (je ein Merge-Commit, Reihenfolge wie Tabelle 2.1; `pr/rm-share-trace-v2`
+  bringt #1206 mit). Konflikte: Profildaten hwmon/#964 (`references.json` als Vereinigung, Digest in `facts.json`
+  neu, Reports und Profile neu erzeugt, 620/621 `open_items: 8`); GSP-only-Klassenliste (`0x2082` aus
+  #863-v2 + Prädikate aus #1006-v2); #1206 auf `master`s `validate_dup`/`commit_dup` gesetzt (Zielclient an
+  `may_share_from`, Nicht-kopierbare Klassen bleiben abgelehnt, `Resource`-Literale mit `shared_pids`/`shared_clients`).
+  Noch nicht wieder drin: #1205, #1217.
+- Die alten v1-Branches löschen kann diese Sitzung nicht (Proxy verweigert Löschen, HTTP 403); Köpfe vor dem Versuch:
+  `pr/desktop-boot-615` `a4818504`, `pr/disp-event-actions` `1f775cdf`, `pr/fb-heap-gmc-stock-reserve` `a5d711a3`,
+  `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a`, `pr/gmc-console-mem-size` `d9fb1c99`, `pr/gmc-hwmon` `748e9a00`,
+  `pr/gmc-vblank-trace` `5e7aebc6`, `pr/gsp-rpc-events-per-release` `42d3dfc3`, `pr/modeset-bridge-615` `88e8d626`,
+  `pr/uvm-hmm` `2871a630`, `pr/uvm-map-confirmed` `12ab5610`, `pre-guideline-cleanliness-cleanup` `2bfafb10`.
 - **Alle PR-Branches neu geschnitten** (Tabelle 2.1, je ein Commit auf `master` `6a82d2f0`, zwei gestapelt);
   `pr/gmc-compute-mode-host` entfällt (#1308). Keine Offline-Checks mehr lokal (GitHub-Action); auf die alten
   PR-Branches wird nicht gepusht.
