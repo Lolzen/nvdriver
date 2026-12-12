@@ -1020,7 +1020,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             high_priority: validated.high_priority,
             invalidated: false,
             shared_all: false,
-            shared_pid: 0,
+            shared_pids: [0; MAX_SHARED_TARGETS],
+            shared_clients: [0; MAX_SHARED_TARGETS],
             child_count: 0,
         };
         self.insert_resource_at(slot, dup);
@@ -2377,7 +2378,8 @@ mod dependant_order_tests {
                 high_priority: false,
                 invalidated: i % 13 == 0,
                 shared_all: false,
-                shared_pid: 0,
+                shared_pids: [0; MAX_SHARED_TARGETS],
+                shared_clients: [0; MAX_SHARED_TARGETS],
                 child_count: 0,
             };
             if i % 17 == 0 {
