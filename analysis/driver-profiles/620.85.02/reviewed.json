@@ -118,5 +118,37 @@
  "vectors:sysinfo.rs": {
   "evidence": "3fc6b6b1eebf844a",
   "note": "d3742889: the only change is the DEFAULT_TIMEOUT_US SEQ32_3U after HOST_PAGE_SIZE; encode_system_info ported, and system_info_follows_reference_call_sequence now replays every profile's vectors/sysinfo.rs under that profile"
+ },
+ "function:_gpushareddataGetPollDataUnion": {
+  "evidence": "1056ab018322ac63",
+  "note": "[OGKM 615.71.09 / 620.85.02] kernel/gpu/gpu_user_shared_data.c: 620 walks the GPU's own RUSD object list (pGpu->userSharedData.rusdObjList, under the GPU-group lock) instead of every client's GpuUserSharedData descendants filtered by pGpu. The result is unchanged: the union of the masks and the minimum of the intervals of the RUSD objects on that GPU, starting from the default interval. rusd.rs keeps that rule (objects filtered by GPU, mask union, interval minimum); no code change."
+ },
+ "function:_issueRpcLarge": {
+  "evidence": "7066a82f278f7f41",
+  "note": "[OGKM 615.71.09 / 620.85.02] kernel/vgpu/rpc.c: 620 adds controlCmd to the timeout prints and, for GSP_RM_CONTROL, returns NV_ERR_NO_MEMORY when the first reply is header-only with rpc_result NV_ERR_NO_MEMORY (GSP-RM could not reassemble the request). gpu/ga10x_gsp.rs rpc_large_for already ends on that short record without waiting for continuation records, hands rpc_result 0x51 to the caller and marks the outstanding continuation replies stale (test gmc_large_rpc_mctp_nvdm_tx_fragmentation_and_rx_reassembly, case 2). Only the log text differs; no code change."
+ },
+ "function:vgpuGspSetupBuffers": {
+  "evidence": "674bfe9780795653",
+  "note": "[OGKM 615.71.09 / 620.85.02] kernel/vgpu/rpc.c: 620 adds the vGPU guest's MCTP RPC setup, GSP RPC path configuration and MCTP event enable. vGPU guest only. vgpu_mediator.rs is a protocol engine with no kernel-side user and cites the function for the buffer layout only; the new steps are not modelled and nvidia_rs runs no vGPU guest. No code change; to be ported with any 6xx vGPU guest support."
+ },
+ "rpc:dispatch:NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE": {
+  "evidence": "2323e55387666cf6",
+  "note": "[OGKM 615.71.09 / 620.85.02] kernel/gpu/gsp/kernel_gsp.c: only the work item's lock flags change (bLockGpus -> bLockGpuGroupDevice). nvidia_rs does not handle the event (gsp_event.rs lists it under NVLink fabric, KernelNvlink, not supported); no code change."
+ },
+ "rpc:dispatch:OS_ERROR_LOG": {
+  "evidence": "54c1a6aded7bb57c",
+  "note": "[OGKM 615.71.09 / 620.85.02] kernel/gpu/gsp/kernel_gsp.c: 620 also passes the channel's FIFO_CHANNEL_INFO (kchannelGetInfo) in the Xid context, so krcReportXid can still name the channel after it is gone (kernel_rc.c:317-320). nvidia_rs logs GSP-RM's Xid text with runlist and chid (ga10x_gsp.rs Event::OsErrorLog) and keeps no per-channel Xid context, as for 615.71.09; no code change."
+ },
+ "rpc:dispatch:POST_EVENT": {
+  "evidence": "ef3080e1375790bf",
+  "note": "[OGKM 615.71.09 / 620.85.02] kernel/gpu/gsp/kernel_gsp.c: NV2080_NOTIFIERS_ECC_DBE now hands eventDataSize to _kgspProcessEccNotifier, which refuses data shorter than Nv2080EccDbeNotification before heapStorePendingBlackList (dynamic page offlining). nvidia_rs does no dynamic page offlining or blacklisting on the GSP path; the post itself is delivered as before. No code change."
+ },
+ "rpc:dispatch:RC_TRIGGERED": {
+  "evidence": "daeec2f92fc062cc",
+  "note": "[OGKM 615.71.09 / 620.85.02] kernel/gpu/gsp/kernel_gsp.c and g_rpc-structures.h: rpc_rc_triggered_v17_02 gains bHangDebugDumpStaged (offset 60, rcJournalBufferSize moves to 64), and the handler collects the ctxsw hang-debug journal (_kgspCtxswDumpJournal) when it is set. gsp_event.rs decodes every field by name from the release layout (hang_debug_dump_staged, journal_bytes; gsp_event_tests). The journal is diagnostics only; nvidia_rs keeps no RC journal (rcdbAddRcDiagRecFromGsp is not done for 615.71.09 either). No code change."
+ },
+ "rpc:request:rpc_init_gsp_trace_crash_buffer": {
+  "evidence": "7be14a67662e7d85",
+  "note": "[OGKM 615.71.09 / 620.85.02] g_rpc-structures.h: rpc_init_gsp_trace_crash_buffer_v03_00 grows libosPa/libosSize after pa/size. nvidia_rs does not send INIT_GSP_TRACE_CRASH_BUFFER on any release (Boot::trace_records only records stock's value), so no sender encodes the base layout; a sender added later must use the release layout. No code change."
  }
 }

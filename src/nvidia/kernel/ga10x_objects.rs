@@ -2954,7 +2954,7 @@ fn chan_nv2080_engine(g: &mut Ga10xGpu, c: usize) -> u32 {
 
 /// The runlist a channel is scheduled on ([`chan_nv2080_engine`]).
 fn chan_runlist(g: &mut Ga10xGpu, c: usize) -> Option<u8> {
-    let e = nv2080_to_rm_engine_type(chan_nv2080_engine(g, c))?;
+    let e = fw::nv2080_to_rm_engine_type(chan_nv2080_engine(g, c))?;
     (e < g.runlist.len() && g.runlist_valid[e]).then(|| g.runlist[e])
 }
 
@@ -2999,7 +2999,7 @@ fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
     if rc.subdevices_only {
         return RcTarget::Subdevices;
     }
-    let runlist = nv2080_to_rm_engine_type(rc.nv2080_engine)
+    let runlist = fw::nv2080_to_rm_engine_type(rc.nv2080_engine)
         .filter(|&e| e < g.runlist.len() && g.runlist_valid[e])
         .map(|e| g.runlist[e]);
     // 580.178.04 looks the chid manager up first, for PF and VF alike
