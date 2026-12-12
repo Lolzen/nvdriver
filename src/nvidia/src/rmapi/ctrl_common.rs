@@ -1,24 +1,13 @@
 //! Helpers shared by the REA-derived control batches.
 //!
 //! The original handlers clear parameter buffers with `black_box` stores so the
-//! kernel module never calls `memset`/`memcpy`; keep that behavior in one place
-//! instead of copying it into every batch.
+//! kernel module never calls `memset`/`memcpy`; `le::idx` keeps that behavior in one
+//! place instead of copying it into every batch.
 use crate::rmapi::status;
 use nv_rs_abi::NvStatus;
 
-#[inline(never)]
-pub(crate) fn fill_slice(buf: &mut [u8], val: u8) {
-    for b in buf.iter_mut() {
-        *b = core::hint::black_box(val);
-    }
-}
-
-#[inline(never)]
-pub(crate) fn zero_slice(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
-        *b = core::hint::black_box(0);
-    }
-}
+/// The byte fills of `le::idx` (`black_box` stores, never a `memset` call), under the names the batches use.
+pub(crate) use crate::le::idx::{fill as fill_slice, zero as zero_slice};
 
 #[inline(never)]
 pub(crate) fn zero_and_return(params: &mut [u8], len: usize, ret: NvStatus) -> NvStatus {

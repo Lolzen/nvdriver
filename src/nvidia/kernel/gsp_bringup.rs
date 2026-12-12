@@ -3014,36 +3014,14 @@ fn is_legacy_gsp_channel_class(class: u32) -> bool {
 
 /// Legacy GSP-RM GR compute / 3D / 2D / I2M class check for `forward_escape`.
 ///
-/// Covers all classes in `gsp_route::is_gsp_gr_class` plus Volta/Turing `0xc3c0`, `0xc4c0`,
+/// Covers all classes in `ga10x_gsp::is_gsp_gr_class` plus Volta/Turing `0xc3c0`, `0xc4c0`,
 /// `0xc397`, `0xc497` so both graphics and compute channels receive `0x2080_1210` preemption
 /// policy updates on the legacy `forward_escape` path.
 #[cfg(not(nv_rs_edu_guest))]
 #[inline]
 fn is_legacy_gsp_gr_class(class: u32) -> bool {
-    matches!(
-        class,
-        0x902d
-            | 0xa140
-            | 0xcd40
-            | 0xc3c0
-            | 0xc4c0
-            | 0xc5c0
-            | 0xc6c0
-            | 0xc7c0
-            | 0xc9c0
-            | 0xcbc0
-            | 0xcdc0
-            | 0xcec0
-            | 0xc397
-            | 0xc497
-            | 0xc597
-            | 0xc697
-            | 0xc797
-            | 0xc997
-            | 0xcb97
-            | 0xcd97
-            | 0xce97
-    )
+    nv_rs_core::gpu::ga10x_gsp::is_gsp_gr_class(class)
+        || matches!(class, 0xc3c0 | 0xc4c0 | 0xc397 | 0xc497)
 }
 
 /// Returns `true` if any Turing–Blackwell GPU has an active live GSP-RM RPC session.

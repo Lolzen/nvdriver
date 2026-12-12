@@ -6,6 +6,7 @@
 //! and zero `memcpy`/`memset` runtime dependencies.
 
 use super::EINVAL;
+use crate::le::idx;
 
 /// Maximum pixel dimensions matching NVKMS / NvDisplay hardware limits.
 pub const MAX_DISPLAY_WIDTH: u32 = 16384;
@@ -971,15 +972,25 @@ struct EdidTimings<'a> {
     extensions: &'a [[u8; 128]],
 }
 
+/// Bit `i` of a `u64`-word bitmap.
+#[inline]
+fn bit_is_set(words: &[u64], i: usize) -> bool {
+    words[i / 64] & (1u64 << (i % 64)) != 0
+}
+
+/// Sets bit `i` of a `u64`-word bitmap.
+#[inline]
+fn set_bit(words: &mut [u64], i: usize) {
+    words[i / 64] |= 1u64 << (i % 64);
+}
+
 impl EdidTimings<'_> {
     // E-EDID 1.1 and later can use a base descriptor for six additional
     // standard timings in place of one DTD (tag FAh, E-EDID section 3.10.3).
     fn additional_standard_descriptors(&self) -> impl Iterator<Item = &[u8; 18]> {
-        self.base[54..126]
-            .as_chunks::<18>()
-            .0
-            .iter()
-            .filter(|d| self.base[18] == 1 && self.base[19] >= 1 && d[..5] == [0, 0, 0, 0xfa, 0])
+        self.base[54..126].as_chunks::<18>().0.iter().filter(|d| {
+            self.base[18] == 1 && self.base[19] >= 1 && idx::eq(&d[..5], &[0, 0, 0, 0xfa, 0])
+        })
     }
 
     fn upper_bound(&self) -> u32 {
@@ -1025,8 +1036,7 @@ impl EdidTimings<'_> {
             if self.visit(|mode| {
                 let i = ordinal;
                 ordinal += 1;
-                let bit = 1u64 << (i % 64);
-                if i < start || (WORDS != 0 && duplicates[i / 64] & bit != 0) {
+                if i < start || (WORDS != 0 && bit_is_set(duplicates, i)) {
                     return false;
                 }
                 let key = mode_timing_hash(&mode);
@@ -1037,7 +1047,7 @@ impl EdidTimings<'_> {
                 };
                 if batch_contains(&keys[..used], previous_clocks, key, mode.pixel_clock_khz) {
                     if WORDS != 0 {
-                        duplicates[i / 64] |= bit;
+                        set_bit(duplicates, i);
                     }
                     return false;
                 }
@@ -1126,10 +1136,8 @@ impl EdidTimings<'_> {
                             let svd = blk[j];
                             // CTA-861-G: 1..=64 mask bit 7 (native flag); 129..=192 also mask bit 7.
                             let vic = if (svd & 0x7f) <= 64 { svd & 0x7f } else { svd };
-                            let word = &mut seen_vics[usize::from(vic / 64)];
-                            let bit = 1u64 << (vic % 64);
-                            if *word & bit == 0 {
-                                *word |= bit;
+                            if !bit_is_set(&seen_vics, usize::from(vic)) {
+                                set_bit(&mut seen_vics, usize::from(vic));
                                 if let Some(m) = cta_vic_timing(vic, w_mm, h_mm)
                                     && offer(m)
                                 {

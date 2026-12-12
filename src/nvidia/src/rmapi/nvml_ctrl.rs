@@ -8,17 +8,7 @@ use crate::rmapi::ctrl_common::zero_slice;
 use crate::rmapi::status;
 use nv_rs_abi::NvStatus;
 
-#[inline(always)]
-fn get(buf: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        buf[offset],
-        buf[offset + 1],
-        buf[offset + 2],
-        buf[offset + 3],
-    ])
-}
-
-use crate::le::idx::put_u32 as put;
+use crate::le::idx::{copy, put_u32 as put, u32 as get};
 
 #[inline(never)]
 fn apply_words(buf: &mut [u8], words: &[(usize, u32)]) {
@@ -851,25 +841,13 @@ pub fn gpu_oem_board_info_from_inforom(
     };
     put(params, 0x00, obd.build_date);
     if obd.marketing_name[0] != 0 {
-        let mut i = 0usize;
-        while i < 24 {
-            params[0x04 + i] = core::hint::black_box(obd.marketing_name[i]);
-            i += 1;
-        }
+        copy(&mut params[0x04..0x04 + 24], &obd.marketing_name);
     }
     if obd.serial_number[0] != 0 {
-        let mut i = 0usize;
-        while i < 16 {
-            params[0x1c + i] = core::hint::black_box(obd.serial_number[i]);
-            i += 1;
-        }
+        copy(&mut params[0x1c..0x1c + 16], &obd.serial_number);
     }
     if obd.part_number[0] != 0 {
-        let mut i = 0usize;
-        while i < 20 {
-            params[0x44 + i] = core::hint::black_box(obd.part_number[i]);
-            i += 1;
-        }
+        copy(&mut params[0x44..0x44 + 20], &obd.part_number);
     }
     status::OK
 }
@@ -1011,11 +989,7 @@ pub fn gp100_oem_board_info(
     let Some(obd) = inforom.and_then(|ir| ir.obd()) else {
         return status::NOT_SUPPORTED;
     };
-    let mut i = 0usize;
-    while i < 0x73 {
-        params[i] = core::hint::black_box(obd[8 + i]);
-        i += 1;
-    }
+    copy(&mut params[..0x73], &obd[8..8 + 0x73]);
     status::OK
 }
 
@@ -1034,11 +1008,7 @@ pub fn gp100_inforom_image_version(
     if !inforom.is_some_and(|ir| ir.image_version_into(&mut version)) {
         return status::NOT_SUPPORTED;
     }
-    let mut i = 0usize;
-    while i < 16 {
-        params[i] = core::hint::black_box(version[i]);
-        i += 1;
-    }
+    copy(&mut params[..16], &version);
     status::OK
 }
 
