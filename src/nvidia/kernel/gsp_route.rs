@@ -15,6 +15,7 @@ use crate::ga10x_objects as objs;
 use crate::rmapi_node::Node;
 use nv_rs_core::gpu::cpu_rm_info;
 use nv_rs_core::gpu::ga10x_gsp as fw;
+use nv_rs_core::gpu::ga10x_gsp::{is_gsp_copy_class, is_gsp_gr_class, is_gsp_media_class};
 use nv_rs_core::rmapi::channel::Engine;
 use nv_rs_core::rmapi::mem_mapper::{
     classify_mm_map_result, pump_mapper_slots, MemMapperNode, MemMapperQueue,
@@ -160,37 +161,6 @@ fn is_gsp_channel_class(class: u32) -> bool {
     matches!(class, 0xc46f | 0xc56f | 0xc86f | 0xc96f | 0xca6f)
 }
 
-/// Multi-generation GSP-RM GR compute / 3D / 2D / I2M classes (Turing through Blackwell).
-#[inline]
-fn is_gsp_gr_class(class: u32) -> bool {
-    matches!(
-        class,
-        0x902d
-            | 0xa140
-            | 0xcd40
-            | 0xc5c0
-            | 0xc6c0
-            | 0xc7c0
-            | 0xc9c0
-            | 0xcbc0
-            | 0xcdc0
-            | 0xcec0
-            | 0xc597
-            | 0xc697
-            | 0xc797
-            | 0xc997
-            | 0xcb97
-            | 0xcd97
-            | 0xce97
-    )
-}
-
-/// Multi-generation GSP-RM copy engine classes (Turing through Blackwell).
-#[inline]
-fn is_gsp_copy_class(class: u32) -> bool {
-    matches!(class, 0xc5b5 | 0xc6b5 | 0xc7b5 | 0xc8b5 | 0xc9b5 | 0xcab5)
-}
-
 /// Desktop 2D / inline-to-memory / DispSw graphics channel subchannel classes.
 #[inline]
 fn is_gsp_2d_i2m_class(class: u32) -> bool {
@@ -209,11 +179,6 @@ fn is_gsp_display_class(class: u32) -> bool {
 #[inline]
 fn is_gsp_sync_export_class(class: u32) -> bool {
     class == 0x9096
-}
-
-#[inline]
-fn is_gsp_media_class(class: u32) -> bool {
-    fw::is_gsp_media_class(class)
 }
 
 pub(crate) fn trace(what: &'static [u8], a: u32, b: u32, c: u32, d: u32) {

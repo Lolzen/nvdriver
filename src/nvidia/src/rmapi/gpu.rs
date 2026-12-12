@@ -9702,74 +9702,22 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             object.class,
             0xa06c
                 | 0x9067
-                | 0x902d
                 | 0x9072
                 // NV2082_BINAPI_PRIVILEGED (`RS_FLAGS_ALLOC_RPC_TO_PHYS_RM`, like NV2081_BINAPI); the server's
                 // class flags have already refused a caller without administrator rights
                 | 0x2082
-                | 0xa140
-                | 0xcd40
+                | 0x9096
+                | 0xa040
                 | 0xc46f
                 | 0xc56f
                 | 0xc86f
                 | 0xc96f
                 | 0xca6f
-                | 0xc5c0
-                | 0xc6c0
-                | 0xc7c0
-                | 0xc9c0
-                | 0xcbc0
-                | 0xcdc0
-                | 0xcec0
-                | 0xc597
-                | 0xc697
-                | 0xc797
-                | 0xc997
-                | 0xcb97
-                | 0xcd97
-                | 0xce97
-                | 0x9096
-                | 0xa040
-                | 0xc5b5
-                | 0xc6b5
-                | 0xc7b5
-                | 0xc8b5
-                | 0xc9b5
-                | 0xcab5
-                // Turing–Blackwell NVDEC / NVENC / NVJPG / OFA media engine classes
-                | 0xb8b0
-                | 0xc4b0
-                | 0xc6b0
-                | 0xc7b0
-                | 0xc9b0
-                | 0xcdb0
-                | 0xceb0
-                | 0xcfb0
-                | 0xd1b0
-                | 0xb4b7
-                | 0xc4b7
-                | 0xc7b7
-                | 0xc9b7
-                | 0xceb7
-                | 0xcfb7
-                | 0xd0b7
-                | 0xd1b7
-                | 0xb8d1
-                | 0xc4d1
-                | 0xc9d1
-                | 0xcdd1
-                | 0xcfd1
-                | 0xb8fa
-                | 0xc6fa
-                | 0xc7fa
-                | 0xc9fa
-                | 0xcdfa
-                | 0xcefa
-                | 0xcffa
-                | 0xd1fa
                 | 0x00e0
                 | 0x00fe
-        );
+        ) || crate::gpu::ga10x_gsp::is_gsp_gr_class(object.class)
+            || crate::gpu::ga10x_gsp::is_gsp_copy_class(object.class)
+            || crate::gpu::ga10x_gsp::is_gsp_media_class(object.class);
         let is_disp_obj_class =
             crate::gpu::display::DisplayProfile::is_display_rm_class(object.class)
                 && !matches!(
