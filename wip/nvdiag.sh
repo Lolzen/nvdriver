@@ -815,16 +815,20 @@ tty|reload)
     # reload CASE [hmm]: the same from a running nvdriver desktop, started detached (alias nvrNN), without a restart:
     # the reload ends the X session, sddm comes back with the login screen, the archive is written meanwhile. Only for
     # cases that need neither their own X nor a stopped sddm (12, 13, 24).
-    KIND="$1"; N="${2:-}"; MODE="${3:-}"
-    [ -n "$N" ] || { echo "Aufruf: nvdiag.sh tty|reload <Fall> [hmm]"; exit 2; }
+    # CASE may be a list ("12 24"): one load, the cases in order, one archive per case plus
+    # /home/gee/nvrs-ttyLIST.tar.gz with all of them and the console log, then one restart.
+    KIND="$1"; LIST="${2:-}"; MODE="${3:-}"
+    [ -n "$LIST" ] || { echo "Aufruf: nvdiag.sh tty|reload <Fall>|\"<Fall> <Fall>...\" [hmm]"; exit 2; }
     if [ "$KIND" = reload ]; then
-        case "$N" in 12|13|24) ;; *) echo "reload nur für die Fälle 12, 13, 24"; exit 2 ;; esac
+        for N in $LIST; do
+            case "$N" in 12|13|24) ;; *) echo "reload nur für die Fälle 12, 13, 24"; exit 2 ;; esac
+        done
     fi
-    D=/home/gee/nvrs-diag$N; L=/home/gee/nvrs-tty$N.log
+    TAG=$(echo $LIST | tr ' ' '-'); L=/home/gee/nvrs-tty$TAG.log
     exec > >(tee "$L") 2>&1
     FAILED=0
     fail() { echo "FEHLER: $*"; FAILED=1; }
-    echo "== $KIND $N $MODE $(date)"
+    echo "== $KIND $LIST $MODE $(date)"
     git -C "$NVR" log -1 --format='repo HEAD %h %s'
     if [ -n "$(nv_stuck)" ]; then
         fail "Prozess im D-Zustand schon vor dem Laden"; nv_stuck
@@ -847,17 +851,28 @@ tty|reload)
         dmesg | grep -q "lost RPCs" && fail "GSP-RM hat beim Setup RPCs verloren (dmesg: lost RPCs)"
         echo "srcversion: $(cat /sys/module/nvidia_rs/srcversion 2>/dev/null)"
     fi
-    if [ "$FAILED" = 0 ]; then
-        echo "== Fall $N"
-        bash "$0" "$N"; rc=$?
-        echo "Fall $N rc=$rc"
-        [ "$rc" = 0 ] || fail "Fall $N rc=$rc"
-    fi
-    mkdir -p "$D"
-    [ "$FAILED" = 0 ] || dmesg > "$D/dmesg-fehler.txt" 2>&1
-    echo "== Ergebnis: $([ "$FAILED" = 0 ] && echo OK || echo FEHLER), Archiv /home/gee/nvrs-diag$N.tar.gz"
-    cp "$L" "$D/tty.log"
-    nv_pack "$N"
+    LOADFAIL=$FAILED
+    for N in $LIST; do
+        D=/home/gee/nvrs-diag$N
+        if [ "$LOADFAIL" = 0 ] && [ -z "$(nv_stuck)" ]; then
+            echo "== Fall $N $(date +%T)"
+            bash "$0" "$N"; rc=$?
+            echo "Fall $N rc=$rc"
+            [ "$rc" = 0 ] || fail "Fall $N rc=$rc"
+        else
+            echo "== Fall $N übersprungen (Laden gescheitert oder Prozess im D-Zustand)"
+        fi
+        mkdir -p "$D"
+        [ "$FAILED" = 0 ] || dmesg > "$D/dmesg-fehler.txt" 2>&1
+    done
+    echo "== Ergebnis: $([ "$FAILED" = 0 ] && echo OK || echo FEHLER), Archiv /home/gee/nvrs-tty$TAG.tar.gz"
+    for N in $LIST; do
+        cp "$L" "/home/gee/nvrs-diag$N/tty.log"
+        nv_pack "$N"
+    done
+    ( cd /home/gee && tar czf "nvrs-tty$TAG.tar.gz" $(for N in $LIST; do echo "nvrs-diag$N.tar.gz"; done) )
+    chown gee: "/home/gee/nvrs-tty$TAG.tar.gz" "$L"
+    sync
     if [ "$KIND" = tty ]; then
         nv_reboot
     elif [ -n "$(nv_stuck)" ]; then
@@ -878,6 +893,8 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
   nvt16  NVDEC zero-copy, UUID                                            nur nvdriver
   nvt21  Suspend ohne Desktop (20 s rtcwake)                              nur nvdriver
   nvt24  HMM H3e: CUDA auf malloc()/mmap(), lädt mit Replayable Faults    nur nvdriver
+  nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
+         alles in /home/gee/nvrs-tty12-24.tar.gz                           nur nvdriver
 
 Aus der laufenden nvdriver-Sitzung, lädt Stage 1 neu (X-Sitzung endet, Login kommt nach ~1 min wieder), kein Neustart:
   nvr12  CUDA und H2 auf dem neu gebauten Modul                           nur nvdriver
