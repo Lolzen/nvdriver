@@ -274,11 +274,19 @@ impl Objects {
             .position(|c| c.handle != 0 && c.client == client && c.handle == handle)
     }
 
-    pub(crate) fn channel_tsg(&self, client: u32, handle: u32) -> Option<u32> {
+    fn chan_ref(&self, client: u32, handle: u32) -> Option<&Chan> {
         self.chan
             .iter()
             .find(|c| c.handle != 0 && c.client == client && c.handle == handle)
-            .map(|c| c.tsg)
+    }
+
+    pub(crate) fn channel_tsg(&self, client: u32, handle: u32) -> Option<u32> {
+        self.chan_ref(client, handle).map(|c| c.tsg)
+    }
+
+    /// The channel's instance block (video memory), `None` for an unknown channel.
+    pub(crate) fn channel_instance(&self, client: u32, handle: u32) -> Option<u64> {
+        self.chan_ref(client, handle).map(|c| c.inst).filter(|&inst| inst != 0)
     }
 
     pub(crate) fn chid_used(&self, i: usize) -> bool {

@@ -15,6 +15,19 @@ pub enum InstAperture {
     Unknown(u8),
 }
 
+impl InstAperture {
+    /// The aperture of an instance block the RM channel code placed (`ramin::Aperture`): the
+    /// fault packet's `INST_APERTURE` uses the same encoding (`VID_MEM` 0, `SYS_MEM_COHERENT` 2,
+    /// `SYS_MEM_NONCOHERENT` 3).
+    pub const fn of_instance_block(aperture: crate::mmu::ramin::Aperture) -> Self {
+        match aperture {
+            crate::mmu::ramin::Aperture::Video => Self::Video,
+            crate::mmu::ramin::Aperture::SystemCoherent => Self::SystemCoherent,
+            crate::mmu::ramin::Aperture::SystemNoncoherent => Self::SystemNonCoherent,
+        }
+    }
+}
+
 /// `NV_PFAULT_ACCESS_TYPE_*` decoded to UVM access type (`uvm_volta_fault_buffer.c:105-152`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessType {

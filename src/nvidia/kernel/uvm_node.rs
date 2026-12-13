@@ -9,6 +9,7 @@ use core::ffi::{c_char, c_void};
 use core::{mem, ptr, slice};
 use nv_rs_abi::NvStatus;
 use nv_rs_core::rmapi::channel::PageDir;
+use nv_rs_core::uvm::fault_packet::InstAperture;
 use nv_rs_core::uvm::gpu_ops::Unavailable;
 use nv_rs_core::uvm::ioctl::{self, MappingAttributes};
 use nv_rs_core::uvm::pde0_split::{self, Pde0Entry, Write2m, Write4k};
@@ -17,8 +18,8 @@ use nv_rs_core::uvm::replayable_faults::{CoalescedFault, FaultMapResult, FaultPa
 use nv_rs_core::uvm::status;
 use nv_rs_core::uvm::va_space::{
     map_external_host_pages, Backend, ChannelInfo, ChannelResource, ChannelStop, Environment,
-    GpuProperties, HmmSupport, KernelFile, ModuleConfig, Protection, QuarantineOutcome, RmUserObject,
-    TreeHold, Vma, FILE_CHANNELS, FILE_RANGES,
+    GpuProperties, HmmSupport, InstancePtr, KernelFile, ModuleConfig, Protection, QuarantineOutcome,
+    RmUserObject, TreeHold, Vma, FILE_CHANNELS, FILE_RANGES,
 };
 use nv_rs_core::uvm::{mmu_v2, mmu_v3};
 
@@ -1776,7 +1777,7 @@ impl Backend for KernelUvmBackend {
         if crate::gsp_route::ga10x_retain_into(channel.client, channel.object, out) {
             return Ok(status::OK);
         }
-        let (runlist_id, group_id, _chid, _inst_addr, ctx_vram, ctx_size) =
+        let (runlist_id, group_id, _chid, instance, ctx_vram, ctx_size) =
             match unsafe { rmapi_node::lookup_channel(channel.client, channel.object) } {
                 Ok(found) => found,
                 Err(st) => return Ok(st),
@@ -1786,6 +1787,10 @@ impl Backend for KernelUvmBackend {
         out.token = (u64::from(channel.client) << 32) | u64::from(channel.object);
         out.runlist_id = runlist_id;
         out.tsg = Some(group_id);
+        out.instance = Some(InstancePtr {
+            aperture: InstAperture::of_instance_block(instance.aperture),
+            address: instance.address,
+        });
         if runlist_id == 0 && ctx_vram != 0 && ctx_size != 0 {
             out.resources[0] = ChannelResource {
                 id: 0,

@@ -1915,7 +1915,7 @@ pub(crate) unsafe fn set_vaspace_page_directory_full(
 pub(crate) unsafe fn lookup_channel(
     client: u32,
     handle: u32,
-) -> Result<(u32, u32, u32, u64, u64, u64), nv_rs_abi::NvStatus> {
+) -> Result<(u32, u32, u32, nv_rs_core::rmapi::channel::Instance, u64, u64), nv_rs_abi::NvStatus> {
     unsafe {
         let ptr = RMAPI_NODE_PTR;
         if ptr.is_null() {
@@ -1939,7 +1939,7 @@ pub(crate) unsafe fn lookup_channel(
             info.runlist,
             info.group_id,
             info.id,
-            info.instance.address,
+            info.instance,
             ctx_vram,
             ctx_size,
         ))

@@ -10116,6 +10116,7 @@ impl LiveEnginePool {
             pages_mapped: 0,
             already_mapped: 0,
             cancelled: 0,
+            deferred: 0,
             replay_issued: ReplayType::None,
             first_cancelled: None,
         };
@@ -10130,6 +10131,7 @@ impl LiveEnginePool {
                     total.pages_mapped = total.pages_mapped.saturating_add(s.pages_mapped);
                     total.already_mapped = total.already_mapped.saturating_add(s.already_mapped);
                     total.cancelled = total.cancelled.saturating_add(s.cancelled);
+                    total.deferred = total.deferred.saturating_add(s.deferred);
                     if s.replay_issued != ReplayType::None {
                         total.replay_issued = s.replay_issued;
                     }

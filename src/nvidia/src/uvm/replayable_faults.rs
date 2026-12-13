@@ -562,6 +562,77 @@ pub enum FaultMapResult {
     AlreadyMapped { pdb_phys: u64 },
     /// Fault cannot be serviced (unmapped address or fatal fault) and must be cancelled.
     Cancel,
+    /// The fault needs work the mapper cannot do under the locks it is called with (a pageable
+    /// address: `hmm_range_fault` takes `mmap_lock`, which ranks before the VA space lock). The
+    /// mapper keeps the fault; the batch's replay and cancel wait until
+    /// [`ReplayableFaultRing::complete_deferred`] reports the outcome, so the batch ends as one
+    /// in the module does (`service_fault_batch` services every fault before `push_replay_on_gpu`).
+    Defer,
+}
+
+/// What the mapper made of one batch: the replay/cancel decision and the summary counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BatchTally {
+    pub pages_mapped: u32,
+    pub already_mapped: u32,
+    pub cancelled: u32,
+    pub deferred: u32,
+    pub first_cancelled: Option<CoalescedFault>,
+    single_pdb: Option<u64>,
+    multi_pdb: bool,
+}
+
+impl BatchTally {
+    fn note_pdb(&mut self, pdb_phys: u64) {
+        if pdb_phys == 0 {
+            self.multi_pdb = true;
+            return;
+        }
+        match self.single_pdb {
+            None => self.single_pdb = Some(pdb_phys),
+            Some(prev) if prev != pdb_phys => self.multi_pdb = true,
+            _ => {}
+        }
+    }
+
+    fn note_cancel(&mut self, fault: &CoalescedFault) {
+        self.cancelled += 1;
+        if self.first_cancelled.is_none() {
+            self.first_cancelled = Some(*fault);
+        }
+    }
+
+    /// Counts the mapper's `result` for `fault`.
+    pub fn add(&mut self, fault: &CoalescedFault, result: FaultMapResult) {
+        match result {
+            FaultMapResult::Mapped { pdb_phys } => {
+                self.pages_mapped += 1;
+                self.note_pdb(pdb_phys);
+            }
+            FaultMapResult::AlreadyMapped { pdb_phys } => {
+                self.already_mapped += 1;
+                self.note_pdb(pdb_phys);
+            }
+            FaultMapResult::Cancel => self.note_cancel(fault),
+            FaultMapResult::Defer => self.deferred += 1,
+        }
+    }
+
+    /// `other`'s outcome joins this batch (the deferred faults' final results).
+    fn merge(&mut self, other: &BatchTally) {
+        self.pages_mapped += other.pages_mapped;
+        self.already_mapped += other.already_mapped;
+        self.cancelled += other.cancelled;
+        if self.first_cancelled.is_none() {
+            self.first_cancelled = other.first_cancelled;
+        }
+        if other.multi_pdb {
+            self.multi_pdb = true;
+        }
+        if let Some(pdb) = other.single_pdb {
+            self.note_pdb(pdb);
+        }
+    }
 }
 
 /// Fault servicing strategy for ATS / unified-memory (`ZERO_FB`) GPUs.
@@ -628,6 +699,8 @@ pub struct ServiceSummary {
     pub pages_mapped: u32,
     pub already_mapped: u32,
     pub cancelled: u32,
+    /// Faults the mapper deferred: the batch's replay waits for [`ReplayableFaultRing::complete_deferred`].
+    pub deferred: u32,
     pub replay_issued: ReplayType,
     pub first_cancelled: Option<CoalescedFault>,
 }
@@ -656,6 +729,9 @@ pub struct ReplayableFaultRing {
     pub pending_cancel_global: bool,
     pub pending_cancel_count: u32,
     pub pending_first_cancelled: Option<CoalescedFault>,
+    /// The batch whose deferred faults are outstanding: nothing is fetched, replayed or
+    /// cancelled until [`Self::complete_deferred`].
+    pub held_batch: Option<BatchTally>,
 }
 
 impl Default for ReplayableFaultRing {
@@ -684,6 +760,7 @@ impl ReplayableFaultRing {
             pending_cancel_global: false,
             pending_cancel_count: 0,
             pending_first_cancelled: None,
+            held_batch: None,
         }
     }
 
@@ -959,6 +1036,20 @@ impl ReplayableFaultRing {
         scratch: &mut [CoalescedFault],
         mapper: &mut impl FaultPageMapper,
     ) -> Result<ServiceSummary, NvStatus> {
+        if self.held_batch.is_some() {
+            // the deferred faults of the last batch are not serviced yet: fetching now would
+            // replay or cancel around them
+            return Ok(ServiceSummary {
+                raw_fetched: 0,
+                coalesced_count: 0,
+                pages_mapped: 0,
+                already_mapped: 0,
+                cancelled: 0,
+                deferred: 0,
+                replay_issued: ReplayType::None,
+                first_cancelled: None,
+            });
+        }
         let max_raw = (scratch.len() as u32).saturating_mul(8).max(16);
         let fetched = self.fetch_and_coalesce(io, ring, scratch, max_raw)?;
         if fetched.raw_fetched == 0 {
@@ -974,91 +1065,91 @@ impl ReplayableFaultRing {
                 pages_mapped: 0,
                 already_mapped: 0,
                 cancelled,
+                deferred: 0,
                 replay_issued,
                 first_cancelled,
             });
         }
 
-        let mut pages_mapped = 0u32;
-        let mut already_mapped = 0u32;
-        let mut cancelled = 0u32;
-        let mut first_cancelled: Option<CoalescedFault> = None;
-        let mut single_pdb: Option<u64> = None;
-        let mut multi_pdb = false;
-
+        let mut tally = BatchTally::default();
         for fault in &scratch[..fetched.coalesced_count] {
-            if fault.is_fatal {
-                cancelled += 1;
-                if first_cancelled.is_none() {
-                    first_cancelled = Some(*fault);
-                }
-                continue;
-            }
-            match mapper.map_fault_page(fault) {
-                FaultMapResult::Mapped { pdb_phys } => {
-                    pages_mapped += 1;
-                    if pdb_phys == 0 {
-                        multi_pdb = true;
-                    } else {
-                        match single_pdb {
-                            None => single_pdb = Some(pdb_phys),
-                            Some(prev) if prev != pdb_phys => multi_pdb = true,
-                            _ => {}
-                        }
-                    }
-                }
-                FaultMapResult::AlreadyMapped { pdb_phys } => {
-                    already_mapped += 1;
-                    if pdb_phys == 0 {
-                        multi_pdb = true;
-                    } else {
-                        match single_pdb {
-                            None => single_pdb = Some(pdb_phys),
-                            Some(prev) if prev != pdb_phys => multi_pdb = true,
-                            _ => {}
-                        }
-                    }
-                }
-                FaultMapResult::Cancel => {
-                    cancelled += 1;
-                    if first_cancelled.is_none() {
-                        first_cancelled = Some(*fault);
-                    }
-                }
-            }
+            let result = if fault.is_fatal {
+                FaultMapResult::Cancel
+            } else {
+                mapper.map_fault_page(fault)
+            };
+            tally.add(fault, result);
         }
 
         self.total_pages_mapped = self
             .total_pages_mapped
-            .saturating_add(u64::from(pages_mapped));
+            .saturating_add(u64::from(tally.pages_mapped));
 
-        // Record required MMU replay/cancel work BEFORE issuing hardware writes so a
-        // FIFO, ACK, or FB-flush timeout retains the unfinished replay/cancel steps for
-        // retry on the next pass (preserving partial progress when Start succeeds and a
-        // follow-up CancelGlobal times out).
-        if cancelled > 0 {
-            self.pending_cancel_global = true;
-            self.pending_cancel_count = self.pending_cancel_count.saturating_add(cancelled);
-            if self.pending_first_cancelled.is_none() {
-                self.pending_first_cancelled = first_cancelled;
-            }
-        }
-        if !(cancelled > 0 && pages_mapped == 0 && already_mapped == 0) {
-            self.pending_replay_start = true;
-            let target_pdb = if multi_pdb { None } else { single_pdb };
-            self.record_pending_replay_pdb(target_pdb, multi_pdb);
-        }
-        let (replay_issued, cancelled, first_cancelled) = self.flush_pending_replays(io)?;
+        // a held batch reports its cancels when they are issued (`complete_deferred`)
+        let (replay_issued, cancelled, first_cancelled) = if tally.deferred > 0 {
+            self.held_batch = Some(tally);
+            (ReplayType::None, 0, None)
+        } else {
+            self.finish_batch(io, &tally)?
+        };
 
         Ok(ServiceSummary {
             raw_fetched: fetched.raw_fetched,
             coalesced_count: fetched.coalesced_count as u32,
-            pages_mapped,
-            already_mapped,
+            pages_mapped: tally.pages_mapped,
+            already_mapped: tally.already_mapped,
             cancelled,
+            deferred: tally.deferred,
             replay_issued,
             first_cancelled,
         })
+    }
+
+    /// The deferred faults of the held batch were serviced: `resolved` counts their results
+    /// ([`FaultMapResult::Defer`] is not one). The batch then replays or cancels as a whole.
+    /// Nothing happens without a held batch.
+    pub fn complete_deferred(
+        &mut self,
+        io: &mut impl RegisterIo,
+        resolved: &BatchTally,
+    ) -> Result<(ReplayType, u32, Option<CoalescedFault>), NvStatus> {
+        let Some(mut tally) = self.held_batch.take() else {
+            return Ok((ReplayType::None, 0, None));
+        };
+        tally.merge(resolved);
+        self.total_pages_mapped = self
+            .total_pages_mapped
+            .saturating_add(u64::from(resolved.pages_mapped));
+        self.finish_batch(io, &tally)
+    }
+
+    /// Records the batch's replay/cancel work, then issues it.
+    fn finish_batch(
+        &mut self,
+        io: &mut impl RegisterIo,
+        tally: &BatchTally,
+    ) -> Result<(ReplayType, u32, Option<CoalescedFault>), NvStatus> {
+        // Record required MMU replay/cancel work BEFORE issuing hardware writes so a
+        // FIFO, ACK, or FB-flush timeout retains the unfinished replay/cancel steps for
+        // retry on the next pass (preserving partial progress when Start succeeds and a
+        // follow-up CancelGlobal times out).
+        if tally.cancelled > 0 {
+            self.pending_cancel_global = true;
+            self.pending_cancel_count = self.pending_cancel_count.saturating_add(tally.cancelled);
+            if self.pending_first_cancelled.is_none() {
+                self.pending_first_cancelled = tally.first_cancelled;
+            }
+        }
+        if !(tally.cancelled > 0 && tally.pages_mapped == 0 && tally.already_mapped == 0) {
+            self.pending_replay_start = true;
+            let target_pdb = if tally.multi_pdb {
+                None
+            } else {
+                tally.single_pdb
+            };
+            self.record_pending_replay_pdb(target_pdb, tally.multi_pdb);
+        }
+        self.flush_pending_replays(io)
     }
 }
 
@@ -1485,6 +1576,64 @@ mod tests {
         // Verify exact PDB + REPLAY_START (0x8000_00c9 for per-PDB) + FB flush sequence.
         assert!(gpu.writes.contains(&(MMU_INVALIDATE, 0x8000_00c9)));
         assert!(gpu.writes.contains(&(FB_FLUSH_REG, 1)));
+    }
+
+    #[test]
+    fn a_deferred_fault_holds_the_batch_replay_until_it_completes() {
+        struct DeferMapper;
+        impl FaultPageMapper for DeferMapper {
+            fn map_fault_page(&mut self, fault: &CoalescedFault) -> FaultMapResult {
+                if fault.page_va == 0x7f00_0001_0000 {
+                    FaultMapResult::Mapped {
+                        pdb_phys: 0x0000_0001_a000_0000,
+                    }
+                } else {
+                    FaultMapResult::Defer
+                }
+            }
+        }
+
+        let mut gpu = MockGpu::new();
+        let mut ring_state = ReplayableFaultRing::new();
+        ring_state.enable(&mut gpu, 0x5000_0000, 8, false).unwrap();
+        let mut buf = [[0u32; 8]; 8];
+        buf[0] = make_pkt(0x7_fdf0_1000, 0x7f00_0001_0000, 2, 0x1, true);
+        buf[1] = make_pkt(0x7_fdf0_1000, 0x7f00_0002_0000, 2, 0x1, true);
+        gpu.put = 2;
+        gpu.writes.clear();
+
+        let mut scratch = [CoalescedFault::empty(); 8];
+        let out = ring_state
+            .service_batch(&mut gpu, &mut buf, &mut scratch, &mut DeferMapper)
+            .unwrap();
+        assert_eq!(out.pages_mapped, 1);
+        assert_eq!(out.deferred, 1);
+        assert_eq!(out.replay_issued, ReplayType::None);
+        assert!(!gpu.writes.iter().any(|&(reg, _)| reg == MMU_INVALIDATE));
+        assert!(ring_state.held_batch.is_some());
+
+        // a new fault waits in the buffer while the batch is held
+        buf[2] = make_pkt(0x7_fdf0_1000, 0x7f00_0001_0000, 2, 0x1, true);
+        gpu.put = 3;
+        let held = ring_state
+            .service_batch(&mut gpu, &mut buf, &mut scratch, &mut DeferMapper)
+            .unwrap();
+        assert_eq!(held.raw_fetched, 0);
+        assert!(!gpu.writes.iter().any(|&(reg, _)| reg == MMU_INVALIDATE));
+
+        let mut resolved = BatchTally::default();
+        resolved.add(
+            &scratch[1],
+            FaultMapResult::Mapped {
+                pdb_phys: 0x0000_0001_a000_0000,
+            },
+        );
+        let (replay, cancelled, _) = ring_state.complete_deferred(&mut gpu, &resolved).unwrap();
+        assert_eq!(replay, ReplayType::Start);
+        assert_eq!(cancelled, 0);
+        assert!(ring_state.held_batch.is_none());
+        assert!(gpu.writes.contains(&(MMU_INVALIDATE, 0x8000_00c9)));
+        assert_eq!(ring_state.total_pages_mapped, 2);
     }
 
     #[test]

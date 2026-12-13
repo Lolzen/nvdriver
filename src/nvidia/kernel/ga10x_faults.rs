@@ -339,6 +339,7 @@ pub(crate) fn service_all(mapper: &mut impl FaultPageMapper) -> Option<(ServiceS
                 pages_mapped: 0,
                 already_mapped: 0,
                 cancelled: 0,
+                deferred: 0,
                 replay_issued: ReplayType::None,
                 first_cancelled: None,
             },
@@ -349,6 +350,7 @@ pub(crate) fn service_all(mapper: &mut impl FaultPageMapper) -> Option<(ServiceS
         t.pages_mapped = t.pages_mapped.saturating_add(s.pages_mapped);
         t.already_mapped = t.already_mapped.saturating_add(s.already_mapped);
         t.cancelled = t.cancelled.saturating_add(s.cancelled);
+        t.deferred = t.deferred.saturating_add(s.deferred);
         if s.replay_issued != ReplayType::None {
             t.replay_issued = s.replay_issued;
         }

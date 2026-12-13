@@ -326,3 +326,19 @@ PCIe.
   after `UVM_INITIALIZE`, with no lock held, `nv_rs_hmm_register_mm` when the VA space has pageable access
   (`nv_rs_uvm_file_pageable_access`, false until H3d); a failed registration leaves the VA space out of the
   pageable-fault service.
+
+### 11.7 H3b, part 1 (core, no fault is deferred yet)
+
+- **Fault to VA space** [S: `uvm_gpu.c:3834` `uvm_parent_gpu_fault_entry_to_va_space`, 615]: the module keys each
+  registered user channel by its instance block (`instance_ptr`, address and aperture) and resolves a fault packet's
+  `instance_ptr` to the channel's GPU VA space. `ChannelInfo` now carries the instance block (`InstancePtr`), the
+  registered channel keeps it, and `VaSpace::fault_gpu_va_space` answers the lookup for its own channels. The GA10x
+  retain path reports the video-memory instance block nvdriver allocated for the GSP-RM channel (`Chan::inst`), the
+  pre-GSP path the RM channel's `Instance` (aperture mapped by `InstAperture::of_instance_block`, the same encoding
+  as the fault packet's `INST_APERTURE`).
+- **Deferred faults** [S: `service_fault_batch`, `uvm_gpu_replayable_faults.c`]: the module services every fault of
+  a batch, pageable ones included, before `push_replay_on_gpu`. A new `FaultMapResult::Defer` lets the mapper keep a
+  fault it cannot service under the fault worker's locks (§11.3). The batch's replay and cancel are then held
+  (`ReplayableFaultRing::held_batch`), nothing new is fetched, and `complete_deferred` issues them once the deferred
+  faults' results are known. The per-fault accounting is one type, `BatchTally`, for both passes.
+- Inert: no mapper returns `Defer` before H3b part 2, which also guarantees that every held batch completes.
