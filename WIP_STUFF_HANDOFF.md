@@ -44,6 +44,10 @@ Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, `WIP_EVIDENCE.md`, dann `HANDOFF.m
 origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
 
 - **Sprache:** Antworten an den Nutzer auf Deutsch.
+- **Diagnose-Skripte des Nutzers liegen hier (2026-12-13):** `wip/nvdiag.sh` (Fälle 1–24) und `wip/aliases` (in
+  `~/.bashrc` per `. /home/gee/nvdriver/wip/aliases`). Neue Fälle und Aliase dort ändern und pushen, nicht als Datei in
+  den Chat; der Nutzer holt sie per `git pull`. Hilfsskripte, die noch nur unter `/home/gee` liegen:
+  `uvm_mm_check.py`, `uuid_check.py`, `uuid_check_running.py`, `hmm_check.py`, `nvrs-perf.py`. Nie in einen Upstream-PR.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
   -f ref=<branch>` (`build.yml` läuft per Push nur auf `master`; die PR-Branches bleiben ohne Workflow-Änderung).
@@ -338,6 +342,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **`wip/nvdiag.sh` und `wip/aliases` angelegt** (Stand des Nutzers). Korrigiert: Fall 24 (HMM H3e) schrieb nach
+  `nvrs-diag18` und überschrieb damit Fall 18, jetzt `nvrs-diag24` mit `nv_pack` (UUIDs maskiert); `nvd24` rief Fall 18
+  statt 24; `gputest` hatte den Pfad `/home/gee/nvdriver/bash tools/...`. Aliase rufen `$NVDIAG` im Repo.
 
 - **Branch-Abgleich (alle `pr/*`, `review/*`, `fix/*` gegen `wip-stuff2`, per Patch-ID):** nichts fehlt hier.
   `review/modeset-bridge-615-v2-kms` (`749e77eb` = `68ff943e`, dazu die verworfene zweite Fassung von Makefile/Reload)

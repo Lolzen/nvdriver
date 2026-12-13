@@ -1,0 +1,62 @@
+# nvdriver: Aliase fürs Bauen, Laden und die Diagnose (nvdiag) auf der Maschine des Nutzers.
+# Liegt auf wip-stuff2 (wip/), damit es zwischen Sitzungen erhalten bleibt; nie in einen Upstream-PR.
+# Einbinden in ~/.bashrc (statt der bisherigen Alias-Zeilen):
+#   [ -f /home/gee/nvdriver/wip/aliases ] && . /home/gee/nvdriver/wip/aliases
+# Gilt nur, solange im Repo wip-stuff2 ausgecheckt ist (sonst fehlt wip/).
+
+NVR=/home/gee/nvdriver
+NVDIAG="$NVR/wip/nvdiag.sh"
+
+# Bauen: nvidia_rs und die Bridge für die installierte Stock-Version 615.71.09
+alias nvbuild='cd /home/gee/nvdriver && make modules && make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09; cd - >/dev/null'
+
+# Compute-Trial (startet per sysrq neu, außer mit NO_REBOOT=1)
+#alias gputest='sudo GSP_RM=615 bash /home/gee/nvdriver/tools/ada_single_gpu_trial.sh run'
+#alias gputest='sudo GSP_RM=615 EXTRA_INSMOD=gsp_route_trace=1 bash /home/gee/nvdriver/tools/ada_single_gpu_trial.sh run'
+alias gputest='sudo GSP_RM=615 SKIP_PERF=1 EXTRA_INSMOD="ga10x_replayable_faults=1" bash /home/gee/nvdriver/tools/ada_single_gpu_trial.sh run'
+
+# Stage 1 laden (nvidia_rs + Bridge + Stock-nvidia-modeset/-drm)
+alias stage1='NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 bash /home/gee/nvdriver/tools/reload_stage1.sh'
+# Stage 1 mit Replayable Faults (HMM H3), danach sddm aus
+alias nv1hmm='NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 NV_RS_EXTRA_ARGS="ga10x_replayable_faults=1" sudo -E bash /home/gee/nvdriver/tools/reload_stage1.sh; sudo sv stop sddm'
+
+alias nv1='sudo bash "$NVDIAG" 1'
+alias nv2='sudo bash "$NVDIAG" 2'
+alias nv3='sudo bash "$NVDIAG" 3'
+alias nv4='sudo bash "$NVDIAG" 4'
+alias nv5='sudo bash "$NVDIAG" 5'
+alias nv6='sudo bash "$NVDIAG" 6'
+alias nvcheck='cat /sys/module/nvidia/initstate'
+alias nvstart='sudo sv start sddm'
+alias nvsddm='nv1 && nv5 && nv6 && sync && { ps -eo stat,comm | grep -qE "^D.*(nvidia|Xorg)" && echo "Prozess haengt, kein Reboot" || sudo reboot; }'
+alias nvdbg='nv1 && nv4 && sync && { ps -eo stat,comm | grep -qE "^D.*(nvidia|Xorg)" && echo "Prozess haengt, kein Reboot" || sudo reboot; }'
+alias nvgreet='nv1 && sudo bash "$NVDIAG" 7 && sync && { ps -eo stat,comm | grep -qE "^D.*(nvidia|Xorg)" && echo "Prozess haengt, kein Reboot" || sudo reboot; }'
+#alias nvstrace='nv1 && sudo bash "$NVDIAG" 8 && sync && { ps -eo stat,comm | grep -qE "^D.*(nvidia|Xorg)" && echo "Prozess haengt, kein Reboot" || sudo reboot; }'
+alias nvstrace='nv1 && sudo bash "$NVDIAG" 8 && sync && { ps -eo stat,comm | grep -qE "^D.*(nvidia|Xorg)" && echo "Prozess haengt, kein Shutdown" || shutdown; }'
+alias nvdisp='nv1 && sudo bash "$NVDIAG" 9 && sync && { ps -eo stat,comm | grep -qE "^D.*(nvidia|Xorg)" && echo "Prozess haengt, kein Reboot" || sudo reboot; }'
+alias nvstartx='nv1 && nvstart'
+alias nvstress='nv2 && sudo sv stop sddm && sudo bash "$NVDIAG" 10 && tar czf /home/gee/nvrs-stress.tar.gz -C /home/gee nvrs-stress'
+
+alias nvd11='sudo bash "$NVDIAG" 11; tar czf /home/gee/nvrs-diag11.tar.gz -C /home/gee nvrs-diag11'
+alias nvd12='sudo bash "$NVDIAG" 12; tar czf /home/gee/nvrs-diag12.tar.gz -C /home/gee nvrs-diag12'
+alias nvd13='sudo bash "$NVDIAG" 13; tar czf /home/gee/nvrs-diag13.tar.gz -C /home/gee nvrs-diag13'
+alias nvd14='sudo bash "$NVDIAG" 14; tar czf /home/gee/nvrs-diag14.tar.gz -C /home/gee nvrs-diag14'
+alias nvd15='sudo bash "$NVDIAG" 15; tar czf /home/gee/nvrs-diag15.tar.gz -C /home/gee nvrs-diag15'
+alias nvd16='sudo bash "$NVDIAG" 16; tar czf /home/gee/nvrs-diag16.tar.gz -C /home/gee nvrs-diag16'
+alias nvd17='sudo bash "$NVDIAG" 17 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"; tar czf /home/gee/nvrs-diag17.tar.gz -C /home/gee nvrs-diag17'
+alias nvdcheck='sudo bash "$NVDIAG" 1 2>&1 | tee /home/gee/nv1.log; if lsmod | grep -q "^nvidia_rs " && [ -e /dev/nvidia-uvm ]; then echo "Stack OK"; lsmod | grep -E "^(nvidia_rs|nvidia_modeset|nvidia_drm) "; else echo "Stack FEHLT: Logs in /home/gee/nv1.log und /home/gee/nv1-dmesg.txt"; sudo dmesg | tail -120 > /home/gee/nv1-dmesg.txt; fi'
+alias nvdall='nvd12; nvd13; nvd11; tar czf /home/gee/nvrs-diag-all.tar.gz -C /home/gee nvrs-diag11 nvrs-diag12 nvrs-diag13'
+
+# 615-4 Desktop-Abnahme (A1, Hotplug, Entladen, Suspend). Reihenfolge: nvd18, nvd19, nvd20, nvd21, nvd22.
+# nvd18/nvd19 laufen im Terminal der Sitzung und fragen nach; nvd20-22 laufen abgekoppelt (der Desktop geht weg und
+# kommt mit dem Login zurueck), ihr Ergebnis liegt danach in /home/gee/nvrs-diagNN.tar.gz.
+alias nvd18='sudo bash "$NVDIAG" 18 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"'
+alias nvd19='sudo bash "$NVDIAG" 19 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"'
+alias nvd20='sync; sudo setsid -f bash "$NVDIAG" 20 </dev/null >/home/gee/nvdiag20.out 2>&1'
+alias nvd21='sync; sudo setsid -f bash "$NVDIAG" 21 </dev/null >/home/gee/nvdiag21.out 2>&1'
+alias nvd22='sync; sudo setsid -f bash "$NVDIAG" 22 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" </dev/null >/home/gee/nvdiag22.out 2>&1'
+# DP-Ausgang bleibt nach Monitor-aus dunkel; optional Ausgang und Position: nvd23 DP-2 3840x0
+nvd23() { sudo bash "$NVDIAG" 23 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" "${1:-DP-2}" "${2:-3840x0}"; }
+
+# HMM H3e: CUDA auf malloc()/mmap()-Speicher; vorher nv1hmm. Ergebnis /home/gee/nvrs-diag24.tar.gz (UUIDs maskiert)
+alias nvd24='sudo bash "$NVDIAG" 24'
