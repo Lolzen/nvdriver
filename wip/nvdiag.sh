@@ -789,15 +789,19 @@ case "$1" in
     echo "fertig: /home/gee/nvrs-diag23$NV_SFX.tar.gz"
     ;;
 24)
-    # HMM H3: a CUDA kernel on malloc()/mmap() memory (pageable memory access). nvidia_rs must be loaded with
-    # ga10x_replayable_faults=1 (alias nv1hmm). Needs /home/gee/hmm_check.py. No X needed.
-    if [ ! -d /sys/module/nvidia_rs ] || [ ! -e /dev/nvidia-uvm ]; then
-        echo "nvidia_rs ist nicht geladen"; exit 1
+    # HMM H3: a CUDA kernel on malloc()/mmap() memory (pageable memory access). Under nvidia_rs it must be loaded
+    # with ga10x_replayable_faults=1 (nvt24/nvr24 do that). Under the stock driver (alias nvd24 from a stock desktop)
+    # it is the comparison run: same test, kernel log, archive nvrs-diag24-stock. No X needed. xid.txt sums up the
+    # Xid lines (the read-only write at the end is a fatal fault).
+    nv_preflight any
+    if [ "$NV_DRV" = nvdriver ]; then
+        [ -e /dev/nvidia-uvm ] || { echo "/dev/nvidia-uvm fehlt"; exit 1; }
+        if [ "$(cat /sys/module/nvidia_rs/parameters/ga10x_replayable_faults 2>/dev/null)" != "Y" ]; then
+            echo "nvidia_rs laeuft ohne ga10x_replayable_faults=1: nvt24 oder nvr24 nehmen"; exit 1
+        fi
     fi
-    if [ "$(cat /sys/module/nvidia_rs/parameters/ga10x_replayable_faults 2>/dev/null)" != "Y" ]; then
-        echo "nvidia_rs laeuft ohne ga10x_replayable_faults=1: erst nv1hmm"; exit 1
-    fi
-    D=/home/gee/nvrs-diag24; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    D=/home/gee/nvrs-diag24$NV_SFX; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
     { cat /proc/sys/kernel/tainted; ps -eo stat,comm | grep -E '^D' ; } > "$D/health-before.txt" 2>&1
     dmesg -w > "$D/dmesg.txt" 2>&1 & DPID=$!
     sleep 1
@@ -811,10 +815,18 @@ case "$1" in
     sleep 1
     kill "$DPID" 2>/dev/null
     { cat /proc/sys/kernel/tainted; ps -eo stat,comm | grep -E '^D' ; } > "$D/health-after.txt" 2>&1
-    grep -E "nvidia_rs|NVRM|Xid|BUG|WARNING|Oops" "$D/dmesg.txt" > "$D/dmesg-nvrs.txt"
-    nv_pack 24
-    cat "$D/rc.txt"; grep -E "^(OK|FAIL|INFO|RESULT)" "$D/hmm_check.txt"
-    echo "fertig: /home/gee/nvrs-diag24.tar.gz"
+    grep -E "nvidia_rs|NVRM|nvidia-uvm|Xid|BUG|WARNING|Oops" "$D/dmesg.txt" > "$D/dmesg-nvrs.txt"
+    {
+        echo "Treiber: $NV_DRV"
+        echo "Xid-Zeilen: $(grep -c 'Xid' "$D/dmesg.txt")"
+        grep 'Xid' "$D/dmesg.txt" | grep -oE 'Xid \([^)]*\): [0-9]+' | sort | uniq -c
+        echo "verschiedene FaultVA: $(grep 'Xid' "$D/dmesg.txt" | grep -oE 'FaultVA 0x[0-9a-f]+' | sort -u | wc -l)"
+        echo "Xid nach 'nvdiag24 cuda_basic': $(sed -n '/nvdiag24 cuda_basic/,$p' "$D/dmesg.txt" | grep -c 'Xid')"
+        echo "erste/letzte Xid-Zeile:"; grep 'Xid' "$D/dmesg.txt" | sed -n '1p;$p'
+    } > "$D/xid.txt" 2>&1
+    nv_pack "24$NV_SFX"
+    cat "$D/rc.txt"; grep -E "^(OK|FAIL|INFO|RESULT)" "$D/hmm_check.txt"; cat "$D/xid.txt" | head -6
+    echo "fertig: /home/gee/nvrs-diag24$NV_SFX.tar.gz"
     ;;
 
 tty|reload)
@@ -916,6 +928,7 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd13  hwmon (sensors)                                                  nur nvdriver
   nvd17  UUID CUDA = Vulkan, mpv nvdec                                    nvdriver oder Stock
   nvd18  A1: Monitore, Modi, GL/Vulkan, Vsync (fragt nach)                nvdriver oder Stock
+  nvd24  HMM-Test ohne Neuladen; unter Stock der Vergleichslauf (Xid-Zahl) nvdriver (mit Replayable Faults) oder Stock
   nvd19  Hotplug je Ausgang, Cold-Plug, DPMS (fragt nach)                 nvdriver oder Stock
   nvd20  Entladen und Neuladen (Desktop geht weg, Login kommt wieder)     nur nvdriver
   nvd22  Suspend mit Desktop (Desktop geht weg)                           nvdriver oder Stock

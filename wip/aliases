@@ -43,6 +43,8 @@ alias nvd12='sudo bash "$NVDIAG" 12'            # nur nvdriver: CUDA und H2
 alias nvd13='sudo bash "$NVDIAG" 13'            # nur nvdriver: hwmon
 alias nvd17='sudo bash "$NVDIAG" 17 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"'   # nvdriver oder Stock
 alias nvd18='sudo bash "$NVDIAG" 18 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"'   # nvdriver oder Stock
+# nvdriver (nur mit Replayable Faults geladen) oder Stock; unter Stock der Vergleichslauf -> nvrs-diag24-stock.tar.gz
+alias nvd24='sudo bash "$NVDIAG" 24'
 alias nvd19='sudo bash "$NVDIAG" 19 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"'   # nvdriver oder Stock
 # nur nvdriver; Desktop geht weg und kommt mit dem Login wieder (abgekoppelt, Ergebnis danach im Archiv)
 alias nvd20='sync; sudo setsid -f bash "$NVDIAG" 20 </dev/null >/home/gee/nvdiag20.out 2>&1'
