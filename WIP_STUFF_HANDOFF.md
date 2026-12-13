@@ -339,6 +339,11 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **Agent: HMM H3c** auf `pr/uvm-hmm-h3` (`f7da4112`, Gate angestoßen): Invalidierung wie Stock synchron — GPU-PTEs
+  löschen, TLB-Invalidate übers VF-Register abwarten, dann DMA freigeben; keine Seitenreferenz. Alle Schreiber der
+  VF-Invalidate-Sequenz (TLB-Flush, VF-Replay) unter einer Host-Spinlock, damit der Notifier ohne RM-API-Sperre
+  flushen kann. Pageable Faults nur auf GSP-RM-GPUs. Weiter inert bis H3d (`reports/hmm-rea` §11.9).
+
 - **vblank `fa826ce7` gemergt** (CodeRabbit-Runde zu `d1be14b7`; Review-Gate Run 49144997377 grün, inkl.
   `test_kernel_unit`, `audit`, `native_codegen`; PR vorgespult). `a76d6cac`: `Server::reserve_internal_children` hält
   vor dem Konstruktor leere Slots und Listenplatz für seine internen Kinder; ohne Platz bekommt er keine weiteren, ein
