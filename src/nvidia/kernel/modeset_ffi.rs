@@ -397,8 +397,8 @@ unsafe fn vblank_cb_drain_mask(h_client: u32, target: u32, subtree: bool) -> Vbl
         };
         for (i, cb) in vblank_cbs_mut().iter().enumerate() {
             let v = NVOS61_VBLANK_INFLIGHT[i].load(Ordering::Acquire);
-            let acknowledged = target != 0
-                && (cb.h_vblank == target || (subtree && (target == h_client || cb.ancestors.contains(&target))));
+            let acknowledged =
+                nv_rs_core::gpu::display::vblank_drain_selects(h_client, target, subtree, cb.h_vblank, &cb.ancestors);
             if !cb.active && cb.h_client == h_client && acknowledged && vblank_inflight_count(v) != 0 {
                 drain.mask |= 1 << i;
                 drain.gens[i] = vblank_inflight_gen(v);
