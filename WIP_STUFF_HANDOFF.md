@@ -56,6 +56,9 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
     `/dev/nvidia-uvm`, bei `hmm` `ga10x_replayable_faults=Y`, kein „lost RPCs“), läuft den Fall, schreibt das Archiv
     (bei Fehler mit vollem `dmesg`) und **startet danach immer neu**, ob der Test gelang oder nicht. Neustart normal
     mit 15 s Wartezeit; hängt ein Treiber-Task im D-Zustand, über `tools/emergency_reboot.sh --confirm` (sysrq).
+  - **Neu laden aus der laufenden nvdriver-Sitzung:** Alias `nvrNN` → `nvdiag.sh reload NN [hmm]`, abgekoppelt. Wie
+    `tty`, aber ohne `sv stop sddm` und **ohne Neustart** (X-Sitzung endet mit dem Reload, Login kommt wieder). Nur
+    für Fälle ohne eigenes X: 12, 13, 24. Gewünscht vom Nutzer, wenn er auf nvdriver ist und X erhalten bleibt.
   - **X11-Tests (laufende Sitzung):** Alias `nvdNN`, kein Neustart. Je Test in Alias-Kommentar und `nvhelp` angeben:
     „nur nvdriver“ oder „nvdriver oder Stock“. Unter Stock (`nv_preflight any`) heißt das Archiv `…-stock` und dient
     als Vergleichsbasis; Trace-Schalter von `nvidia_rs` entfallen dort (`nv_trace`). Stand: 17, 18, 19, 22, 23
