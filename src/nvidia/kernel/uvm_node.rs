@@ -57,6 +57,7 @@ unsafe extern "C" {
     fn nv_rs_uvm_write32(cpu_ptr: *mut c_void, offset: u32, val: u32);
     fn nv_rs_uvm_insert_page(vma: *mut c_void, addr: u64, cpu_ptr: *mut c_void) -> i32;
     fn nv_rs_uvm_kvzalloc(size: usize) -> *mut c_void;
+    fn nv_rs_uvm_hmm_tree_gone(gpu_id: u32, root_phys: u64);
     fn nv_rs_uvm_kvfree(ptr: *mut c_void);
     fn nv_rs_rmapi_os_page_dma_batch(
         gpu_id: u32,
@@ -320,6 +321,11 @@ impl SysmemPageTree {
 
     fn destroy(&mut self, pools: &mut SemaphorePoolTable) {
         let dev = self.dev;
+        // the HMM blocks forget the PTEs they recorded in these tables before the tables go
+        // (uvm_node.c); the caller holds nv_rs_uvm_lock, which ranks above nv_rs_hmm_lock
+        if !self.pages.is_empty() {
+            unsafe { nv_rs_uvm_hmm_tree_gone(self.gpu_id, self.root_phys) };
+        }
         for page in self.pages.iter() {
             Self::release_page(dev, page);
         }
@@ -607,6 +613,22 @@ impl SysmemPageTree {
             Write2m::Written => HugeMapResult::Mapped,
             Write2m::HasTable => HugeMapResult::HasSubtable,
         }
+    }
+
+    /// Where the 4 KiB PTE of `va` is, if a 4 KiB table covers it: [`HmmPteSlot`] with the tree's
+    /// device. A table stays until [`Self::destroy`], so the slot does as well.
+    fn pte_4k_slot(&self, va: u64) -> Option<HmmPteSlot> {
+        let (_, _, _, i0, ip) = self.indices(va);
+        let table = self.find_child(self.find_dir0(va)?, i0)?;
+        let page = self.pages.as_slice().get(table)?;
+        Some(HmmPteSlot {
+            dev: self.dev,
+            cpu: page.cpu,
+            dma: page.phys,
+            offset: u32::from(ip) * 8,
+            coherent: page.coherent,
+            root_phys: self.root_phys,
+        })
     }
 
     /// The PDE0 directory of `va`, if the tree has it.
@@ -2615,6 +2637,32 @@ struct DeferredFault {
     result: FaultMapResult,
 }
 
+/// The 4 KiB PTE a deferred fault's page went into, for the HMM invalidation callback
+/// (`uvm_node.c`): it clears the PTE with `nv_rs_uvm_write64_for_dev` without the UVM lock. The
+/// tree is `(gpu_id, root_phys)` until `nv_rs_uvm_hmm_tree_gone` reports it destroyed.
+#[repr(C)]
+pub struct HmmPteSlot {
+    dev: *mut c_void,
+    cpu: *mut c_void,
+    dma: u64,
+    offset: u32,
+    coherent: bool,
+    root_phys: u64,
+}
+
+impl DeferredFault {
+    /// The page tree of the fault's GPU VA space, if it still takes mappings.
+    fn tree(&self) -> Option<&'static mut SysmemPageTree> {
+        let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
+        trees.iter_mut().find(|tree| {
+            tree.takes_fault_mappings()
+                && tree.gpu_id == self.gpu_id
+                && tree.token == self.token
+                && tree.owner == self.owner
+        })
+    }
+}
+
 /// A full batch of 32 faults on each of eight GPUs: each ring holds at most one batch.
 const MAX_DEFERRED: usize = 256;
 static mut DEFERRED: [Option<DeferredFault>; MAX_DEFERRED] = [None; MAX_DEFERRED];
@@ -2632,6 +2680,11 @@ fn defer_pageable(faulting_gpu_id: u32, fault: &CoalescedFault) -> FaultMapResul
         aperture: fault.inst_aperture,
         address: fault.inst_ptr,
     };
+    // the invalidation callback clears the GPU's PTEs and flushes its TLB without the RM API lock,
+    // through the VF invalidate registers of a GPU run by GSP-RM (`hmm_tlb_invalidate`)
+    if hmm_tlb_invalidate(faulting_gpu_id).is_none() {
+        return FaultMapResult::Cancel;
+    }
     let environment = environment();
     let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
     let Some(tree) = trees.iter().find(|tree| {
@@ -2690,14 +2743,62 @@ pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_get(
     true
 }
 
-/// Maps the deferred fault at `index` to `dma` (the page `hmm_range_fault` returned, mapped for the
-/// faulting GPU), read-only unless `writable`; 0 for `dma` cancels the fault instead. False when
-/// the page tree of its GPU VA space is gone or takes no mapping (then the fault is cancelled).
+/// A TLB invalidate of every PDB of `gpu_id` through the VF invalidate registers, under the host's
+/// invalidate lock and without the RM API lock (`kgmmuCommitTlbInvalidate_TU102` writes the same
+/// registers from CPU-RM). `None` for a GPU that is not run by GSP-RM: no HMM mapping is made there.
+fn hmm_tlb_invalidate(gpu_id: u32) -> Option<impl FnOnce() -> bool> {
+    #[cfg(not(nv_rs_edu_guest))]
+    {
+        crate::ga10x::get(gpu_id)?;
+        Some(move || crate::gsp_route::ga10x_flush(gpu_id) == Some(true))
+    }
+    #[cfg(nv_rs_edu_guest)]
+    {
+        let _ = gpu_id;
+        None::<fn() -> bool>
+    }
+}
+
+/// The HMM invalidation callback's TLB invalidate for `gpu_id` after it cleared PTEs: true when it
+/// completed. The caller holds `nv_rs_hmm_lock` only.
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_uvm_hmm_tlb_invalidate(gpu_id: u32) -> bool {
+    hmm_tlb_invalidate(gpu_id).is_some_and(|invalidate| invalidate())
+}
+
+/// Makes the 4 KiB table that will hold the deferred fault's PTE at `index`, before the pass takes
+/// `nv_rs_hmm_lock`: an allocation under that lock could reclaim into the HMM invalidation callback,
+/// which takes it. A new table's entries are invalid.
 ///
 /// # Safety
 /// Caller holds the RM API node lock and `nv_rs_uvm_lock`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_map(index: u32, dma: u64, writable: bool) -> bool {
+pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_prepare(index: u32) {
+    let Some(Some(entry)) = deferred().get(index as usize) else {
+        return;
+    };
+    let va = entry.fault.page_va;
+    if let Some(tree) = entry.tree() {
+        if tree.pte_4k_slot(va).is_none() {
+            tree.write_pte_4k_in(va, 0, SplitTlb::Unavailable);
+        }
+    }
+}
+
+/// Maps the deferred fault at `index` to `dma` (the page `hmm_range_fault` returned, mapped for the
+/// faulting GPU), read-only unless `writable`, and fills `slot` with where its PTE is; 0 for `dma`
+/// cancels the fault instead. False when the page tree of its GPU VA space is gone or takes no
+/// mapping (then the fault is cancelled).
+///
+/// # Safety
+/// Caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock`; `slot` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_map(
+    index: u32,
+    dma: u64,
+    writable: bool,
+    slot: *mut HmmPteSlot,
+) -> bool {
     let Some(Some(entry)) = deferred().get_mut(index as usize) else {
         return false;
     };
@@ -2705,13 +2806,7 @@ pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_map(index: u32, dma: u64, writ
     if dma == 0 {
         return false;
     }
-    let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
-    let Some(tree) = trees.iter_mut().find(|tree| {
-        tree.takes_fault_mappings()
-            && tree.gpu_id == entry.gpu_id
-            && tree.token == entry.token
-            && tree.owner == entry.owner
-    }) else {
+    let Some(tree) = entry.tree() else {
         return false;
     };
     let prot = if writable {
@@ -2722,6 +2817,10 @@ pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_map(index: u32, dma: u64, writ
     if !tree.map_page_4k_in(entry.fault.page_va, dma, prot, false, SplitTlb::Unavailable) {
         return false;
     }
+    let Some(pte) = tree.pte_4k_slot(entry.fault.page_va) else {
+        return false;
+    };
+    unsafe { ptr::write(slot, pte) };
     entry.result = FaultMapResult::Mapped {
         pdb_phys: tree.root_phys,
     };

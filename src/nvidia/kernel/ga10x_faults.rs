@@ -110,6 +110,14 @@ impl RegisterIo for Bar0 {
         self.0.wr(offset, value);
         Ok(())
     }
+
+    fn begin_mmu_invalidate(&mut self) -> usize {
+        crate::ga10x_mem::mmu_invalidate_lock()
+    }
+
+    fn end_mmu_invalidate(&mut self, token: usize) {
+        crate::ga10x_mem::mmu_invalidate_unlock(token);
+    }
 }
 
 fn free_buffer(e: &mut Entry) {

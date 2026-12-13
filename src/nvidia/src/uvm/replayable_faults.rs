@@ -452,6 +452,13 @@ impl RingRegs {
 /// run by GSP-RM, so this register path is a deviation (reports/hmm-rea/README.md section 8): the replay reaches the
 /// same MMU, the extra invalidate covers the PTEs the fault service just wrote.
 pub fn issue_vf_replay(io: &mut impl RegisterIo, replay: ReplayType) -> Result<(), NvStatus> {
+    let token = io.begin_mmu_invalidate();
+    let result = vf_replay_sequence(io, replay);
+    io.end_mmu_invalidate(token);
+    result
+}
+
+fn vf_replay_sequence(io: &mut impl RegisterIo, replay: ReplayType) -> Result<(), NvStatus> {
     let reg = crate::gpu::ga10x_gsp::VF_MMU_INVALIDATE;
     let mut idle = || -> Result<bool, NvStatus> {
         for _ in 0..10_000 {
@@ -2072,19 +2079,39 @@ mod tests {
 
     #[test]
     fn vf_replay_times_out_while_trigger_stays_set() {
-        struct Stuck;
+        /// Counts the invalidate-lock sections the replay opens and closes.
+        struct Stuck {
+            begun: u32,
+            ended: u32,
+        }
         impl RegisterIo for Stuck {
             fn read32(&mut self, _offset: u32) -> Result<u32, NvStatus> {
+                assert_eq!(
+                    self.begun,
+                    self.ended + 1,
+                    "registers only inside the section"
+                );
                 Ok(VF_MMU_INVALIDATE_TRIGGER)
             }
             fn write32(&mut self, _offset: u32, _value: u32) -> Result<(), NvStatus> {
                 panic!("no command while the previous one is pending");
             }
+            fn begin_mmu_invalidate(&mut self) -> usize {
+                self.begun += 1;
+                7
+            }
+            fn end_mmu_invalidate(&mut self, token: usize) {
+                assert_eq!(token, 7);
+                self.ended += 1;
+            }
         }
+        let mut io = Stuck { begun: 0, ended: 0 };
         assert_eq!(
-            issue_vf_replay(&mut Stuck, ReplayType::Start),
+            issue_vf_replay(&mut io, ReplayType::Start),
             Err(NvStatus(0x65))
         );
+        // the timeout still ends the section
+        assert_eq!((io.begun, io.ended), (1, 1));
     }
 
     #[test]

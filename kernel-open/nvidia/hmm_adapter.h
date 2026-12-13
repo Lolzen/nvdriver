@@ -50,5 +50,8 @@ void nv_rs_hmm_unlock(void);
 u64 nv_rs_hmm_dma_map(u32 gpu_id, u64 hmm_pfn, void **dev_out);
 void nv_rs_hmm_dma_unmap(void *dev, u64 dma);
 bool nv_rs_hmm_pfn_writable(u64 hmm_pfn);
+/* uvm_node.c: the GPU side of an invalidation of [start, end) in the block `cookie` names, called with
+ * nv_rs_hmm_lock held (uvm_hmm.c:416 hmm_invalidate) */
+void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end);
 
 #endif

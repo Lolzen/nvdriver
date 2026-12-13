@@ -362,7 +362,31 @@ PCIe.
   `mmap_lock` as the module does (the notifier was registered at `UVM_INITIALIZE`; without that registration no block
   is made). They go after the mm file's release saw the last retainer leave, before the mm is dropped
   (`uvm_hmm_va_space_destroy`).
-- **Not yet (H3c)**: an invalidation only advances the notifier sequence. The GPU PTEs of an invalidated range stay
+- **Not yet (H3c, done in §11.9)**: an invalidation only advances the notifier sequence. The GPU PTEs of an invalidated range stay
   and its pages are neither unmapped from the GPU nor released from DMA until the VA space goes, so nothing may switch
   pageable access on before H3c. The invalidation will need the GPU page tree under the UVM lock, which ranks above
   `nv_rs_hmm_lock`; H3c has to resolve that ordering (the module takes the block lock inside the notifier).
+
+### 11.9 H3c (invalidation unmaps the GPU side, as stock)
+
+- **Stock** [S: `hmm_invalidate`, `uvm_hmm.c:416-517`, 615]: under the block lock the callback advances the sequence,
+  unmaps the range on every GPU that maps it (`uvm_va_block_unmap`), waits for the TLB invalidate (`uvm_tracker_wait`;
+  UVM pushes `MEM_OP` TLB invalidates on its own channel, `uvm_hal_ampere_host_tlb_invalidate_va`) and removes the
+  CPU chunks. HMM chunks hold no page reference (`uvm_pmm_sysmem.c:507`): safety comes from the synchronous unmap.
+- **Here**: the callback (`hmm_adapter.c`, `nv_rs_hmm_lock` held) calls `nv_rs_uvm_hmm_invalidate` (`uvm_node.c`):
+  it clears the block's GPU PTEs in the range with CPU stores into the page tables (the worker recorded each PTE's
+  place when it mapped the page, `HmmPteSlot`; a table stays until its tree is destroyed), invalidates the GPU's TLB
+  and waits for it, then unmaps the pages' DMA. Same order as stock, synchronous, no page reference.
+- **TLB invalidate without the RM API lock**: nvdriver has no UVM channel on a GPU run by GSP-RM, so the invalidate
+  goes through the VF registers `NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE(_PDB)` (every PDB), as CPU-RM itself does on
+  such a GPU [S: `kgmmuCommitTlbInvalidate_TU102`, `kern_gmmu_tu102.c:95`] and as `ga10x_flush` already did. RM
+  serializes that register sequence under its GPU lock; here every issuer (TLB invalidates in `ga10x_mem.rs`, VF fault
+  replays through `RegisterIo::begin_mmu_invalidate`) takes one host spinlock (`nv_rs_mmu_invalidate_lock`,
+  `pci_adapter.c`), so the callback can issue one while another thread holds the RM API lock. Pageable faults are
+  deferred only on GPUs run by GSP-RM; a pre-GSP GPU would need its own path.
+- **Trees that go**: `SysmemPageTree::destroy` (UVM lock held) reports `(gpu_id, root_phys)` to
+  `nv_rs_uvm_hmm_tree_gone` before freeing the tables; the blocks drop the PTE records and DMA mappings in it.
+- **Lock order**: RM API node lock, UVM lock, `nv_rs_hmm_lock`, invalidate spinlock. Nothing allocates under
+  `nv_rs_hmm_lock` (reclaim can call the callback): the worker makes the 4 KiB table before it takes the lock
+  (`nv_rs_uvm_fault_deferred_prepare`). The callback takes only `nv_rs_hmm_lock` and the spinlock.
+- Still off: H3d switches pageable access on.

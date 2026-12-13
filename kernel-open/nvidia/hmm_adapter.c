@@ -46,8 +46,8 @@ struct nv_rs_hmm_notifier {
 /*
  * hmm_invalidate (uvm_hmm.c:416-517): soft-dirty and release events need nothing (a full-range MMU_NOTIFY_UNMAP
  * follows the release in exit_mmap); a non-blockable range (only the OOM reaper) is refused; otherwise the sequence is
- * advanced under the mutex the mapping side holds, so a pending nv_rs_hmm_range_fault result is retried. Unmapping the
- * GPU's PTEs for the range is H3c; until then no GPU mapping of a pageable page exists (H3b maps none).
+ * advanced under the mutex the mapping side holds, so a pending nv_rs_hmm_range_fault result is retried, and the GPU
+ * side of the range goes before the callback returns (nv_rs_uvm_hmm_invalidate: PTEs, TLB, DMA mappings).
  */
 static bool nv_rs_hmm_invalidate(struct mmu_interval_notifier *mni, const struct mmu_notifier_range *range,
                                  unsigned long cur_seq)
@@ -58,6 +58,8 @@ static bool nv_rs_hmm_invalidate(struct mmu_interval_notifier *mni, const struct
         return false;
     mutex_lock(&nv_rs_hmm_mutex);
     mmu_interval_set_seq(mni, cur_seq);
+    nv_rs_uvm_hmm_invalidate(container_of(mni, struct nv_rs_hmm_notifier, mni)->cookie,
+                             range->start, range->end);
     mutex_unlock(&nv_rs_hmm_mutex);
     return true;
 }
