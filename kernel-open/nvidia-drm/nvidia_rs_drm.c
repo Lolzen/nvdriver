@@ -971,14 +971,17 @@ static int nv_rs_gem_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma
 
 	vma->vm_ops = &nv_rs_gem_vm_ops;
 	if (nv_gem->kind == NV_RS_GEM_NVKMS) {
-		/* NVKMS system pages are inserted by PFN from the fault itself (nv_rs_gem_vm_fault), on the VMA stock
-		 * drm_gem_mmap_obj() sets up for nvidia-drm's NVKMS memory: VM_IO | VM_PFNMAP, write-combined. */
+		/* Only system pages get here (nv_rs_gem_mmap_nvkms() maps video memory through BAR1, write-combined).
+		 * They are inserted by PFN from the fault itself (nv_rs_gem_vm_fault), on a VM_IO | VM_PFNMAP VMA as
+		 * stock's drm_gem_mmap_obj() sets up. The protection stays cacheable, as the kernel's vmap of the same
+		 * pages (nv_rs_gem_vmap_locked, PAGE_KERNEL): a write-combined user alias of cacheable pages is not
+		 * coherent with it where the architecture honours the attribute (arm64). */
 #if defined(NV_RS_HAVE_VM_FLAGS_SET)
 		vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
 #else
 		vma->vm_flags |= VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP;
 #endif
-		vma->vm_page_prot = pgprot_writecombine(vm_get_page_prot(vma->vm_flags));
+		vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
 		return 0;
 	}
 #if defined(NV_RS_HAVE_VM_FLAGS_SET)
