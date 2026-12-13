@@ -1102,13 +1102,20 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             engine: &mut engine,
             nested: &mut [],
         };
-        self.server.free(&caller, client, object, &mut bound).status
+        let st = self.server.free(&caller, client, object, &mut bound).status;
+        // `Server::free` reports OK when the pending-free list could not grow and the object stayed.
+        if st == status::OK && self.server.object(client, object).is_some() {
+            return status::NO_MEMORY;
+        }
+        st
     }
 
     /// Reserves `(client, handle)` for a CPU-only object such as `NV9010_VBLANK_CALLBACK` (a placeholder in `Server`
     /// and `GpuClasses`, see [`Self::mirror_gsp_placeholder`]). A handle already in `GpuClasses` is refused with
     /// `NV_ERR_INSERT_DUPLICATE_NAME` even when `Server` does not have it: an object a gsp_bringup GPU allocated in
-    /// GSP-RM is recorded only there.
+    /// GSP-RM is recorded only there. The room its own free needs in the pending-free list is taken first, so the
+    /// release of the reservation (a leaf: NV9010 has no children and cannot be duplicated) cannot fail for want of
+    /// memory; without that room the reservation is refused with `NV_ERR_NO_MEMORY`.
     pub fn reserve_cpu_object(
         &mut self,
         caller: &Caller,
@@ -1119,6 +1126,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
     ) -> NvStatus {
         if self.classes.find(client, handle).is_some() {
             return status::INSERT_DUPLICATE_NAME;
+        }
+        if !self.server.reserve_free_order(1) {
+            return status::NO_MEMORY;
         }
         self.mirror_gsp_placeholder(caller, client, parent, handle, class)
     }
