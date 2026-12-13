@@ -262,9 +262,10 @@ struct VblankEdges {
 const VBLANK_EDGE_GPUS: usize = 32;
 
 /// Vblank edge counts by GPU: an entry is claimed by its GPU's first counted edge and never released, so a dispatch
-/// outside the RM locks reads it without the GPU object. An `NV9010_VBLANK_CALLBACK` registration notes its head's
-/// count when it is installed and is notified only once the count has moved past it
-/// (`nv_rs_core::gpu::display::vblank_edge_reaches`): an edge already snapshotted when it was installed is not its own.
+/// outside the RM locks reads it without the GPU object. A vblank registration notes its head's count when it is
+/// installed and the count each of its notifications read, and is notified only once the count has moved past that
+/// (`nv_rs_core::gpu::display::vblank_edge_reaches`): an edge already snapshotted when it was installed is not its own,
+/// and edges one notification covered are not notified again by a later dispatch.
 static VBLANK_EDGES: [VblankEdges; VBLANK_EDGE_GPUS] = [const {
     VblankEdges {
         key: AtomicU32::new(0),

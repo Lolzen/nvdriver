@@ -1422,6 +1422,11 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let Some(slot) = self.alloc_resource_slot() else {
             return status::INSUFFICIENT_RESOURCES;
         };
+        // The constructor's internal children (`Scope::internal`) are granted only while an empty table slot and its
+        // pending-free-list entry are already held for each one: both are taken here, before the constructor runs,
+        // so every child it is granted can be inserted once it has succeeded. Without that room it is refused further
+        // children, as for a full table.
+        let child_room = self.reserve_internal_children();
         let resource = Resource {
             instance_id: 0,
             client: request.root,
@@ -1465,10 +1470,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let count = core::cell::Cell::new(0usize);
         let resources = &self.resources;
         let res_index = &self.res_index;
-        let free_slots = resources.free_slots_capped(INTERNAL_PER_REQUEST + 1);
         let max_tries = resources.len() + INTERNAL_PER_REQUEST + 1;
         let internal = |parent: u32, class: u32| {
-            if count.get() >= INTERNAL_PER_REQUEST || count.get() + 1 >= free_slots {
+            if count.get() >= child_room {
                 return None;
             }
             let mut tries = 0;
@@ -1519,29 +1523,52 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         }
         self.insert_resource_at(slot, resource);
         for (handle, parent, class) in pending.iter().take(count) {
-            let Some(descriptor) = resources::lookup(*class) else {
-                continue;
+            // Room was held for every granted child; a class without a record (no constructor asks for one) or a
+            // slot gone missing is not skipped: the new object and the children inserted so far are freed again,
+            // its destructor undoing what the constructor did, and the allocation fails.
+            let child =
+                resources::lookup(*class).zip(self.resources.iter().position(Option::is_none));
+            let Some((descriptor, child_slot)) = child else {
+                self.build_free_order(request.root, Some(slot), objects);
+                self.destroy_listed(Some(slot), objects);
+                return status::INSUFFICIENT_RESOURCES;
             };
-            if let Some(child_slot) = self.alloc_resource_slot() {
-                self.insert_resource_at(
-                    child_slot,
-                    Resource {
-                        instance_id: 0,
-                        client: request.root,
-                        handle: *handle,
-                        parent: *parent,
-                        class: *class,
-                        internal_class: descriptor.internal_class,
-                        high_priority: descriptor.free_priority != 0,
-                        invalidated: false,
-                        shared_all: false,
-                        shared_pid: 0,
-                        child_count: 0,
-                    },
-                );
-            }
+            self.insert_resource_at(
+                child_slot,
+                Resource {
+                    instance_id: 0,
+                    client: request.root,
+                    handle: *handle,
+                    parent: *parent,
+                    class: *class,
+                    internal_class: descriptor.internal_class,
+                    high_priority: descriptor.free_priority != 0,
+                    invalidated: false,
+                    shared_all: false,
+                    shared_pid: 0,
+                    child_count: 0,
+                },
+            );
         }
         status::OK
+    }
+
+    /// Holds room for the internal children of the constructor about to run, the new object's own slot (taken, still
+    /// empty) aside: empty table slots, and the pending-free list for as many entries as the table then has slots
+    /// (the invariant of [`Self::alloc_resource_slot`]). Returns how many children that room admits, at most
+    /// [`INTERNAL_PER_REQUEST`]; 0 when the list cannot hold the table's slots.
+    fn reserve_internal_children(&mut self) -> usize {
+        // Best effort: a capped or exhausted table keeps the empty slots it has.
+        let _ = self.resources.reserve_extra(INTERNAL_PER_REQUEST + 1);
+        if !self.order.reserve_total(self.resources.len()) {
+            return 0;
+        }
+        let empty = self
+            .resources
+            .iter()
+            .filter(|entry| entry.is_none())
+            .count();
+        empty.saturating_sub(1).min(INTERNAL_PER_REQUEST)
     }
 
     /// Inserts a lightweight mirror `Resource` for an object that GSP-RM already allocated
