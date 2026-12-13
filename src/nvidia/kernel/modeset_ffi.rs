@@ -6,7 +6,7 @@
 //! colliding on Linux's global `EXPORT_SYMBOL(nvidia_get_rm_ops)` namespace.
 
 use crate::rmapi_node::RmapiNodeLockGuard;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::{ptr, slice};
 use nv_rs_abi::NvStatus;
 use nv_rs_core::gpu::display::display_channels::{
@@ -65,12 +65,33 @@ struct IrqDispatchItem {
 static IRQ_SLOT_INFLIGHT: [AtomicU32; MAX_DISP_IRQ_CALLBACKS] =
     [const { AtomicU32::new(0) }; MAX_DISP_IRQ_CALLBACKS];
 
-/// Per-slot in-flight callback counters for `NVOS61_VBLANK_CBS`.
-/// Incremented under `nv_rs_rm_api_lock` when `nv_rs_modeset_dispatch_irq` collects an entry
-/// and decremented (`Release`) after its callback returns, so `NVOS61` removal can release
-/// `nv_rs_rm_api_lock` and wait (`Acquire`) before returning `NV_OK` or allowing slot reuse.
-static NVOS61_VBLANK_INFLIGHT: [AtomicU32; MAX_NVOS61_VBLANK_CBS] =
-    [const { AtomicU32::new(0) }; MAX_NVOS61_VBLANK_CBS];
+/// Per-slot in-flight state for `NVOS61_VBLANK_CBS`: the registration generation in the high 32 bits, the number of
+/// running invocations of that registration in the low 32 bits. The count is incremented under `nv_rs_rm_api_lock`
+/// when `nv_rs_modeset_dispatch_irq` collects an entry and decremented (`Release`) after its callback returns, so a
+/// free can release `nv_rs_rm_api_lock` and wait (`Acquire`) for that registration's invocations. A new registration
+/// takes a slot only at count 0 and bumps the generation (under `nv_rs_rm_api_lock`), so a waiter tells the retired
+/// registration's completion apart from a successor's work in the same slot.
+static NVOS61_VBLANK_INFLIGHT: [AtomicU64; MAX_NVOS61_VBLANK_CBS] =
+    [const { AtomicU64::new(0) }; MAX_NVOS61_VBLANK_CBS];
+
+/// Running invocations in an `NVOS61_VBLANK_INFLIGHT` value.
+#[inline(always)]
+fn vblank_inflight_count(v: u64) -> u32 {
+    v as u32
+}
+
+/// Registration generation in an `NVOS61_VBLANK_INFLIGHT` value.
+#[inline(always)]
+fn vblank_inflight_gen(v: u64) -> u32 {
+    (v >> 32) as u32
+}
+
+/// Retired registrations a free waits for: the slots in `mask`, each with the generation it had when retired.
+#[derive(Clone, Copy)]
+struct VblankDrain {
+    mask: u32,
+    gens: [u32; MAX_NVOS61_VBLANK_CBS],
+}
 /// `NV9010_VBLANK_CALLBACK` (`cl9010.h`).
 const NV9010_VBLANK_CALLBACK: u32 = 0x9010;
 /// VBLANK events dispatched to modeset (diagnostic for `vblank_trace`).
@@ -257,7 +278,7 @@ unsafe fn vblank_cb_add(
             let cbs = vblank_cbs_mut();
             let mut slot = None;
             for (i, cb) in cbs.iter().enumerate() {
-                if !cb.active && NVOS61_VBLANK_INFLIGHT[i].load(Ordering::Acquire) == 0 {
+                if !cb.active && vblank_inflight_count(NVOS61_VBLANK_INFLIGHT[i].load(Ordering::Acquire)) == 0 {
                     slot = Some(i);
                     break;
                 }
@@ -266,6 +287,10 @@ unsafe fn vblank_cb_add(
                 vblank_trace(b"vblank cb add refused: no slot (client, head)\0", h_client, head, 0, 0);
                 return nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0;
             };
+            // A new registration: the count is 0 and only dispatch under the held `nv_rs_rm_api_lock` raises it.
+            let prev = NVOS61_VBLANK_INFLIGHT[idx].load(Ordering::Acquire);
+            NVOS61_VBLANK_INFLIGHT[idx]
+                .store(u64::from(vblank_inflight_gen(prev).wrapping_add(1)) << 32, Ordering::Release);
             cbs[idx] = Nvos61VblankCb {
                 active: true,
                 h_client,
@@ -331,28 +356,38 @@ unsafe fn vblank_cb_retire(idx: usize) {
     }
 }
 
-/// The slots of `h_client` that are retired but still have a dispatch running their callback. Taken under
-/// `nv_rs_rm_api_lock`: dispatch only collects active slots under it, so after a slot is retired its in-flight count
-/// only falls.
-unsafe fn vblank_cb_drain_mask(h_client: u32) -> u32 {
+/// The retired registrations of `h_client` that still have a dispatch running their callback, each with its
+/// generation. Taken under `nv_rs_rm_api_lock`: dispatch only collects active slots under it, so after a slot is
+/// retired its registration's in-flight count only falls, and the slot is reused (new generation) only at count 0.
+unsafe fn vblank_cb_drain_mask(h_client: u32) -> VblankDrain {
     unsafe {
-        let mut mask = 0u32;
+        let mut drain = VblankDrain {
+            mask: 0,
+            gens: [0; MAX_NVOS61_VBLANK_CBS],
+        };
         for (i, cb) in vblank_cbs_mut().iter().enumerate() {
-            if !cb.active && cb.h_client == h_client && NVOS61_VBLANK_INFLIGHT[i].load(Ordering::Acquire) != 0 {
-                mask |= 1 << i;
+            let v = NVOS61_VBLANK_INFLIGHT[i].load(Ordering::Acquire);
+            if !cb.active && cb.h_client == h_client && vblank_inflight_count(v) != 0 {
+                drain.mask |= 1 << i;
+                drain.gens[i] = vblank_inflight_gen(v);
             }
         }
-        mask
+        drain
     }
 }
 
-/// Waits, without any RM lock, until no dispatch runs a callback of a slot in `mask`. Stock frees a `VblankCallback`
-/// under the GPU lock its VBLANK handling holds, so a free that has returned has no callback of that client running
-/// and the caller may release the callback's arguments.
-fn vblank_cb_drain(mask: u32) {
+/// Waits, without any RM lock, until the retired registrations in `drain` have no callback running. A slot whose
+/// generation moved on was reused, which needs the retired registration's count at 0, so a successor's invocations in
+/// that slot do not delay the wait. Stock frees a `VblankCallback` under the GPU lock its VBLANK handling holds, so a
+/// free that has returned has no callback of that object running and the caller may release the callback's arguments.
+fn vblank_cb_drain(drain: VblankDrain) {
     for (i, inflight) in NVOS61_VBLANK_INFLIGHT.iter().enumerate() {
-        if mask & (1 << i) != 0 {
-            while inflight.load(Ordering::Acquire) != 0 {
+        if drain.mask & (1 << i) != 0 {
+            loop {
+                let v = inflight.load(Ordering::Acquire);
+                if vblank_inflight_gen(v) != drain.gens[i] || vblank_inflight_count(v) == 0 {
+                    break;
+                }
                 core::hint::spin_loop();
             }
         }
