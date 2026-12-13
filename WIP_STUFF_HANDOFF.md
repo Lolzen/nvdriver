@@ -66,7 +66,8 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
     „nur nvdriver“ oder „nvdriver oder Stock“. Unter Stock (`nv_preflight any`) heißt das Archiv `…-stock` und dient
     als Vergleichsbasis; Trace-Schalter von `nvidia_rs` entfallen dort (`nv_trace`). Stand: 17, 18, 19, 22, 23,
     24 (`nvd24`; unter nvdriver nur mit Replayable Faults geladen) nvdriver oder Stock; 12, 13, 20 nur nvdriver.
-  - **Hilfsskripte** (`uvm_mm_check.py`, `uuid_check.py`, `uuid_check_running.py`, `hmm_check.py`, `nvrs-perf.py`)
+  - **Hilfsskripte** (`uvm_mm_check.py`, `uuid_check.py`, `uuid_check_running.py`, `hmm_check.py`, `nvrs-perf.py`,
+    `ffmpeg_check.sh`)
     liegen in `wip/` auf `wip-tools`; `nv_helper` nimmt sie von dort (Rückfall `/home/gee`). Neue Hilfsskripte ebenso.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
@@ -362,6 +363,11 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+
+- **Fall 17 + ffmpeg** (`wip/ffmpeg_check.sh`): NVDEC über `-hwaccel cuda` (Bilder bleiben im CUDA-Speicher, kein
+  stiller Rückfall) und über `*_cuvid`, je Bild-MD5 bitgleich mit Software; NVENC h264/hevc/av1 auf testsrc2 1080p60
+  (300 Bilder, PSNR >= 25 dB); Transcode NVDEC → hevc_nvenc. Ersetzt den mpv-zero-copy-Weg, den Void-mpv nicht kann.
+  Logik mit Software-Codecs hier geprüft, GPU-Pfade nur auf der Karte. Läuft unter nvdriver und Stock (Vergleich).
 
 - **nvdiag 17 grün** (UUID MATCH auf `b81865c4`; mpv nvdec nur Software, mpv-Build ohne CUDA, wie zuvor).
   `nv_mask` übersah UUIDs ohne Bindestriche (`uuid_check.txt`): behoben in `wip-tools`. Ältere Archive mit
