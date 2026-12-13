@@ -339,6 +339,16 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **`pr/ga10x-gmcapi-boot-v2` auf `64a6fc57` vorgespult** (CodeRabbit: `post_alloc`-Parent-Lookup über den 0x28-Weg):
+  `find_parent` verlangt Parent-Mirror des Aufrufers auf der GPU des neuen Objekts, sonst Binary-API-Objekt
+  `INVALID_STATE`. Review-Gate Run 49159419132 auf `b1003016` grün (`review/ga10x-gmcapi-boot-v2-parent`: Fix,
+  `review/general`, master-Testfix `32b066d1` gepickt). Rote Gates davor nur durch den master-Test
+  `rmapi_close_invalidates_fast_nonstall_snapshot_before_gsp_route_teardown` (Fix nur im vblank-PR).
+- **Modeset-Bridge (Major 1)**: DRM-Fix (KMS-Gerät beim GPU-Entfernen schließen, `nvidia_rs_drm.c`) als `68ff943e` auf
+  `review/modeset-bridge-fix` über `0aba6d48` der anderen Sitzung (Makefile/Reload-Helfer); Gate auf `a555f0d7` läuft.
+  `review/modeset-bridge-615-v2-kms` verworfen (doppelte Makefile/Reload-Commits). Hardware-Test: Unbind bei
+  laufendem Desktop.
+
 - **master `d5e42949` gemergt** (#1181 nvkms TU106, #1422 Doku, #1445 gv100 perf). #1181 führt die nonstall-Tabelle
   je GPU (`NonstallAction::gpu`) und lässt `free_client` die Root-Mirror bei verweigertem Free für den Retry stehen.
   Auflösung in `gsp_route.rs`: die Tabellenfunktionen aus `gsp-rpc-events`/`disp-event-actions`
