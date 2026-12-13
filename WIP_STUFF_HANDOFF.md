@@ -6,7 +6,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-12 |
+| Zuletzt aktualisiert | 2026-12-13 |
 | Basis | `master` `6a82d2f0` (Fork = Upstream, Stand 2026-12-12) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
 | Nächster Schritt | **Agent:** Abschnitt 2.1 abarbeiten (je PR prüfen, was `master` schon enthält, Rest auf `master` anpassen, Branch pushen), dann die Branches hier integrieren und Abschnitt 3 prüfen. **Nutzer:** die neuen Branches als Upstream-PRs öffnen bzw. die alten PRs schließen (der Agent kann auf `nvdriver/nvdriver` keine PRs anlegen); danach Diagnose-Fall 11 (CUDA `cuInit` 999, VDPAU, mpv-Vulkan) |
@@ -84,6 +84,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/gmc-hwmon-v2` | `4e5e31a6` | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | Profile neu erzeugt |
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
 | `pr/uvm-hmm-h1` | `800dc96a` | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
+| `pr/uvm-hmm-h2` | `e45541df` | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate angestoßen 2026-12-13, Ergebnis vom Nutzer; noch nicht hier gemergt) |
 | `pr/gmc-vblank-v2` | `0f3767a3` | NV9010_VBLANK_CALLBACK CPU-seitig, Größe aus der Klasse, Trace | `pr/gmc-vblank-trace` `5e7aebc6` | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt |
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
@@ -160,7 +161,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-0 | Build, Tests, Gate | A + N | ☑ auf `wip-stuff`; für `wip-stuff2` neu |
 | 615-1 | Compute-Trial 615 | N | ☑ [HW] |
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
-| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline (inert bis H2/H3); H2–H5 offen |
+| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ◐ (`pr/uvm-hmm-h2`, Gate ausstehend); H3–H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] Desktop läuft; offen: Hotplug, Suspend, A1/A3 formal |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton; offen: `cuInit` 999, VDPAU, mpv-Vulkan |
@@ -202,8 +203,9 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   rmapi → uvm; mmap_lock → uvm.
 - **Schritte:** H0 Replayable Faults auf AD10x ☑ [HW] (Replay per VF-Register `PRIV_MMU_INVALIDATE` 0xB830B0,
   dokumentierte Abweichung vom Stock-Host-Push; offen: Teardown/Cancel auf der Karte, Duplikate der 128 Rohpakete);
-  **H1** `Environment` aus Profil und Kernel ☑ offline (`pr/uvm-hmm-h1`, inert); **H2** `va_space_mm` (`hmm_adapter.c` +
-  Mock); **H3** Fault-Service für pageable Adressen über `hmm_range_fault` (ab hier läuft `malloc()`-Speicher auf der
+  **H1** `Environment` aus Profil und Kernel ☑ offline (`pr/uvm-hmm-h1`, inert); **H2** `va_space_mm` ◐
+  (`pr/uvm-hmm-h2`: Referenzen in `uvm_node.c` statt eigenem `hmm_adapter.c`, kein Mock, Prüfung über den Gate;
+  `reports/hmm-rea` §10); **H3** Fault-Service für pageable Adressen über `hmm_range_fault` (ab hier läuft `malloc()`-Speicher auf der
   GPU); **H4** Migration (Device-Private, `migrate_vma_*`); **H5** Tests bis zum Trial gegen Stock 615.
 - **Bausteine in `master`:** #1231 (reine Fault-Buffer-/IRQ-Codecs, mit H0 abgleichen), #1234 (Kernel-CE-Kanal, für
   H2+ und Migration); #1230 (UVM-Push-Encoder AD10x) ist noch offen.
@@ -303,6 +305,21 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   `init_task.fs` (Fix im #863-Branch).
 
 ## 9. Logbuch (neueste oben)
+
+### 2026-12-13
+
+- **HMM H2 auf `pr/uvm-hmm-h2` (`e45541df`, gestapelt auf `pr/uvm-hmm-h1`), Gate angestoßen** [OGKM 615 `uvm.c`,
+  `uvm_va_space_mm.c`]: `HMM_SUPPORT.va_space_mm = true`. `UVM_INITIALIZE` hält das erzeugende mm (`mmgrab`),
+  `UVM_MM_INITIALIZE` bindet es nur mit `mmget_not_zero` (sonst `PAGE_TABLE_NOT_AVAIL`) und hält das VA-Space-File
+  (`fget`); Schließen des mm-Files → `VaSpace::mm_shutdown` (keine Registrierungen mehr, alle Kanäle gestoppt und
+  gelöst, mm RELEASED), dann `mmdrop`/`mmput`/`fput` ohne Sperre. Danach `REGISTER_GPU` → `PAGE_TABLE_NOT_AVAIL`,
+  `REGISTER_CHANNEL` → `INVALID_STATE`. `bind_mm` ersetzt die zwei Kopien der `MM_INITIALIZE`-Entscheidung
+  (`File`/`KernelFile`), `status::IN_USE` neu. Erwartet auf der Karte: `UVM_MM_INITIALIZE` = `NV_OK` wie Stock;
+  `UVM_PAGEABLE_MEM_ACCESS` bleibt 0 bis H3. Offen bis H3: Fault-Puffer-Flush, Warten auf Retainer,
+  `UnsetPageDirectory` beim Shutdown. Abweichung vom Plan: kein eigenes `hmm_adapter.c`/Mock, die Referenzen hängen
+  am UVM-File-Handle in `uvm_node.c`.
+- Der alte #964-Konflikt (v1-Branch) wird nicht mehr gelöst: der Branch ist auf dem Fork gelöscht, #964 zeigt noch auf
+  `42d3dfc3`; Ersatz ist `pr/gsp-rpc-events-per-release-v2`.
 
 ### 2026-12-12
 
