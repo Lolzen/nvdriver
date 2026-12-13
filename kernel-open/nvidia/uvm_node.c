@@ -894,7 +894,7 @@ static void nv_rs_uvm_deferred_map(u32 index, struct nv_rs_uvm_deferred *d)
 
     /* the mm file's release started: the VA space is shut down (UVM_VA_SPACE_MM_STATE_RELEASED) */
     if (d->err || !d->va || !d->va->mm_alive) {
-        nv_rs_uvm_fault_deferred_map(index, 0, false);
+        nv_rs_uvm_fault_deferred_map(index, 0, false, &slot);
         return;
     }
     page = (d->addr >> PAGE_SHIFT) & (NV_RS_HMM_BLOCK_PAGES - 1);
