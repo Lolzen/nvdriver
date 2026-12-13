@@ -6,7 +6,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-13 (master `d5e42949` mit #1181 gemergt; vblank `caddbd50`) |
+| Zuletzt aktualisiert | 2026-12-13 (master `d5e42949` mit #1181 gemergt; vblank `81b18c65`) |
 | Basis | `master` `d5e42949` (Fork = Upstream, Stand 2026-12-13: #1181, #1422, #1445) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
 | Nächster Schritt | **Agent:** HMM H3 (GPU-Faults auf pageable Adressen); offen bleibt 615-2 CPU-RM-Reserved 0x30000. **Nutzer:** Hotplug, Suspend, Spur-A2-Benchmarks bei Gelegenheit |
@@ -97,7 +97,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
 | `pr/uvm-hmm-h1` | `800dc96a` | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
 | `pr/uvm-hmm-h2` | `ff59c562` | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
-| `pr/gmc-vblank-v2` | `3a2bee79` (Fix `caddbd50` im Gate) | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup); danach `d1be14b7`: Free ohne Allokation, Vblank-Flanken je Registrierung; `fa826ce7`: Platz für interne Kinder vor dem Konstruktor, verbrauchte Flanken je Registrierung, Flanken-Eintrag bei der Registrierung; `3a2bee79`: interne Kinder ganz oder gar nicht |
+| `pr/gmc-vblank-v2` | `3a2bee79` (Fixes `caddbd50`, `81b18c65` + master als `0433e69f` im Gate) | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup); danach `d1be14b7`: Free ohne Allokation, Vblank-Flanken je Registrierung; `fa826ce7`: Platz für interne Kinder vor dem Konstruktor, verbrauchte Flanken je Registrierung, Flanken-Eintrag bei der Registrierung; `3a2bee79`: interne Kinder ganz oder gar nicht |
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
 | `pr/ga10x-gmcapi-boot-v2` | `5e6c8044` | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
@@ -349,6 +349,13 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 - **vblank `caddbd50`** (CodeRabbit: Flankentabelle erschöpft sich nach 32 GPU-IDs): nur eine Registrierung
   beansprucht einen Eintrag, die GPU gibt ihn beim Schließen ihres Interrupts (`ga10x_events::stop`) zurück;
   32 Einträge ≥ `ga10x::MAX_GPUS`. Test `a_removed_gpu_gives_its_entry_back`. Review-Gate läuft.
+- **vblank `81b18c65`** (CodeRabbit: Kanal scheitert nach dem Legacy-Übergang, z. B. an subDeviceId): Stock legt die
+  SYNC/ASYNC-Shares per `pRmApi->Alloc` als eigene RM-Objekte an; `Server::alloc` trägt nach gescheitertem Konstruktor
+  jedes bewilligte interne Kind ein, dessen Parent existiert und das die Objektschicht noch hält
+  (`Objects::keeps_internal_child`, Kanäle: lebender Share). Test
+  `a_channel_refused_after_the_legacy_transition_leaves_the_shares_recorded` über den echten Konstruktor.
+- **memset-Fix `e2203cb9`**: `NonstallAction` ist mit #1181s `gpu` 136 Bytes, `*e = EMPTY_NONSTALL_ACTION` wurde ein
+  `memset`-Aufruf; Freigabe nur noch über `used`. Gleicher Fix `c0466c07` auf `review/m-gsp-rpc-events`.
 
 - **vblank `3a2bee79` gemergt** (CodeRabbit-Runde zu `fa826ce7`; Review-Gate Run 49148221702): ein
   Kanal-Konstruktor, der eine bestehende Gruppe auf legacy umstellt, holt beide Share-Grants vor dem physischen Kanal.
