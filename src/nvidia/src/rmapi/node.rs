@@ -1083,6 +1083,28 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         let _ = self.server.free(&caller, client, object, &mut bound);
     }
 
+    /// Frees `(client, object)` from `Server` and `GpuClasses` only, for an object that has no
+    /// GSP-RM or hardware side (a `mirror_gsp_placeholder` reservation), and returns the status.
+    pub fn free_placeholder(&mut self, owner: u64, client: u32, object: u32) -> NvStatus {
+        let caller = Caller {
+            owner,
+            admin: true,
+            gpu_access: !0u32,
+            pid: 0,
+            pinned: false,
+        };
+        let mut os = NoOs;
+        let mut engine = NoEngine;
+        let mut bound = Bound {
+            classes: &mut self.classes,
+            gpus: &mut self.gpus,
+            os: &mut os,
+            engine: &mut engine,
+            nested: &mut [],
+        };
+        self.server.free(&caller, client, object, &mut bound).status
+    }
+
     /// Mirrors a GSP-RM-allocated channel hierarchy object (`0xa06c`, `0x9067`, `0xc36f..=0xcb6f`)
     /// into `Server` and `GpuClasses` without R580 parameter-size validation so local CPU-RM
     /// controls (such as `0x00da_0002` `BIND_CHANNEL` and `0x59` `RM_BIND_CONTEXT_DMA`)

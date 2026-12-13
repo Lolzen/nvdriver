@@ -184,11 +184,14 @@ unsafe fn any_vblank_listener(gpu_id: u32, head: u32) -> bool {
     }
 }
 
-/// Registers the VBLANK callback `p_proc(p_parm1, p_parm2)` for `head` under `(h_client, h_handle)` on the GPU of
-/// `h_parent`, and enables that head's VBLANK interrupt. `NVOS61` add (`0x3d`) and the `NV9010_VBLANK_CALLBACK`
-/// allocation (stock `vblcbConstruct_IMPL`, 615 `vblank_callback.c`) both register here. Returns the RM status.
+/// Allocates the `NV9010_VBLANK_CALLBACK` object `(h_client, h_handle)` under `h_parent` (a device or subdevice):
+/// `p_proc(p_parm1, p_parm2)` runs on each VBLANK of `head`. As stock, the resource server first allocates the handle
+/// (handle, duplicate, parent and owner checks), then the constructor registers the callback and turns on the head's
+/// VBLANK interrupt (615 `vblcbConstruct_IMPL`), and a refused constructor leaves no object. Here the handle is
+/// reserved in the RM namespace, so generic allocations, duplications and frees see it, and a free of the parent or
+/// the client removes it (`vblank_cb_reconcile`). Caller holds `nv_rs_rm_api_lock`, not `nv_rs_rmapi_lock`.
 #[inline(never)]
-unsafe fn vblank_cb_add(
+unsafe fn vblank_cb_alloc(
     h_client: u32,
     h_parent: u32,
     h_handle: u32,
@@ -198,104 +201,216 @@ unsafe fn vblank_cb_add(
     p_parm2: usize,
 ) -> u32 {
     unsafe {
-        let gpu_id_opt = {
+        let reserved = {
             let _node_guard = RmapiNodeLockGuard::acquire();
-            crate::rmapi_node::query_object_gpu_id(h_client, h_parent)
+            crate::rmapi_node::reserve_modeset_object(h_client, h_parent, h_handle, NV9010_VBLANK_CALLBACK)
         };
-        let Some(gpu_id) = gpu_id_opt else {
-            vblank_trace(b"vblank cb add refused: parent (client, parent)\0", h_client, h_parent, 0, 0);
-            return nv_rs_core::rmapi::status::INVALID_OBJECT_PARENT.0;
-        };
-        if p_proc == 0 || head >= 8 {
-            vblank_trace(b"vblank cb add refused (client, head, proc set)\0", h_client, head, u32::from(p_proc != 0), 0);
-            return 0x1f; // NV_ERR_INVALID_ARGUMENT
-        }
-        let cbs = vblank_cbs_mut();
-        let mut slot = None;
-        for (i, cb) in cbs.iter().enumerate() {
-            if !cb.active && NVOS61_VBLANK_INFLIGHT[i].load(Ordering::Acquire) == 0 {
-                slot = Some(i);
-                break;
+        let gpu_id = match reserved {
+            Ok(gpu_id) => gpu_id,
+            Err(st) => {
+                vblank_trace(b"vblank cb alloc refused by RM (client, parent, handle, status)\0", h_client, h_parent, h_handle, st);
+                return st;
             }
+        };
+        let st = vblank_cb_add(h_client, h_handle, gpu_id, head, p_proc, p_parm1, p_parm2);
+        if st != NV_OK {
+            let _node_guard = RmapiNodeLockGuard::acquire();
+            crate::rmapi_node::release_modeset_object(h_client, h_handle);
         }
-        let Some(idx) = slot else {
-            vblank_trace(b"vblank cb add refused: no slot (client, head)\0", h_client, head, 0, 0);
-            return 0x26; // NV_ERR_INSUFFICIENT_RESOURCES
-        };
-        vblank_trace(b"vblank cb add (client, handle, head, slot)\0", h_client, h_handle, head, idx as u32);
-        cbs[idx] = Nvos61VblankCb {
-            active: true,
-            h_client,
-            h_vblank: h_handle,
-            gpu_id,
-            head,
-            p_proc,
-            p_parm1,
-            p_parm2,
-        };
+        st
+    }
+}
+
+/// The constructor half of [`vblank_cb_alloc`]: registers the callback for `head` of `gpu_id` and turns on that head's
+/// VBLANK interrupt. Statuses as 615 `vblcbConstruct_IMPL`: no display on the GPU is `NV_ERR_NOT_SUPPORTED`, a head
+/// the display does not have is `NV_ERR_INVALID_ARGUMENT`, and a VBLANK setup that fails is reported and leaves no
+/// registration (`kdispSetupVBlank` status, then `kheadDeleteVblankCallback`). Here the display is the GA10x event
+/// path, the only one that dispatches VBLANK callbacks; a GPU without it (`ga10x_gsp=0`, other families) has none.
+#[inline(never)]
+unsafe fn vblank_cb_add(
+    h_client: u32,
+    h_handle: u32,
+    gpu_id: u32,
+    head: u32,
+    p_proc: usize,
+    p_parm1: usize,
+    p_parm2: usize,
+) -> u32 {
+    unsafe {
+        #[cfg(nv_rs_edu_guest)]
+        {
+            let _ = (h_handle, gpu_id, p_proc, p_parm1, p_parm2);
+            vblank_trace(b"vblank cb add refused: no VBLANK provider (client, head)\0", h_client, head, 0, 0);
+            nv_rs_core::rmapi::status::NOT_SUPPORTED.0
+        }
         #[cfg(not(nv_rs_edu_guest))]
         {
             let _node_guard = RmapiNodeLockGuard::acquire();
-            if let Some(g) = crate::ga10x::get(gpu_id) {
-                crate::ga10x_events::set_vblank_intr(g, head, true);
-                crate::ga10x_events::arm(g);
+            let Some(g) = crate::ga10x::get(gpu_id) else {
+                vblank_trace(b"vblank cb add refused: no VBLANK provider (client, GPU, head)\0", h_client, gpu_id, head, 0);
+                return nv_rs_core::rmapi::status::NOT_SUPPORTED.0;
+            };
+            if p_proc == 0 || head >= crate::ga10x_events::MAX_DISP_HEADS {
+                vblank_trace(b"vblank cb add refused (client, head, proc set)\0", h_client, head, u32::from(p_proc != 0), 0);
+                return nv_rs_core::rmapi::status::INVALID_ARGUMENT.0;
             }
-        }
-        NV_OK
-    }
-}
-
-/// Unregisters the callbacks of `h_client` (only `h_handle`'s when given), disables the VBLANK interrupt of each head
-/// left without a listener, and returns how many were removed. With `guard` the lock is released and each removed
-/// slot's in-flight dispatches are drained before returning (stock `vblcbDestruct_IMPL` deletes the callback before
-/// the object is gone); without it the slots stay unreusable until they drain (`vblank_cb_add` skips them).
-#[inline(never)]
-unsafe fn vblank_cb_remove(h_client: u32, h_handle: Option<u32>, guard: Option<LockGuard>) -> usize {
-    unsafe {
-        let mut removed = [0u8; MAX_NVOS61_VBLANK_CBS];
-        let mut n = 0usize;
-        for (i, cb) in vblank_cbs_mut().iter_mut().enumerate() {
-            if cb.active && cb.h_client == h_client && h_handle.is_none_or(|h| cb.h_vblank == h) {
-                cb.active = false;
-                cb.p_proc = 0;
-                removed[n] = i as u8;
-                n += 1;
+            let cbs = vblank_cbs_mut();
+            let mut slot = None;
+            for (i, cb) in cbs.iter().enumerate() {
+                if !cb.active && NVOS61_VBLANK_INFLIGHT[i].load(Ordering::Acquire) == 0 {
+                    slot = Some(i);
+                    break;
+                }
+            }
+            let Some(idx) = slot else {
+                vblank_trace(b"vblank cb add refused: no slot (client, head)\0", h_client, head, 0, 0);
+                return nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0;
+            };
+            cbs[idx] = Nvos61VblankCb {
+                active: true,
+                h_client,
+                h_vblank: h_handle,
+                gpu_id,
+                head,
+                p_proc,
+                p_parm1,
+                p_parm2,
+            };
+            let intr_on = crate::ga10x_events::set_vblank_intr(g, head, true);
+            if !intr_on || !crate::ga10x_events::arm(g) {
+                // No dispatch can have collected the slot: it runs under `nv_rs_rm_api_lock`, which is held.
+                cbs[idx].active = false;
+                cbs[idx].p_proc = 0;
+                if intr_on && !any_vblank_listener(gpu_id, head) {
+                    crate::ga10x_events::set_vblank_intr(g, head, false);
+                }
                 vblank_trace(
-                    b"vblank cb remove (client, handle, head, dispatches)\0",
+                    b"vblank cb add refused: VBLANK setup failed (client, head, intr on, armed)\0",
                     h_client,
-                    cb.h_vblank,
-                    cb.head,
-                    VBLANK_DISPATCHES.load(Ordering::Relaxed),
+                    head,
+                    u32::from(intr_on),
+                    0,
                 );
-                #[cfg(not(nv_rs_edu_guest))]
-                if !any_vblank_listener(cb.gpu_id, cb.head) {
-                    let _node_guard = RmapiNodeLockGuard::acquire();
-                    if let Some(g) = crate::ga10x::get(cb.gpu_id) {
-                        crate::ga10x_events::set_vblank_intr(g, cb.head, false);
-                    }
-                }
+                return nv_rs_core::rmapi::status::NOT_SUPPORTED.0;
             }
+            vblank_trace(b"vblank cb add (client, handle, head, slot)\0", h_client, h_handle, head, idx as u32);
+            NV_OK
         }
-        if let Some(guard) = guard {
-            drop(guard);
-            for &idx in &removed[..n] {
-                let inflight = &NVOS61_VBLANK_INFLIGHT[idx as usize];
-                while inflight.load(Ordering::Acquire) != 0 {
-                    core::hint::spin_loop();
-                }
-            }
-        }
-        n
     }
 }
 
-/// Handles `NVOS61_PARAMETERS` (`op = 0x3d`, `Nv04AddVblankCallbackKernel`, verified at `0x134ee0`).
+/// Retires the callback in slot `idx`: dispatch no longer collects it, and its head's VBLANK interrupt goes off when no
+/// listener is left (615 `vblcbDestruct_IMPL`). A dispatch that already copied it may still be running; see
+/// [`vblank_cb_drain_mask`]. Caller holds `nv_rs_rm_api_lock`, not `nv_rs_rmapi_lock`.
+#[inline(never)]
+unsafe fn vblank_cb_retire(idx: usize) {
+    unsafe {
+        let cb = &mut vblank_cbs_mut()[idx];
+        if !cb.active {
+            return;
+        }
+        cb.active = false;
+        cb.p_proc = 0;
+        let (h_client, h_vblank, gpu_id, head) = (cb.h_client, cb.h_vblank, cb.gpu_id, cb.head);
+        vblank_trace(
+            b"vblank cb remove (client, handle, head, dispatches)\0",
+            h_client,
+            h_vblank,
+            head,
+            VBLANK_DISPATCHES.load(Ordering::Relaxed),
+        );
+        #[cfg(not(nv_rs_edu_guest))]
+        if !any_vblank_listener(gpu_id, head) {
+            let _node_guard = RmapiNodeLockGuard::acquire();
+            if let Some(g) = crate::ga10x::get(gpu_id) {
+                crate::ga10x_events::set_vblank_intr(g, head, false);
+            }
+        }
+        #[cfg(nv_rs_edu_guest)]
+        let _ = (gpu_id, head);
+    }
+}
+
+/// The slots of `h_client` that are retired but still have a dispatch running their callback. Taken under
+/// `nv_rs_rm_api_lock`: dispatch only collects active slots under it, so after a slot is retired its in-flight count
+/// only falls.
+unsafe fn vblank_cb_drain_mask(h_client: u32) -> u32 {
+    unsafe {
+        let mut mask = 0u32;
+        for (i, cb) in vblank_cbs_mut().iter().enumerate() {
+            if !cb.active && cb.h_client == h_client && NVOS61_VBLANK_INFLIGHT[i].load(Ordering::Acquire) != 0 {
+                mask |= 1 << i;
+            }
+        }
+        mask
+    }
+}
+
+/// Waits, without any RM lock, until no dispatch runs a callback of a slot in `mask`. Stock frees a `VblankCallback`
+/// under the GPU lock its VBLANK handling holds, so a free that has returned has no callback of that client running
+/// and the caller may release the callback's arguments.
+fn vblank_cb_drain(mask: u32) {
+    for (i, inflight) in NVOS61_VBLANK_INFLIGHT.iter().enumerate() {
+        if mask & (1 << i) != 0 {
+            while inflight.load(Ordering::Acquire) != 0 {
+                core::hint::spin_loop();
+            }
+        }
+    }
+}
+
+/// Free of a registered callback object (615 `vblcbDestruct_IMPL`, then the object is gone): retires the slot, removes
+/// the handle from the RM namespace, and returns only after the client's retired callbacks stopped running. Consumes
+/// `guard` to drain without `nv_rs_rm_api_lock`.
+#[inline(never)]
+unsafe fn vblank_cb_free(h_client: u32, h_handle: u32, guard: LockGuard) -> u32 {
+    unsafe {
+        if let Some(idx) =
+            vblank_cbs_mut().iter().position(|cb| cb.active && cb.h_client == h_client && cb.h_vblank == h_handle)
+        {
+            vblank_cb_retire(idx);
+        }
+        let st = {
+            let _node_guard = RmapiNodeLockGuard::acquire();
+            crate::rmapi_node::release_modeset_object(h_client, h_handle)
+        };
+        let mask = vblank_cb_drain_mask(h_client);
+        drop(guard);
+        vblank_cb_drain(mask);
+        st
+    }
+}
+
+/// After a generic free by `h_client`: retires each callback of the client whose object the free removed from the RM
+/// namespace (its parent device or subdevice, or the client root), and keeps those it left (a refused free leaves the
+/// object and its callback). Caller holds `nv_rs_rm_api_lock`, not `nv_rs_rmapi_lock`.
+#[inline(never)]
+unsafe fn vblank_cb_reconcile(h_client: u32) {
+    unsafe {
+        let mut gone = 0u32;
+        {
+            let _node_guard = RmapiNodeLockGuard::acquire();
+            for (i, cb) in vblank_cbs_mut().iter().enumerate() {
+                if cb.active && cb.h_client == h_client && !crate::rmapi_node::object_exists(h_client, cb.h_vblank) {
+                    gone |= 1 << i;
+                }
+            }
+        }
+        for i in 0..MAX_NVOS61_VBLANK_CBS {
+            if gone & (1 << i) != 0 {
+                vblank_cb_retire(i);
+            }
+        }
+    }
+}
+
+/// Handles `NVOS61_PARAMETERS` (`op = 0x3d`, `Nv04AddVblankCallbackKernel`, verified at `0x134ee0`). Stock 615 turns it
+/// into an allocation of `NV9010_VBLANK_CALLBACK` under `hDevice` or a free of `hVblank`
+/// (`RmDeprecatedAddVblankCallback`, `rmapi_deprecated_misc.c`), and so does this.
 ///
 /// Layout at `nvos61` (`ops_cmd + 8`):
 /// `+0x00 hClient`, `+0x04 hDevice`, `+0x08 hVblank`, `+0x10 pProc`, `+0x18 LogicalHead`,
 /// `+0x20 pParm1`, `+0x28 pParm2`, `+0x30 bAdd`, `+0x34 status`.
-/// Takes ownership of `LockGuard` so the removal path can release `nv_rs_rm_api_lock` and wait for in-flight
-/// dispatches of the removed slot.
 #[inline(never)]
 unsafe fn handle_nvos61_vblank_cb(nvos61: *mut u8, guard: LockGuard) {
     unsafe {
@@ -309,10 +424,18 @@ unsafe fn handle_nvos61_vblank_cb(nvos61: *mut u8, guard: LockGuard) {
         let b_add = ptr::read_unaligned(nvos61.add(0x30) as *const u32);
         let status_ptr = nvos61.add(0x34) as *mut u32;
         let status = if b_add != 0 {
-            vblank_cb_add(h_client, h_device, h_vblank, head, p_proc, p_parm1, p_parm2)
+            let st = vblank_cb_alloc(h_client, h_device, h_vblank, head, p_proc, p_parm1, p_parm2);
+            drop(guard);
+            st
         } else {
-            vblank_cb_remove(h_client, Some(h_vblank), Some(guard));
-            NV_OK
+            // `RmFree(hClient, hVblank)`: the same free as an `NVOS00` from modeset.
+            // `[op, pad, hRoot, hObjectParent, hObjectOld, status]`.
+            let mut nvos00 = [0u32; 6];
+            nvos00[0] = RmKernelOp::Free as u32;
+            nvos00[2] = h_client;
+            nvos00[4] = h_vblank;
+            modeset_op_locked(nvos00.as_mut_ptr().cast(), RmKernelOp::Free as u32, guard);
+            nvos00[5]
         };
         ptr::write_unaligned(status_ptr, status);
     }
@@ -334,13 +457,9 @@ unsafe fn alloc_vblank_callback(nvos64: *const u8) -> u32 {
         let params = ptr::read_unaligned(nvos64.add(0x10) as *const u64) as *const u8;
         if params.is_null() {
             vblank_trace(b"vblank cb alloc refused: no params (client, handle)\0", h_client, h_object, 0, 0);
-            return 0x1f; // NV_ERR_INVALID_ARGUMENT
+            return nv_rs_core::rmapi::status::INVALID_ARGUMENT.0;
         }
-        if h_object == 0 || vblank_cb_registered(h_client, h_object) {
-            vblank_trace(b"vblank cb alloc refused: handle (client, handle)\0", h_client, h_object, 0, 0);
-            return nv_rs_core::rmapi::status::INSERT_DUPLICATE_NAME.0;
-        }
-        vblank_cb_add(
+        vblank_cb_alloc(
             h_client,
             h_parent,
             h_object,
@@ -932,7 +1051,18 @@ pub unsafe extern "C" fn nv_rs_modeset_op(
             handle_nvos61_vblank_cb((ops_cmd as *mut u8).add(8), guard);
             return;
         }
-        // `NV9010_VBLANK_CALLBACK` objects live here, not in RM or GSP-RM (`alloc_vblank_callback`).
+        modeset_op_locked(ops_cmd, op_raw, guard);
+    }
+}
+
+/// [`nv_rs_modeset_op`] once `nv_rs_rm_api_lock` is held (`guard`), for every op but `NVOS61`.
+#[inline(never)]
+unsafe fn modeset_op_locked(ops_cmd: *mut core::ffi::c_void, op_raw: u32, guard: LockGuard) {
+    unsafe {
+        // The client whose generic free must be reconciled with its callbacks (`vblank_cb_reconcile`).
+        let mut free_client = None;
+        // `NV9010_VBLANK_CALLBACK` objects are implemented here, with their handle reserved in RM
+        // (`vblank_cb_alloc`); GSP-RM never sees them.
         match RmKernelOp::from_u32(op_raw) {
             Some(RmKernelOp::Alloc) => {
                 let nvos64 = (ops_cmd as *mut u8).add(8);
@@ -946,14 +1076,11 @@ pub unsafe extern "C" fn nv_rs_modeset_op(
                 let h_client = ptr::read_unaligned(nvos00 as *const u32);
                 let h_object_old = ptr::read_unaligned(nvos00.add(0x08) as *const u32);
                 if h_object_old != h_client && vblank_cb_registered(h_client, h_object_old) {
-                    vblank_cb_remove(h_client, Some(h_object_old), Some(guard));
-                    ptr::write_unaligned(nvos00.add(0x0c) as *mut u32, NV_OK);
+                    let st = vblank_cb_free(h_client, h_object_old, guard);
+                    ptr::write_unaligned(nvos00.add(0x0c) as *mut u32, st);
                     return;
                 }
-                if h_client != 0 && h_object_old == h_client {
-                    // The client root and every object under it go: so do its callbacks.
-                    vblank_cb_remove(h_client, None, None);
-                }
+                free_client = Some(h_client);
             }
             _ => {}
         }
@@ -1050,6 +1177,11 @@ pub unsafe extern "C" fn nv_rs_modeset_op(
         let _node_guard = RmapiNodeLockGuard::acquire();
         crate::rmapi_node::execute_kernel_rmapi_op(ops_cmd);
         drop(_node_guard);
+        if let Some(h_client) = free_client {
+            // As stock, a free that removed a callback's object (its parent, or the client) destroyed the
+            // callback with it, and one that was refused left both.
+            vblank_cb_reconcile(h_client);
+        }
         if retire_client != 0
             && ptr::read_unaligned((ops_cmd as *const u8).add(0x14) as *const u32) == NV_OK
         {
@@ -1070,6 +1202,13 @@ pub unsafe extern "C" fn nv_rs_modeset_op(
                     i += 1;
                 }
             }
+        }
+        if let Some(h_client) = free_client {
+            // Whatever the status, return only once no retired callback of the client still runs: this free's and
+            // those of an overlapping free that is still draining.
+            let mask = vblank_cb_drain_mask(h_client);
+            drop(_guard);
+            vblank_cb_drain(mask);
         }
     }
 }

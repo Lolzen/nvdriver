@@ -5324,6 +5324,66 @@ pub(crate) unsafe fn query_object_gpu_id(client: u32, handle: u32) -> Option<u32
     node.classes.find(client, handle).map(|e| e.gpu_id)
 }
 
+/// Reserves `(client, handle)` of `class` under `parent` in the RM namespace for an object that
+/// `modeset_ffi` implements itself (`NV9010_VBLANK_CALLBACK`), with the server's handle, parent and
+/// ownership checks, so generic allocations, duplications and frees see it and a free of its parent
+/// or client removes it. Returns the GPU the object belongs to. Caller holds `nv_rs_rmapi_lock`.
+pub(crate) unsafe fn reserve_modeset_object(
+    client: u32,
+    parent: u32,
+    handle: u32,
+    class: u32,
+) -> Result<u32, u32> {
+    #[cfg(not(nv_rs_edu_guest))]
+    let node = unsafe { RMAPI_NODE_PTR };
+    #[cfg(nv_rs_edu_guest)]
+    let node: *mut Node = ptr::null_mut();
+    if !valid(node) {
+        return Err(nv_rs_core::rmapi::status::NOT_SUPPORTED.0);
+    }
+    let node = unsafe { &mut *node };
+    let caller = Caller {
+        owner: nv_rs_core::rmapi::server::KERNEL_MODESET_OWNER,
+        pid: 0,
+        admin: true,
+        gpu_access: u32::MAX,
+        pinned: false,
+    };
+    let st = node.mirror_gsp_placeholder(&caller, client, parent, handle, class);
+    if st != nv_rs_core::rmapi::status::OK {
+        return Err(st.0);
+    }
+    Ok(node.classes.find(client, handle).map_or(0, |e| e.gpu_id))
+}
+
+/// Frees a [`reserve_modeset_object`] reservation from the RM namespace (no GSP-RM side).
+/// Caller holds `nv_rs_rmapi_lock`.
+pub(crate) unsafe fn release_modeset_object(client: u32, handle: u32) -> u32 {
+    #[cfg(not(nv_rs_edu_guest))]
+    let node = unsafe { RMAPI_NODE_PTR };
+    #[cfg(nv_rs_edu_guest)]
+    let node: *mut Node = ptr::null_mut();
+    if !valid(node) {
+        return nv_rs_core::rmapi::status::NOT_SUPPORTED.0;
+    }
+    let node = unsafe { &mut *node };
+    node.free_placeholder(nv_rs_core::rmapi::server::KERNEL_MODESET_OWNER, client, handle)
+        .0
+}
+
+/// Whether `(client, handle)` is still an object in the RM namespace. Caller holds `nv_rs_rmapi_lock`.
+pub(crate) unsafe fn object_exists(client: u32, handle: u32) -> bool {
+    #[cfg(not(nv_rs_edu_guest))]
+    let node = unsafe { RMAPI_NODE_PTR };
+    #[cfg(nv_rs_edu_guest)]
+    let node: *mut Node = ptr::null_mut();
+    if !valid(node) {
+        return false;
+    }
+    let node = unsafe { &*node };
+    node.server.object(client, handle).is_some()
+}
+
 /// Invalidates the C fast non-stall snapshot before an RMAPI operation or teardown that may
 /// mutate event registrations, action masks, or async waiters, and re-syncs it on every return
 /// path while the caller still holds `nv_rs_rmapi_lock`.

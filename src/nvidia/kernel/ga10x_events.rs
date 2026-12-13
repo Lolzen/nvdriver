@@ -250,7 +250,7 @@ const PDISP_HEAD_TIMING_VBLANK_BIT: u32 = 0x2;
 const PDISP_HEAD_TIMING_RG_VBLANK_BIT: u32 = 0x4;
 const PDISP_HEAD_TIMING_RG_LINE_MASK: u32 = 0x60;
 const PDISP_HEAD_TIMING_RG_SEM_MASK: u32 = 0x003f_0000;
-const MAX_DISP_HEADS: u32 = 4;
+pub(crate) const MAX_DISP_HEADS: u32 = 4;
 
 impl Events {
     fn leaf_bits(&self, leaf: u32) -> u32 {
@@ -901,12 +901,16 @@ pub(crate) fn setup(g: &mut Ga10xGpu) -> Result<(), i32> {
 }
 
 /// A non-stall event was registered on a subdevice of the GPU: the interrupts go on (once).
+/// Returns whether they are on: false without an interrupt vector or when arming it failed.
 #[inline(never)]
-pub(crate) fn arm(g: &mut Ga10xGpu) {
+pub(crate) fn arm(g: &mut Ga10xGpu) -> bool {
     let e = &g.ev;
     let irq = e.irq.load(Ordering::Acquire);
-    if irq.is_null() || e.armed.load(Ordering::Acquire) {
-        return;
+    if irq.is_null() {
+        return false;
+    }
+    if e.armed.load(Ordering::Acquire) {
+        return true;
     }
     e.gpu.store(g.gpu_id, Ordering::Relaxed);
     e.kcb_stopped.store(false, Ordering::Release);
@@ -925,6 +929,7 @@ pub(crate) fn arm(g: &mut Ga10xGpu) {
         u64::from(rd(g.pci, INTR + 0x1608)),
         0,
     );
+    rc == 0
 }
 
 /// At teardown: the enables off, the handler and the vector freed.
@@ -990,15 +995,16 @@ pub(crate) fn stop(g: &mut Ga10xGpu, hardware_live: bool) {
 
 /// Enables or disables hardware head VBLANK timing interrupts (`NV_PDISP_FE_EVT_EN_HEAD_TIMING`,
 /// `kheadWriteVblankIntrEnable_KERNEL_v04_00`) for `head` (0..4) on a GA10x GPU.
+/// Returns false when the head has no such interrupt or the register could not be read (nothing written).
 #[inline(never)]
-pub(crate) fn set_vblank_intr(g: &mut Ga10xGpu, head: u32, enable: bool) {
+pub(crate) fn set_vblank_intr(g: &mut Ga10xGpu, head: u32, enable: bool) -> bool {
     if head >= MAX_DISP_HEADS || g.ev.pci.is_null() {
-        return;
+        return false;
     }
     let en_reg = PDISP_HEAD_TIMING_EN_BASE + 4 * head;
     let cur = rd(g.ev.pci, en_reg);
     if cur == u32::MAX {
-        return;
+        return false;
     }
     if enable {
         // Clear stale VBLANK status in W1C `NV_PDISP_FE_EVT_STAT_HEAD_TIMING(head)` (`0x611800 + 4*head`,
@@ -1030,6 +1036,7 @@ pub(crate) fn set_vblank_intr(g: &mut Ga10xGpu, head: u32, enable: bool) {
         g.ev.disp_masked.load(Ordering::Relaxed),
         u32::from(g.ev.armed.load(Ordering::Acquire)),
     );
+    true
 }
 
 /// The deferred retry (rmapi_node.c's work item, under the RM API node's lock): every slot still pending on a GA10x
