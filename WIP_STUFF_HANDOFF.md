@@ -316,9 +316,12 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
     alle 5 s gültig, auch mit `hwmon_poll_ms=5000` (Beobachter); `temp1_max/crit`, `in0` `-ENODATA` wie erwartet.
   - **`cuInit` 999 gefunden:** libcuda prüft `access("/sys/module/nvidia_uvm/initstate")`, bekommt ENOENT, ruft
     `nvidia-modprobe -u` (endet mit 1, Stock-UVM ist maskiert) und öffnet `/dev/nvidia-uvm` nie. nvidia_rs hat dafür
-    `uvm_sysfs_compat`, Stage 1 setzte es nicht. Fix `a4daa9e6` auf `pr/desktop-boot-615-v2`
+    `uvm_sysfs_compat`, Stage 1 setzte es nicht. Fix `a4daa9e6` (Basis `5c2eb8f8`):
     (`reload_stage1.sh` und Boot-Hook laden mit `uvm_sysfs_compat=1`, der Hook prüft es bei geladenem Modul); Gate
-    angestoßen, danach hier mergen.
+    grün. Weil der PR zu `pr/desktop-boot-615-v2` schon offen und von CodeRabbit durch ist, liegt der Fix auf dem
+    eigenen Branch `fix/stage1-uvm-sysfs-compat` und ist hier gemergt (`a59c5578`). **Offen:** `a4daa9e6` wurde
+    versehentlich auch auf `pr/desktop-boot-615-v2` gepusht (Kopf vorher `5c2eb8f8`); Entscheidung des Nutzers,
+    ob zurücksetzen (Force-Push) oder Revert.
   - VDPAU (Software-Dekodierung) und mpv `vkCreateDevice` → `VK_ERROR_INITIALIZATION_FAILED` weiter offen; im Trace
     nur Display-Controls des X-Servers (`0x730291` → `0x31` 42×, `0x73136a` unbekannt 9×). Fall 11 mit strace für
     beide mpv-Läufe an den Nutzer; erst nach dem UVM-Fix erneut laufen lassen (beide könnten an UVM hängen [ANN]).
