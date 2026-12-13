@@ -135,7 +135,7 @@ und ohne `alloc_seq`/`host_retired`. Der aktuelle Upstream-Stand `upr/1205` (7 C
 
 | Prüfung | Wer | Ergebnis |
 |---|---|---|
-| Build gate (`build.yml` per `workflow_dispatch`: fmt, clippy, Lib-Tests, Fixture-Gates, Kernelmodul-Build, Offline-Python-Tests) | Agent stößt an, Nutzer meldet | ☑ grün auf `0abcb7e8` (2026-12-13, mit H2) |
+| Build gate (`build.yml` per `workflow_dispatch`: fmt, clippy, Lib-Tests, Fixture-Gates, Kernelmodul-Build, Offline-Python-Tests) | Agent stößt an, Nutzer meldet | ☑ grün auf `1c5c51b6` (2026-12-13, Run 49168885749) |
 | `cargo test`, `make modules`, `validate_all.sh` | Nutzer | ☐ |
 
 Zuletzt auf `wip-stuff` [OFF]: größter Stack **1016 von 1024 Byte**; bei neuem Code im Auge behalten.

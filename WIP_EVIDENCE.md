@@ -27,7 +27,7 @@ für `wip-stuff2`.
 
 | Meilenstein | Letzter Beleg | Stand des Belegs | Status auf `wip-stuff2` |
 |---|---|---|---|
-| 615-0 Gate `wip-stuff2` | [OFF] Run 49124816127 grün | `43190430` (2026-12-13) | belegt; spätere Köpfe (`5ee167d8`, `abde7cc8`, `02504067`, `7c2cbe77`, Integration 2026-12-13 abends) Ergebnis steht aus |
+| 615-0 Gate `wip-stuff2` | [OFF] Run 49168885749 grün | `1c5c51b6` (2026-12-13, Integration abends; `9c5ade53` nur Handoff-Text) | belegt |
 | 615-1 Compute-Trial (GSP-RM 615 bootet, Parity-Digests = Stock, Leistung) | [HW] `run-20261209-135225` | `wip-stuff` `af04a89a` | **neu zu belegen** (Teilbeleg: `cuda_basic` im Desktop, nvdiag 12, s. u.; Parity-Suite und Leistung nicht) |
 | 615-H H0 Replayable Faults | [HW] `run-20261209-155907` | `wip-stuff` ab `bb3f223d` | **neu zu belegen** |
 | 615-H H2 `va_space_mm` | [HW] nvdiag 12 | `wip-stuff2` `1073d3dc` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
@@ -50,6 +50,9 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-13
+
+- **[OFF] Gate `wip-stuff2` `1c5c51b6`** (master #1505, gmcapi-boot `81847695`/`64a6fc57`, modeset-bridge bis
+  `4ef7ac6d`, Reload-Fix `5c6680da`): Run 49168885749 grün (gemeldet vom Nutzer). Nächster [HW]-Lauf auf diesem Stand.
 
 - **[OFF] Review-Gate modeset-bridge `4ef7ac6d`**: Run 49167983635 auf `review/modeset-bridge-pfn` (`61a40943` = Fix +
   `review/general` + master-Testfix `32b066d1`) grün.
