@@ -56,6 +56,9 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
     `/dev/nvidia-uvm`, bei `hmm` `ga10x_replayable_faults=Y`, kein „lost RPCs“), läuft den Fall, schreibt das Archiv
     (bei Fehler mit vollem `dmesg`) und **startet danach immer neu**, ob der Test gelang oder nicht. Neustart normal
     mit 15 s Wartezeit; hängt ein Treiber-Task im D-Zustand, über `tools/emergency_reboot.sh --confirm` (sysrq).
+    Mehrere Konsolen-Fälle nie mit `&&` verketten (jeder startet neu), sondern als Liste in einem Lauf:
+    `nvdiag.sh tty "12 24" hmm` (Alias `nvtall`): einmal laden, Fälle nacheinander, je Fall ein Archiv plus
+    `/home/gee/nvrs-ttyNN-MM.tar.gz` mit allen, ein Neustart.
   - **Neu laden aus der laufenden nvdriver-Sitzung:** Alias `nvrNN` → `nvdiag.sh reload NN [hmm]`, abgekoppelt. Wie
     `tty`, aber ohne `sv stop sddm` und **ohne Neustart** (X-Sitzung endet mit dem Reload, Login kommt wieder). Nur
     für Fälle ohne eigenes X: 12, 13, 24. Gewünscht vom Nutzer, wenn er auf nvdriver ist und X erhalten bleibt.
@@ -359,6 +362,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **`nvtall` (wip-tools):** `tty`/`reload` nehmen eine Fall-Liste; `nvtall` = 12 und 24 mit Replayable Faults,
+  ein Laden, ein Neustart, Sammelarchiv `/home/gee/nvrs-tty12-24.tar.gz`. Danach in X `nvd18`. Gewünscht, weil der
+  Nutzer direkt in die TTY startet und alles in einer Kette laufen lassen will.
 
 - **`pr/modeset-bridge-615-v2` auf `03728262` vorgespult** (CodeRabbit zu `4ef7ac6d`): das Userspace-Mapping von
   NVKMS-Systemseiten bleibt cacheable wie der Kernel-vmap (`PAGE_KERNEL`); write-combined nur noch für BAR1/Vidmem.
