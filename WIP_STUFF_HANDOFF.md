@@ -339,7 +339,7 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
-- **Agent: HMM H3b Teil 2** auf `pr/uvm-hmm-h3` (`85092a1c`, Gate angestoßen; Teil 1 `f38ac093`+`ac1f46f8` grün):
+- **Agent: HMM H3b Teil 2** auf `pr/uvm-hmm-h3` (`85092a1c`+`e70c8cbc`, Gate grün; Teil 1 `f38ac093`+`ac1f46f8` grün):
   Fault-Worker stellt Faults auf pageable Adressen zurück, `hmm_range_fault` ohne unsere Sperren unter `mmap_lock`,
   Abbilden mit Sequenzprüfung, Batch-Abschluss. Inert bis H3d (pageable access aus). Invalidierung hebt noch nicht
   auf (H3c, Sperrreihenfolge UVM-Lock vs. `nv_rs_hmm_lock` offen, `reports/hmm-rea` §11.8).
