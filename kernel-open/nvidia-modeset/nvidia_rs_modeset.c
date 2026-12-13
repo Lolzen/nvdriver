@@ -731,6 +731,9 @@ struct nv_rs_kms_mem_entry {
 	struct nv_rs_kms_memory mem;
 	u64 export_token;
 	bool exported;
+	/* Off its device's mem_list (kms_disown_memory): only its host backing is left, freed by
+	 * kms_free_memory() without a device. */
+	bool disowned;
 };
 
 struct nv_rs_kms_semsurf_waiter {
@@ -3660,20 +3663,58 @@ static void kms_free_memory(struct nv_rs_kms_device *dev,
 			    struct nv_rs_kms_memory *mem)
 {
 	struct nv_rs_kms_mem_entry *entry;
+	bool disowned;
 
-	if (!dev || !mem)
+	if (!mem)
 		return;
 
 	entry = container_of(mem, struct nv_rs_kms_mem_entry, mem);
 	mutex_lock(&nv_rs_kms_lock);
+	disowned = entry->disowned;
+	/* only a disowned entry is freed without its device */
+	if (!dev && !disowned) {
+		mutex_unlock(&nv_rs_kms_lock);
+		return;
+	}
 	if (entry->mem.refcount > 1) {
 		entry->mem.refcount--;
 		mutex_unlock(&nv_rs_kms_lock);
 		return;
 	}
-	list_del(&entry->link);
+	list_del_init(&entry->link);
 	mutex_unlock(&nv_rs_kms_lock);
-	kms_free_memory_entry(dev, entry);
+	kms_free_memory_entry(disowned ? NULL : dev, entry);
+}
+
+/*
+ * The GPU goes while the DRM side still holds `mem`: a PRIME importer or a kernel vmap may still use a system-memory
+ * object's pages and kernel mapping, which have to stay valid until that consumer lets go (stock nvidia-drm keeps a
+ * GEM object's pages until the object's final release, nvidia-drm-gem-nvkms-memory.c:39-76). The entry leaves the
+ * device's list, so the device's final close does not free it, and its RM handles go with the device's client. The
+ * host backing (pages, kernel mapping, page retention) stays until kms_free_memory(NULL, mem). Video memory has no
+ * host backing and is freed at once.
+ */
+static void kms_disown_memory(struct nv_rs_kms_device *dev,
+			      struct nv_rs_kms_memory *mem)
+{
+	struct nv_rs_kms_mem_entry *entry;
+
+	if (!dev || !mem)
+		return;
+	if (mem->is_vidmem) {
+		kms_free_memory(dev, mem);
+		return;
+	}
+	entry = container_of(mem, struct nv_rs_kms_mem_entry, mem);
+	mutex_lock(&nv_rs_kms_lock);
+	if (!entry->disowned) {
+		list_del_init(&entry->link);
+		entry->disowned = true;
+		/* freed with the device's RM client at its final close */
+		entry->mem.rm_ctxdma_handle = 0;
+		entry->mem.rm_mem_handle = 0;
+	}
+	mutex_unlock(&nv_rs_kms_lock);
 }
 
 /* ---- NvDisplay Core / Window / CursorImm hardware pushbuffer commit (REA 580.178.04) ---- */
@@ -6400,6 +6441,7 @@ int nv_rs_kms_get_ops(struct nv_rs_kms_ops *out_ops)
 	out_ops->export_memory_fd        = kms_export_memory_fd;
 	out_ops->export_dmabuf_sgt_fd    = kms_export_dmabuf_sgt_fd;
 	out_ops->free_memory             = kms_free_memory;
+	out_ops->disown_memory           = kms_disown_memory;
 	out_ops->commit_head             = kms_commit_head;
 	out_ops->validate_mode           = kms_validate_mode;
 	out_ops->enable_vblank           = kms_enable_vblank;

@@ -438,6 +438,8 @@ struct nv_rs_gem_object {
 	/* On nv_dev->gem_list while `tracked` (under nv_dev->gem_lock). */
 	struct list_head dev_link;
 	bool tracked;
+	/* The GPU's removal disowned kms_mem (system memory): only its host backing is left, freed with the object. */
+	bool kms_disowned;
 	/* NVKMS memory backing */
 	struct nv_rs_kms_memory *kms_mem;
 	struct nv_rs_kms_bar1_revoker bar1_revoker;
@@ -706,8 +708,13 @@ static void nv_rs_gem_free_object(struct drm_gem_object *obj)
 		nv_gem->tracked = false;
 		mutex_unlock(&nv_dev->gem_lock);
 	}
-	if (kms)
+	if (kms) {
 		nv_rs_gem_release_kms(nv_gem, kms);
+	} else if (nv_gem->kms_disowned && nv_gem->kms_mem) {
+		/* the pages a PRIME importer or kernel vmap used go with the object's final release */
+		nv_kms.free_memory(NULL, nv_gem->kms_mem);
+		nv_gem->kms_mem = NULL;
+	}
 
 	if (nv_gem->kind == NV_RS_GEM_USERMEMORY && nv_gem->user_pages) {
 		unpin_user_pages(nv_gem->user_pages, nv_gem->user_pages_count);
@@ -832,19 +839,21 @@ static vm_fault_t nv_rs_gem_vm_fault(struct vm_fault *vmf)
 	struct page *page = NULL;
 
 	if (nv_gem->kind == NV_RS_GEM_NVKMS) {
-		int idx;
+		vm_fault_t ret = VM_FAULT_SIGBUS;
+		int idx, err;
 
+		/* The PTE is installed inside the section: the GPU's removal zaps the mappings only after it waited
+		 * for every section, so no PTE to a removed device's page appears after that zap. The VMA is
+		 * VM_MIXEDMAP (nv_rs_gem_mmap), as vm_insert_page() needs from a fault. */
 		if (nv_rs_kms_enter(nv_gem->nv_dev, &idx) && nv_gem->kms_mem &&
 		    nv_gem->kms_mem->pages &&
 		    page_offset < nv_gem->kms_mem->page_count) {
-			page = nv_gem->kms_mem->pages[page_offset];
-			get_page(page);
+			err = vm_insert_page(vma, vmf->address, nv_gem->kms_mem->pages[page_offset]);
+			/* -EBUSY: another fault installed it first */
+			ret = (err == 0 || err == -EBUSY) ? VM_FAULT_NOPAGE : vmf_error(err);
 		}
 		nv_rs_kms_exit(idx);
-		if (!page)
-			return VM_FAULT_SIGBUS;
-		vmf->page = page;
-		return 0;
+		return ret;
 	} else if (nv_gem->kind == NV_RS_GEM_USERMEMORY &&
 		   nv_gem->user_pages &&
 		   page_offset < nv_gem->user_pages_count) {
@@ -957,9 +966,14 @@ static int nv_rs_gem_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma
 #if defined(NV_RS_HAVE_VM_FLAGS_SET)
 	vm_flags_clear(vma, VM_PFNMAP);
 	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
+	/* NVKMS pages are inserted by the fault itself (nv_rs_gem_vm_fault) */
+	if (nv_gem->kind == NV_RS_GEM_NVKMS)
+		vm_flags_set(vma, VM_MIXEDMAP);
 #else
 	vma->vm_flags &= ~VM_PFNMAP;
 	vma->vm_flags |= VM_DONTEXPAND | VM_DONTDUMP;
+	if (nv_gem->kind == NV_RS_GEM_NVKMS)
+		vma->vm_flags |= VM_MIXEDMAP;
 #endif
 	vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
 	return 0;
@@ -3908,7 +3922,14 @@ static void nv_rs_drm_detach_kms(struct nv_rs_drm_device *nv_dev)
 		 * finds no device and gets SIGBUS */
 		if (nv_gem->kms_mem)
 			nv_rs_gem_zap_mappings(&nv_gem->base);
-		nv_rs_gem_release_kms(nv_gem, kms);
+		if (nv_gem->kms_mem && !nv_gem->kms_mem->is_vidmem && nv_gem->kms_mem->pages) {
+			/* an exported DMA-BUF's importer or a kernel vmap may still use these pages: they stay with
+			 * the object until its final release, the device-bound parts go now */
+			nv_kms.disown_memory(kms, nv_gem->kms_mem);
+			nv_gem->kms_disowned = true;
+		} else {
+			nv_rs_gem_release_kms(nv_gem, kms);
+		}
 		list_del_init(&nv_gem->dev_link);
 		nv_gem->tracked = false;
 	}
