@@ -1022,7 +1022,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             *dst_handle
         };
         *dst_handle = handle;
-        let Some(slot) = self.resources.alloc_slot() else {
+        let Some(slot) = self.alloc_resource_slot() else {
             return Err(status::INSUFFICIENT_RESOURCES);
         };
         let dup = Resource {
@@ -1091,7 +1091,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             *dst_handle
         };
         *dst_handle = handle;
-        let Some(slot) = self.resources.alloc_slot() else {
+        let Some(slot) = self.alloc_resource_slot() else {
             return Err(status::INSUFFICIENT_RESOURCES);
         };
         let res = Resource::new(dst_client, handle, dst_parent, class, class, false);
@@ -1274,7 +1274,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             *dst_handle
         };
         *dst_handle = handle;
-        let Some(slot) = self.resources.alloc_slot() else {
+        let Some(slot) = self.alloc_resource_slot() else {
             return Err(status::INSUFFICIENT_RESOURCES);
         };
         let dup = Resource::new(
@@ -1579,7 +1579,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             request.new
         };
         request.new = handle;
-        let Some(slot) = self.resources.alloc_slot() else {
+        let Some(slot) = self.alloc_resource_slot() else {
             return status::INSUFFICIENT_RESOURCES;
         };
         let resource = Resource::new(
@@ -1677,7 +1677,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             let Some(descriptor) = resources::lookup(*class) else {
                 continue;
             };
-            if let Some(child_slot) = self.resources.alloc_slot() {
+            if let Some(child_slot) = self.alloc_resource_slot() {
                 self.insert_resource_at(
                     child_slot,
                     Resource::new(
@@ -1733,7 +1733,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         if self.object_exists(root, handle) {
             return status::INSERT_DUPLICATE_NAME;
         }
-        let Some(slot) = self.resources.alloc_slot() else {
+        let Some(slot) = self.alloc_resource_slot() else {
             return status::INSUFFICIENT_RESOURCES;
         };
         self.insert_resource_at(
@@ -1750,11 +1750,17 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         status::OK
     }
 
-    /// Makes room in the pending-free list for `entries` resources, so a later free of at most that many resources
-    /// needs no allocation (the list only grows; `build_free_order` clears it without freeing). False when the room
-    /// cannot be allocated.
-    pub fn reserve_free_order(&mut self, entries: usize) -> bool {
-        self.order.reserve_total(entries)
+    /// A free slot for a new resource, with room in the pending-free list for as many entries as the resource table
+    /// then has slots (the list only grows; `build_free_order` clears it without freeing). A pending-free list holds each live resource at most once, so every later free (a subtree, a
+    /// client) builds its whole list without allocating: stock prepends list nodes that already exist and its free
+    /// cannot omit one for want of memory, and neither can this one. `None` (the allocation fails with
+    /// `NV_ERR_INSUFFICIENT_RESOURCES`, as for a full table) when either cannot be had; the slot stays empty.
+    fn alloc_resource_slot(&mut self) -> Option<usize> {
+        let slot = self.resources.alloc_slot()?;
+        if !self.order.reserve_total(self.resources.len()) {
+            return None;
+        }
+        Some(slot)
     }
 
     fn list_len(&self) -> usize {
@@ -2031,18 +2037,10 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
 
     fn free_client<O: Objects>(&mut self, client_slot: usize, objects: &mut O) {
         let client = self.clients[client_slot].expect("client slot is live");
-        // The pending-free list of a client free holds only the client's own resources (dependants are looked up in
-        // the same client). Without room for all of them the free goes leaf first instead of in list order.
-        let count = self
-            .resources
-            .iter()
-            .flatten()
-            .filter(|resource| resource.client == client.handle)
-            .count();
-        if self.order.reserve_total(count) {
-            self.build_free_order(client.handle, None, objects);
-            self.destroy_listed(None, objects);
-        }
+        // The list has room for every resource (`alloc_resource_slot`); the sweep after it destroys what the walk's
+        // depth limit left out.
+        self.build_free_order(client.handle, None, objects);
+        self.destroy_listed(None, objects);
         self.destroy_unlisted(client.handle, objects);
         objects.destruct(&ObjectRef {
             client: client.handle,
@@ -2064,9 +2062,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         }
     }
 
-    /// Destroys the resources of `client` that are still in the table after its listed free: the pending-free list
-    /// had no room for them (stock prepends list nodes that already exist, so its free never leaves one out), or an
-    /// earlier free of a subtree left them behind for the same reason. Leaves go first; a resource whose children are
+    /// Destroys the resources of `client` that are still in the table after its listed free: the walk that builds
+    /// the list stops 16 levels deep, which no RM object tree reaches. Leaves go first; a resource whose children are
     /// counted but cannot be found goes once no leaf is left. Without this, a later client with the same handle would
     /// see them.
     fn destroy_unlisted<O: Objects>(&mut self, client: u32, objects: &mut O) {

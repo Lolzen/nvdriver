@@ -939,9 +939,30 @@ pub fn vblank_drain_selects(
         && (callback == target || (subtree && (target == client || ancestors.contains(&target))))
 }
 
+/// Whether a vblank dispatch of a head, whose edge count was `edges` when it was dispatched, notifies an
+/// `NV9010_VBLANK_CALLBACK` registration that found `armed` edges counted when it was installed. Only an edge counted
+/// after the installation is the registration's own: one already queued before it existed is not delivered to it. The
+/// pending head bits coalesce edges, so a dispatch stands for at least one edge up to `edges`; it reaches the
+/// registration when the latest of them is newer than the registration. Counts are 64 bits and never wrap.
+pub const fn vblank_edge_reaches(edges: u64, armed: u64) -> bool {
+    edges > armed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vblank_edge_reaches_only_registrations_installed_before_it() {
+        // Installed after edge 7 was counted (and possibly queued): edge 7 is not its own, edge 8 is.
+        assert!(!vblank_edge_reaches(7, 7));
+        assert!(vblank_edge_reaches(8, 7));
+        // Before any edge of the head.
+        assert!(!vblank_edge_reaches(0, 0));
+        assert!(vblank_edge_reaches(1, 0));
+        // A dispatch that coalesced edges 5..=9 reaches a registration installed after edge 6.
+        assert!(vblank_edge_reaches(9, 6));
+    }
 
     #[test]
     fn reviewed_layout_reuse_keeps_the_target_family() {

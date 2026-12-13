@@ -38,6 +38,9 @@ struct Nvos61VblankCb {
     ancestors: [u32; VBLANK_CB_ANCESTORS],
     gpu_id: u32,
     head: u32,
+    /// The head's vblank edge count when the callback was installed (`ga10x_events::vblank_edges`): it is notified
+    /// only for edges counted after that, not for one already queued before it existed.
+    armed_edge: u64,
     p_proc: usize,
     p_parm1: usize,
     p_parm2: usize,
@@ -141,6 +144,7 @@ static mut NVOS61_VBLANK_CBS: [Nvos61VblankCb; MAX_NVOS61_VBLANK_CBS] = [Nvos61V
     ancestors: [0; VBLANK_CB_ANCESTORS],
     gpu_id: 0,
     head: 0,
+    armed_edge: 0,
     p_proc: 0,
     p_parm1: 0,
     p_parm2: 0,
@@ -325,6 +329,7 @@ unsafe fn vblank_cb_add(
                 ancestors,
                 gpu_id,
                 head,
+                armed_edge: crate::ga10x_events::vblank_edges(gpu_id, head).unwrap_or(0),
                 p_proc,
                 p_parm1,
                 p_parm2,
@@ -804,6 +809,12 @@ pub unsafe extern "C" fn nv_rs_modeset_dispatch_irq(
                 }
                 DispIrqEventKind::Vblank => {
                     let _ = irqs_mut().increment_vblank(head_or_dpy);
+                    // Only the registrations installed before the latest counted edge of the head: an edge queued
+                    // before a registration existed is not delivered to it.
+                    #[cfg(not(nv_rs_edu_guest))]
+                    let edges = crate::ga10x_events::vblank_edges(gpu_id, head_or_dpy);
+                    #[cfg(nv_rs_edu_guest)]
+                    let edges: Option<u64> = None;
                     let mut listeners = 0u32;
                     for (slot, cb) in vblank_cbs_mut().iter().enumerate() {
                         if cb.active {
@@ -812,6 +823,9 @@ pub unsafe extern "C" fn nv_rs_modeset_dispatch_irq(
                         if cb.active
                             && cb.gpu_id == gpu_id
                             && cb.head == head_or_dpy
+                            && edges.is_none_or(|edges| {
+                                nv_rs_core::gpu::display::vblank_edge_reaches(edges, cb.armed_edge)
+                            })
                             && vb_count < vb_batch.len()
                         {
                             NVOS61_VBLANK_INFLIGHT[slot].fetch_add(1, Ordering::AcqRel);
