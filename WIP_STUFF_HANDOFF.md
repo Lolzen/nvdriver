@@ -364,8 +364,8 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ### 2026-12-14
 
 - **nvdiag 18 auf dem neuen Build grün** (Desktop, 3 Monitore, Vsync 144, OpenGL/Vulkan als gee): die Desktop-Zeilen
-  in `WIP_EVIDENCE.md` §1 wieder „belegt“. Lief in derselben Sitzung wie `nvtall`; dessen Neustart fand nicht statt
-  (Kernel-Log ohne Boot dazwischen). Offen bleibt: `nvt24` mit dem korrigierten `hmm_check.py` (dafür `git pull`,
+  in `WIP_EVIDENCE.md` §1 wieder „belegt“. Lief in derselben Sitzung wie `nvtall`; dessen Neustart hat der Nutzer
+  mit Strg-C abgebrochen (gewollt). Offen bleibt: `nvt24` mit dem korrigierten `hmm_check.py` (dafür `git pull`,
   HEAD war noch `45208e15`), CUDA im Desktop (`nvd12`), Stock-Vergleich der Xid-31-Zahl.
 
 - **`nvtall` auf dem neuen Build** (`b81865c4`, srcversion `9056297F…`): Fall 12 grün (H2 belegt, CUDA an der

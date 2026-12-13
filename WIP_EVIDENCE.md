@@ -38,7 +38,7 @@ für `wip-stuff2`.
 | VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (Build-Lücke) |
 | Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (3 Monitore korrekt laut Nutzer; sddm-Login darüber) |
 | Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxgears` 144,31 / 143,86 FPS) |
-| OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). Sichtprüfung „sauber“ vom Nutzer nicht beantwortet |
+| OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). kein Flackern/Zucken (Nutzer, nachgereicht) |
 | Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 | `wip-stuff` `42cbc998` | **neu zu belegen** |
 | Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers | `wip-stuff`, 2026-12-10 | **neu zu belegen** |
 | 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
@@ -58,7 +58,7 @@ für `wip-stuff2`.
   `nvrs-diag18.tar.gz`.
   - Bild: X auf DP-0, DP-4 (primär), DP-2, je 1920×1080; DRM `card0-DP-1..3` verbunden, EDID 256 B, `enabled=disabled`
     (Ausgabe über NVKMS, erwartet). Antwort „alle Monitore korrekt: **j**“ (der seit Fall 19 dunkle Monitor zeigt
-    nach dem Neuladen wieder Bild). „glxgears/vkcube sauber“ nicht beantwortet.
+    nach dem Neuladen wieder Bild). „glxgears/vkcube sauber“: nachgereicht **j** (kein Flackern/Zucken).
   - GL/Vulkan: OpenGL 4.6.0 NVIDIA 615.71.09, `vulkaninfo` rc 0, `vkcube` 10 s (rc 124). `glxgears` 144,31 / 143,86 FPS
     mit Vsync, 4604 / 4599 ohne (vorher ~5500; andere Last, keine Bewertung).
   - Gesundheit: Taint 12288 vorher und nachher. RM-Fehlerantworten in der ganzen Sitzung nur `0x12a` → `0x56` 2×
