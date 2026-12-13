@@ -161,7 +161,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-0 | Build, Tests, Gate | A + N | ☑ auf `wip-stuff`; für `wip-stuff2` neu |
 | 615-1 | Compute-Trial 615 | N | ☑ [HW] |
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
-| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ offline (Gate grün, Karte steht aus); H3–H5 offen |
+| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3–H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] Desktop läuft; offen: Hotplug, Suspend, A1/A3 formal |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton; offen: `cuInit` 999, VDPAU, mpv-Vulkan |
@@ -307,6 +307,23 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **Karte (nvdiag 11/12/13 auf `1073d3dc`) [HW]:**
+  - **H2 bestätigt:** `uvm_mm_check.py` alle 9 Prüfungen OK (`UVM_MM_INITIALIZE` 0 statt `0x10006`, zweites mm-File
+    `0x40`, auf dem VA-Space-fd `0x17`, nach dem Schließen `0x5d`, Kindprozess endet mit offenem mm-File, 200
+    Bind/Close-Zyklen); Taint 12288 vorher und nachher, kein D-Prozess. `pageableMemAccess` 0 (bis H3).
+  - **hwmon (#1244-Runden) bestätigt:** erster Lesezugriff leer (Baseline), danach Temperatur/Leistung/Takt/P-State
+    alle 5 s gültig, auch mit `hwmon_poll_ms=5000` (Beobachter); `temp1_max/crit`, `in0` `-ENODATA` wie erwartet.
+  - **`cuInit` 999 gefunden:** libcuda prüft `access("/sys/module/nvidia_uvm/initstate")`, bekommt ENOENT, ruft
+    `nvidia-modprobe -u` (endet mit 1, Stock-UVM ist maskiert) und öffnet `/dev/nvidia-uvm` nie. nvidia_rs hat dafür
+    `uvm_sysfs_compat`, Stage 1 setzte es nicht. Fix `a4daa9e6` auf `pr/desktop-boot-615-v2`
+    (`reload_stage1.sh` und Boot-Hook laden mit `uvm_sysfs_compat=1`, der Hook prüft es bei geladenem Modul); Gate
+    angestoßen, danach hier mergen.
+  - VDPAU (Software-Dekodierung) und mpv `vkCreateDevice` → `VK_ERROR_INITIALIZATION_FAILED` weiter offen; im Trace
+    nur Display-Controls des X-Servers (`0x730291` → `0x31` 42×, `0x73136a` unbekannt 9×). Fall 11 mit strace für
+    beide mpv-Läufe an den Nutzer; erst nach dem UVM-Fix erneut laufen lassen (beide könnten an UVM hängen [ANN]).
+  - Nebenbefund: die erste Runde lief ohne geladenes Modul (Bridge in 580-Form gebaut); Fälle 11–13 brechen jetzt
+    ohne `nvidia_rs` ab.
 
 - **CodeRabbit-Fixes in `wip-stuff2` gemergt:** `pr/modeset-bridge-615-v2` `0c967d6b` (Konflikt nur in der `-u`-Liste:
   `modeset_retire_gpu` zu den H2-Exporten ergänzt) und `pr/gmc-vblank-v2` `46d136c0` (Runde 1 `b5cf25d3`: Callbacks
