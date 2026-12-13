@@ -5,12 +5,13 @@
 # Decoding is checked bit for bit: H.264/HEVC/AV1 decoding is exact, so the frames decoded on the GPU (NVDEC through
 # -hwaccel cuda and through the *_cuvid decoder) must have the same MD5 per frame as the software decoder.
 # Encoding: NVENC encodes a synthetic 1080p60 picture; the result must decode in software with all frames and a PSNR
-# against the source of at least 25 dB (testsrc2 is hard to code: libx264 at 8 Mbit/s gives ~31 dB; a broken
-# encode is far below). Last, a transcode that stays in GPU memory
-# (NVDEC -> NVENC). Video files go to a temporary directory and are deleted; only logs and MD5 lists stay.
+# against the source of at least 40 dB (libx264 at 20 Mbit/s gives ~50 dB, lossless gives inf; a broken encode is far
+# below). The PSNR pairs frames by index: Matroska stores milliseconds, so 1/60 s timestamps are rounded and pairing by
+# time would match every third frame with its neighbour (~31 dB even for a lossless file). Last, a transcode that
+# stays in GPU memory (NVDEC -> NVENC). Video files go to a temporary directory and are deleted; only logs and MD5 lists stay.
 V="$1"; O="$2"
 N=300
-PSNR_MIN=25
+PSNR_MIN=40
 SRC="testsrc2=size=1920x1080:rate=60,format=yuv420p"
 R="$O/ffmpeg_check.txt"
 : > "$R"
@@ -84,7 +85,8 @@ for enc in h264_nvenc hevc_nvenc av1_nvenc; do
     rc=$?
     if [ $rc -ne 0 ]; then bad "$enc: rc $rc (ff-$enc.log)"; continue; fi
     frames=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$out")
-    psnr=$(ff -i "$out" -f lavfi -i "$SRC" -frames:v $N -lavfi "[0:v][1:v]psnr" -f null - 2>&1 |
+    psnr=$(ff -i "$out" -f lavfi -i "$SRC" -frames:v $N \
+        -lavfi "[0:v]settb=1/60,setpts=N[a];[1:v]settb=1/60,setpts=N[b];[a][b]psnr" -f null - 2>&1 |
         grep -oE 'average:[0-9.inf]+' | tail -n 1 | cut -d: -f2)
     if [ "$frames" = "$N" ] && [ -n "$psnr" ] && awk -v p="$psnr" -v m=$PSNR_MIN 'BEGIN{exit !(p=="inf" || p+0>=m)}'
     then ok "$enc: $frames Bilder, PSNR $psnr dB, $(stat -c %s "$out") Bytes"
