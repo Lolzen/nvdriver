@@ -224,6 +224,73 @@ jobs:
           path: reports/vm-adapter*
           if-no-files-found: ignore
 
+  validate-all-offline:
+    # review/general: tools/validate_all.sh --offline, every step but `live` (which loads the module into the host
+    # kernel and so runs on the hardware host). Same setup as qemu-guest; the module is built with the IBT rule
+    # enforced. The step logs are uploaded.
+    name: validate_all.sh --offline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      NV_RS_KERNEL_IBT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install QEMU, BusyBox, a generic kernel and its headers
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list*
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential binutils bc bison flex libelf-dev dwarves \
+            zstd kmod cpio busybox-static qemu-system-x86 \
+            linux-headers-generic linux-image-generic
+          hdr=$(ls -d /usr/src/linux-headers-*-generic 2>/dev/null | sort -V | tail -1)
+          test -n "$hdr" || { echo "no generic headers found"; exit 2; }
+          kv=${hdr##*/linux-headers-}
+          test -e "/boot/vmlinuz-$kv" || { echo "no kernel image for $kv"; ls /boot; exit 2; }
+          echo "guest kernel $kv"
+          echo "KERNEL_OUTPUT=$hdr" >> "$GITHUB_ENV"
+          echo "KERNEL_UNAME=$kv" >> "$GITHUB_ENV"
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+              | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            ls -l /dev/kvm
+          else
+            echo "::notice title=No KVM::/dev/kvm is missing; the guests run with NV_RS_VM_ACCEL=tcg"
+            echo "NV_RS_VM_ACCEL=tcg" >> "$GITHUB_ENV"
+          fi
+      - name: Install the pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          pin=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          test -n "$pin"
+          rustup toolchain install "$pin" --profile minimal \
+            --component rustfmt --component clippy --target x86_64-unknown-none
+          rustc --version | grep -q "^rustc $pin" || { echo "unexpected rustc: $(rustc --version)"; exit 2; }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install python dependencies of the offline checks
+        run: python3 -m pip install --disable-pip-version-check -r requirements-ci.txt
+      - name: validate_all.sh --offline
+        run: bash tools/validate_all.sh --offline
+      - name: Upload the step logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: validate-logs
+          path: |
+            target/validate-logs
+            reports/vm-adapter*
+          if-no-files-found: ignore
+
   lint:
     name: actionlint + ruff error subset
     runs-on: ubuntu-24.04
@@ -273,7 +340,7 @@ jobs:
   build-gate:
     name: build-gate
     runs-on: ubuntu-24.04
-    needs: [rust-and-fixtures, offline-python, kernel-modules, qemu-guest, lint]
+    needs: [rust-and-fixtures, offline-python, kernel-modules, qemu-guest, validate-all-offline, lint]
     if: always()
     timeout-minutes: 5
     steps:
