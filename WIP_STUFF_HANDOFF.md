@@ -64,8 +64,8 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
     für Fälle ohne eigenes X: 12, 13, 24. Gewünscht vom Nutzer, wenn er auf nvdriver ist und X erhalten bleibt.
   - **X11-Tests (laufende Sitzung):** Alias `nvdNN`, kein Neustart. Je Test in Alias-Kommentar und `nvhelp` angeben:
     „nur nvdriver“ oder „nvdriver oder Stock“. Unter Stock (`nv_preflight any`) heißt das Archiv `…-stock` und dient
-    als Vergleichsbasis; Trace-Schalter von `nvidia_rs` entfallen dort (`nv_trace`). Stand: 17, 18, 19, 22, 23
-    nvdriver oder Stock; 12, 13, 20 nur nvdriver.
+    als Vergleichsbasis; Trace-Schalter von `nvidia_rs` entfallen dort (`nv_trace`). Stand: 17, 18, 19, 22, 23,
+    24 (`nvd24`; unter nvdriver nur mit Replayable Faults geladen) nvdriver oder Stock; 12, 13, 20 nur nvdriver.
   - **Hilfsskripte** (`uvm_mm_check.py`, `uuid_check.py`, `uuid_check_running.py`, `hmm_check.py`, `nvrs-perf.py`)
     liegen in `wip/` auf `wip-tools`; `nv_helper` nimmt sie von dort (Rückfall `/home/gee`). Neue Hilfsskripte ebenso.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
@@ -362,6 +362,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+
+- **`nvd24` (wip-tools):** Fall 24 läuft auch unter Stock (Vergleichslauf, Archiv `nvrs-diag24-stock.tar.gz`) und
+  schreibt `xid.txt` (Zahl der Xid-Zeilen, verschiedene FaultVAs, Zeilen nach Testende). Für den offenen Vergleich der
+  106 Xid-31-Zeilen: im Stock-Desktop `nvd24`. Nutzer führt es bei Gelegenheit aus; derzeit auf nvdriver.
 
 - **H3e belegt:** `nvt24` mit dem korrigierten `hmm_check.py` PASS, auch die Invalidierung nach `MADV_DONTNEED`.
   Offen: Xid-31-Zahl beim read-only-Abbruch gegen Stock (106 Zeilen, z. T. nach Prozessende); CUDA im Desktop
