@@ -192,6 +192,12 @@ void nv_rs_hmm_dma_unmap(void *dev_ptr, u64 dma)
     put_device(dev);
 }
 
+/* the page hmm_range_fault returned may be written through (HMM_PFN_WRITE) */
+bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
+{
+    return (hmm_pfn & HMM_PFN_VALID) && (hmm_pfn & HMM_PFN_WRITE);
+}
+
 #else /* no HMM mirror or MMU notifiers: UVM_IS_CONFIG_HMM() is false and pageable access stays off */
 
 struct nv_rs_hmm_notifier {
@@ -237,6 +243,11 @@ u64 nv_rs_hmm_dma_map(u32 gpu_id, u64 hmm_pfn, void **dev_out)
 
 void nv_rs_hmm_dma_unmap(void *dev_ptr, u64 dma)
 {
+}
+
+bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
+{
+    return false;
 }
 
 #endif

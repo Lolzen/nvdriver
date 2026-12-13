@@ -3480,6 +3480,7 @@ pub(crate) unsafe fn service_replayable_faults(
             a.pages_mapped = a.pages_mapped.saturating_add(b.pages_mapped);
             a.already_mapped = a.already_mapped.saturating_add(b.already_mapped);
             a.cancelled = a.cancelled.saturating_add(b.cancelled);
+            a.deferred = a.deferred.saturating_add(b.deferred);
             if b.replay_issued != ReplayType::None {
                 a.replay_issued = b.replay_issued;
             }
@@ -3510,6 +3511,25 @@ pub extern "C" fn nv_rs_modeset_register_gpu(
 #[unsafe(no_mangle)]
 pub extern "C" fn nv_rs_modeset_unregister_gpu(_gpu_id: u32) -> bool {
     true
+}
+
+/// Completes the held fault batches of the native and the GSP-RM rings: `resolved` gives each GPU's
+/// deferred results. The caller holds the RM API node lock.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn complete_deferred_faults(
+    resolved: &mut impl FnMut(u32) -> nv_rs_core::uvm::replayable_faults::BatchTally,
+) -> nv_rs_core::uvm::replayable_faults::CompletedBatches {
+    let mut done = nv_rs_core::uvm::replayable_faults::CompletedBatches::default();
+    unsafe { (&mut *ptr::addr_of_mut!(LIVE_ENGINES)).complete_deferred_faults(resolved, &mut done) };
+    crate::ga10x_faults::complete_all(resolved, &mut done);
+    done
+}
+
+#[cfg(nv_rs_edu_guest)]
+pub(crate) unsafe fn complete_deferred_faults(
+    _resolved: &mut impl FnMut(u32) -> nv_rs_core::uvm::replayable_faults::BatchTally,
+) -> nv_rs_core::uvm::replayable_faults::CompletedBatches {
+    nv_rs_core::uvm::replayable_faults::CompletedBatches::default()
 }
 
 #[cfg(nv_rs_edu_guest)]

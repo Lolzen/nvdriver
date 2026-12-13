@@ -342,3 +342,27 @@ PCIe.
   (`ReplayableFaultRing::held_batch`), nothing new is fetched, and `complete_deferred` issues them once the deferred
   faults' results are known. The per-fault accounting is one type, `BatchTally`, for both passes.
 - Inert: no mapper returns `Defer` before H3b part 2, which also guarantees that every held batch completes.
+
+### 11.8 H3b, part 2 (kernel: the deferred pass, still inert)
+
+- **Defer** [S: `service_fault_batch_dispatch`, `uvm_gpu_replayable_faults.c:1940-2000`]: a fault outside every managed
+  range resolves to its VA space by instance block (§11.7). If that VA space has pageable memory access, the mapper
+  queues the fault (`DEFERRED`, at most one batch of 32 per ring) and returns `Defer`; otherwise it cancels, as before.
+- **The pass** (`uvm_node.c`, the fault worker): under the UVM lock it retains each deferred fault's mm
+  (`nv_rs_uvm_mm_retain`, which also keeps the VA-space file: the mm file's release waits for the last retainer).
+  Without our locks, under `mmap_read_lock` (taken first, `uvm_va_space_mm.h:155`), it checks the VMA
+  (`uvm_hmm_vma_is_valid`), finds or creates the HMM block and runs `hmm_range_fault` on the page
+  (`hmm_make_resident_cpu`, `uvm_hmm.c:2479`). It then retakes the locks (try only, as the worker always does) and
+  `nv_rs_hmm_lock`. If any page changed (`mmu_interval_read_retry`, or `-EBUSY`), the batch stays held and the next run
+  of the worker starts the pass again. Otherwise each page gets its DMA address for the GPU and its PTE (read-only
+  unless `HMM_PFN_WRITE`), and the held batches replay or cancel (`complete_deferred`). A fault whose mm is gone, whose
+  VMA is invalid or whose page cannot be had is cancelled.
+- **HMM blocks** [S: `hmm_va_block_find_create`, `uvm_hmm.c:603-689`]: per VA space and GPU, the 2 MiB-aligned block
+  around the fault clipped to its VMA and to the blocks around it, each with an MMU interval notifier, inserted under
+  `mmap_lock` as the module does (the notifier was registered at `UVM_INITIALIZE`; without that registration no block
+  is made). They go after the mm file's release saw the last retainer leave, before the mm is dropped
+  (`uvm_hmm_va_space_destroy`).
+- **Not yet (H3c)**: an invalidation only advances the notifier sequence. The GPU PTEs of an invalidated range stay
+  and its pages are neither unmapped from the GPU nor released from DMA until the VA space goes, so nothing may switch
+  pageable access on before H3c. The invalidation will need the GPU page tree under the UVM lock, which ranks above
+  `nv_rs_hmm_lock`; H3c has to resolve that ordering (the module takes the block lock inside the notifier).

@@ -49,5 +49,6 @@ void nv_rs_hmm_unlock(void);
  * valid until the notifier's invalidation, which unmaps it (uvm_hmm.c: struct page pointers dropped there). */
 u64 nv_rs_hmm_dma_map(u32 gpu_id, u64 hmm_pfn, void **dev_out);
 void nv_rs_hmm_dma_unmap(void *dev, u64 dma);
+bool nv_rs_hmm_pfn_writable(u64 hmm_pfn);
 
 #endif

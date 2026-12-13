@@ -691,6 +691,30 @@ pub trait FaultPageMapper {
     fn map_fault_page(&mut self, fault: &CoalescedFault) -> FaultMapResult;
 }
 
+/// What completing the held batches of several fault rings did ([`ReplayableFaultRing::complete_deferred`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CompletedBatches {
+    /// Batches that issued a replay.
+    pub replays: u32,
+    pub cancelled: u32,
+    /// The first cancelled fault, for the Xid of its channel, and its GPU.
+    pub first_cancelled: Option<(u32, CoalescedFault)>,
+}
+
+impl CompletedBatches {
+    /// Adds what `complete_deferred` returned for the ring of `gpu_id`.
+    pub fn add(&mut self, gpu_id: u32, result: (ReplayType, u32, Option<CoalescedFault>)) {
+        let (replay, cancelled, first_cancelled) = result;
+        if replay != ReplayType::None {
+            self.replays += 1;
+        }
+        self.cancelled = self.cancelled.saturating_add(cancelled);
+        if self.first_cancelled.is_none() {
+            self.first_cancelled = first_cancelled.map(|fault| (gpu_id, fault));
+        }
+    }
+}
+
 /// Outcome of one `service_batch` pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServiceSummary {
