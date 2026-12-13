@@ -36,12 +36,12 @@ für `wip-stuff2`.
 | CUDA im Desktop-Betrieb | [HW] nvdiag 12 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt. Teilbeleg 2026-12-14: nvdiag 12 auf `b81865c4` an der Konsole (sddm aus) grün, im Desktop noch nicht |
 | mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
 | VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (Build-Lücke) |
-| Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 | `wip-stuff2` `02504067`, srcversion `2E71E326A95E9E40835A283` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (sddm-Login selbst nicht eigens geprüft; die Sitzung lief darüber) |
-| Vsync 144 Hz (NV9010) | [HW] nvdiag 18 | `wip-stuff2` `02504067` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (enthält NV9010 als Blatt `a29038aa`, noch nicht `2f881c70`) |
-| OpenGL ohne root (#1206) | [HW] nvdiag 18 | `wip-stuff2` `02504067` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (`glxinfo`, `glxgears`, `vkcube` als gee) |
+| Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (3 Monitore korrekt laut Nutzer; sddm-Login darüber) |
+| Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxgears` 144,31 / 143,86 FPS) |
+| OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). Sichtprüfung „sauber“ vom Nutzer nicht beantwortet |
 | Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 | `wip-stuff` `42cbc998` | **neu zu belegen** |
 | Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers | `wip-stuff`, 2026-12-10 | **neu zu belegen** |
-| 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 | `wip-stuff2` `02504067` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
+| 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
 | 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
 | 615-4 Sauberes Entladen | — | — | offen → nvdiag 20 |
 | 615-4 Suspend ohne / mit Desktop | — | — | offen → nvdiag 21 / 22 (erwartet [ANN]: 22 scheitert, GSP-RM wird beim Resume kalt gebootet) |
@@ -51,6 +51,18 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+
+- **[HW] nvdiag 18, 00:04–00:05, im Desktop:** Build `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D`; geladene = Repo-srcversion. Dasselbe Laden wie `nvtall`
+  (mit `ga10x_replayable_faults=1`), **ohne Neustart dazwischen**: Fall 12 und 24 liefen in derselben Sitzung davor
+  (Kernel-Log zeigt ihre Xid-31-Zeilen bei 62 s; sddm-Login bei 118 s; 18 von 267 bis 359 s). Quelle:
+  `nvrs-diag18.tar.gz`.
+  - Bild: X auf DP-0, DP-4 (primär), DP-2, je 1920×1080; DRM `card0-DP-1..3` verbunden, EDID 256 B, `enabled=disabled`
+    (Ausgabe über NVKMS, erwartet). Antwort „alle Monitore korrekt: **j**“ (der seit Fall 19 dunkle Monitor zeigt
+    nach dem Neuladen wieder Bild). „glxgears/vkcube sauber“ nicht beantwortet.
+  - GL/Vulkan: OpenGL 4.6.0 NVIDIA 615.71.09, `vulkaninfo` rc 0, `vkcube` 10 s (rc 124). `glxgears` 144,31 / 143,86 FPS
+    mit Vsync, 4604 / 4599 ohne (vorher ~5500; andere Last, keine Bewertung).
+  - Gesundheit: Taint 12288 vorher und nachher. RM-Fehlerantworten in der ganzen Sitzung nur `0x12a` → `0x56` 2×
+    (bekannt). Kein Oops; die einzigen Xid sind die 54× Xid 31 aus Fall 24.
 
 - **[HW] `nvtall` (nvdiag 12 und 24 an der Konsole, ein Laden mit `ga10x_replayable_faults=1`), 00:00–00:01:**
   Build `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D`; geladene = Repo-srcversion. Laden ohne Befund (Modul, `/dev/nvidia-uvm`, Parameter `Y`, kein „lost
