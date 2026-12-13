@@ -528,12 +528,17 @@ case "$1" in
     as_gee timeout 30 mpv --hwdec=nvdec --vo=gpu --gpu-api=vulkan --msg-level=all=debug --end=5 $V > $D/mpv-nvdec-vk.txt 2>&1
     echo "mpv nvdec vulkan rc=$?" >> $D/rc.txt
     nv_trace 0
+    # ffmpeg: NVDEC bit for bit against software, NVENC h264/hevc/av1, NVDEC -> NVENC in GPU memory (no window)
+    echo "nvdiag17 ffmpeg" > /dev/kmsg
+    as_gee bash "$(nv_helper ffmpeg_check.sh)" $V $D > /dev/null 2>&1
+    echo "ffmpeg_check rc=$?" >> $D/rc.txt
     echo "nvdiag17 end" > /dev/kmsg
     sleep 1
     kill $DPID; wait $DPID 2>/dev/null
     chown -R gee: $D
     cat $D/rc.txt $D/uuid_check.txt
     grep -h -E "Using hardware decoding|Using software decoding|Could not create device" $D/mpv-*.txt
+    cat $D/ffmpeg_check.txt
     nv_pack 17$NV_SFX
     echo "fertig: /home/gee/nvrs-diag17$NV_SFX.tar.gz"
     ;;
@@ -927,7 +932,7 @@ Aus der laufenden nvdriver-Sitzung, lädt Stage 1 neu (X-Sitzung endet, Login ko
 In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das geladene Modul:
   nvd12  CUDA und H2                                                      nur nvdriver
   nvd13  hwmon (sensors)                                                  nur nvdriver
-  nvd17  UUID CUDA = Vulkan, mpv nvdec                                    nvdriver oder Stock
+  nvd17  UUID CUDA = Vulkan, mpv nvdec, ffmpeg NVDEC/NVENC                nvdriver oder Stock
   nvd18  A1: Monitore, Modi, GL/Vulkan, Vsync (fragt nach)                nvdriver oder Stock
   nvd24  HMM-Test ohne Neuladen; unter Stock der Vergleichslauf (Xid-Zahl) nvdriver (mit Replayable Faults) oder Stock
   nvd19  Hotplug je Ausgang, Cold-Plug, DPMS (fragt nach)                 nvdriver oder Stock
