@@ -41,7 +41,7 @@ für `wip-stuff2`.
 | Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxgears` 144,31 / 143,86 FPS) |
 | OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). kein Flackern/Zucken (Nutzer, nachgereicht) |
 | Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 | `wip-stuff` `42cbc998` | **neu zu belegen** |
-| Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers | `wip-stuff`, 2026-12-10 | **neu zu belegen** |
+| Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers (2026-12-14) | `wip-stuff2` `b81865c4` (Zuordnung über die Zeit: Desktop-Sitzung seit `nvt24`, kein Log) | belegt (zwei Sitzungen, ~15 und ~30 min, ohne gemeldeten Fehler) |
 | 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
 | 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
 | 615-4 Sauberes Entladen | — | — | offen → nvdiag 20 |
@@ -52,6 +52,11 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+
+- **[HW] Vulkan/Proton, MTG Arena (Angabe des Nutzers):** zweimal gestartet, eine Runde ~15 min, danach länger
+  (vorsichtig ~30 min), ohne gemeldeten Fehler. Build über die Zeit zugeordnet: die Desktop-Sitzung nach `nvt24`/
+  `nvstart` lief durchgehend auf `b81865c4` (srcversion `9056297F…`, belegt durch nvdiag 12/13/17 in derselben
+  Sitzung). Kein eigenes Archiv, kein Kernel-Log.
 
 - **[HW] nvdiag 17 mit ffmpeg, zweiter Lauf (PSNR nach Bildindex):** Build `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D`; geladene = Repo-srcversion, Repo
   HEAD `6bacf0f4`. **RESULT PASS.** NVDEC (`-hwaccel cuda`, `h264_cuvid`) wieder 300 Bilder bitgleich mit Software.

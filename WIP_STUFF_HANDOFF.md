@@ -398,6 +398,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 
 ### 2026-12-14
 
+- **MTG Arena** (Proton/Vulkan) auf `b81865c4`: ~15 + ~30 min ohne Fehler (Angabe des Nutzers). Nutzer startet neu
+  und führt `nvtrest` aus.
+
 - **`nvtrest`** (wip-tools): Konsolen-Fälle 11, 14, 10 in einem Lauf mit einem Neustart, Archiv
   `nvrs-tty11-14-10.tar.gz`. Fall 15 entfällt dafür (nvdec ist über ffmpeg in Fall 17 belegt).
 
