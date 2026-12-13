@@ -262,6 +262,10 @@ struct nv_rs_kms_ops {
 				    struct module *release_owner);
 	void (*free_memory)(struct nv_rs_kms_device *dev,
 			    struct nv_rs_kms_memory *mem);
+	/* The GPU goes: system memory keeps its pages and kernel mapping for the consumers still holding them, and
+	 * leaves the device; free_memory(NULL, mem) frees it later. Video memory is freed at once. */
+	void (*disown_memory)(struct nv_rs_kms_device *dev,
+			      struct nv_rs_kms_memory *mem);
 
 	int (*commit_head)(struct nv_rs_kms_device *dev,
 			   const struct nv_rs_kms_head_commit *commit);
