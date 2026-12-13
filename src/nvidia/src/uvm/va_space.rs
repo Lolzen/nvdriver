@@ -2306,6 +2306,7 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
                 client: channel.client,
                 object: channel.object,
                 token: channel.token,
+                instance: channel.instance,
                 ranges: [0; MAX_CHANNEL_RESOURCES],
                 resource_count: channel.resource_count,
             });
