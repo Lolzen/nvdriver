@@ -385,13 +385,21 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 - **Sicherheit:** UUID-Maskierung vor jeder Ausgabe und im Archiv (beide Formen, mit und ohne Bindestriche);
   Gesundheitsprüfung (Taint, D-Prozesse) vor und nach jedem Fall, Abbruch statt Weitermachen bei einem D-Prozess;
   Neustart nur über den bestehenden Weg (`nv_reboot`, bei hängendem Treiber sysrq).
-- **Offen zu klären:** Ort (eigenes Repo oder `tools/` upstream; die Fälle sind heute auf die Maschine des Nutzers
-  zugeschnitten: Pfade `/home/gee`, PCI-Adresse, sddm/runit), Konfigurationsdatei für diese Werte, Sprache der
-  Ausgabe.
+- **Entschieden (Nutzer, 2026-12-14; vorerst nur Notizen, nichts bauen):**
+  - **Ort:** upstream unter `tools/`.
+  - **Keine Konfigurationsdatei:** nichts Maschinenspezifisches fest einbauen (heute `/home/gee`, PCI-Adresse,
+    sddm/runit), sondern selbst ermitteln: Benutzer und Sitzung (`DISPLAY`/`XAUTHORITY` aus der laufenden Sitzung),
+    GPU über sysfs/`lspci`, Pfade relativ zum Repo. Möglichst allgemeine Werkzeuge ohne feste Anbindung; wo etwas
+    unbedingt eine Abhängigkeit braucht, mehrere Fälle abdecken (z. B. Init-System: systemd, runit, OpenRC, sysvinit;
+    Display-Manager: sddm, gdm, lightdm, keiner).
+  - **Ausgabe:** Englisch.
 
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+
+- §8a: Entscheidungen des Nutzers eingetragen (Ort `tools/`, keine Konfigurationsdatei, sondern Erkennen und
+  mehrere Fälle abdecken, Ausgabe Englisch). Bleibt Notiz.
 
 - **Nebenprojekt Bring-up-Testsuite** als §8a aufgenommen (Wunsch des Nutzers). Fall 17: ffmpeg ist der Standard,
   mpv nur noch Ersatz ohne ffmpeg oder mit `nvd17 mpv` (`wip-tools` `ba2888f4`).
