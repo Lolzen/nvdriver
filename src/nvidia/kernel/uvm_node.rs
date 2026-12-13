@@ -2962,6 +2962,16 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mm_enabled(file: *mut UvmFile) -> bool {
     unsafe { valid(file) && (&*file).mm_enabled(&environment()) }
 }
 
+/// Whether `file` is a VA space with pageable memory access: the C side then registers the MMU notifiers on its mm
+/// after `UVM_INITIALIZE` (`uvm_va_space_mm_register`, HMM H3a). False until H3 is switched on ([`HMM_SUPPORT`]).
+///
+/// # Safety
+/// `file` was initialized; the caller holds the UVM lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_file_pageable_access(file: *mut UvmFile) -> bool {
+    unsafe { valid(file) && (&*file).pageable_access(&environment()) }
+}
+
 /// Whether `file` became the holder of another file's mm (`UVM_FD_MM`) in `UVM_MM_INITIALIZE`.
 ///
 /// # Safety

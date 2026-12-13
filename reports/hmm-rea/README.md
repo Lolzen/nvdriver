@@ -311,3 +311,18 @@ Stock migrates the pages to vidmem on a GPU fault (device-private pages, `migrat
 into the GPU page table where they are (CPU residency, remote GPU mapping), which stock also does when its policy keeps
 pages on the CPU. Migration is H4. Until then a CUDA kernel on `malloc()` memory works but reads system memory over
 PCIe.
+
+### 11.6 H3a (code, no caller yet)
+
+- `kernel-open/nvidia/hmm_adapter.c`/`.h` (new; facility: HMM): `nv_rs_hmm_register_mm` (`__mmu_notifier_register(NULL,
+  mm)` under the mmap_lock for write), `nv_rs_hmm_notifier_insert`/`_remove` (`mmu_interval_notifier`, cookie for H3c),
+  `nv_rs_hmm_vma_check` (`uvm_hmm_vma_is_valid`), `nv_rs_hmm_range_fault` (`mmu_interval_read_begin` + `hmm_range_fault`,
+  `HMM_PFN_REQ_FAULT` and `WRITE` on request, no device-private owner until H4), `nv_rs_hmm_read_retry`, `nv_rs_hmm_lock`,
+  `nv_rs_hmm_dma_map`/`_unmap` (no page reference: valid until the invalidation). The invalidate callback ignores
+  soft-dirty/release, refuses non-blockable ranges and advances the sequence under `nv_rs_hmm_mutex`; unmapping GPU
+  PTEs is H3c. Without `CONFIG_HMM_MIRROR` and `CONFIG_MMU_NOTIFIER` every entry point answers `-EOPNOTSUPP`.
+- `uvm_node.c`: the mm's retainers (`nv_rs_uvm_mm_retain`/`_release`, `mm_alive` set by the bind, cleared at the mm
+  file's shutdown, the release waits for the last retainer before `mmdrop`/`mmput`), `nv_rs_uvm_vma_is_managed`, and
+  after `UVM_INITIALIZE`, with no lock held, `nv_rs_hmm_register_mm` when the VA space has pageable access
+  (`nv_rs_uvm_file_pageable_access`, false until H3d); a failed registration leaves the VA space out of the
+  pageable-fault service.
