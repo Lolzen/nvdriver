@@ -31,7 +31,13 @@ alias nvt16='sudo bash "$NVDIAG" tty 16'        # NVDEC zero-copy, UUID
 alias nvt21='sudo bash "$NVDIAG" tty 21'        # Suspend ohne Desktop
 alias nvt24='sudo bash "$NVDIAG" tty 24 hmm'    # HMM H3e (lädt mit ga10x_replayable_faults=1)
 
-# --- Laufende X11-Sitzung (Terminal im Desktop), kein Neustart ---------------------------------------------------------
+# --- Aus der laufenden nvdriver-Sitzung: Stage 1 neu laden (X-Sitzung endet, Login kommt wieder), Test, Archiv ------
+# Kein Neustart. Nur nvdriver. Läuft abgekoppelt; Fortschritt in /home/gee/nvrs-ttyNN.log.
+alias nvr12='sync; sudo setsid -f bash "$NVDIAG" reload 12 </dev/null >/dev/null 2>&1'
+alias nvr13='sync; sudo setsid -f bash "$NVDIAG" reload 13 </dev/null >/dev/null 2>&1'
+alias nvr24='sync; sudo setsid -f bash "$NVDIAG" reload 24 hmm </dev/null >/dev/null 2>&1'
+
+# --- Laufende X11-Sitzung (Terminal im Desktop), kein Neustart, testet das gerade geladene Modul ---------------------------------------------------------
 alias nvd12='sudo bash "$NVDIAG" 12'            # nur nvdriver: CUDA und H2
 alias nvd13='sudo bash "$NVDIAG" 13'            # nur nvdriver: hwmon
 alias nvd17='sudo bash "$NVDIAG" 17 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"'   # nvdriver oder Stock
