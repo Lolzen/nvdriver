@@ -809,6 +809,10 @@ impl ModesetInterface {
 pub struct ModesetRegistry {
     gpus: [NvGpuInfo; NV_MAX_GPUS],
     open_refs: [u32; NV_MAX_GPUS],
+    /// Closes that gave up their open but still release it in the RM API node.
+    closing: [u32; NV_MAX_GPUS],
+    /// The GPU is being removed: it takes no new open ([`Self::begin_remove`]).
+    removing: [bool; NV_MAX_GPUS],
     count: usize,
     callbacks: Option<NvModesetCallbacks>,
 }
@@ -818,6 +822,8 @@ impl ModesetRegistry {
         Self {
             gpus: [NvGpuInfo::zeroed(); NV_MAX_GPUS],
             open_refs: [0; NV_MAX_GPUS],
+            closing: [0; NV_MAX_GPUS],
+            removing: [false; NV_MAX_GPUS],
             count: 0,
             callbacks: None,
         }
@@ -839,6 +845,8 @@ impl ModesetRegistry {
         }
         self.gpus[self.count] = info;
         self.open_refs[self.count] = 0;
+        self.closing[self.count] = 0;
+        self.removing[self.count] = false;
         self.count += 1;
         true
     }
@@ -850,8 +858,12 @@ impl ModesetRegistry {
                 let last = self.count - 1;
                 self.gpus[i] = self.gpus[last];
                 self.open_refs[i] = self.open_refs[last];
+                self.closing[i] = self.closing[last];
+                self.removing[i] = self.removing[last];
                 self.gpus[last] = NvGpuInfo::zeroed();
                 self.open_refs[last] = 0;
+                self.closing[last] = 0;
+                self.removing[last] = false;
                 self.count = last;
                 return true;
             }
@@ -886,34 +898,74 @@ impl ModesetRegistry {
         n
     }
 
-    pub fn open_gpu(&mut self, gpu_id: u32) -> Result<u32, i32> {
+    fn index_of(&self, gpu_id: u32) -> Option<usize> {
         let mut i = 0;
         while i < self.count {
             if self.gpus[i].gpu_id == gpu_id {
-                self.open_refs[i] = self.open_refs[i].saturating_add(1);
-                return Ok(self.open_refs[i]);
+                return Some(i);
             }
             i += 1;
         }
-        Err(-19) // -ENODEV
+        None
     }
 
-    /// Drops one open of `gpu_id`. A close this registration holds no open for (a session opened before the GPU was
-    /// removed and probed again at the same address, whose opens went with [`Self::unregister_gpu`]) is refused
-    /// (`-EINVAL`), so the caller does not release, and uncount, an open the successor never made.
-    pub fn close_gpu(&mut self, gpu_id: u32) -> Result<u32, i32> {
-        let mut i = 0;
-        while i < self.count {
-            if self.gpus[i].gpu_id == gpu_id {
-                if self.open_refs[i] == 0 {
-                    return Err(-22); // -EINVAL
-                }
-                self.open_refs[i] -= 1;
-                return Ok(self.open_refs[i]);
+    /// Takes an open of `gpu_id`, before the RM API node is opened: the open holds this registration, whose removal
+    /// waits for it ([`Self::in_use`]), so the node opened next, and released at close or on failure, is this
+    /// registration's. A GPU being removed takes no new open (`-ENODEV`), as stock's device list no longer has it.
+    pub fn open_gpu(&mut self, gpu_id: u32) -> Result<u32, i32> {
+        match self.index_of(gpu_id) {
+            Some(i) if !self.removing[i] => {
+                self.open_refs[i] = self.open_refs[i].saturating_add(1);
+                Ok(self.open_refs[i])
             }
-            i += 1;
+            _ => Err(-19), // -ENODEV
         }
-        Err(-19) // -ENODEV
+    }
+
+    /// Gives back an open of [`Self::open_gpu`] whose RM API node open failed.
+    pub fn cancel_open(&mut self, gpu_id: u32) {
+        if let Some(i) = self.index_of(gpu_id) {
+            self.open_refs[i] = self.open_refs[i].saturating_sub(1);
+        }
+    }
+
+    /// Drops one open of `gpu_id`. A close for which no open is held is refused (`-EINVAL`, or `-ENODEV` without a
+    /// registration), so the caller releases no RM API node open it did not take. A close that is accepted keeps the
+    /// registration in use until [`Self::close_done`], so the node it releases is still this registration's.
+    pub fn close_gpu(&mut self, gpu_id: u32) -> Result<u32, i32> {
+        let Some(i) = self.index_of(gpu_id) else {
+            return Err(-19); // -ENODEV
+        };
+        if self.open_refs[i] == 0 {
+            return Err(-22); // -EINVAL
+        }
+        self.open_refs[i] -= 1;
+        self.closing[i] = self.closing[i].saturating_add(1);
+        Ok(self.open_refs[i])
+    }
+
+    /// An accepted [`Self::close_gpu`] released its RM API node open.
+    pub fn close_done(&mut self, gpu_id: u32) {
+        if let Some(i) = self.index_of(gpu_id) {
+            self.closing[i] = self.closing[i].saturating_sub(1);
+        }
+    }
+
+    /// Starts the removal of `gpu_id`: it takes no new open. Returns whether it is registered.
+    pub fn begin_remove(&mut self, gpu_id: u32) -> bool {
+        match self.index_of(gpu_id) {
+            Some(i) => {
+                self.removing[i] = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `gpu_id` still has an open, or a close still releasing one.
+    pub fn in_use(&self, gpu_id: u32) -> bool {
+        self.index_of(gpu_id)
+            .is_some_and(|i| self.open_refs[i] != 0 || self.closing[i] != 0)
     }
 
     pub fn set_callbacks(&mut self, cb: Option<NvModesetCallbacks>) -> i32 {
@@ -1191,6 +1243,45 @@ mod tests {
         assert_eq!(reg.close_gpu(0x0000_b300), Err(-22));
         assert_eq!(reg.open_gpu(0x0000_b300), Ok(1));
         assert_eq!(reg.close_gpu(0x0000_b300), Ok(0));
+        reg.close_done(0x0000_b300);
+        assert!(!reg.in_use(0x0000_b300));
+    }
+
+    /// Stock 615 `nv_pci_remove` waits until the device's usage count is 0 before it goes (`nv-pci.c:2822-2858`), so
+    /// no successor exists while an open or close of the old registration is in flight.
+    #[test]
+    fn a_registration_stays_until_its_opens_and_closes_are_done() {
+        let mut reg = ModesetRegistry::new();
+        let gpu = NvGpuInfo {
+            gpu_id: 0x0000_b300,
+            ..NvGpuInfo::zeroed()
+        };
+        assert!(reg.register_gpu(gpu));
+        // an open holds the registration before the RM API node is opened; a failed node open gives it back
+        assert_eq!(reg.open_gpu(0x0000_b300), Ok(1));
+        reg.cancel_open(0x0000_b300);
+        assert!(!reg.in_use(0x0000_b300));
+        assert_eq!(reg.open_gpu(0x0000_b300), Ok(1));
+        assert_eq!(reg.open_gpu(0x0000_b300), Ok(2));
+        // the removal refuses new opens and waits for the two held ones
+        assert!(reg.begin_remove(0x0000_b300));
+        assert!(!reg.begin_remove(0x0000_b400));
+        assert_eq!(reg.open_gpu(0x0000_b300), Err(-19));
+        assert!(reg.in_use(0x0000_b300));
+        assert_eq!(reg.close_gpu(0x0000_b300), Ok(1));
+        assert_eq!(reg.close_gpu(0x0000_b300), Ok(0));
+        // both closes still release their node opens: still in use
+        assert!(reg.in_use(0x0000_b300));
+        reg.close_done(0x0000_b300);
+        assert!(reg.in_use(0x0000_b300));
+        reg.close_done(0x0000_b300);
+        assert!(!reg.in_use(0x0000_b300));
+        assert_eq!(reg.close_gpu(0x0000_b300), Err(-22));
+        assert!(reg.unregister_gpu(0x0000_b300));
+        // a reprobe at the same address starts clean and takes opens again
+        assert!(reg.register_gpu(gpu));
+        assert!(!reg.in_use(0x0000_b300));
+        assert_eq!(reg.open_gpu(0x0000_b300), Ok(1));
     }
 
     /// [OGKM 615] `nv-gpu-info.h:36` puts `is_soc_disp` in the padding byte after `needs_numa_setup`.
