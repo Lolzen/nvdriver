@@ -3528,6 +3528,12 @@ pub extern "C" fn nv_rs_modeset_unregister_gpu(_gpu_id: u32) -> bool {
 }
 
 #[cfg(nv_rs_edu_guest)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_modeset_retire_gpu(_gpu_id: u32) -> bool {
+    true
+}
+
+#[cfg(nv_rs_edu_guest)]
 pub(crate) unsafe fn service_replayable_faults(
     _mapper: &mut impl nv_rs_core::uvm::replayable_faults::FaultPageMapper,
 ) -> Option<(nv_rs_core::uvm::replayable_faults::ServiceSummary, u32)> {

@@ -176,6 +176,7 @@ extern u32 nv_rs_rmapi_rc_recover_fault(u32 gpu_id, u64 inst_ptr, u32 xid_code,
 extern bool nv_rs_modeset_register_gpu(u32 gpu_id, u32 domain, u8 bus, u8 slot, u8 function,
                                        void *os_device_ptr);
 extern bool nv_rs_modeset_unregister_gpu(u32 gpu_id);
+extern bool nv_rs_modeset_retire_gpu(u32 gpu_id);
 extern u8 nv_rs_uvm_dma_bits_for_boot0(u32 boot0);
 
 struct nv_rs_gpu_nice_row {
@@ -10655,6 +10656,7 @@ static void nv_rs_rmapi_node_gpu_remove_dev(u32 domain, u8 bus, u8 slot, struct 
     struct device *dev = NULL;
     struct nv_rs_dmabuf_removal dmabuf_removal;
     u32 generation = 0;
+    u32 modeset_gpu_id;
 #ifdef CONFIG_PROC_FS
     struct proc_dir_entry *caps_dir = NULL;
 #endif
@@ -10669,9 +10671,25 @@ static void nv_rs_rmapi_node_gpu_remove_dev(u32 domain, u8 bus, u8 slot, struct 
         nv_rs_dmabuf_flush_unpins();
     }
     /* Notify modeset/DRM consumers BEFORE tearing down GSP/DMA/RM state so
-     * drm_atomic_helper_shutdown() and display channels can complete cleanly. */
-    nv_rs_modeset_unregister_gpu((((u32)domain & 0xffffU) << 16) |
-                                 ((u32)bus << 8) | (u32)slot);
+     * drm_atomic_helper_shutdown() and display channels can complete cleanly
+     * (615.71.09 nv_pci_remove: nvidia_modeset_remove, nv-pci.c:2791). As stock
+     * (nv-pci.c:2822-2858), the removal then waits until the GPU's modeset opens,
+     * and closes still releasing one, are gone, so no successor at this address
+     * can be handed an open or a close of this one. */
+    modeset_gpu_id = (((u32)domain & 0xffffU) << 16) | ((u32)bus << 8) | (u32)slot;
+    if (nv_rs_modeset_unregister_gpu(modeset_gpu_id)) {
+        bool waited = false;
+
+        while (!nv_rs_modeset_retire_gpu(modeset_gpu_id)) {
+            if (!waited)
+                pr_err("nvidia_rs: Attempting to remove device %04x:%02x:%02x with a modeset open; waiting for it to close\n",
+                       domain, bus, slot);
+            waited = true;
+            msleep(500);
+        }
+        if (waited)
+            pr_err("nvidia_rs: Continuing with GPU removal for device %04x:%02x:%02x\n", domain, bus, slot);
+    }
     mutex_lock(&nv_rs_rmapi_lock);
     if (pdev)
         nv_rs_dmabuf_drop_pdev_pins(pdev);
