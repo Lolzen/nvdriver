@@ -318,10 +318,9 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
     `nvidia-modprobe -u` (endet mit 1, Stock-UVM ist maskiert) und öffnet `/dev/nvidia-uvm` nie. nvidia_rs hat dafür
     `uvm_sysfs_compat`, Stage 1 setzte es nicht. Fix `a4daa9e6` (Basis `5c2eb8f8`):
     (`reload_stage1.sh` und Boot-Hook laden mit `uvm_sysfs_compat=1`, der Hook prüft es bei geladenem Modul); Gate
-    grün. Weil der PR zu `pr/desktop-boot-615-v2` schon offen und von CodeRabbit durch ist, liegt der Fix auf dem
-    eigenen Branch `fix/stage1-uvm-sysfs-compat` und ist hier gemergt (`a59c5578`). **Offen:** `a4daa9e6` wurde
-    versehentlich auch auf `pr/desktop-boot-615-v2` gepusht (Kopf vorher `5c2eb8f8`); Entscheidung des Nutzers,
-    ob zurücksetzen (Force-Push) oder Revert.
+    grün. Der Commit steht auf `pr/desktop-boot-615-v2` (dort ist kein PR offen; der Nutzer hatte ihn mit einem
+    anderen Branch verwechselt) und zusätzlich auf `fix/stage1-uvm-sysfs-compat` (gleicher Commit); hier gemergt
+    (`a59c5578`).
   - VDPAU (Software-Dekodierung) und mpv `vkCreateDevice` → `VK_ERROR_INITIALIZATION_FAILED` weiter offen; im Trace
     nur Display-Controls des X-Servers (`0x730291` → `0x31` 42×, `0x73136a` unbekannt 9×). Fall 11 mit strace für
     beide mpv-Läufe an den Nutzer; erst nach dem UVM-Fix erneut laufen lassen (beide könnten an UVM hängen [ANN]).
