@@ -766,6 +766,15 @@ fn find(client: u32, object: u32) -> Option<Mirror> {
     find_slot(client, object).map(|idx| table()[idx])
 }
 
+/// The mirror of `parent` that `object` may be made under in GSP-RM: the caller's own (`owner`) and on the GPU the RM
+/// server put `object` on. A mirror with the same handles that another file left (a retained mirror), or one on
+/// another GPU, is not it: forwarding there would make the object on that owner's GPU.
+fn find_parent(node: &Node, client: u32, parent: u32, object: u32, owner: u64) -> Option<Mirror> {
+    let par = find(client, parent)?;
+    let gpu = node.classes.find(client, object)?.gpu_id;
+    (par.owner == owner && par.gpu == gpu).then_some(par)
+}
+
 fn find_root(gpu: u32, client: u32) -> Option<Mirror> {
     let hi = mirror_hi();
     table()[..hi]
@@ -5954,9 +5963,10 @@ fn post_alloc(
             || is_gsp_display_class(c)
             || is_gsp_sync_export_class(c) =>
         {
-            let Some(par) = find(client, parent) else {
-                // a binary-API object whose parent GSP-RM does not have (e.g. a subdevice allocated through 0x28
-                // without parameters): refuse it rather than leave a handle with no object, as for channels below
+            let Some(par) = find_parent(node, client, parent, object, owner) else {
+                // a binary-API object whose parent GSP-RM does not have for this caller on this GPU (e.g. a
+                // subdevice allocated through 0x28 without parameters): refuse it rather than leave a handle with no
+                // object, as for channels below
                 if matches!(class, 0x2081 | 0x2082) {
                     return node
                         .classes

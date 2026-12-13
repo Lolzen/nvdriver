@@ -761,6 +761,9 @@ pub(crate) struct Ga10xGsp {
     /// Saved GA100 factory HBM2e `HbmCoeff` when `ga100_hbm_ndiv` tuned the PLL (`0` = untouched).
     ga100_hbm_baseline: u32,
     seq_mismatch: u32,
+    /// RPCs that got no reply although the transport was running when they were issued: a reply timeout, a
+    /// receive or reply error, a request the queue did not take. A firmware refusal is a reply and does not count.
+    rpc_failures: u32,
     pub boot_id: nv_rs_core::gpu::chip_arch::BootId,
     pub fw_family: nv_rs_core::gpu::gsp_boot::GspFirmwareChipFamily,
     /// True when `NV_FUSE_STATUS_OPT_DISPLAY` (`0x21c04` Turing / `0x820c04` Ampere+) reports
@@ -3098,9 +3101,16 @@ impl Ga10xGsp {
             .map_err(|(e, _)| e)
     }
 
+    /// How many RPCs issued while the transport was running got no reply (see `rpc_failures`). A caller compares
+    /// two readings to tell whether any RPC in between was lost, whatever its own handling of the error was.
+    pub(crate) fn rpc_failures(&self) -> u32 {
+        self.rpc_failures
+    }
+
     /// One RPC with the request in `buf[..tx_len]`, carrying `Err((errno, published))` so callers
     /// distinguish pre-publication rejections (e.g. transport already stopped) from post-publication
     /// receive/reply failures (including `ENODEV` if a malformed reply stops the transport).
+    /// Every error after the running check is counted in `rpc_failures`.
     #[inline(never)]
     pub fn rpc_inplace_staged(
         &mut self,
@@ -3111,6 +3121,21 @@ impl Ga10xGsp {
         if !self.running || self.fatal {
             return Err((ENODEV, false));
         }
+        let r = self.rpc_inplace_running(function, buf, tx_len);
+        if r.is_err() {
+            self.rpc_failures = self.rpc_failures.wrapping_add(1);
+        }
+        r
+    }
+
+    /// [`Self::rpc_inplace_staged`] once the transport is known to be running.
+    #[inline(never)]
+    fn rpc_inplace_running(
+        &mut self,
+        function: u32,
+        buf: &mut [u8],
+        tx_len: usize,
+    ) -> Result<(u32, usize), (i32, bool)> {
         let tx_len = tx_len.min(buf.len());
         let r = if self.gmc {
             self.rpc_gmc(function, buf, tx_len)
