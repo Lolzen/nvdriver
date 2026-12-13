@@ -236,8 +236,20 @@ unsafe fn vblank_cb_alloc(
         };
         let st = vblank_cb_add(h_client, h_handle, gpu_id, head, p_proc, p_parm1, p_parm2);
         if st != NV_OK {
-            let _node_guard = RmapiNodeLockGuard::acquire();
-            crate::rmapi_node::release_modeset_object(h_client, h_handle);
+            // The reservation took the room its release needs, so this frees it; a failure is reported, not dropped.
+            let released = {
+                let _node_guard = RmapiNodeLockGuard::acquire();
+                crate::rmapi_node::release_modeset_object(h_client, h_handle)
+            };
+            if released != NV_OK {
+                vblank_trace(
+                    b"vblank cb alloc rollback: reservation not released (client, handle, add status, free status)\0",
+                    h_client,
+                    h_handle,
+                    st,
+                    released,
+                );
+            }
         }
         st
     }

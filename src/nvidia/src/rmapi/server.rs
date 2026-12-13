@@ -1724,6 +1724,13 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         status::OK
     }
 
+    /// Makes room in the pending-free list for `entries` resources, so a later free of at most that many resources
+    /// needs no allocation (the list only grows; `build_free_order` clears it without freeing). False when the room
+    /// cannot be allocated.
+    pub fn reserve_free_order(&mut self, entries: usize) -> bool {
+        self.order.reserve_total(entries)
+    }
+
     fn list_len(&self) -> usize {
         self.order.len()
     }
