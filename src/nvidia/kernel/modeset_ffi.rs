@@ -384,12 +384,12 @@ unsafe fn vblank_cb_retire(idx: usize) {
 }
 
 /// The retired registrations a free of `(h_client, target)` acknowledges that still have a dispatch running their
-/// callback, each with its generation: those of the callback object `target`, of the subtree below `target` (by the
-/// ancestors recorded at allocation), or every one of the client when `target` is its root. A registration retired by
-/// an overlapping free of the same object or subtree is included; one retired for another object of the client is
-/// not. Taken under `nv_rs_rm_api_lock`: dispatch only collects active slots under it, so after a slot is retired its
+/// callback, each with its generation: those of the callback object `target`, and with `subtree` (a generic free) also
+/// those below `target` (by the ancestors recorded at allocation) or every one of the client when `target` is its
+/// root. A registration retired by an overlapping free of the same object or subtree is included; one retired for
+/// another object of the client is not, and handle 0 names none. Taken under `nv_rs_rm_api_lock`: dispatch only collects active slots under it, so after a slot is retired its
 /// registration's in-flight count only falls, and the slot is reused (new generation) only at count 0.
-unsafe fn vblank_cb_drain_mask(h_client: u32, target: u32) -> VblankDrain {
+unsafe fn vblank_cb_drain_mask(h_client: u32, target: u32, subtree: bool) -> VblankDrain {
     unsafe {
         let mut drain = VblankDrain {
             mask: 0,
@@ -397,7 +397,8 @@ unsafe fn vblank_cb_drain_mask(h_client: u32, target: u32) -> VblankDrain {
         };
         for (i, cb) in vblank_cbs_mut().iter().enumerate() {
             let v = NVOS61_VBLANK_INFLIGHT[i].load(Ordering::Acquire);
-            let acknowledged = target == h_client || cb.h_vblank == target || cb.ancestors.contains(&target);
+            let acknowledged = target != 0
+                && (cb.h_vblank == target || (subtree && (target == h_client || cb.ancestors.contains(&target))));
             if !cb.active && cb.h_client == h_client && acknowledged && vblank_inflight_count(v) != 0 {
                 drain.mask |= 1 << i;
                 drain.gens[i] = vblank_inflight_gen(v);
@@ -440,7 +441,7 @@ unsafe fn vblank_cb_free(h_client: u32, h_handle: u32, guard: LockGuard) -> u32 
             let _node_guard = RmapiNodeLockGuard::acquire();
             crate::rmapi_node::release_modeset_object(h_client, h_handle)
         };
-        let mask = vblank_cb_drain_mask(h_client, h_handle);
+        let mask = vblank_cb_drain_mask(h_client, h_handle, false);
         drop(guard);
         vblank_cb_drain(mask);
         st
@@ -501,7 +502,7 @@ unsafe fn handle_nvos61_vblank_cb(nvos61: *mut u8, guard: LockGuard) {
             // of a handle the client has since reused for another object must not free that object and its subtree.
             // It changes nothing, as before, and returns once no retired registration of `hVblank` (an overlapping
             // remove of the same callback) still runs.
-            let mask = vblank_cb_drain_mask(h_client, h_vblank);
+            let mask = vblank_cb_drain_mask(h_client, h_vblank, false);
             drop(guard);
             vblank_cb_drain(mask);
             NV_OK
@@ -1275,7 +1276,7 @@ unsafe fn modeset_op_locked(ops_cmd: *mut core::ffi::c_void, op_raw: u32, guard:
         if let Some((h_client, h_object)) = free_client {
             // Whatever the status, return only once no retired callback of the freed object or subtree still runs:
             // this free's and those of an overlapping free of the same object or subtree that is still draining.
-            let mask = vblank_cb_drain_mask(h_client, h_object);
+            let mask = vblank_cb_drain_mask(h_client, h_object, true);
             drop(_guard);
             vblank_cb_drain(mask);
         }
