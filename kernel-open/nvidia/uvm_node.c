@@ -11,6 +11,8 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/sched/mm.h>
+#include <linux/spinlock.h>
+#include <linux/wait.h>
 #include <linux/slab.h>
 #include <linux/swiotlb.h>
 #include <linux/sysfs.h>
@@ -26,6 +28,7 @@
 #include "nv_rs_wq.h"
 #include "rmapi_node.h"
 #include "uvm_node.h"
+#include "hmm_adapter.h"
 
 #define NV_RS_UVM_MAP_EXTERNAL_ALLOCATION 0x21
 struct nv_rs_external_map_diagnostic {
@@ -50,6 +53,7 @@ extern int nv_rs_uvm_file_ioctl(void *file, u32 command, u8 *block, size_t lengt
                                 struct nv_rs_external_map_diagnostic *diagnostic, bool rm_lock_held);
 extern int nv_rs_uvm_file_tools_copy(void *file, u32 command, u8 *block, size_t length);
 extern bool nv_rs_uvm_file_mm_enabled(void *file);
+extern bool nv_rs_uvm_file_pageable_access(void *file);
 extern bool nv_rs_uvm_file_is_mm(void *file);
 extern void nv_rs_uvm_file_mm_shutdown(void *file);
 extern int nv_rs_uvm_file_mmap(void *file, void *vma, u64 start, u64 end,
@@ -775,6 +779,11 @@ int nv_rs_uvm_insert_page(void *vma_ptr, u64 addr, void *cpu_ptr)
  * - a VA-space file closed without an mm file drops the structure reference (uvm_va_space_destroy for
  *   UVM_VA_SPACE_MM_STATE_UNINITIALIZED).
  * mm and mm_uvm_file change under nv_rs_uvm_lock.
+ *
+ * HMM H3a: other users of the mm (the pageable-fault service, H3b) retain it with nv_rs_uvm_mm_retain while it is
+ * bound (uvm_va_space_mm_retain, uvm_va_space_mm.c:241-268) and release it with nv_rs_uvm_mm_release; closing the mm
+ * file stops new retainers, then waits for the last one before the mm goes (uvm_va_space_mm_shutdown's
+ * last_retainer_wait_queue, :424-426). mm_alive and mm_retained change under mm_lock.
  */
 struct nv_rs_uvm_handle {
     void *state;
@@ -782,7 +791,59 @@ struct nv_rs_uvm_handle {
     struct mm_struct *mm;
     /* mm file: the VA-space file it holds */
     struct file *mm_uvm_file;
+    /* VA-space file: the mm is bound (UVM_VA_SPACE_MM_STATE_ALIVE) and how many hold it */
+    spinlock_t mm_lock;
+    bool mm_alive;
+    unsigned int mm_retained;
+    wait_queue_head_t mm_wait;
+    /* VA-space file: __mmu_notifier_register succeeded on the mm (pageable access only) */
+    bool mm_notifier;
 };
+
+struct mm_struct *nv_rs_uvm_mm_retain(struct nv_rs_uvm_handle *va)
+{
+    struct mm_struct *mm = NULL;
+
+    if (!va)
+        return NULL;
+    spin_lock(&va->mm_lock);
+    if (va->mm_alive && va->mm) {
+        va->mm_retained++;
+        mm = va->mm;
+    }
+    spin_unlock(&va->mm_lock);
+    return mm;
+}
+
+void nv_rs_uvm_mm_release(struct nv_rs_uvm_handle *va)
+{
+    bool wake;
+
+    if (!va)
+        return;
+    spin_lock(&va->mm_lock);
+    if (!WARN_ON(va->mm_retained == 0))
+        va->mm_retained--;
+    wake = va->mm_retained == 0 && !va->mm_alive;
+    spin_unlock(&va->mm_lock);
+    if (wake)
+        wake_up(&va->mm_wait);
+}
+
+static bool nv_rs_uvm_mm_unretained(struct nv_rs_uvm_handle *va)
+{
+    bool none;
+
+    spin_lock(&va->mm_lock);
+    none = va->mm_retained == 0;
+    spin_unlock(&va->mm_lock);
+    return none;
+}
+
+bool nv_rs_uvm_vma_is_managed(struct vm_area_struct *vma)
+{
+    return vma && vma->vm_file && vma->vm_file->f_op == &nv_rs_uvm_fops;
+}
 
 static int nv_rs_uvm_open(struct inode *inode, struct file *file)
 {
@@ -795,6 +856,8 @@ static int nv_rs_uvm_open(struct inode *inode, struct file *file)
     handle = kzalloc(sizeof(*handle), GFP_KERNEL_ACCOUNT);
     if (!handle)
         return -ENOMEM;
+    spin_lock_init(&handle->mm_lock);
+    init_waitqueue_head(&handle->mm_wait);
     handle->state = kvzalloc(nv_rs_uvm_file_size(), GFP_KERNEL_ACCOUNT);
     if (!handle->state) {
         kfree(handle);
@@ -826,6 +889,10 @@ static int nv_rs_uvm_release(struct inode *inode, struct file *file)
         struct nv_rs_uvm_handle *va = handle->mm_uvm_file->private_data;
 
         nv_rs_uvm_file_mm_shutdown(va->state);
+        /* UVM_VA_SPACE_MM_STATE_RELEASED: no new retainers */
+        spin_lock(&va->mm_lock);
+        va->mm_alive = false;
+        spin_unlock(&va->mm_lock);
         mm = va->mm;
         va->mm = NULL;
     } else {
@@ -837,6 +904,10 @@ static int nv_rs_uvm_release(struct inode *inode, struct file *file)
     mutex_unlock(&nv_rs_uvm_lock);
     nv_rs_rmapi_node_unlock();
     if (handle->mm_uvm_file) {
+        struct nv_rs_uvm_handle *va = handle->mm_uvm_file->private_data;
+
+        /* the last retainer is done with the mm before it goes (uvm_va_space_mm_shutdown) */
+        wait_event(va->mm_wait, nv_rs_uvm_mm_unretained(va));
         /* uvm_va_space_mm_unregister's mmdrop, then uvm_release_mm's mmput and fput */
         if (mm) {
             mmdrop(mm);
@@ -962,6 +1033,7 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
     struct file *target_file = NULL;
     struct nv_rs_uvm_handle *other_handle = NULL;
     struct mm_struct *put_mm = NULL;
+    struct mm_struct *register_mm = NULL;
     void *mm_other = NULL;
     bool mm_same = false;
     bool need_rm_lock;
@@ -1029,6 +1101,9 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
                                   &diagnostic, need_rm_lock);
         if (cmd == NV_RS_UVM_MM_INITIALIZE && put_mm && !was_mm && nv_rs_uvm_file_is_mm(handle->state)) {
             /* bound: this file now holds the user reference and the VA-space file */
+            spin_lock(&other_handle->mm_lock);
+            other_handle->mm_alive = true;
+            spin_unlock(&other_handle->mm_lock);
             handle->mm_uvm_file = target_file;
             target_file = NULL;
             put_mm = NULL;
@@ -1039,6 +1114,7 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
         nv_rs_uvm_file_mm_enabled(handle->state)) {
         mmgrab(current->mm);
         handle->mm = current->mm;
+        register_mm = nv_rs_uvm_file_pageable_access(handle->state) ? current->mm : NULL;
     }
     /* Resolve the per-file layout under the lock, then read the final status after tools copy. */
     log_runtime = nv_rs_runtime_engines();
@@ -1051,6 +1127,16 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
     /* an unbound user reference and the target file go with no lock held */
     if (put_mm)
         mmput(put_mm);
+    /* uvm_va_space_mm_register's __mmu_notifier_register for pageable access, with none of our locks held (it takes
+     * the mmap_lock for write); without it the pageable-fault service leaves this VA space's faults alone */
+    if (register_mm) {
+        int nrc = nv_rs_hmm_register_mm(register_mm);
+
+        WRITE_ONCE(handle->mm_notifier, nrc == 0);
+        if (nrc)
+            pr_warn_ratelimited("nvidia_rs: UVM: mmu notifier registration failed (%d); no pageable faults for this VA space\n",
+                                nrc);
+    }
     if (target_file)
         fput(target_file);
     /* the tools commands that move data through user memory finish here, outside both locks */

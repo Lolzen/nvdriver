@@ -4390,6 +4390,12 @@ impl<const R: usize, const C: usize> KernelFile<R, C> {
         self.kind == 1 && self.va_space.mm_enabled(environment)
     }
 
+    /// A VA space with pageable memory access (`va_space->pageable.access_enabled`): `UVM_INITIALIZE` also registers
+    /// the MMU notifiers on its mm (`uvm_va_space_mm_register`, HMM H3a).
+    pub fn pageable_access(&self, environment: &Environment) -> bool {
+        self.kind == 1 && self.va_space.pageable_access(environment)
+    }
+
     /// The mm file bound to this VA space goes (`uvm_release_mm` -> `uvm_va_space_mm_unregister`):
     /// [`VaSpace::mm_shutdown`]. Nothing for a file that is not a VA space.
     pub fn mm_shutdown(&mut self, backend: &mut impl Backend) -> Result<(), Unavailable> {
