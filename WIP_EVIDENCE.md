@@ -51,6 +51,8 @@ für `wip-stuff2`.
 
 ### 2026-12-13
 
+- **[OFF] Review-Gate modeset-bridge `03728262`**: Run 49171454721 auf `review/modeset-bridge-cache` grün.
+
 - **[OFF] Gate `wip-stuff2` `1c5c51b6`** (master #1505, gmcapi-boot `81847695`/`64a6fc57`, modeset-bridge bis
   `4ef7ac6d`, Reload-Fix `5c6680da`): Run 49168885749 grün (gemeldet vom Nutzer). Nächster [HW]-Lauf auf diesem Stand.
 

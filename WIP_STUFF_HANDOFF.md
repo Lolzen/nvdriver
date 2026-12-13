@@ -119,7 +119,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
 | `pr/ga10x-gmcapi-boot-v2` | `64a6fc57` (auf master neu aufgesetzt, Force-Push mit OK; Fixes `81847695`, `64a6fc57`) | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
-| `pr/modeset-bridge-615-v2` | `4ef7ac6d` (+ master `1f37320d`; Fixes `0aba6d48`, `68ff943e`, `2a8bd408`, `4ef7ac6d`) | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
+| `pr/modeset-bridge-615-v2` | `03728262` (+ master `1f37320d`; Fixes `0aba6d48`, `68ff943e`, `2a8bd408`, `4ef7ac6d`, `03728262`) | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
 | `pr/desktop-boot-615-v2` | `5c2eb8f8` | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
 | `pr/gsp-rpc-events-per-release-v2` | `c0466c07` (+ master) | GSP-RPC-Events je Release | `pr/gsp-rpc-events-per-release` `42d3dfc3` (#964) | siehe unten |
 | `pr/disp-event-actions-v2` | `547055ef` (+ master) | NvDispApi `0xc3700901` CPU-seitig | `pr/disp-event-actions` `1f775cdf` | gestapelt auf `pr/gsp-rpc-events-per-release-v2`, unverändert |
@@ -356,6 +356,11 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **`pr/modeset-bridge-615-v2` auf `03728262` vorgespult** (CodeRabbit zu `4ef7ac6d`): das Userspace-Mapping von
+  NVKMS-Systemseiten bleibt cacheable wie der Kernel-vmap (`PAGE_KERNEL`); write-combined nur noch für BAR1/Vidmem.
+  Abweichung vom Stock-Wortlaut (`drm_gem_mmap_obj`: WC), auf x86 wirkungsgleich (PAT hält RAM write-back), auf arm64
+  kohärent. Review-Gate Run 49171454721 auf `review/modeset-bridge-cache` grün. Hier gemergt.
 
 - **`wip-tools` angelegt** (Regel oben): `nvdiag.sh` mit `tty`-Ablauf (Laden, Prüfen, Fall, Archiv, Neustart),
   `help`, Stock-Fällen (`-stock`), `nv_helper`, Fall 10 jetzt `nvrs-diag10`; Fälle 12, 13, 17 packen selbst. Aliase
