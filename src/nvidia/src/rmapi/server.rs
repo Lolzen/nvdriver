@@ -1584,8 +1584,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         };
         // The constructor's internal children (`Scope::internal`) are granted only while an empty table slot and its
         // pending-free-list entry are already held for each one: both are taken here, before the constructor runs,
-        // so every child it is granted can be inserted once it has succeeded. Without that room it is refused further
-        // children, as for a full table.
+        // so every child it is granted can be inserted once it has succeeded. Without room for all it may ask for it is
+        // refused its first child, as for a full table.
         let child_room = self.reserve_internal_children();
         let resource = Resource::new(
             request.root,
@@ -1705,8 +1705,11 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
 
     /// Holds room for the internal children of the constructor about to run, the new object's own slot (taken, still
     /// empty) aside: empty table slots, and the pending-free list for as many entries as the table then has slots
-    /// (the invariant of [`Self::alloc_resource_slot`]). Returns how many children that room admits, at most
-    /// [`INTERNAL_PER_REQUEST`]; 0 when the list cannot hold the table's slots.
+    /// (the invariant of [`Self::alloc_resource_slot`]). All or nothing: [`INTERNAL_PER_REQUEST`] children (the most
+    /// one constructor asks for) when that room is held, else 0. A constructor is therefore either granted every
+    /// child it asks for or refused at its first request, before it has changed any existing object on the strength
+    /// of an earlier grant (a channel that turned an existing group legacy with two shares and was then refused its
+    /// physical channel would leave the group holding shares nobody recorded).
     fn reserve_internal_children(&mut self) -> usize {
         // Best effort: a capped or exhausted table keeps the empty slots it has.
         let _ = self.resources.reserve_extra(INTERNAL_PER_REQUEST + 1);
@@ -1718,7 +1721,11 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             .iter()
             .filter(|entry| entry.is_none())
             .count();
-        empty.saturating_sub(1).min(INTERNAL_PER_REQUEST)
+        if empty > INTERNAL_PER_REQUEST {
+            INTERNAL_PER_REQUEST
+        } else {
+            0
+        }
     }
 
     /// Inserts a lightweight mirror `Resource` for an object that GSP-RM already allocated
