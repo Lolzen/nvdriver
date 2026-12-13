@@ -238,6 +238,24 @@ module_matches_mok() {
     return "${rc}"
 }
 
+# This helper loads nvidia_rs on the 580.178.04 path (no ga10x_gsp_rm), and the modeset bridge loads only when it is
+# built for that interface (NV_RS_MODESET_RELEASE 580.x, its MODULE_VERSION). A bridge built for a driver profile
+# (make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09) shares the output path, so the bridge this run would install
+# is checked here, before any module is replaced or the desktop is stopped.
+STAGE1_BRIDGE="${REPO_ROOT}/kernel-open/modeset_bridge/nvidia_rs_modeset_bridge.ko"
+[ -f "${STAGE1_BRIDGE}" ] || STAGE1_BRIDGE="${MOD_DIR}/nvidia_rs_modeset_bridge.ko"
+if [ -f "${STAGE1_BRIDGE}" ]; then
+    BRIDGE_RELEASE="$(modinfo -F version "${STAGE1_BRIDGE}" 2>/dev/null || true)"
+    case "${BRIDGE_RELEASE}" in
+        580.*) ;;
+        *)
+            echo "error: ${STAGE1_BRIDGE} is built for ${BRIDGE_RELEASE:-an unknown release}, not a 580 release;" \
+                "rebuild it with make modeset-bridge (NV_RS_MODESET_RELEASE unset or 580.x). Nothing was changed." >&2
+            exit 1
+            ;;
+    esac
+fi
+
 # Install freshly built & signed modules from repo if present, and ensure
 # required Stage 1 modules verify against the selected MOK before teardown.
 SIGN_TARGETS=()
