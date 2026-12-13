@@ -339,6 +339,13 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **Agent: HMM H3d** auf `pr/uvm-hmm-h3` (`2ca6f7c5`, Gate angestoßen; H3c `f7da4112`+`191b7cd0` grün): pageable
+  access an, solange eine GSP-RM-GPU ihren Replayable-Fault-Puffer registriert hat (`ga10x_replayable_faults=1`);
+  sonst bleibt alles wie bisher. Dazu `fix/stage1-extra-args` (`ca3ac437`, auf `pr/desktop-boot-615-v2`, Gate
+  angestoßen): `reload_stage1.sh` nimmt `NV_RS_EXTRA_ARGS`. H3e vorbereitet: Fall 18 + `hmm_check.py` (CUDA-Kernel auf
+  `malloc()`/`mmap()`-Speicher, Invalidierung per `MADV_DONTNEED`, Schreibzugriff auf read-only). Merge nach
+  `wip-stuff2` erst nach beiden grünen Gates.
+
 - **Agent: HMM H3c** auf `pr/uvm-hmm-h3` (`f7da4112`, Gate angestoßen): Invalidierung wie Stock synchron — GPU-PTEs
   löschen, TLB-Invalidate übers VF-Register abwarten, dann DMA freigeben; keine Seitenreferenz. Alle Schreiber der
   VF-Invalidate-Sequenz (TLB-Flush, VF-Replay) unter einer Host-Spinlock, damit der Notifier ohne RM-API-Sperre
