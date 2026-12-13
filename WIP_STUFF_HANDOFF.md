@@ -363,6 +363,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-14
 
+- **H3e belegt:** `nvt24` mit dem korrigierten `hmm_check.py` PASS, auch die Invalidierung nach `MADV_DONTNEED`.
+  Offen: Xid-31-Zahl beim read-only-Abbruch gegen Stock (106 Zeilen, z. T. nach Prozessende); CUDA im Desktop
+  (`nvd12`).
+
 - **nvdiag 18 auf dem neuen Build grün** (Desktop, 3 Monitore, Vsync 144, OpenGL/Vulkan als gee): die Desktop-Zeilen
   in `WIP_EVIDENCE.md` §1 wieder „belegt“. Lief in derselben Sitzung wie `nvtall`; dessen Neustart hat der Nutzer
   mit Strg-C abgebrochen (gewollt). Offen bleibt: `nvt24` mit dem korrigierten `hmm_check.py` (dafür `git pull`,
