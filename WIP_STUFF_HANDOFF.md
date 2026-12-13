@@ -361,6 +361,14 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ## 9. Logbuch (neueste oben)
 
+### 2026-12-14
+
+- **`nvtall` auf dem neuen Build** (`b81865c4`, srcversion `9056297F…`): Fall 12 grün (H2 belegt, CUDA an der
+  Konsole). Fall 24: HMM-Zugriffe, 10 Runden und read-only (700 wie Stock) richtig; 3 FAILs kamen vom Test
+  (`MAP_SHARED`), korrigiert in `wip-tools` `afe0bb31`. Nächster Schritt: `nvt24` mit dem korrigierten Test (prüft dann
+  die Invalidierung bei `MADV_DONTNEED` wirklich), danach `stage1` + `nvd18` im Desktop. Offen: Stock-Vergleich der
+  Xid-31-Zahl beim read-only-Abbruch (54 Zeilen).
+
 ### 2026-12-13
 
 - **nvdiag 18 lief auf dem alten Modul** (`02504067`, srcversion `2E71E326…`), nicht auf dem Build von `b81865c4`:

@@ -29,10 +29,11 @@ für `wip-stuff2`.
 |---|---|---|---|
 | 615-0 Gate `wip-stuff2` | [OFF] Run 49168885749 grün | `1c5c51b6` (2026-12-13, Integration abends; `9c5ade53` nur Handoff-Text) | belegt |
 | 615-1 Compute-Trial (GSP-RM 615 bootet, Parity-Digests = Stock, Leistung) | [HW] `run-20261209-135225` | `wip-stuff` `af04a89a` | **neu zu belegen** (Teilbeleg: `cuda_basic` im Desktop, nvdiag 12, s. u.; Parity-Suite und Leistung nicht) |
-| 615-H H0 Replayable Faults | [HW] `run-20261209-155907` | `wip-stuff` ab `bb3f223d` | **neu zu belegen** |
-| 615-H H2 `va_space_mm` | [HW] nvdiag 12 | `wip-stuff2` `1073d3dc` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
+| 615-H H0 Replayable Faults | [HW] nvdiag 24 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`ga10x_replayable_faults=Y`, ~4700 Fault-Batches bedient, GPU-Zugriffe auf Pageable-Speicher korrekt) |
+| 615-H H2 `va_space_mm` | [HW] nvdiag 12 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`uvm_mm_check` PASS 10/10) |
+| 615-H H3e HMM (CUDA auf `mmap()`-Speicher) | [HW] nvdiag 24 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **Teilbeleg:** CPU-beschriebener und unberührter Speicher, 10 Runden, Schreiben auf read-only = 700 wie Stock. Invalidierung (`MADV_DONTNEED`) mit diesem Lauf nicht prüfbar (Test nutzte `MAP_SHARED`, korrigiert in `wip-tools` `afe0bb31`) → nvt24 erneut |
 | hwmon über RUSD | [HW] nvdiag 13 | `wip-stuff2` `1073d3dc` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
-| CUDA im Desktop-Betrieb | [HW] nvdiag 12 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
+| CUDA im Desktop-Betrieb | [HW] nvdiag 12 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt. Teilbeleg 2026-12-14: nvdiag 12 auf `b81865c4` an der Konsole (sddm aus) grün, im Desktop noch nicht |
 | mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
 | VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (Build-Lücke) |
 | Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 | `wip-stuff2` `02504067`, srcversion `2E71E326A95E9E40835A283` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (sddm-Login selbst nicht eigens geprüft; die Sitzung lief darüber) |
@@ -48,6 +49,28 @@ für `wip-stuff2`.
 | 615-5 Spur-A2-Benchmarks | — | — | offen |
 
 ## 2. Log (neueste oben)
+
+### 2026-12-14
+
+- **[HW] `nvtall` (nvdiag 12 und 24 an der Konsole, ein Laden mit `ga10x_replayable_faults=1`), 00:00–00:01:**
+  Build `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D`; geladene = Repo-srcversion. Laden ohne Befund (Modul, `/dev/nvidia-uvm`, Parameter `Y`, kein „lost
+  RPCs“). Taint 12288 vor und nach beiden Fällen, kein D-Prozess, kein Oops. Quelle: `nvrs-tty12-24.tar.gz` (enthält
+  `nvrs-diag12.tar.gz`, `nvrs-diag24.tar.gz`; das einzeln hochgeladene `nvrs-diag12.tar.gz` ist inhaltsgleich).
+  - **Fall 12:** `uvm_mm_check` PASS (alle 10 Prüfungen, `pageableMemAccess` = 1 wie Stock 615). `cuda_basic` unter
+    strace, 5× nacheinander, 3× parallel: alle rc 0, `roundtrip_match True`, alle neun Ausgaben gleich. Kernel-Log nur
+    die drei erwarteten UVM-Status `0x40`, `0x17`, `0x5d` aus dem Check.
+  - **Fall 24 (H3e):** `hmm_check` RESULT FAIL (3), `cuda_basic` rc 0. Bestanden: `pageableMemoryAccess` 1; Kernel auf
+    CPU-beschriebenem Speicher (erste Seite, Stichprobe, letzte Seite); Kernel auf unberührtem Speicher (0 → 1);
+    zehn weitere Runden (11); Schreiben auf read-only-Speicher → 700 `CUDA_ERROR_ILLEGAL_ADDRESS` wie Stock, CPU-Wert
+    unverändert (2 = Wert vor `mprotect`).
+  - Die drei FAILs sind ein Testfehler, kein Treiberbefund: Pythons `mmap.mmap(-1, n)` ist `MAP_SHARED` (shmem);
+    `MADV_DONTNEED` behält dort die Daten, also liest die CPU danach 1 statt 0, die GPU macht daraus (2, 2), und der
+    read-only-Vergleich erwartete 1 statt des tatsächlichen Vorwerts 2. Folgerichtig für geteilten Speicher, aber die
+    Invalidierung ist damit nicht geprüft (eine veraltete GPU-Abbildung gäbe dasselbe Bild). Test auf `MAP_PRIVATE`
+    umgestellt, read-only vergleicht mit dem Vorwert (`wip-tools` `afe0bb31`).
+  - Kernel-Log 24: ~4700 bediente Fault-Batches; 54× `Xid 31` (62,50–62,77 s, ein Kanal, FaultVAs im Puffer `fresh`)
+    zum read-only-Schreiben. Ob Stock für denselben abgebrochenen Fault ebenso viele Xid-Zeilen schreibt, ist nicht
+    verglichen ([ANN] offen; Stock-Lauf von `hmm_check` fehlt).
 
 ### 2026-12-13
 
