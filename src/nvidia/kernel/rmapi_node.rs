@@ -5377,19 +5377,10 @@ pub(crate) unsafe fn release_modeset_object(client: u32, handle: u32) -> u32 {
         return nv_rs_core::rmapi::status::NOT_SUPPORTED.0;
     }
     let node = unsafe { &mut *node };
-    // With the kernel's OS and engine sides, as a generic free: objects below the reservation are torn down the same
-    // way, and a kernel callback event (`0x78`) among them has its queued invocations cancelled before this returns.
-    #[cfg(not(nv_rs_edu_guest))]
-    let st = node.free_placeholder_with(
-        &mut KernelOs,
-        unsafe { &mut *ptr::addr_of_mut!(LIVE_ENGINES) },
-        nv_rs_core::rmapi::server::KERNEL_MODESET_OWNER,
-        client,
-        handle,
-    );
-    #[cfg(nv_rs_edu_guest)]
-    let st = node.free_placeholder(nv_rs_core::rmapi::server::KERNEL_MODESET_OWNER, client, handle);
-    st.0
+    // A leaf free: nothing can be allocated beneath the reservation (`server::is_childless_class`), so no event
+    // cancellation, which would wait for a running callback, happens under the RM locks the caller holds.
+    node.free_placeholder(nv_rs_core::rmapi::server::KERNEL_MODESET_OWNER, client, handle)
+        .0
 }
 
 /// Writes the ancestors of `(client, handle)` below the client root into `out`, parent first; the rest stays 0.
