@@ -9,7 +9,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 | Zuletzt aktualisiert | 2026-12-13 (CodeRabbit-Fixes vblank/modeset-bridge gemergt) |
 | Basis | `master` `6a82d2f0` (Fork = Upstream, Stand 2026-12-12) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
-| Nächster Schritt | **Nutzer:** nvdiag 14 (VDPAU auf drei Wegen; vorher `xbps-install -S vdpauinfo`) und das Ergebnis schicken. **Agent:** VDPAU auswerten; HMM H3 |
+| Nächster Schritt | **Nutzer:** nvdiag 15 (NVDEC: `nvdec-copy`, CUDA-OpenGL, CUDA-Vulkan, Semaphoren) und das Ergebnis schicken. **Agent:** NVDEC auswerten; HMM H3 |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -142,7 +142,8 @@ Zuletzt auf `wip-stuff` [OFF]: größter Stack **1016 von 1024 Byte**; bei neuem
   `cuda_basic` mit Roundtrip, 5× nacheinander und 3× parallel rc 0, Taint unverändert.
 - **mpv-Vulkan ☑ [HW]** (nvdiag 11): `vkCreateDevice` gelingt, libplacebo mit async Transfer/Compute, Display-Sync
   143,85 Hz. Hing am selben fehlenden `/sys/module/nvidia_uvm` wie `cuInit`.
-- **Offen [HW]: VDPAU**, Details in Abschnitt 5 unter „615-4/615-5“.
+- **VDPAU ☑ [HW]** (nvdiag 14): `vdpauinfo` (NVIDIA VDPAU 615.71.09, alle Decoder), mpv `--hwdec=vdpau-copy`
+  dekodiert auf der GPU. **Offen [HW]: NVDEC** (mpv „Could not create device“), Details in Abschnitt 5.
 - **Bekannte RM-Antworten ≠ 0 in der Desktop-Sitzung:** `UVM_MM_INITIALIZE` → `0x10006` (erwartet bis H2);
   `0x2080a0a4`/`0x12a` → `0x56`; `0x20800146` → `0x63` `STATE_IN_USE` (Stock-Semantik, mehrere Clients;
   `pr/gmc-compute-mode-host`); `0x90960101` → `0x80` einmal; `0x2080014b` → `0x57`, `0x20801357` → `0x56` (GeForce
@@ -166,7 +167,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3–H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] Desktop läuft; offen: Hotplug, Suspend, A1/A3 formal |
-| 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA und mpv-Vulkan ☑ (2026-12-13); offen: VDPAU (nvdiag 14) |
+| 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA, mpv-Vulkan, VDPAU ☑ (2026-12-13); offen: NVDEC-Interop (nvdiag 15) |
 
 #### 615-2: offene Compute-Lücken
 
@@ -249,21 +250,17 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 - **Void des Nutzers:** runit, sddm per `sv`, Root und `/boot` auf f2fs, Secure Boot aus, `CONFIG_MODULE_SIG=y` ohne
   Zwang, GRUB mit `update-grub`, `GRUB_DEFAULT="0"`, dracut, Stock 615.71.09 als xbps-DKMS (`nvidia-next-dkms`);
   `NV_RS_PCI_TARGET=0000:0d:00.0`; `nvdiag.sh` Fall 1 braucht `NV_RS_ALLOW_UNSIGNED=1` (kein MOK).
-- **Offen: VDPAU** [HW, nvdiag 11 am 2026-12-13; nach dem UVM-Fix unverändert]: mpv wählt den Kontext `x11egl`
-  (EGL) und lädt `libvdpau_nvidia.so` gar nicht (0 Treffer im strace); mpvs vdpau-Interop braucht GLX, also
-  vermutlich ein Testaufbau-Problem, kein Treiberfehler [ANN]. Prüfung: nvdiag 14 (`--hwdec=vdpau-copy`, `nvdec`,
-  vdpau mit `--gpu-context=x11`, `vdpauinfo`). Erster Befund: `mpv --hwdec=vdpau` meldet „Looking at hwdec h264-vdpau…“, „Loading
-  hwdec drivers for format: 'vdpau'“ und fällt dann ohne weitere Meldung auf Software-Dekodierung zurück (rc 0). Im
-  `gsp_route_trace` des Laufs steht nichts von mpv; die einzigen Ablehnungen sind Display-Controls des X-Servers
-  (`0x730291` → `0x31` 42×, `0x73136a` unbekannt 9×, `0x731343` → `0xffff` einmal). `vdpauinfo` lief nicht (nicht
-  installiert: `xbps-install -S vdpauinfo`). Noch keine Ursache; ob libvdpau_nvidia über UVM/CUDA geht und am selben
-  `nvidia_uvm`-Problem hing wie `cuInit`, ist offen [ANN].
+- **VDPAU ☑ [HW]** (nvdiag 14, 2026-12-13): `vdpauinfo` findet den NVIDIA-VDPAU-Treiber 615.71.09 mit allen Decodern,
+  mpv `--hwdec=vdpau-copy` dekodiert auf der GPU. Der frühere Software-Rückfall war der Testaufbau: mpv nutzt EGL
+  (`x11egl`) und lädt `libvdpau_nvidia` dann nicht; GLX (`--gpu-context=x11`) kennt dieses mpv nicht mehr.
+- **Offen: NVDEC** [HW, nvdiag 14]: `mpv --hwdec=nvdec` mit Vulkan-Kontext meldet „Could not create device“ und
+  dekodiert in Software; im RM-Trace nichts dazu. libplacebo meldet `sync import caps: 0x0` (kein Import externer
+  Semaphoren), was mpvs CUDA-Vulkan-Interop vermutlich braucht [ANN]; Stock-Wert unbekannt. Nächster Schritt: nvdiag 15
+  (`nvdec-copy`, CUDA-OpenGL, CUDA-Vulkan mit strace, Semaphor-Fähigkeiten aus `vulkaninfo`).
 - **mpv-Vulkan ☑ [HW]** nach dem UVM-Fix (nvdiag 11, zweiter Lauf). Vorher [HW, nvdiag 11 am 2026-12-13]: libplacebo (v7.387) findet die RTX 4090 (Vulkan 1.4.351, Treiber
   `VK_DRIVER_ID_NVIDIA_PROPRIETARY`), `vkCreateDevice` mit seiner langen Extension-Liste scheitert mit
   `VK_ERROR_INITIALIZATION_FAILED` (`context.c:1385`), mpv fällt zurück. `vkcube` (wenige Extensions) und Proton
   laufen. Welche Extension oder welcher Kernel-Aufruf scheitert, ist offen; kein RM-Fehler im Trace.
-- **Nächster Schritt VDPAU:** nvdiag 14. Dekodiert keiner der drei Wege auf der GPU: strace des vdpau-copy-Laufs
-  (Laden von `libvdpau_nvidia`, NVDEC-Klassen-Allocs im Trace) gegen OGKM 615 prüfen.
 - **Desktop-Trial Spur A** aus `ada-desktop` Plan-PR 11 (`2e0fc926`, `87983fd3`, `a72fc8e5`, `6bcda4f4`, `66c79e22`,
   `f726f91a`) auf die installierte 615-Userspace umstellen; **Spur A2** mit `ada_gaming_bench.py` und
   `gpu_fault_probe.py` (Plan-PR 12, `b3a6072a`, `a5c61f6b`).
@@ -289,7 +286,7 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE` (615-4/5), `GPUACCT_PERFMON_UTIL_SAMPLES`; PARTIAL RC-Journal,
   NOCAT, Recovery-Refresh. Ältere Dubletten: Closure `le32` in `gsp_gmc.rs`, `put`/`get`/`quad`/`copy_block`/`clear` in
   `rmapi/gpu.rs` (durch `le::idx` ersetzen; mit `pr/pre-guideline-dedupe-v2` abgleichen).
-- **Hardware (Nutzer), noch offen:** nvdiag 14 (VDPAU; Abschnitt 5);
+- **Hardware (Nutzer), noch offen:** nvdiag 15 (NVDEC; Abschnitt 5);
   Hotplug, Suspend, A1/A3; Regops (#32, nach Plan-PR 6); 620/621 auf der Karte (#19). Vorher `HANDOFF.md` und voller
   Gate; der Trial startet per sysrq neu, außer mit `NO_REBOOT=1`.
 
@@ -324,6 +321,9 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **nvdiag 14 [HW]:** VDPAU ☑ (`vdpauinfo`, `vdpau-copy` auf der GPU); NVDEC mit Vulkan „Could not create device“,
+  libplacebo `sync import caps: 0x0`; nvdiag 15 an den Nutzer.
 
 - **Dritter Lauf (nvdiag 11/12/13 auf `881639a3`) [HW]:** CUDA ☑ (`cuInit` 0, 9 Läufe rc 0), mpv-Vulkan ☑, H2 und
   hwmon wie zuvor ☑; beide Fehler hingen am fehlenden `/sys/module/nvidia_uvm` (`uvm_sysfs_compat=1`). VDPAU weiter
