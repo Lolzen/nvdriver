@@ -287,8 +287,10 @@ modprobe drm_ttm_helper || true
 modprobe video || true
 
 if [ ! -d /sys/module/nvidia_rs ]; then
+    # uvm_sysfs_compat: libcuda needs /sys/module/nvidia_uvm/initstate for the built-in UVM (cuInit 999 without it)
     insmod "${MOD_DIR}/nvidia_rs.ko" \
         compat_chardev_major=1 \
+        uvm_sysfs_compat=1 \
         pci_target="${PCI_BDF}" \
         runtime_engines=1 \
         "${RELEASE_ARGS[@]}"
@@ -312,6 +314,7 @@ else
         fi
     }
     check_nvidia_rs_param compat_chardev_major __BOOL_TRUE__
+    check_nvidia_rs_param uvm_sysfs_compat __BOOL_TRUE__
     check_nvidia_rs_param pci_target "${PCI_BDF}"
     check_nvidia_rs_param runtime_engines __BOOL_TRUE__
     for arg in "${RELEASE_ARGS[@]}"; do
