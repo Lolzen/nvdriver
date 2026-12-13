@@ -398,6 +398,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 
 ### 2026-12-14
 
+- **`nvtrest`** (wip-tools): Konsolen-Fälle 11, 14, 10 in einem Lauf mit einem Neustart, Archiv
+  `nvrs-tty11-14-10.tar.gz`. Fall 15 entfällt dafür (nvdec ist über ffmpeg in Fall 17 belegt).
+
 - **NVENC belegt** (nvdiag 17, zweiter Lauf: h264 51,6 / hevc 50,2 / av1 54,6 dB, byte-gleich mit Lauf 1). Noch neu zu
   belegen an der Konsole: 14 (VDPAU), 11, 10; dazu Stock-Vergleich `nvd24`/`nvd17` und MTG Arena.
 
