@@ -203,7 +203,8 @@ pub(crate) const fn is_non_copyable_class(class: u32) -> bool {
 /// stay a leaf free: no pending-free list growth and no event cancellation (which waits for a running callback) under
 /// the RM locks. Stock accepts any-parent classes such as events (`0x78`) beneath a `VblankCallback`
 /// (`eventapiConstruct_IMPL` checks only `hSrcResource`); no stock caller does so, and nvidia-modeset allocates none.
-/// Allocation, duplication and mirroring beneath it are refused with `NV_ERR_INVALID_OBJECT_PARENT`.
+/// Allocation, duplication, import, internal duplicates and mirroring beneath it are refused with
+/// `NV_ERR_INVALID_OBJECT_PARENT`.
 pub(crate) const fn is_childless_class(class: u32) -> bool {
     matches!(class, 0x9010)
 }
@@ -984,11 +985,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         if is_non_copyable_class(src.class) {
             return Err(status::INVALID_ARGUMENT);
         }
-        if !parent_in_server
-            || self
-                .object(dst_client, dst_parent)
-                .is_some_and(|p| is_childless_class(p.class))
-        {
+        if !parent_in_server || self.childless_parent(dst_client, dst_parent) {
             return Err(status::INVALID_OBJECT_PARENT);
         }
         if !self.may_share_from(caller, src_client, Some(dst_client), Some(src_slot)) {
@@ -1075,7 +1072,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let Some(dst_client_slot) = self.client_slot(dst_client) else {
             return Err(status::INVALID_CLIENT);
         };
-        if !self.object_exists(dst_client, dst_parent) {
+        if !self.object_exists(dst_client, dst_parent)
+            || self.childless_parent(dst_client, dst_parent)
+        {
             return Err(status::INVALID_OBJECT_PARENT);
         }
         let handle = if *dst_handle == 0 {
@@ -1256,7 +1255,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         if !self.slot_owned_by(dst_client_slot, caller.owner) {
             return Err(status::INVALID_CLIENT);
         }
-        if !self.object_exists(dst_client, dst_parent) {
+        if !self.object_exists(dst_client, dst_parent)
+            || self.childless_parent(dst_client, dst_parent)
+        {
             return Err(status::INVALID_OBJECT_PARENT);
         }
         let handle = if *dst_handle == 0 {
@@ -1369,6 +1370,13 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
     }
     fn object_exists(&self, client: u32, handle: u32) -> bool {
         handle == client || self.resource_slot(client, handle).is_some()
+    }
+
+    /// Whether `(client, parent)` is a resource of a class that takes no children ([`is_childless_class`]).
+    fn childless_parent(&self, client: u32, parent: u32) -> bool {
+        self.resource_slot(client, parent)
+            .and_then(|slot| self.resources[slot])
+            .is_some_and(|resource| is_childless_class(resource.class))
     }
 
     /// `_serverCreateEntryAndLockForNewClient` with a zero handle: the index advances once
@@ -2023,8 +2031,19 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
 
     fn free_client<O: Objects>(&mut self, client_slot: usize, objects: &mut O) {
         let client = self.clients[client_slot].expect("client slot is live");
-        self.build_free_order(client.handle, None, objects);
-        self.destroy_listed(None, objects);
+        // The pending-free list of a client free holds only the client's own resources (dependants are looked up in
+        // the same client). Without room for all of them the free goes leaf first instead of in list order.
+        let count = self
+            .resources
+            .iter()
+            .flatten()
+            .filter(|resource| resource.client == client.handle)
+            .count();
+        if self.order.reserve_total(count) {
+            self.build_free_order(client.handle, None, objects);
+            self.destroy_listed(None, objects);
+        }
+        self.destroy_unlisted(client.handle, objects);
         objects.destruct(&ObjectRef {
             client: client.handle,
             handle: client.handle,
@@ -2042,6 +2061,37 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         }
         for other in self.clients.as_mut_slice().iter_mut().flatten() {
             other.share.remove_client(client.handle);
+        }
+    }
+
+    /// Destroys the resources of `client` that are still in the table after its listed free: the pending-free list
+    /// had no room for them (stock prepends list nodes that already exist, so its free never leaves one out), or an
+    /// earlier free of a subtree left them behind for the same reason. Leaves go first; a resource whose children are
+    /// counted but cannot be found goes once no leaf is left. Without this, a later client with the same handle would
+    /// see them.
+    fn destroy_unlisted<O: Objects>(&mut self, client: u32, objects: &mut O) {
+        loop {
+            let mut any = None;
+            let mut leaf = None;
+            for (slot, entry) in self.resources.iter().enumerate() {
+                let Some(resource) = entry else {
+                    continue;
+                };
+                if resource.client != client {
+                    continue;
+                }
+                any.get_or_insert(slot);
+                if resource.child_count == 0 {
+                    leaf = Some(slot);
+                    break;
+                }
+            }
+            let Some(slot) = leaf.or(any) else {
+                return;
+            };
+            if let Some(resource) = self.remove_resource_at(slot) {
+                objects.destruct(&resource.object());
+            }
         }
     }
 

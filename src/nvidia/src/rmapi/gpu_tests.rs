@@ -7726,9 +7726,9 @@ fn kernel_event_callbacks_0x78_and_0x7e_require_kernel_caller_and_allow_disp_com
     assert_eq!(rec78.callback_arg, 0);
 }
 
-/// A CPU-only callback reservation (`NV9010_VBLANK_CALLBACK`) takes no children: a kernel callback event (`0x78`)
-/// or a mirrored object beneath it is refused with `NV_ERR_INVALID_OBJECT_PARENT`, so its release stays a leaf free
-/// that cancels nothing and needs no more pending-free room than the reservation took.
+/// A CPU-only callback reservation (`NV9010_VBLANK_CALLBACK`) takes no children: a kernel callback event (`0x78`),
+/// a mirrored, imported or internally duplicated object beneath it is refused with `NV_ERR_INVALID_OBJECT_PARENT`, so
+/// its release stays a leaf free that cancels nothing and needs no more pending-free room than the reservation took.
 #[test]
 fn cpu_reservation_takes_no_children() {
     use super::memory::{MappingContext, NoOs, OsMemory, OsToken};
@@ -7903,6 +7903,29 @@ fn cpu_reservation_takes_no_children() {
         status::INVALID_OBJECT_PARENT
     );
     assert!(node.server.object(kclient, 0x9013).is_none());
+    // Nor an imported memory object (the FD-import controls) or an internal duplicate.
+    let mut imported = 0x9014u32;
+    assert_eq!(
+        node.server
+            .import_resource(&kcaller, kclient, 0x9011, &mut imported, 0x3e, 0x3e, false)
+            .err(),
+        Some(status::INVALID_OBJECT_PARENT)
+    );
+    let mut internal = 0x9015u32;
+    assert_eq!(
+        node.server
+            .alloc_internal_resource(kclient, 0x9011, &mut internal, 0x3e)
+            .err(),
+        Some(status::INVALID_OBJECT_PARENT)
+    );
+    assert!(node.server.object(kclient, 0x9014).is_none());
+    assert!(node.server.object(kclient, 0x9015).is_none());
+    // Under the device both go on unchanged.
+    let mut imported = 0x9014u32;
+    assert!(node
+        .server
+        .import_resource(&kcaller, kclient, 0x80, &mut imported, 0x3e, 0x3e, false)
+        .is_ok());
 
     // The release is a leaf free: nothing is cancelled and the event beneath the subdevice stays.
     assert_eq!(

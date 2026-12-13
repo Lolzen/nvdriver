@@ -1252,3 +1252,105 @@ fn a_freed_resource_takes_its_share_targets_along() {
         Err(status::INSUFFICIENT_PERMISSIONS)
     );
 }
+
+/// Vector storage that holds at most `N` entries: a pending-free list that cannot grow.
+struct CappedVec<T, const N: usize>(Vec<T>);
+impl<T, const N: usize> super::slab::VecStorage<T> for CappedVec<T, N> {
+    const EMPTY: Self = Self(Vec::new());
+    fn as_slice(&self) -> &[T] {
+        self.0.as_slice()
+    }
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        self.0.as_mut_slice()
+    }
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+    fn try_push(&mut self, value: T) -> bool {
+        if self.0.len() >= N {
+            return false;
+        }
+        self.0.push(value);
+        true
+    }
+    fn pop(&mut self) -> Option<T> {
+        self.0.pop()
+    }
+    fn reserve_total(&mut self, min_cap: usize) -> bool {
+        min_cap <= N
+    }
+}
+struct CappedOrder<const N: usize>;
+impl<const N: usize> super::slab::RmAlloc for CappedOrder<N> {
+    type Slots<T> = Vec<Option<T>>;
+    type Vec<T> = CappedVec<T, N>;
+}
+
+/// A client free without room in the pending-free list for all of the client's resources still destroys every one of
+/// them, leaves first, so a later client with the same handle starts empty and can reuse the resource handles.
+#[test]
+fn client_free_without_list_room_leaves_nothing_for_a_reused_handle() {
+    let mut server = std::boxed::Box::new(Server::<4, 64, CappedOrder<2>>::new());
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let alloc_root =
+        |server: &mut Server<4, 64, CappedOrder<2>>, objects: &mut AnyClass, handle: u32| {
+            let mut request = Alloc {
+                root: handle,
+                parent: 0,
+                new: 0,
+                class: 0x41,
+                flags: 0,
+            };
+            let st = server.alloc(&CALLER, &mut request, false, &mut [], objects);
+            (st, request.new)
+        };
+    let tree = [
+        (0x100u32, 0x80u32, 0u32),
+        (0x101, 0x2080, 0x100),
+        (0x120, 0x40, 0x100),
+        (0x121, 0x3e, 0x100),
+    ];
+    let build = |server: &mut Server<4, 64, CappedOrder<2>>, objects: &mut AnyClass, root: u32| {
+        for (handle, class, parent) in tree {
+            let size = resources::parameter_size(class, true).unwrap() as usize;
+            let mut params = std::vec![0u8; size];
+            let mut request = Alloc {
+                root,
+                parent: if parent == 0 { root } else { parent },
+                new: handle,
+                class,
+                flags: 0,
+            };
+            assert_eq!(
+                server.alloc(&CALLER, &mut request, true, &mut params, objects),
+                status::OK,
+                "{handle:#x}"
+            );
+        }
+    };
+    let (st, root) = alloc_root(&mut server, &mut objects, 0);
+    assert_eq!(st, status::OK);
+    build(&mut server, &mut objects, root);
+    assert_eq!(server.resource_count(), tree.len());
+
+    let freed = server.free(&CALLER, root, root, &mut objects);
+    assert_eq!((freed.status, freed.client), (status::OK, true));
+    assert_eq!((server.client_count(), server.resource_count()), (0, 0));
+    for (handle, ..) in tree {
+        assert!(objects.destroyed.contains(&handle), "{handle:#x}");
+    }
+    // Children before their parent, the device last of the resources.
+    let at = |handle: u32| objects.destroyed.iter().position(|h| *h == handle).unwrap();
+    assert!(at(0x101) < at(0x100) && at(0x120) < at(0x100) && at(0x121) < at(0x100));
+
+    // The same client handle again: nothing of the old client is visible, and its handles are free.
+    let (st, again) = alloc_root(&mut server, &mut objects, root);
+    assert_eq!((st, again), (status::OK, root));
+    for (handle, ..) in tree {
+        assert!(server.object(root, handle).is_none(), "{handle:#x}");
+    }
+    build(&mut server, &mut objects, root);
+    assert_eq!(server.resource_count(), tree.len());
+}
