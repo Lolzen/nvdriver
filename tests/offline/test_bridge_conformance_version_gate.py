@@ -188,8 +188,14 @@ class TestBridgeConformanceVersionGate(unittest.TestCase):
 
     def test_modeset_release_selects_the_reference_for_the_exact_gate(self) -> None:
         """`--release` (NV_RS_MODESET_RELEASE) replaces version.mk's reference: a 615 bridge against the installed
-        615 stock modules runs the exact gate, here without CONFIG_MODVERSIONS (no CRC records anywhere)."""
+        615 stock modules runs the exact gate, here without CONFIG_MODVERSIONS (no CRC records anywhere). With
+        `--target-stock-abi 615.71.09` as well (`TARGET_STOCK_ABI`), the agreeing pair is accepted too."""
         ms = load_module("check_modeset_symbol_conformance", "tools/check_modeset_symbol_conformance.py")
+        for extra in ([], ["--target-stock-abi", "615.71.09"]):
+            with self.subTest(extra=extra):
+                self._run_615_modeset_check(ms, extra)
+
+    def _run_615_modeset_check(self, ms, extra: list[str]) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             for name in ("rust.o", "nv_rs.ko", "nv_rs.symvers", "bridge.ko", "bridge.symvers",
@@ -238,7 +244,7 @@ class TestBridgeConformanceVersionGate(unittest.TestCase):
                 mock.patch.object(ms, "parse_elf_symbols", side_effect=fake_elf),
                 mock.patch.object(ms, "parse_modversions", return_value=None),
                 mock.patch.object(ms, "parse_symvers", side_effect=fake_symvers),
-                mock.patch.object(sys, "argv", ["check_modeset_symbol_conformance.py", "--release", "615.71.09"]),
+                mock.patch.object(sys, "argv", ["check_modeset_symbol_conformance.py", "--release", "615.71.09", *extra]),
                 mock.patch.dict(os.environ, {}, clear=True),
             ):
                 self.assertEqual(ms.main(), 0)

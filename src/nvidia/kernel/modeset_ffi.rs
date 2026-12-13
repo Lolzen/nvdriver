@@ -345,24 +345,44 @@ pub unsafe extern "C" fn nv_rs_modeset_register_gpu(
     }
 }
 
+/// First half of a GPU's removal, as stock 615 `nv_pci_remove` (`nv-pci.c:2791`, `nvidia_modeset_remove`): the GPU
+/// takes no new open, and NVKMS is told while the GPU is still registered, so the closes it makes in response release
+/// their RM API node opens. Returns whether the GPU was registered. The caller then waits until
+/// [`nv_rs_modeset_retire_gpu`] succeeds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_modeset_unregister_gpu(gpu_id: u32) -> bool {
     unsafe {
-        let (removed, remove_fn) = {
+        let (present, remove_fn) = {
             let _guard = LockGuard::acquire();
-            let removed = reg_mut().unregister_gpu(gpu_id);
-            let remove_fn = if removed {
+            let present = reg_mut().begin_remove(gpu_id);
+            let remove_fn = if present {
                 reg_mut().callbacks().map_or(0, |cb| cb.remove)
             } else {
                 0
             };
-            (removed, remove_fn)
+            (present, remove_fn)
         };
         if remove_fn != 0 {
             let cb: extern "C" fn(u32) = core::mem::transmute(remove_fn);
             cb(gpu_id);
         }
-        removed
+        present
+    }
+}
+
+/// Second half of a GPU's removal: unregisters the GPU once no open, and no close still releasing one, is left, and
+/// returns true; else returns false and the caller waits and asks again, as stock waits for the usage count to reach
+/// 0 (615 `nv-pci.c:2822-2858`). No successor at the same address can exist while an open of this one is held, so a
+/// close by GPU ID always finds the registration whose open it gives back.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_modeset_retire_gpu(gpu_id: u32) -> bool {
+    unsafe {
+        let _guard = LockGuard::acquire();
+        if reg_mut().in_use(gpu_id) {
+            return false;
+        }
+        reg_mut().unregister_gpu(gpu_id);
+        true
     }
 }
 
@@ -646,27 +666,30 @@ pub unsafe extern "C" fn nv_rs_modeset_open_gpu_reset_aware(
 ) -> i32 {
     unsafe {
         let external_client = reset_aware == 0;
-        let rc = nv_rs_rmapi_kernel_open_gpu(gpu_id, external_client);
-        if rc != 0 {
-            return rc;
-        }
+        // The registration is taken first: while it is held the GPU is not removed, so the RM API node opened by
+        // address below, and released on failure or at close, belongs to this registration.
         let open_res = {
             let _guard = LockGuard::acquire();
             reg_mut().open_gpu(gpu_id)
         };
-        match open_res {
-            Ok(_) => 0,
-            Err(errno) => {
-                nv_rs_rmapi_kernel_close_gpu(gpu_id, external_client);
-                errno
-            }
+        if let Err(errno) = open_res {
+            return errno;
         }
+        let rc = nv_rs_rmapi_kernel_open_gpu(gpu_id, external_client);
+        if rc != 0 {
+            let _guard = LockGuard::acquire();
+            reg_mut().cancel_open(gpu_id);
+            return rc;
+        }
+        0
     }
 }
 
 /// `close_gpu` of the 615 form (`nvidia_dev_put(gpu_id, sp, reset_aware)`, [OGKM 615] `nv.c:5502-5519`).
 /// The RM API node is released, and the external client uncounted, only for an open this GPU registration holds
-/// (`ModesetRegistry::close_gpu`): a late close from before a removal and reprobe leaves the successor alone.
+/// (`ModesetRegistry::close_gpu`). The registration stays until the release is done (`close_done`), and a GPU is not
+/// removed while it has opens or closes in flight (`nv_rs_modeset_retire_gpu`), so the node released by address is
+/// this registration's.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_modeset_close_gpu_reset_aware(
     gpu_id: u32,
@@ -680,6 +703,8 @@ pub unsafe extern "C" fn nv_rs_modeset_close_gpu_reset_aware(
         };
         if was_open {
             nv_rs_rmapi_kernel_close_gpu(gpu_id, reset_aware == 0);
+            let _guard = LockGuard::acquire();
+            reg_mut().close_done(gpu_id);
         }
     }
 }
