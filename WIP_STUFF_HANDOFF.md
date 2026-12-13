@@ -339,6 +339,13 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **`pr/modeset-bridge-615-v2` auf `dd1f7229`** (master `1f37320d`/#1505 gemergt; Konflikt nur in
+  `src/nvidia/src/rmapi/system.rs`: `kernel_clients` (PR) und `translating_iommu` (master), beide behalten). Auf
+  Wunsch vor dem Gate gepusht; Gate danach grün: Run 49160686758 auf `review/m-modeset-bridge-615-v2-b` (`c20ee063`:
+  Merge + `review/general` + Testfix `32b066d1`). CodeRabbit-Antwort zu RMAPI-Mappings: Stock widerruft beim Entfernen
+  auch nicht (`rm_notify_gpu_removal` postet nur `GPU_BIND_UNBIND`; Revoke nur bei Suspend/Dynamic Power), eGPU-Ausnahme
+  nicht modelliert.
+
 - **`pr/ga10x-gmcapi-boot-v2` auf `64a6fc57` vorgespult** (CodeRabbit: `post_alloc`-Parent-Lookup über den 0x28-Weg):
   `find_parent` verlangt Parent-Mirror des Aufrufers auf der GPU des neuen Objekts, sonst Binary-API-Objekt
   `INVALID_STATE`. Review-Gate Run 49159419132 auf `b1003016` grün (`review/ga10x-gmcapi-boot-v2-parent`: Fix,
