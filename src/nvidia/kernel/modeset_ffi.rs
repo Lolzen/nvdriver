@@ -307,6 +307,12 @@ unsafe fn vblank_cb_add(
                 vblank_trace(b"vblank cb add refused (client, head, proc set)\0", h_client, head, u32::from(p_proc != 0), 0);
                 return nv_rs_core::rmapi::status::INVALID_ARGUMENT.0;
             }
+            // The GPU's vblank edge entry is claimed here and the head's count noted: without an entry the edges of
+            // the GPU are not counted, so the registration is refused rather than notified unfiltered.
+            let Some(seen_edge) = crate::ga10x_events::vblank_edges_arm(gpu_id, head) else {
+                vblank_trace(b"vblank cb add refused: no vblank edge entry (client, GPU, head)\0", h_client, gpu_id, head, 0);
+                return nv_rs_core::rmapi::status::INSUFFICIENT_RESOURCES.0;
+            };
             let cbs = vblank_cbs_mut();
             let mut slot = None;
             for (i, cb) in cbs.iter().enumerate() {
@@ -330,7 +336,7 @@ unsafe fn vblank_cb_add(
                 ancestors,
                 gpu_id,
                 head,
-                seen_edge: crate::ga10x_events::vblank_edges(gpu_id, head).unwrap_or(0),
+                seen_edge,
                 p_proc,
                 p_parm1,
                 p_parm2,
@@ -789,8 +795,9 @@ pub unsafe extern "C" fn nv_rs_modeset_dispatch_irq(
                 DispIrqEventKind::Vblank => {
                     let _ = irqs_mut().increment_vblank(head_or_dpy);
                     // Only the registrations with an edge of the head counted after the last one they were notified
-                    // for (or installed at): an edge queued before a registration existed is not delivered to it,
-                    // and each notification consumes the edges counted up to the count read here.
+                    // for (or installed at): an edge counted before a registration existed is not delivered to it,
+                    // and each notification consumes the edges counted up to the count read here. A GPU without an
+                    // edge entry has no registration (`vblank_edges_arm` refuses one), so nobody is notified.
                     #[cfg(not(nv_rs_edu_guest))]
                     let edges = crate::ga10x_events::vblank_edges(gpu_id, head_or_dpy);
                     #[cfg(nv_rs_edu_guest)]
@@ -803,9 +810,7 @@ pub unsafe extern "C" fn nv_rs_modeset_dispatch_irq(
                         if cb.active
                             && cb.gpu_id == gpu_id
                             && cb.head == head_or_dpy
-                            && edges.is_none_or(|edges| {
-                                nv_rs_core::gpu::display::vblank_edge_reaches(edges, cb.seen_edge)
-                            })
+                            && nv_rs_core::gpu::display::vblank_dispatch_reaches(edges, cb.seen_edge)
                             && vb_count < vb_batch.len()
                         {
                             if let Some(edges) = edges {

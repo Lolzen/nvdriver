@@ -825,6 +825,12 @@ pub const fn vblank_edge_reaches(edges: u64, armed: u64) -> bool {
     edges > armed
 }
 
+/// [`vblank_edge_reaches`] for a dispatch whose head count may be unknown: `None` (the GPU has no edge entry, so no
+/// registration of it exists) notifies nobody.
+pub fn vblank_dispatch_reaches(edges: Option<u64>, seen: u64) -> bool {
+    edges.is_some_and(|edges| vblank_edge_reaches(edges, seen))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -852,6 +858,10 @@ mod tests {
             }
         }
         assert_eq!(notified, 1);
+
+        // Without an edge entry nobody is notified.
+        assert!(!vblank_dispatch_reaches(None, 0));
+        assert!(vblank_dispatch_reaches(Some(1), 0));
     }
 
     #[test]
