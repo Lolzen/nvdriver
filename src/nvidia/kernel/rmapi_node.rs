@@ -4932,8 +4932,11 @@ fn rmapi_close_invalidates_fast_nonstall_snapshot_before_gsp_route_teardown() {
     crate::gsp_route::test_set_close_hook(None);
 
     assert_eq!(freed, 1);
-    assert_eq!(HOOK_BEFORE_MUTATION_COUNT.load(Ordering::Relaxed), 1);
-    assert_eq!(HOOK_AFTER_ACTION_CLEAR_COUNT.load(Ordering::Relaxed), 1);
+    // The test GPU has no GSP-RM session, so the first `free_client` reports INVALID_STATE after dropping the
+    // client's root mirror and `close` retries once; the retry finds no mirror and succeeds. Both attempts run
+    // with the snapshot invalidated (the hook checks it each time).
+    assert_eq!(HOOK_BEFORE_MUTATION_COUNT.load(Ordering::Relaxed), 2);
+    assert_eq!(HOOK_AFTER_ACTION_CLEAR_COUNT.load(Ordering::Relaxed), 2);
     assert!(!crate::gsp_route::test_has_nonstall_action(
         CLIENT_CLOSING,
         SUB_CLOSING,
