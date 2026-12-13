@@ -1085,7 +1085,22 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
 
     /// Frees `(client, object)` from `Server` and `GpuClasses` only, for an object that has no
     /// GSP-RM or hardware side (a `mirror_gsp_placeholder` reservation), and returns the status.
+    /// Without an operating-system side; see [`Self::free_placeholder_with`].
     pub fn free_placeholder(&mut self, owner: u64, client: u32, object: u32) -> NvStatus {
+        self.free_placeholder_with(&mut NoOs, &mut NoEngine, owner, client, object)
+    }
+
+    /// [`Self::free_placeholder`] with the caller's operating-system and engine sides, which tear down the objects
+    /// below the placeholder as a generic free does: a kernel callback event (`0x78`) beneath it has its queued
+    /// invocations cancelled (`OsMemory::cancel_kernel_event`) before this returns.
+    pub fn free_placeholder_with(
+        &mut self,
+        os: &mut dyn OsMemory,
+        engine: &mut dyn Engine,
+        owner: u64,
+        client: u32,
+        object: u32,
+    ) -> NvStatus {
         let caller = Caller {
             owner,
             admin: true,
@@ -1093,13 +1108,11 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             pid: 0,
             pinned: false,
         };
-        let mut os = NoOs;
-        let mut engine = NoEngine;
         let mut bound = Bound {
             classes: &mut self.classes,
             gpus: &mut self.gpus,
-            os: &mut os,
-            engine: &mut engine,
+            os,
+            engine,
             nested: &mut [],
         };
         let st = self.server.free(&caller, client, object, &mut bound).status;
