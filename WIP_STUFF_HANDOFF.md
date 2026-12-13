@@ -6,8 +6,8 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-13 (Hotplug-Trace `8883b2e3`; vblank `3a2bee79` gemergt) |
-| Basis | `master` `6a82d2f0` (Fork = Upstream, Stand 2026-12-12) |
+| Zuletzt aktualisiert | 2026-12-13 (master `d5e42949` mit #1181 gemergt; vblank `caddbd50`) |
+| Basis | `master` `d5e42949` (Fork = Upstream, Stand 2026-12-13: #1181, #1422, #1445) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
 | Nächster Schritt | **Agent:** HMM H3 (GPU-Faults auf pageable Adressen); offen bleibt 615-2 CPU-RM-Reserved 0x30000. **Nutzer:** Hotplug, Suspend, Spur-A2-Benchmarks bei Gelegenheit |
 
@@ -97,7 +97,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
 | `pr/uvm-hmm-h1` | `800dc96a` | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
 | `pr/uvm-hmm-h2` | `ff59c562` | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
-| `pr/gmc-vblank-v2` | `3a2bee79` | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup); danach `d1be14b7`: Free ohne Allokation, Vblank-Flanken je Registrierung; `fa826ce7`: Platz für interne Kinder vor dem Konstruktor, verbrauchte Flanken je Registrierung, Flanken-Eintrag bei der Registrierung; `3a2bee79`: interne Kinder ganz oder gar nicht |
+| `pr/gmc-vblank-v2` | `3a2bee79` (Fix `caddbd50` im Gate) | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup); danach `d1be14b7`: Free ohne Allokation, Vblank-Flanken je Registrierung; `fa826ce7`: Platz für interne Kinder vor dem Konstruktor, verbrauchte Flanken je Registrierung, Flanken-Eintrag bei der Registrierung; `3a2bee79`: interne Kinder ganz oder gar nicht |
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
 | `pr/ga10x-gmcapi-boot-v2` | `5e6c8044` | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
@@ -338,6 +338,17 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **master `d5e42949` gemergt** (#1181 nvkms TU106, #1422 Doku, #1445 gv100 perf). #1181 führt die nonstall-Tabelle
+  je GPU (`NonstallAction::gpu`) und lässt `free_client` die Root-Mirror bei verweigertem Free für den Retry stehen.
+  Auflösung in `gsp_route.rs`: die Tabellenfunktionen aus `gsp-rpc-events`/`disp-event-actions`
+  (`subdevice_action`, `single_shot_done`, `clear_nonstall_actions_object`, `subdevice_action_fits`) filtern
+  ebenfalls nach GPU; `gsp_forget_client_posts` nur nach bestätigtem Free. `-u`-Exportliste vereinigt.
+  Dieselben Auflösungen je PR als Merge von master auf `review/m-*` (Gates: HMM H1–H3, modeset-bridge,
+  rm-share-trace, alle konfliktfreien PRs zusammen grün; gmcapi-boot, gsp-rpc-events, disp-event-actions laufen).
+- **vblank `caddbd50`** (CodeRabbit: Flankentabelle erschöpft sich nach 32 GPU-IDs): nur eine Registrierung
+  beansprucht einen Eintrag, die GPU gibt ihn beim Schließen ihres Interrupts (`ga10x_events::stop`) zurück;
+  32 Einträge ≥ `ga10x::MAX_GPUS`. Test `a_removed_gpu_gives_its_entry_back`. Review-Gate läuft.
 
 - **vblank `3a2bee79` gemergt** (CodeRabbit-Runde zu `fa826ce7`; Review-Gate Run 49148221702): ein
   Kanal-Konstruktor, der eine bestehende Gruppe auf legacy umstellt, holt beide Share-Grants vor dem physischen Kanal.
