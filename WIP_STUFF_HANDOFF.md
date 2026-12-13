@@ -339,6 +339,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **Agent: HMM H3 (a-d) und `fix/stage1-extra-args` in `wip-stuff2` gemergt** (Gates grün: Run 49147047384 auf
+  `2ca6f7c5`, Run 49147186018 auf `ca3ac437`). Konflikt nur in der `-u`-Exportliste (`src/nvidia/Makefile`), vereinigt;
+  jeder Name ist im Objekt definiert. Gate für `wip-stuff2` angestoßen. Nutzer: H3e auf der Karte mit `nv1hmm` + Fall 18.
+
 - **Agent: HMM H3d** auf `pr/uvm-hmm-h3` (`2ca6f7c5`, Gate angestoßen; H3c `f7da4112`+`191b7cd0` grün): pageable
   access an, solange eine GSP-RM-GPU ihren Replayable-Fault-Puffer registriert hat (`ga10x_replayable_faults=1`);
   sonst bleibt alles wie bisher. Dazu `fix/stage1-extra-args` (`ca3ac437`, auf `pr/desktop-boot-615-v2`, Gate
