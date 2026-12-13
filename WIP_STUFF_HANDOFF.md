@@ -178,7 +178,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
 | 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ◐ Plan (`pr/uvm-hmm-h3` `62e668ac`, `reports/hmm-rea` §11: H3a–H3e); H4–H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
-| 615-4 | Desktop Spur A | A, dann N | ◐ [HW] A1 Bild auf allen Ausgängen ☑ (nvdiag 18, `02504067`); offen: Hotplug, Entladen, Suspend (nvdiag 19–22); A3 verschoben (Stage 2 nur 580, bis Stage 2 je Release) |
+| 615-4 | Desktop Spur A | A, dann N | ◐ [HW] A1 Bild auf allen Ausgängen ☑ (nvdiag 18, `02504067`); **Befund: DP-2 bleibt nach Monitor-aus/DPMS dunkel** (nvdiag 23); offen: Hotplug, Entladen, Suspend (nvdiag 19–22); A3 verschoben (Stage 2 nur 580, bis Stage 2 je Release) |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA, mpv-Vulkan, VDPAU, NVDEC ☑ (2026-12-13; NVDEC zero-copy fehlt nur dem Void-mpv-Build); offen: Spur-A2-Benchmarks |
 
 #### 615-2: offene Compute-Lücken

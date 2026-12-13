@@ -41,7 +41,7 @@ für `wip-stuff2`.
 | Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 | `wip-stuff` `42cbc998` | **neu zu belegen** |
 | Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers | `wip-stuff`, 2026-12-10 | **neu zu belegen** |
 | 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 | `wip-stuff2` `02504067` | belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
-| 615-4 Hotplug | — | — | offen → nvdiag 19 |
+| 615-4 Hotplug | [HW] Angabe des Nutzers, ohne Logs | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel, die anderen zwei kommen wieder → nvdiag 23; nvdiag 19 danach |
 | 615-4 Sauberes Entladen | — | — | offen → nvdiag 20 |
 | 615-4 Suspend ohne / mit Desktop | — | — | offen → nvdiag 21 / 22 (erwartet [ANN]: 22 scheitert, GSP-RM wird beim Resume kalt gebootet) |
 | 615-4 A3 (Stage 2) | — | — | verschoben (Stage 2 nur 580) |
@@ -50,6 +50,14 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-13
+
+- **[HW] Befund, Angabe des Nutzers (ohne Logs):** Nach dem versehentlichen Ziehen des Stromkabels erschien der Monitor
+  am X-Ausgang DP-2 (rechts, `+3840+0`, eigene Timings 2080×1157 / 346,5 MHz, die anderen zwei 2000×1157 / 332,88 MHz)
+  nicht wieder im Bild. Dasselbe früher nach DPMS (Bildschirm aus, Maus bewegt); die anderen zwei Monitore kamen dabei
+  wieder. Build `02504067`. nvdiag 19 wurde dabei abgebrochen (Teil-Tarball angefordert). Vermutung [ANN]: Der Monitor
+  an DP-2 meldet sich beim Ausschalten per HPD ab, die anderen im Ruhezustand nicht; nach dem Wiederanmelden kommt
+  kein neuer Modeset bzw. kein Link-Training. Ob es an der Erkennung (HPD-Ereignis) oder am Modeset liegt, soll
+  nvdiag 23 trennen (Zustand in X und sysfs, Neuaktivieren per `xrandr`, mit GSP-Trace).
 
 - **[HW] nvdiag 18 (615-4 A1 auf dem laufenden Desktop)**, 18:09–18:11. Build: Repo `02504067`, geladenes Modul =
   Repo-Modul, srcversion `2E71E326A95E9E40835A283`; Kernel 7.3.1_1; Stack `nvidia_rs` + Bridge + Stock-`nvidia-modeset`
