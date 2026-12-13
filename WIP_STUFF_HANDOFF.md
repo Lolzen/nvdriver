@@ -60,8 +60,8 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
     „nur nvdriver“ oder „nvdriver oder Stock“. Unter Stock (`nv_preflight any`) heißt das Archiv `…-stock` und dient
     als Vergleichsbasis; Trace-Schalter von `nvidia_rs` entfallen dort (`nv_trace`). Stand: 17, 18, 19, 22, 23
     nvdriver oder Stock; 12, 13, 20 nur nvdriver.
-  - **Hilfsskripte** (`uvm_mm_check.py`, `uuid_check.py`, `uuid_check_running.py`, `hmm_check.py`, `nvrs-perf.py`):
-    `nv_helper` nimmt sie aus `wip/`, sonst noch aus `/home/gee`. Fehlen in `wip-tools`, bis der Nutzer sie hochlädt.
+  - **Hilfsskripte** (`uvm_mm_check.py`, `uuid_check.py`, `uuid_check_running.py`, `hmm_check.py`, `nvrs-perf.py`)
+    liegen in `wip/` auf `wip-tools`; `nv_helper` nimmt sie von dort (Rückfall `/home/gee`). Neue Hilfsskripte ebenso.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
   -f ref=<branch>` (`build.yml` läuft per Push nur auf `master`; die PR-Branches bleiben ohne Workflow-Änderung).
