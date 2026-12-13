@@ -32,6 +32,9 @@ struct Nvos61VblankCb {
     active: bool,
     h_client: u32,
     h_vblank: u32,
+    /// The callback object's ancestors below the client root (parent first, 0 past the last), recorded at allocation:
+    /// a free of one of them acknowledges this registration even after the tree is gone.
+    ancestors: [u32; VBLANK_CB_ANCESTORS],
     gpu_id: u32,
     head: u32,
     p_proc: usize,
@@ -40,6 +43,9 @@ struct Nvos61VblankCb {
 }
 
 const MAX_NVOS61_VBLANK_CBS: usize = 16;
+/// Ancestors kept per callback: its parent is a device or a subdevice (`resource_list.h`), so at most subdevice and
+/// device lie between it and the client root.
+const VBLANK_CB_ANCESTORS: usize = 3;
 
 /// Compact dispatch record for `NVOS61` vblank callbacks (24 bytes each, keeping
 /// `[VblankDispatchItem; MAX_NVOS61_VBLANK_CBS]` at 384 bytes on the kernel stack).
@@ -131,6 +137,7 @@ static mut NVOS61_VBLANK_CBS: [Nvos61VblankCb; MAX_NVOS61_VBLANK_CBS] = [Nvos61V
     active: false,
     h_client: 0,
     h_vblank: 0,
+    ancestors: [0; VBLANK_CB_ANCESTORS],
     gpu_id: 0,
     head: 0,
     p_proc: 0,
@@ -222,9 +229,14 @@ unsafe fn vblank_cb_alloc(
     p_parm2: usize,
 ) -> u32 {
     unsafe {
+        let mut ancestors = [0u32; VBLANK_CB_ANCESTORS];
         let reserved = {
             let _node_guard = RmapiNodeLockGuard::acquire();
-            crate::rmapi_node::reserve_modeset_object(h_client, h_parent, h_handle, NV9010_VBLANK_CALLBACK)
+            let r = crate::rmapi_node::reserve_modeset_object(h_client, h_parent, h_handle, NV9010_VBLANK_CALLBACK);
+            if r.is_ok() {
+                crate::rmapi_node::object_ancestors(h_client, h_handle, &mut ancestors);
+            }
+            r
         };
         let gpu_id = match reserved {
             Ok(gpu_id) => gpu_id,
@@ -233,7 +245,7 @@ unsafe fn vblank_cb_alloc(
                 return st;
             }
         };
-        let st = vblank_cb_add(h_client, h_handle, gpu_id, head, p_proc, p_parm1, p_parm2);
+        let st = vblank_cb_add(h_client, h_handle, ancestors, gpu_id, head, p_proc, p_parm1, p_parm2);
         if st != NV_OK {
             // The reservation took the room its release needs, so this frees it; a failure is reported, not dropped.
             let released = {
@@ -260,9 +272,11 @@ unsafe fn vblank_cb_alloc(
 /// registration (`kdispSetupVBlank` status, then `kheadDeleteVblankCallback`). Here the display is the GA10x event
 /// path, the only one that dispatches VBLANK callbacks; a GPU without it (`ga10x_gsp=0`, other families) has none.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 unsafe fn vblank_cb_add(
     h_client: u32,
     h_handle: u32,
+    ancestors: [u32; VBLANK_CB_ANCESTORS],
     gpu_id: u32,
     head: u32,
     p_proc: usize,
@@ -272,7 +286,7 @@ unsafe fn vblank_cb_add(
     unsafe {
         #[cfg(nv_rs_edu_guest)]
         {
-            let _ = (h_handle, gpu_id, p_proc, p_parm1, p_parm2);
+            let _ = (h_handle, ancestors, gpu_id, p_proc, p_parm1, p_parm2);
             vblank_trace(b"vblank cb add refused: no VBLANK provider (client, head)\0", h_client, head, 0, 0);
             nv_rs_core::rmapi::status::NOT_SUPPORTED.0
         }
@@ -307,6 +321,7 @@ unsafe fn vblank_cb_add(
                 active: true,
                 h_client,
                 h_vblank: h_handle,
+                ancestors,
                 gpu_id,
                 head,
                 p_proc,
@@ -368,10 +383,13 @@ unsafe fn vblank_cb_retire(idx: usize) {
     }
 }
 
-/// The retired registrations of `h_client` that still have a dispatch running their callback, each with its
-/// generation. Taken under `nv_rs_rm_api_lock`: dispatch only collects active slots under it, so after a slot is
-/// retired its registration's in-flight count only falls, and the slot is reused (new generation) only at count 0.
-unsafe fn vblank_cb_drain_mask(h_client: u32) -> VblankDrain {
+/// The retired registrations a free of `(h_client, target)` acknowledges that still have a dispatch running their
+/// callback, each with its generation: those of the callback object `target`, of the subtree below `target` (by the
+/// ancestors recorded at allocation), or every one of the client when `target` is its root. A registration retired by
+/// an overlapping free of the same object or subtree is included; one retired for another object of the client is
+/// not. Taken under `nv_rs_rm_api_lock`: dispatch only collects active slots under it, so after a slot is retired its
+/// registration's in-flight count only falls, and the slot is reused (new generation) only at count 0.
+unsafe fn vblank_cb_drain_mask(h_client: u32, target: u32) -> VblankDrain {
     unsafe {
         let mut drain = VblankDrain {
             mask: 0,
@@ -379,7 +397,8 @@ unsafe fn vblank_cb_drain_mask(h_client: u32) -> VblankDrain {
         };
         for (i, cb) in vblank_cbs_mut().iter().enumerate() {
             let v = NVOS61_VBLANK_INFLIGHT[i].load(Ordering::Acquire);
-            if !cb.active && cb.h_client == h_client && vblank_inflight_count(v) != 0 {
+            let acknowledged = target == h_client || cb.h_vblank == target || cb.ancestors.contains(&target);
+            if !cb.active && cb.h_client == h_client && acknowledged && vblank_inflight_count(v) != 0 {
                 drain.mask |= 1 << i;
                 drain.gens[i] = vblank_inflight_gen(v);
             }
@@ -421,7 +440,7 @@ unsafe fn vblank_cb_free(h_client: u32, h_handle: u32, guard: LockGuard) -> u32 
             let _node_guard = RmapiNodeLockGuard::acquire();
             crate::rmapi_node::release_modeset_object(h_client, h_handle)
         };
-        let mask = vblank_cb_drain_mask(h_client);
+        let mask = vblank_cb_drain_mask(h_client, h_handle);
         drop(guard);
         vblank_cb_drain(mask);
         st
@@ -480,8 +499,9 @@ unsafe fn handle_nvos61_vblank_cb(nvos61: *mut u8, guard: LockGuard) {
         } else {
             // Stock frees `hVblank` whatever its class. Here a remove frees only a callback object: a repeated remove
             // of a handle the client has since reused for another object must not free that object and its subtree.
-            // It changes nothing, as before, and returns once no retired callback of the client still runs.
-            let mask = vblank_cb_drain_mask(h_client);
+            // It changes nothing, as before, and returns once no retired registration of `hVblank` (an overlapping
+            // remove of the same callback) still runs.
+            let mask = vblank_cb_drain_mask(h_client, h_vblank);
             drop(guard);
             vblank_cb_drain(mask);
             NV_OK
@@ -1108,7 +1128,7 @@ pub unsafe extern "C" fn nv_rs_modeset_op(
 #[inline(never)]
 unsafe fn modeset_op_locked(ops_cmd: *mut core::ffi::c_void, op_raw: u32, guard: LockGuard) {
     unsafe {
-        // The client whose generic free must be reconciled with its callbacks (`vblank_cb_reconcile`).
+        // The client and object of a generic free, to reconcile with its callbacks (`vblank_cb_reconcile`).
         let mut free_client = None;
         // `NV9010_VBLANK_CALLBACK` objects are implemented here, with their handle reserved in RM
         // (`vblank_cb_alloc`); GSP-RM never sees them.
@@ -1129,7 +1149,7 @@ unsafe fn modeset_op_locked(ops_cmd: *mut core::ffi::c_void, op_raw: u32, guard:
                     ptr::write_unaligned(nvos00.add(0x0c) as *mut u32, st);
                     return;
                 }
-                free_client = Some(h_client);
+                free_client = Some((h_client, h_object_old));
             }
             _ => {}
         }
@@ -1226,7 +1246,7 @@ unsafe fn modeset_op_locked(ops_cmd: *mut core::ffi::c_void, op_raw: u32, guard:
         let _node_guard = RmapiNodeLockGuard::acquire();
         crate::rmapi_node::execute_kernel_rmapi_op(ops_cmd);
         drop(_node_guard);
-        if let Some(h_client) = free_client {
+        if let Some((h_client, _)) = free_client {
             // As stock, a free that removed a callback's object (its parent, or the client) destroyed the
             // callback with it, and one that was refused left both.
             vblank_cb_reconcile(h_client);
@@ -1252,10 +1272,10 @@ unsafe fn modeset_op_locked(ops_cmd: *mut core::ffi::c_void, op_raw: u32, guard:
                 }
             }
         }
-        if let Some(h_client) = free_client {
-            // Whatever the status, return only once no retired callback of the client still runs: this free's and
-            // those of an overlapping free that is still draining.
-            let mask = vblank_cb_drain_mask(h_client);
+        if let Some((h_client, h_object)) = free_client {
+            // Whatever the status, return only once no retired callback of the freed object or subtree still runs:
+            // this free's and those of an overlapping free of the same object or subtree that is still draining.
+            let mask = vblank_cb_drain_mask(h_client, h_object);
             drop(_guard);
             vblank_cb_drain(mask);
         }
