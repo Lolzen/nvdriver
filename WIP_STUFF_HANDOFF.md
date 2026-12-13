@@ -345,7 +345,8 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   `review/general`, master-Testfix `32b066d1` gepickt). Rote Gates davor nur durch den master-Test
   `rmapi_close_invalidates_fast_nonstall_snapshot_before_gsp_route_teardown` (Fix nur im vblank-PR).
 - **Modeset-Bridge (Major 1)**: DRM-Fix (KMS-Gerät beim GPU-Entfernen schließen, `nvidia_rs_drm.c`) als `68ff943e` auf
-  `review/modeset-bridge-fix` über `0aba6d48` der anderen Sitzung (Makefile/Reload-Helfer); Gate auf `a555f0d7` läuft.
+  `review/modeset-bridge-fix` über `0aba6d48` der anderen Sitzung (Makefile/Reload-Helfer); Review-Gate Run 49159417268
+  auf `a555f0d7` grün, `pr/modeset-bridge-615-v2` auf `68ff943e` vorgespult.
   `review/modeset-bridge-615-v2-kms` verworfen (doppelte Makefile/Reload-Commits). Hardware-Test: Unbind bei
   laufendem Desktop.
 
