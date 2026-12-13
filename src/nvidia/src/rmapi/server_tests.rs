@@ -1215,9 +1215,69 @@ fn granted_internal_children_are_always_inserted() {
         } else {
             refused += 1;
             assert_eq!(st, status::INSUFFICIENT_RESOURCES, "room {room}");
+            assert!(objects.granted.is_empty(), "room {room}");
             assert_eq!(server.resource_count(), 0, "room {room}");
         }
     }
     VEC_LIMIT.with(|limit| limit.set(usize::MAX));
     assert!(succeeded > 0 && refused > 0, "{succeeded} {refused}");
+}
+
+/// Allocates a device whose constructor asks for three internal children in a table of `R` resource slots; returns the
+/// status and how many children the constructor was granted.
+fn device_with_children_in<const R: usize>() -> (NvStatus, usize) {
+    let mut server = std::boxed::Box::new(Server::<4, R>::new());
+    let mut objects = WithChildren {
+        children: 3,
+        granted: Vec::new(),
+    };
+    let mut request = Alloc {
+        root: 0,
+        parent: 0,
+        new: 0,
+        class: 0x41,
+        flags: 0,
+    };
+    assert_eq!(
+        server.alloc(&CALLER, &mut request, false, &mut [], &mut objects),
+        status::OK
+    );
+    let root = request.new;
+    let size = resources::parameter_size(0x80, true).unwrap() as usize;
+    let mut params = std::vec![0u8; size];
+    let mut request = Alloc {
+        root,
+        parent: root,
+        new: 0x100,
+        class: 0x80,
+        flags: 0,
+    };
+    let st = server.alloc(&CALLER, &mut request, true, &mut params, &mut objects);
+    (st, objects.granted.len())
+}
+
+/// Internal children are granted all or nothing: a table with room for some but not all that one constructor may ask
+/// for refuses the first request, so a constructor never holds an earlier grant when a later one is refused (it would
+/// have changed existing objects on the strength of it).
+#[test]
+fn internal_children_are_granted_all_or_nothing() {
+    // The device's slot plus two or three empty ones: room for the three asked for, not for INTERNAL_PER_REQUEST.
+    assert_eq!(
+        device_with_children_in::<3>(),
+        (status::INSUFFICIENT_RESOURCES, 0)
+    );
+    assert_eq!(
+        device_with_children_in::<4>(),
+        (status::INSUFFICIENT_RESOURCES, 0)
+    );
+    assert_eq!(
+        device_with_children_in::<{ INTERNAL_PER_REQUEST }>(),
+        (status::INSUFFICIENT_RESOURCES, 0)
+    );
+    // The device's slot and INTERNAL_PER_REQUEST empty ones: every child is granted.
+    assert_eq!(
+        device_with_children_in::<{ INTERNAL_PER_REQUEST + 1 }>(),
+        (status::OK, 3)
+    );
+    assert_eq!(device_with_children_in::<64>(), (status::OK, 3));
 }
