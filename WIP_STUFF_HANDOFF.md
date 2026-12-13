@@ -339,6 +339,11 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **Branch-Abgleich (alle `pr/*`, `review/*`, `fix/*` gegen `wip-stuff2`, per Patch-ID):** nichts fehlt hier.
+  `review/modeset-bridge-615-v2-kms` (`749e77eb` = `68ff943e`, dazu die verworfene zweite Fassung von Makefile/Reload)
+  und `review/m-ga10x-gmcapi-boot` (Stand vor dem Rebase) bleiben ungenutzt. `ca3ac437` (`NV_RS_EXTRA_ARGS`) liegt nur
+  auf `fix/stage1-extra-args` und hier, **nicht** auf `pr/desktop-boot-615-v2` (Entscheidung des Nutzers: nicht vorspulen).
+
 - **Integration in `wip-stuff2`** (Stände der anderen Sitzung): master `1f37320d` (#1505; Konflikt nur `rmapi/system.rs`,
   `kernel_clients` und `translating_iommu` beide behalten, wie im PR `dd1f7229`), dann `gsp-rpc-events-v2`
   `c0466c07` und `disp-event-actions-v2` (Inhalt schon hier über `e2203cb9`, leere Merges), `ga10x-gmcapi-boot-v2`
