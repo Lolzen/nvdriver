@@ -60,6 +60,7 @@ BRIDGE_SYMVERS = ROOT / "kernel-open/modeset_bridge/Module.symvers"
 UVM_BRIDGE_KO = ROOT / "kernel-open/uvm_bridge/nvidia_rs_uvm_bridge.ko"
 UVM_BRIDGE_SYMVERS = ROOT / "kernel-open/uvm_bridge/Module.symvers"
 REPORT_OUT = ROOT / "reports/modeset-symbol-conformance.json"
+PROFILE_DIR = ROOT / "src/nvidia/src/profile"
 # nv_rs_modeset_* the bridge imports in either interface form: get_rm_ops_form, alloc_stack, free_stack,
 # enumerate_gpus, open_gpu_reset_aware, close_gpu_reset_aware, op, set_callbacks, interface.
 BRIDGE_RUST_FFI_COUNT = 9
@@ -461,7 +462,8 @@ def main() -> int:
     args = parser.parse_args()
 
     report_out = Path(args.report) if args.report else REPORT_OUT
-    target = stock_abi.target_abi(args.target_stock_abi)
+    # The modeset bridge also serves the driver profiles' releases (e.g. 615.71.09), which the UVM bridge does not.
+    target = stock_abi.target_abi(args.target_stock_abi, stock_abi.modeset_majors(PROFILE_DIR))
 
     for p in (RUST_OBJ, NVIDIA_RS_KO, NVIDIA_RS_SYMVERS, BRIDGE_KO, BRIDGE_SYMVERS):
         if not p.exists():
