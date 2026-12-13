@@ -808,17 +808,23 @@ case "$1" in
     echo "fertig: /home/gee/nvrs-diag24.tar.gz"
     ;;
 
-tty)
+tty|reload)
     # tty CASE [hmm]: a console test (no desktop). Loads Stage 1 (with ga10x_replayable_faults=1 for "hmm") and stops
     # sddm, checks the load, runs CASE, packs /home/gee/nvrs-diagCASE.tar.gz (on a failure with the kernel log), then
     # restarts the machine: after the archive is written, whether the test passed or failed.
-    N="${2:-}"; MODE="${3:-}"
-    [ -n "$N" ] || { echo "Aufruf: nvdiag.sh tty <Fall> [hmm]"; exit 2; }
+    # reload CASE [hmm]: the same from a running nvdriver desktop, started detached (alias nvrNN), without a restart:
+    # the reload ends the X session, sddm comes back with the login screen, the archive is written meanwhile. Only for
+    # cases that need neither their own X nor a stopped sddm (12, 13, 24).
+    KIND="$1"; N="${2:-}"; MODE="${3:-}"
+    [ -n "$N" ] || { echo "Aufruf: nvdiag.sh tty|reload <Fall> [hmm]"; exit 2; }
+    if [ "$KIND" = reload ]; then
+        case "$N" in 12|13|24) ;; *) echo "reload nur für die Fälle 12, 13, 24"; exit 2 ;; esac
+    fi
     D=/home/gee/nvrs-diag$N; L=/home/gee/nvrs-tty$N.log
     exec > >(tee "$L") 2>&1
     FAILED=0
     fail() { echo "FEHLER: $*"; FAILED=1; }
-    echo "== tty $N $MODE $(date)"
+    echo "== $KIND $N $MODE $(date)"
     git -C "$NVR" log -1 --format='repo HEAD %h %s'
     if [ -n "$(nv_stuck)" ]; then
         fail "Prozess im D-Zustand schon vor dem Laden"; nv_stuck
@@ -827,7 +833,8 @@ tty)
         echo "== Stage 1 laden (NV_RS_EXTRA_ARGS='$extra')"
         if NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 NV_RS_EXTRA_ARGS="$extra" \
             timeout 600 bash "$NVR/tools/reload_stage1.sh"; then
-            sv stop sddm; sleep 5
+            if [ "$KIND" = tty ]; then sv stop sddm; fi
+            sleep 5
         else
             fail "reload_stage1.sh rc=$?"
         fi
@@ -851,7 +858,12 @@ tty)
     echo "== Ergebnis: $([ "$FAILED" = 0 ] && echo OK || echo FEHLER), Archiv /home/gee/nvrs-diag$N.tar.gz"
     cp "$L" "$D/tty.log"
     nv_pack "$N"
-    nv_reboot
+    if [ "$KIND" = tty ]; then
+        nv_reboot
+    elif [ -n "$(nv_stuck)" ]; then
+        echo "Prozess im D-Zustand: nicht weiterarbeiten, Neustart über sudo sh $NVR/tools/emergency_reboot.sh --confirm"
+        nv_stuck
+    fi
     ;;
 help)
     cat <<'EOF'
@@ -867,7 +879,13 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
   nvt21  Suspend ohne Desktop (20 s rtcwake)                              nur nvdriver
   nvt24  HMM H3e: CUDA auf malloc()/mmap(), lädt mit Replayable Faults    nur nvdriver
 
-In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart:
+Aus der laufenden nvdriver-Sitzung, lädt Stage 1 neu (X-Sitzung endet, Login kommt nach ~1 min wieder), kein Neustart:
+  nvr12  CUDA und H2 auf dem neu gebauten Modul                           nur nvdriver
+  nvr13  hwmon auf dem neu gebauten Modul                                 nur nvdriver
+  nvr24  HMM H3e, lädt mit Replayable Faults                              nur nvdriver
+  Konsolen-Log /home/gee/nvrs-ttyNN.log, Archiv wie unten.
+
+In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das geladene Modul:
   nvd12  CUDA und H2                                                      nur nvdriver
   nvd13  hwmon (sensors)                                                  nur nvdriver
   nvd17  UUID CUDA = Vulkan, mpv nvdec                                    nvdriver oder Stock
