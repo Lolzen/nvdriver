@@ -9,7 +9,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 | Zuletzt aktualisiert | 2026-12-13 (CodeRabbit-Fixes vblank/modeset-bridge gemergt) |
 | Basis | `master` `6a82d2f0` (Fork = Upstream, Stand 2026-12-12) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
-| Nächster Schritt | **Nutzer:** nvdiag 16 (NVDEC zero-copy: UUID-Vergleich CUDA/Vulkan, mpv-Debuglogs, laufendes `dmesg -w`) und das Ergebnis schicken. **Agent:** auswerten; HMM H3 |
+| Nächster Schritt | **Agent:** HMM H3 (GPU-Faults auf pageable Adressen); offen bleibt 615-2 CPU-RM-Reserved 0x30000. **Nutzer:** Hotplug, Suspend, Spur-A2-Benchmarks bei Gelegenheit |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -142,8 +142,8 @@ Zuletzt auf `wip-stuff` [OFF]: größter Stack **1016 von 1024 Byte**; bei neuem
   `cuda_basic` mit Roundtrip, 5× nacheinander und 3× parallel rc 0, Taint unverändert.
 - **mpv-Vulkan ☑ [HW]** (nvdiag 11): `vkCreateDevice` gelingt, libplacebo mit async Transfer/Compute, Display-Sync
   143,85 Hz. Hing am selben fehlenden `/sys/module/nvidia_uvm` wie `cuInit`.
-- **VDPAU ☑ [HW]** (nvdiag 14): `vdpauinfo` (NVIDIA VDPAU 615.71.09, alle Decoder), mpv `--hwdec=vdpau-copy`
-  dekodiert auf der GPU. **Offen [HW]: NVDEC** (mpv „Could not create device“), Details in Abschnitt 5.
+- **VDPAU und NVDEC ☑ [HW]** (nvdiag 14/15/17): `vdpauinfo` (NVIDIA VDPAU 615.71.09, alle Decoder), mpv
+  `vdpau-copy` und `nvdec-copy` dekodieren auf der GPU; zero-copy fehlt nur dem Void-mpv-Build (Abschnitt 5).
 - **Bekannte RM-Antworten ≠ 0 in der Desktop-Sitzung:** `UVM_MM_INITIALIZE` → `0x10006` (erwartet bis H2);
   `0x2080a0a4`/`0x12a` → `0x56`; `0x20800146` → `0x63` `STATE_IN_USE` (Stock-Semantik, mehrere Clients;
   `pr/gmc-compute-mode-host`); `0x90960101` → `0x80` einmal; `0x2080014b` → `0x57`, `0x20801357` → `0x56` (GeForce
@@ -167,7 +167,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3–H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] Desktop läuft; offen: Hotplug, Suspend, A1/A3 formal |
-| 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA, mpv-Vulkan, VDPAU, NVDEC-Dekodierung ☑ (2026-12-13); offen: NVDEC zero-copy (nvdiag 16) |
+| 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA, mpv-Vulkan, VDPAU, NVDEC ☑ (2026-12-13; NVDEC zero-copy fehlt nur dem Void-mpv-Build); offen: Spur-A2-Benchmarks |
 
 #### 615-2: offene Compute-Lücken
 
@@ -254,12 +254,11 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   mpv `--hwdec=vdpau-copy` dekodiert auf der GPU. Der frühere Software-Rückfall war der Testaufbau: mpv nutzt EGL
   (`x11egl`) und lädt `libvdpau_nvidia` dann nicht; GLX (`--gpu-context=x11`) kennt dieses mpv nicht mehr.
 - **NVDEC-Dekodierung ☑ [HW]** (nvdiag 15): `mpv --hwdec=nvdec-copy` dekodiert auf der GPU.
-- **Offen: NVDEC zero-copy** [HW, nvdiag 14/15]: `mpv --hwdec=nvdec` meldet mit OpenGL **und** Vulkan „Could not create
-  device“ (also nicht die Vulkan-Semaphoren). Im strace gelingen alle Systemaufrufe; libcuda startet normal (UVM,
-  `MM_INITIALIZE`, `/dev/nvidia0`), der Fehler liegt in einem RM-Status oder in der Gerätezuordnung. Der Kernel-Trace
-  ging in nvdiag 15 verloren (Ringpuffer übergelaufen). Verdacht [ANN]: CUDA-UUID (`cuDeviceGetUuid`) passt nicht zur
-  Vulkan/GL-UUID, über die mpvs Interop das CUDA-Gerät sucht. Nächster Schritt: nvdiag 16 (`uuid_check.py`, mpv mit
-  `--msg-level=all=debug`, `dmesg -w` laufend mitgeschrieben).
+- **NVDEC zero-copy: kein Treiberfehler** [HW, nvdiag 17 auf dem laufenden Desktop]: CUDA- und Vulkan-UUID stimmen
+  überein (`uuid_check.py`: MATCH). Das mpv 0.42.0 von Void ist ohne CUDA-Interop gebaut: in „List of enabled features“
+  fehlen `cuda-hwaccel`/`cuda-interop`, und zwischen „Loading hwdec drivers for format: 'cuda'“ und „Could not create
+  device“ lädt mpv keinen einzigen Interop-Treiber. Mit diesem Build geht nur `nvdec-copy` (☑). Im Kernel-Log des Laufs
+  kein Oops, nur `0x12a` → `0x56` wie bekannt.
 - **mpv-Vulkan ☑ [HW]** nach dem UVM-Fix (nvdiag 11, zweiter Lauf). Vorher [HW, nvdiag 11 am 2026-12-13]: libplacebo (v7.387) findet die RTX 4090 (Vulkan 1.4.351, Treiber
   `VK_DRIVER_ID_NVIDIA_PROPRIETARY`), `vkCreateDevice` mit seiner langen Extension-Liste scheitert mit
   `VK_ERROR_INITIALIZATION_FAILED` (`context.c:1385`), mpv fällt zurück. `vkcube` (wenige Extensions) und Proton
@@ -289,7 +288,7 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   `SEMAPHORE_SCHEDULE_CALLBACK`, `TIMED_SEMAPHORE_RELEASE` (615-4/5), `GPUACCT_PERFMON_UTIL_SAMPLES`; PARTIAL RC-Journal,
   NOCAT, Recovery-Refresh. Ältere Dubletten: Closure `le32` in `gsp_gmc.rs`, `put`/`get`/`quad`/`copy_block`/`clear` in
   `rmapi/gpu.rs` (durch `le::idx` ersetzen; mit `pr/pre-guideline-dedupe-v2` abgleichen).
-- **Hardware (Nutzer), noch offen:** nvdiag 16 (NVDEC zero-copy; Abschnitt 5);
+- **Hardware (Nutzer), noch offen:**
   Hotplug, Suspend, A1/A3; Regops (#32, nach Plan-PR 6); 620/621 auf der Karte (#19). Vorher `HANDOFF.md` und voller
   Gate; der Trial startet per sysrq neu, außer mit `NO_REBOOT=1`.
 
@@ -324,6 +323,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **nvdiag 17 [HW, laufender Desktop]:** UUID CUDA = Vulkan (MATCH); NVDEC zero-copy scheitert, weil das Void-mpv ohne
+  CUDA-Interop gebaut ist (kein `cuda-hwaccel`/`cuda-interop` in den Features). Damit laufen auf der Karte CUDA,
+  OpenGL, Vulkan (vkcube, Proton, mpv), VDPAU und NVDEC-Dekodierung.
 
 - **nvdiag 15 [HW]:** `nvdec-copy` dekodiert auf der GPU; zero-copy scheitert mit OpenGL und Vulkan gleich („Could not
   create device“), Semaphoren damit ausgeschlossen. Kernel-Trace durch Ringpuffer-Überlauf verloren; nvdiag 16 mit
