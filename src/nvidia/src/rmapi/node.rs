@@ -1105,7 +1105,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             nested: &mut [],
         };
         let st = self.server.free(&caller, client, object, &mut bound).status;
-        // `Server::free` reports OK when the pending-free list could not grow and the object stayed.
+        // The pending-free list has room for every resource (`Server::alloc_resource_slot`); a reservation still in
+        // the table after an OK free is reported, never left behind silently.
         if st == status::OK && self.server.object(client, object).is_some() {
             return status::NO_MEMORY;
         }
@@ -1115,10 +1116,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
     /// Reserves `(client, handle)` for a CPU-only object such as `NV9010_VBLANK_CALLBACK` (a placeholder in `Server`
     /// and `GpuClasses`, see [`Self::mirror_gsp_placeholder`]). A handle already in `GpuClasses` is refused with
     /// `NV_ERR_INSERT_DUPLICATE_NAME` even when `Server` does not have it: an object a gsp_bringup GPU allocated in
-    /// GSP-RM is recorded only there. The room its own free needs in the pending-free list is taken first, so the
-    /// release of the reservation (a leaf: nothing is allocated, duplicated or mirrored beneath NV9010,
-    /// `server::is_childless_class`, and it cannot be duplicated) cannot fail for want of memory; without that room
-    /// the reservation is refused with `NV_ERR_NO_MEMORY`.
+    /// GSP-RM is recorded only there. Its release (a leaf: nothing is allocated, duplicated or mirrored beneath NV9010,
+    /// `server::is_childless_class`, and it cannot be duplicated) needs no allocation: `Server` takes the room every
+    /// free needs in the pending-free list when a resource is inserted.
     pub fn reserve_cpu_object(
         &mut self,
         caller: &Caller,
@@ -1129,9 +1129,6 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
     ) -> NvStatus {
         if self.classes.find(client, handle).is_some() {
             return status::INSERT_DUPLICATE_NAME;
-        }
-        if !self.server.reserve_free_order(1) {
-            return status::NO_MEMORY;
         }
         self.mirror_gsp_placeholder(caller, client, parent, handle, class)
     }

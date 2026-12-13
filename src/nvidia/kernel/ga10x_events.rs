@@ -252,6 +252,76 @@ const PDISP_HEAD_TIMING_RG_LINE_MASK: u32 = 0x60;
 const PDISP_HEAD_TIMING_RG_SEM_MASK: u32 = 0x003f_0000;
 pub(crate) const MAX_DISP_HEADS: u32 = 4;
 
+/// Vblank edges of one GPU's heads, counted in hard IRQ before the head's bit is set in `Events::vblank_pending`.
+struct VblankEdges {
+    /// The GPU id plus one; 0 while the entry is free.
+    key: AtomicU32,
+    edges: [AtomicU64; MAX_DISP_HEADS as usize],
+}
+
+const VBLANK_EDGE_GPUS: usize = 32;
+
+/// Vblank edge counts by GPU: an entry is claimed by its GPU's first counted edge and never released, so a dispatch
+/// outside the RM locks reads it without the GPU object. An `NV9010_VBLANK_CALLBACK` registration notes its head's
+/// count when it is installed and is notified only once the count has moved past it
+/// (`nv_rs_core::gpu::display::vblank_edge_reaches`): an edge already snapshotted when it was installed is not its own.
+static VBLANK_EDGES: [VblankEdges; VBLANK_EDGE_GPUS] = [const {
+    VblankEdges {
+        key: AtomicU32::new(0),
+        edges: [const { AtomicU64::new(0) }; MAX_DISP_HEADS as usize],
+    }
+}; VBLANK_EDGE_GPUS];
+
+fn vblank_edge_entry(gpu_id: u32, claim: bool) -> Option<&'static VblankEdges> {
+    let key = gpu_id.wrapping_add(1);
+    if key == 0 {
+        return None;
+    }
+    if let Some(entry) = VBLANK_EDGES
+        .iter()
+        .find(|entry| entry.key.load(Ordering::Acquire) == key)
+    {
+        return Some(entry);
+    }
+    if !claim {
+        return None;
+    }
+    VBLANK_EDGES.iter().find(|entry| {
+        match entry
+            .key
+            .compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => true,
+            Err(current) => current == key,
+        }
+    })
+}
+
+/// Counts a vblank edge of `head` of `gpu_id` (hard IRQ, before the head's bit is set in `vblank_pending`).
+fn count_vblank_edge(gpu_id: u32, head: u32) {
+    if let Some(edges) = vblank_edge_entry(gpu_id, true).and_then(|entry| entry.edges.get(head as usize)) {
+        edges.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// The vblank edges counted so far for `head` of `gpu_id`: `Some(0)` before the first, `None` when the GPU has no
+/// entry and none can be claimed any more (32 GPUs counted), in which case a registration is not filtered by edge.
+pub(crate) fn vblank_edges(gpu_id: u32, head: u32) -> Option<u64> {
+    if head >= MAX_DISP_HEADS {
+        return None;
+    }
+    match vblank_edge_entry(gpu_id, false) {
+        Some(entry) => Some(entry.edges[head as usize].load(Ordering::Acquire)),
+        None if VBLANK_EDGES
+            .iter()
+            .any(|entry| entry.key.load(Ordering::Acquire) == 0) =>
+        {
+            Some(0)
+        }
+        None => None,
+    }
+}
+
 impl Events {
     fn leaf_bits(&self, leaf: u32) -> u32 {
         let mut en = 0u32;
@@ -669,6 +739,7 @@ impl Ga10xTopBus for EventsTopBus<'_> {
             if vb_last != 0 {
                 clr |= vb_last;
                 vblank_heads |= 1 << head;
+                count_vblank_edge(self.e.gpu.load(Ordering::Relaxed), head);
             }
             let vb_rg = s & PDISP_HEAD_TIMING_RG_VBLANK_BIT;
             if vb_rg != 0 {
