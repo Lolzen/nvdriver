@@ -339,6 +339,12 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **`pr/modeset-bridge-615-v2` auf `2a8bd408` vorgespult** (CodeRabbit-Runde zu `68ff943e`): PRIME/vmap-genutzter
+  Systemspeicher überlebt das GPU-Entfernen (`disown_memory` im KMS-Modul, Freigabe ohne Gerät beim letzten GEM-Release);
+  CPU-Fault fügt die Seite im SRCU-Abschnitt ein (`vm_insert_page`, `VM_MIXEDMAP`). Review-Gate Run 49162961574 auf
+  `review/modeset-bridge-prime` (`d615b81e`) grün. Offen: Unbind-Test bei laufendem Desktop, voller 36/36-Gate vor
+  Hardware-Lauf, REA/Parität (Maintainer).
+
 - **`pr/modeset-bridge-615-v2` auf `dd1f7229`** (master `1f37320d`/#1505 gemergt; Konflikt nur in
   `src/nvidia/src/rmapi/system.rs`: `kernel_clients` (PR) und `translating_iommu` (master), beide behalten). Auf
   Wunsch vor dem Gate gepusht; Gate danach grün: Run 49160686758 auf `review/m-modeset-bridge-615-v2-b` (`c20ee063`:
