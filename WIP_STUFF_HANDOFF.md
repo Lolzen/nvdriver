@@ -339,6 +339,11 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **Agent: HMM H3b Teil 1** auf `pr/uvm-hmm-h3` (`f38ac093`, Gate angestoßen, Ergebnis offen): Fault → VA-Space über
+  den Instanzblock des registrierten Kanals (wie `uvm_parent_gpu_fault_entry_to_va_space`), `FaultMapResult::Defer`
+  hält Replay/Cancel des Batches bis `complete_deferred`. Noch kein Mapper stellt zurück, Verhalten unverändert.
+  Nächster Schritt: H3b Teil 2 (Kernel: zurückstellen, `hmm_range_fault` ohne unsere Sperren, abbilden, Replay).
+
 - **Hotplug-Trace (615-4, DP-2)**, nur mit `gsp_route_trace=1`, ändert kein Verhalten: Zeilen für jedes
   `EVENT_POST_EVENT` von GSP-RM (Client, Event, Index, Daten; Liste, Status, Plug-/Unplug-Maske), für sein Ziel
   („for no event of nvdriver's“ oder „delivered“ mit Zahl der Kernel-Callbacks und OS-Event-Dateien), für die
