@@ -363,6 +363,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **nvdiag 18 lief auf dem alten Modul** (`02504067`, srcversion `2E71E326…`), nicht auf dem Build von `b81865c4`:
+  zählt nicht als Neubeleg. `nv_env` warnt seitdem bei abweichender srcversion. Für 18 auf dem neuen Build: nach dem
+  Neustart von `nvtall` auf der TTY `stage1`, dann im Desktop `nvd18`. Ein Monitor ist seit dem Hotplug-Test (19) aus.
+
 - **`nvtall` (wip-tools):** `tty`/`reload` nehmen eine Fall-Liste; `nvtall` = 12 und 24 mit Replayable Faults,
   ein Laden, ein Neustart, Sammelarchiv `/home/gee/nvrs-tty12-24.tar.gz`. Danach in X `nvd18`. Gewünscht, weil der
   Nutzer direkt in die TTY startet und alles in einer Kette laufen lassen will.

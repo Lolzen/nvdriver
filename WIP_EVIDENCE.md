@@ -51,6 +51,20 @@ für `wip-stuff2`.
 
 ### 2026-12-13
 
+- **[HW] nvdiag 18, 23:53–23:56, gilt NICHT für den heutigen Stand:** geladen war srcversion
+  `2E71E326A95E9E40835A283` = der Build `02504067` des Belegs vom 2026-12-12 (Stage 1 um ~6157 s nach dem Boot geladen).
+  Der Repo-Build von 23:41 (HEAD `b81865c4`, srcversion `9056297F56ABAC1E5FE484D`) war gebaut, aber nicht geladen.
+  Damit ein Wiederholungsbeleg für `02504067`, kein Beleg für `wip-stuff2` nach den GMCAPI-Boot-Fixes; Status in §1
+  bleibt „neu zu belegen“. Quelle: `nvrs-diag18.tar.gz`.
+  - Bild: X auf DP-0, DP-4 (primär), DP-2, je 1920×1080; DRM-Connectors `card0-DP-1..3` verbunden, EDID 256 B,
+    `enabled=disabled` (X gibt über NVKMS aus, erwartet). Antwort „alle Monitore korrekt: **n**“; Anmerkung des Nutzers:
+    ein Monitor ist seit dem Hotplug-Test (Fall 19) noch „tot“, Wiederholung nach `nvtall` möglich.
+  - GL/Vulkan wie zuvor (OpenGL 4.6.0 / ES 3.2 NVIDIA 615.71.09, 24564 MB; Vulkan 1.4.351, Treiber 615.71.9.0).
+    `glxgears` 144,08 / 143,85 FPS mit Vsync, 5510 / 5667 ohne; `vkcube` 10 s (rc 124). Antwort „sauber: **j**“.
+  - Gesundheit: Taint 12288 vorher und nachher. Kernel-Log der Sitzung (~6157–26230 s): nur `0x90960101` → `0x80` 46×
+    und `0x20800146` → `0x63` 9× (bekannt, Stock-Semantik). Kein Oops, kein Xid.
+  - Folge: `nv_env` warnt jetzt, wenn geladene und Repo-srcversion abweichen (`wip-tools` `f9d1b93b`).
+
 - **[OFF] Review-Gate modeset-bridge `03728262`**: Run 49171454721 auf `review/modeset-bridge-cache` grün.
 
 - **[OFF] Gate `wip-stuff2` `1c5c51b6`** (master #1505, gmcapi-boot `81847695`/`64a6fc57`, modeset-bridge bis
