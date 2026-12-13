@@ -658,6 +658,15 @@ impl Ga10xGpu {
         !self.gsp.is_null() && unsafe { (*self.gsp).running }
     }
 
+    /// RPCs that got no reply while the transport was running (`Ga10xGsp::rpc_failures`); 0 without a transport.
+    fn rpc_failures(&self) -> u32 {
+        if self.gsp.is_null() {
+            0
+        } else {
+            unsafe { (*self.gsp).rpc_failures() }
+        }
+    }
+
     /// GSP-RM 615.71.09 (`ga10x_gsp_rm=615`).
     pub(crate) fn gmc(&self) -> bool {
         !self.gsp.is_null() && unsafe { (*self.gsp).gmc }
@@ -1891,6 +1900,8 @@ impl Ga10xGpu {
         self.sys.open(self.pci)?;
         self.alloc_gr_global_buffers()?;
         self.device_info()?;
+        // the controls from here on are optional: a firmware refusal is only logged, a lost RPC is not (below)
+        let failures = self.rpc_failures();
         // Allocate 64 KiB Display Instance Memory in VRAM (`instmemGetSize_v03_00`) and register
         // with GSP-RM via `NV2080_CTRL_CMD_INTERNAL_DISPLAY_WRITE_INST_MEM` (`0x2080_0a49`, 24 B).
         if !self.display_fused_off()
@@ -1971,15 +1982,18 @@ impl Ga10xGpu {
         if let Err(e) = crate::ga10x_events::setup(self) {
             ga10x_gsp::error(self.pci, b"events off (error)\0", e as u64, 0, 0, 0);
         }
-        // the optional controls above only log a refusal, but a transport error on any of them (an EXEC_HS_BINARY
-        // that failed while their replies were drained, a status queue that could not be read) stops the GSP-RM
-        // transport: the GPU is then not published, and the caller tears it down
-        if !self.transport_running() {
+        // the optional controls above only log a refusal, but a transport error on any of them is not optional:
+        // one that stops the GSP-RM transport (an EXEC_HS_BINARY that failed while their replies were drained, a
+        // status queue that could not be read), and one that leaves it running (a reply timeout, a receive error,
+        // a request the queue did not take), which each control's own handling may have logged and dropped. The GPU
+        // is then not published, and the caller tears it down.
+        let lost = self.rpc_failures().wrapping_sub(failures);
+        if !self.transport_running() || lost != 0 {
             ga10x_gsp::error(
                 self.pci,
-                b"kernel-side RM setup: GSP-RM transport stopped during setup\0",
-                0,
-                0,
+                b"kernel-side RM setup: GSP-RM transport failed during setup (running, lost RPCs)\0",
+                u64::from(self.transport_running()),
+                u64::from(lost),
                 0,
                 0,
             );
