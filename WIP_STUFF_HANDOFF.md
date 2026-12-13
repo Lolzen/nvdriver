@@ -95,19 +95,19 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 |---|---|---|---|---|
 | `pr/gmc-hwmon-v2` | `4e5e31a6` | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | Profile neu erzeugt |
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
-| `pr/uvm-hmm-h1` | `800dc96a` | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
-| `pr/uvm-hmm-h2` | `ff59c562` | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
+| `pr/uvm-hmm-h1` | `9872e06f` (+ master) | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
+| `pr/uvm-hmm-h2` | `d3f36752` (+ master) | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
 | `pr/gmc-vblank-v2` | `3a2bee79` (Fixes `caddbd50`, `81b18c65` + master als `0433e69f` im Gate) | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup); danach `d1be14b7`: Free ohne Allokation, Vblank-Flanken je Registrierung; `fa826ce7`: Platz für interne Kinder vor dem Konstruktor, verbrauchte Flanken je Registrierung, Flanken-Eintrag bei der Registrierung; `3a2bee79`: interne Kinder ganz oder gar nicht |
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
-| `pr/ga10x-gmcapi-boot-v2` | `5e6c8044` | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
-| `pr/modeset-bridge-615-v2` | `0c967d6b` | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
+| `pr/ga10x-gmcapi-boot-v2` | `33701360` (+ master) | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
+| `pr/modeset-bridge-615-v2` | `6f2ae4c6` (+ master) | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
 | `pr/desktop-boot-615-v2` | `5c2eb8f8` | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
-| `pr/gsp-rpc-events-per-release-v2` | `336b1c86` | GSP-RPC-Events je Release | `pr/gsp-rpc-events-per-release` `42d3dfc3` (#964) | siehe unten |
-| `pr/disp-event-actions-v2` | `4d42bf64` | NvDispApi `0xc3700901` CPU-seitig | `pr/disp-event-actions` `1f775cdf` | gestapelt auf `pr/gsp-rpc-events-per-release-v2`, unverändert |
+| `pr/gsp-rpc-events-per-release-v2` | `c0466c07` (+ master) | GSP-RPC-Events je Release | `pr/gsp-rpc-events-per-release` `42d3dfc3` (#964) | siehe unten |
+| `pr/disp-event-actions-v2` | `547055ef` (+ master) | NvDispApi `0xc3700901` CPU-seitig | `pr/disp-event-actions` `1f775cdf` | gestapelt auf `pr/gsp-rpc-events-per-release-v2`, unverändert |
 | `pr/uvm-map-confirmed-v2` | `1ae9c85c` | nur noch: MMU-v1-PTE-Adressgrenze (`pte_addr_fits`), Maxwell | `pr/uvm-map-confirmed` `12ab5610` (#980) | Rest steckt anders in #811 (Window, bestätigte Clears, Retirement) |
 | `pr/guideline-cleanliness-v2` | `259626f8` | Dubletten aus der Zeit vor §4 | `pre-guideline-cleanliness-cleanup` `2bfafb10` (#1006) | `ctrl_common` (#1029) re-exportiert `le::idx::{fill, zero}` |
-| `pr/rm-share-trace-v2` | `404c974c` | Zusätze zu #1206: Test CLIENT-Share, Trace `share`/`dup refused` | `wip-stuff` `382e5617`, `6ba9c370` | gestapelt auf #1206 (`upr/1206` `0298c251`); eigenes `shared_client` entfällt (#1206 hat `MAX_SHARED_TARGETS`) |
+| `pr/rm-share-trace-v2` | `3a6d1f6c` (+ master) | Zusätze zu #1206: Test CLIENT-Share, Trace `share`/`dup refused` | `wip-stuff` `382e5617`, `6ba9c370` | gestapelt auf #1206 (`upr/1206` `0298c251`); eigenes `shared_client` entfällt (#1206 hat `MAX_SHARED_TARGETS`) |
 
 **Entfallen:** `pr/gmc-compute-mode-host-v2`, weil `master` #1308 ACQUIRE/RELEASE `0x20800145/6` CPU-seitig
 (`compute_mode_res_client`), `0x2080_0128`, die Freigabe beim Client-Free, `sync_compute_mode_rules` und den Cache
@@ -345,7 +345,8 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   (`subdevice_action`, `single_shot_done`, `clear_nonstall_actions_object`, `subdevice_action_fits`) filtern
   ebenfalls nach GPU; `gsp_forget_client_posts` nur nach bestätigtem Free. `-u`-Exportliste vereinigt.
   Dieselben Auflösungen je PR als Merge von master auf `review/m-*` (Gates: HMM H1–H3, modeset-bridge,
-  rm-share-trace, alle konfliktfreien PRs zusammen grün; gmcapi-boot, gsp-rpc-events, disp-event-actions laufen).
+  rm-share-trace, gmcapi-boot, gsp-rpc-events, disp-event-actions und alle konfliktfreien PRs zusammen grün) und
+  auf die PR-Branches vorgespult (Nutzer-OK).
 - **vblank `caddbd50`** (CodeRabbit: Flankentabelle erschöpft sich nach 32 GPU-IDs): nur eine Registrierung
   beansprucht einen Eintrag, die GPU gibt ihn beim Schließen ihres Interrupts (`ga10x_events::stop`) zurück;
   32 Einträge ≥ `ga10x::MAX_GPUS`. Test `a_removed_gpu_gives_its_entry_back`. Review-Gate läuft.
