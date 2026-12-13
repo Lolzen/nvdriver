@@ -164,7 +164,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-0 | Build, Tests, Gate | A + N | ☑ auf `wip-stuff`; für `wip-stuff2` neu |
 | 615-1 | Compute-Trial 615 | N | ☑ [HW] |
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
-| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3–H5 offen |
+| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ◐ Plan (`pr/uvm-hmm-h3` `62e668ac`, `reports/hmm-rea` §11: H3a–H3e); H4–H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] Desktop läuft; offen: Hotplug, Suspend, A1/A3 formal |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA, mpv-Vulkan, VDPAU, NVDEC ☑ (2026-12-13; NVDEC zero-copy fehlt nur dem Void-mpv-Build); offen: Spur-A2-Benchmarks |
@@ -323,6 +323,14 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **HMM H3 geplant** (`pr/uvm-hmm-h3` `62e668ac`, gestapelt auf H2; `reports/hmm-rea` §11) [OGKM 615]: Stock bedient einen
+  GPU-Fault auf eine `malloc()`-Adresse über einen HMM-VA-Block (2 MiB, `mmu_interval_notifier`) und `hmm_range_fault`,
+  mit `mmap_lock` **vor** der VA-Space-Sperre. Unser H0-Worker hält beim Auslesen schon `nv_rs_uvm_lock` und die
+  RM-Sperre; daher Fault-Service in zwei Phasen (unter unseren Sperren finden, ohne sie `hmm_range_fault`, danach mit
+  Sequenzprüfung abbilden). Schritte H3a (Adapter, mm-Retainer), H3b (Defer + Dienst), H3c (Invalidierung, Abbau),
+  H3d (einschalten, nur mit registriertem Fault-Puffer), H3e (Tests, Trial). Abweichung bis H4: Systemseiten werden
+  entfernt abgebildet statt nach Vidmem migriert.
 
 - **nvdiag 17 [HW, laufender Desktop]:** UUID CUDA = Vulkan (MATCH); NVDEC zero-copy scheitert, weil das Void-mpv ohne
   CUDA-Interop gebaut ist (kein `cuda-hwaccel`/`cuda-interop` in den Features). Damit laufen auf der Karte CUDA,
