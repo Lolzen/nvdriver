@@ -3332,6 +3332,15 @@ impl<const R: usize, const C: usize> File<R, C> {
         }
     }
 
+    /// The mm file bound to this VA space goes: [`VaSpace::mm_shutdown`], as [`KernelFile::mm_shutdown`].
+    /// Nothing for a file that is not a VA space.
+    pub fn mm_shutdown(&mut self, backend: &mut impl Backend) -> Result<(), Unavailable> {
+        match self {
+            Self::VaSpace(va_space) => va_space.mm_shutdown(backend),
+            _ => Ok(()),
+        }
+    }
+
     /// `uvm_release`.
     pub fn release(&mut self, backend: &mut impl Backend) -> Result<(), Unavailable> {
         if let Self::VaSpace(va_space) = self {

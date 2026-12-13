@@ -919,12 +919,22 @@ fn mm_shutdown_stops_and_detaches_the_channels_and_closes_registration() {
         0
     );
     mock.taken();
-    let File::VaSpace(va_space) = &mut file else {
-        panic!("not a VA space");
-    };
-    va_space.mm_shutdown(&mut mock).unwrap();
-    assert_eq!(va_space.mm_state, MmState::Released);
+    file.mm_shutdown(&mut mock).unwrap();
     assert_eq!(mock.taken(), ["stop_channel 9084", "release_channel 9084"]);
+    // The mm is released: it cannot be bound again (UVM_VA_SPACE_MM_STATE_RELEASED).
+    let mut block = [9u8, 0, 0, 0, 0xee, 0xee, 0xee, 0xee];
+    let mut caller = TestFile::open();
+    assert_eq!(
+        caller.ioctl(
+            &MM_ENV,
+            &mut mock,
+            ioctl::UVM_MM_INITIALIZE,
+            &mut block,
+            MmTarget::Other(&mut file)
+        ),
+        Ok(0)
+    );
+    assert_eq!(ioctl::get32(&block, 4), status::PAGE_TABLE_NOT_AVAIL.0);
     // user_channels_stopped: NV_ERR_INVALID_STATE, and the retained channel is released again.
     assert_eq!(
         register_channel(&mut file, &mut mock, &UUID_A, 0x85, 0, 0),
@@ -4013,7 +4023,8 @@ fn unregister_gpu_clears_peers_discard_unmaps_and_kernel_file_release_resets_sta
                 ioctl::UVM_INITIALIZE,
                 &mut kinit,
                 false,
-                None
+                None,
+                false
             )
             .unwrap(),
         0
@@ -4027,7 +4038,8 @@ fn unregister_gpu_clears_peers_discard_unmaps_and_kernel_file_release_resets_sta
                 ioctl::UVM_CREATE_RANGE_GROUP,
                 &mut rg,
                 false,
-                None
+                None,
+                false
             )
             .unwrap(),
         0
@@ -4045,7 +4057,8 @@ fn unregister_gpu_clears_peers_discard_unmaps_and_kernel_file_release_resets_sta
                 ioctl::UVM_INITIALIZE,
                 &mut kinit,
                 false,
-                None
+                None,
+                false
             )
             .unwrap(),
         0
@@ -4060,7 +4073,8 @@ fn unregister_gpu_clears_peers_discard_unmaps_and_kernel_file_release_resets_sta
                 ioctl::UVM_DESTROY_RANGE_GROUP,
                 &mut destroy_old,
                 false,
-                None
+                None,
+                false
             )
             .unwrap(),
         0
