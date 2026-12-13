@@ -406,7 +406,8 @@ unsafe fn vblank_cb_reconcile(h_client: u32) {
 
 /// Handles `NVOS61_PARAMETERS` (`op = 0x3d`, `Nv04AddVblankCallbackKernel`, verified at `0x134ee0`). Stock 615 turns it
 /// into an allocation of `NV9010_VBLANK_CALLBACK` under `hDevice` or a free of `hVblank`
-/// (`RmDeprecatedAddVblankCallback`, `rmapi_deprecated_misc.c`), and so does this.
+/// (`RmDeprecatedAddVblankCallback`, `rmapi_deprecated_misc.c`). The allocation is the same here; the free is limited
+/// to callback objects (see the remove branch).
 ///
 /// Layout at `nvos61` (`ops_cmd + 8`):
 /// `+0x00 hClient`, `+0x04 hDevice`, `+0x08 hVblank`, `+0x10 pProc`, `+0x18 LogicalHead`,
@@ -427,15 +428,16 @@ unsafe fn handle_nvos61_vblank_cb(nvos61: *mut u8, guard: LockGuard) {
             let st = vblank_cb_alloc(h_client, h_device, h_vblank, head, p_proc, p_parm1, p_parm2);
             drop(guard);
             st
+        } else if vblank_cb_registered(h_client, h_vblank) {
+            vblank_cb_free(h_client, h_vblank, guard)
         } else {
-            // `RmFree(hClient, hVblank)`: the same free as an `NVOS00` from modeset.
-            // `[op, pad, hRoot, hObjectParent, hObjectOld, status]`.
-            let mut nvos00 = [0u32; 6];
-            nvos00[0] = RmKernelOp::Free as u32;
-            nvos00[2] = h_client;
-            nvos00[4] = h_vblank;
-            modeset_op_locked(nvos00.as_mut_ptr().cast(), RmKernelOp::Free as u32, guard);
-            nvos00[5]
+            // Stock frees `hVblank` whatever its class. Here a remove frees only a callback object: a repeated remove
+            // of a handle the client has since reused for another object must not free that object and its subtree.
+            // It changes nothing, as before, and returns once no retired callback of the client still runs.
+            let mask = vblank_cb_drain_mask(h_client);
+            drop(guard);
+            vblank_cb_drain(mask);
+            NV_OK
         };
         ptr::write_unaligned(status_ptr, status);
     }

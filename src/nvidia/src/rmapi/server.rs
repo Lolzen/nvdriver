@@ -191,11 +191,12 @@ pub enum ControlPlan {
     Copy(usize),
 }
 
-/// Classes whose NVOC `resCanCopy` method is `NV_FALSE` (`g_mig_{config,monitor}_session_nvoc.h`),
-/// so stock `serverCopyResource` (`rs_server.c:1725-1729`) and `RmExportObject`
+/// Classes whose NVOC `resCanCopy` method is `NV_FALSE` (`g_mig_{config,monitor}_session_nvoc.h`;
+/// `NV9010_VBLANK_CALLBACK` inherits `resCanCopy_IMPL`, 615 `g_vblank_callback_nvoc.c:231`,
+/// `rs_resource.c:335`), so stock `serverCopyResource` (`rs_server.c:1725-1729`) and `RmExportObject`
 /// (`rmobjexportimport.c:499-506`) reject duplication/export with `NV_ERR_INVALID_ARGUMENT`.
 pub(crate) const fn is_non_copyable_class(class: u32) -> bool {
-    matches!(class, 0xc639 | 0xc640)
+    matches!(class, 0xc639 | 0xc640 | 0x9010)
 }
 
 /// Validated destination/source authorization and `resCanCopy` state produced by
