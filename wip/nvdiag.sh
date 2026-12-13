@@ -497,6 +497,7 @@ case "$1" in
     sleep 1
     kill $DPID; wait $DPID 2>/dev/null
     chown -R gee: $D
+    nv_mask $D   # before anything is printed: the console output gets copied around
     cat $D/rc.txt $D/uuid_check.txt
     grep -h -E "Using hardware decoding|Using software decoding|Could not create device" $D/mpv-*.txt
     echo fertig
@@ -536,6 +537,7 @@ case "$1" in
     sleep 1
     kill $DPID; wait $DPID 2>/dev/null
     chown -R gee: $D
+    nv_mask $D   # before anything is printed: the console output gets copied around
     cat $D/rc.txt $D/uuid_check.txt
     grep -h -E "Using hardware decoding|Using software decoding|Could not create device" $D/mpv-*.txt
     cat $D/ffmpeg_check.txt
