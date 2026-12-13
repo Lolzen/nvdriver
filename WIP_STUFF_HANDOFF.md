@@ -6,10 +6,10 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-13 (master `d5e42949` mit #1181 gemergt; vblank `32b066d1` vorgespult) |
-| Basis | `master` `d5e42949` (Fork = Upstream, Stand 2026-12-13: #1181, #1422, #1445) |
+| Zuletzt aktualisiert | 2026-12-13 (master `1f37320d` mit #1505 gemergt; PR-Stände der anderen Sitzung und modeset-bridge `4ef7ac6d` integriert) |
+| Basis | `master` `1f37320d` (Upstream, Stand 2026-12-13: #1181, #1422, #1445, #1505) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
-| Nächster Schritt | **Agent:** HMM H3 (GPU-Faults auf pageable Adressen); offen bleibt 615-2 CPU-RM-Reserved 0x30000. **Nutzer:** Hotplug, Suspend, Spur-A2-Benchmarks bei Gelegenheit |
+| Nächster Schritt | **Nutzer:** H3e auf der Karte (`ga10x_replayable_faults=1`, CUDA auf `malloc()`), danach Hotplug, Entladen, Suspend, Spur-A2-Benchmarks. **Agent:** Gate auf `wip-stuff2` auswerten, H3e-Offline-Tests, 615-2 CPU-RM-Reserved 0x30000 |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -100,8 +100,8 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/gmc-vblank-v2` | `32b066d1` (Fixes `caddbd50`, `81b18c65`, master `0433e69f`, Testfix `32b066d1`; Review-Gate Run 49152209285 grün) | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup); danach `d1be14b7`: Free ohne Allokation, Vblank-Flanken je Registrierung; `fa826ce7`: Platz für interne Kinder vor dem Konstruktor, verbrauchte Flanken je Registrierung, Flanken-Eintrag bei der Registrierung; `3a2bee79`: interne Kinder ganz oder gar nicht |
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
-| `pr/ga10x-gmcapi-boot-v2` | `33701360` (+ master) | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
-| `pr/modeset-bridge-615-v2` | `6f2ae4c6` (+ master) | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
+| `pr/ga10x-gmcapi-boot-v2` | `64a6fc57` (auf master neu aufgesetzt, Force-Push mit OK; Fixes `81847695`, `64a6fc57`) | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
+| `pr/modeset-bridge-615-v2` | `4ef7ac6d` (+ master `1f37320d`; Fixes `0aba6d48`, `68ff943e`, `2a8bd408`, `4ef7ac6d`) | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
 | `pr/desktop-boot-615-v2` | `5c2eb8f8` | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
 | `pr/gsp-rpc-events-per-release-v2` | `c0466c07` (+ master) | GSP-RPC-Events je Release | `pr/gsp-rpc-events-per-release` `42d3dfc3` (#964) | siehe unten |
 | `pr/disp-event-actions-v2` | `547055ef` (+ master) | NvDispApi `0xc3700901` CPU-seitig | `pr/disp-event-actions` `1f775cdf` | gestapelt auf `pr/gsp-rpc-events-per-release-v2`, unverändert |
@@ -338,6 +338,19 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **Integration in `wip-stuff2`** (Stände der anderen Sitzung): master `1f37320d` (#1505; Konflikt nur `rmapi/system.rs`,
+  `kernel_clients` und `translating_iommu` beide behalten, wie im PR `dd1f7229`), dann `gsp-rpc-events-v2`
+  `c0466c07` und `disp-event-actions-v2` (Inhalt schon hier über `e2203cb9`, leere Merges), `ga10x-gmcapi-boot-v2`
+  (die neu aufgesetzten Commits `83a8eb46..ae1a016b` per `-s ours` eingetragen, inhaltlich = `5e6c8044..46d4a061`;
+  danach nur `81847695` und `64a6fc57` neu), `rm-share-trace-v2`, HMM H1–H3 (nur master-Merges; `-u`-Liste vereinigt),
+  `modeset-bridge-615-v2` bis `4ef7ac6d`. **Integrations-Fix `5c6680da`:** die 580-Bridge-Prüfung aus `0aba6d48` in
+  `tools/reload_stage1.sh` gilt hier nur für die 580-Form; sonst hätte jeder 615-Reload (nvdiag 20) abgebrochen.
+- **`pr/modeset-bridge-615-v2` auf `4ef7ac6d` vorgespult** (CodeRabbit-Runde zu `2a8bd408`): NVKMS-Systemseiten per PFN
+  wie Stock (`vmf_insert_pfn(page_to_pfn(...))` auf `VM_IO | VM_PFNMAP`, write-combined; 615
+  `nvidia-drm-gem-nvkms-memory.c:141-147`, `drm_gem_mmap_obj`), weil `vm_insert_page` anonyme Seiten eines
+  UserPages-Imports ablehnt (SIGBUS); `tracked`/`kms_disowned` beim letzten GEM-Release unter `gem_lock` gelesen.
+  Review-Gate Run 49167983635 auf `review/modeset-bridge-pfn` (`61a40943`) grün.
 
 - **`pr/modeset-bridge-615-v2` auf `2a8bd408` vorgespult** (CodeRabbit-Runde zu `68ff943e`): PRIME/vmap-genutzter
   Systemspeicher überlebt das GPU-Entfernen (`disown_memory` im KMS-Modul, Freigabe ohne Gerät beim letzten GEM-Release);

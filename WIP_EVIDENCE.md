@@ -27,20 +27,20 @@ für `wip-stuff2`.
 
 | Meilenstein | Letzter Beleg | Stand des Belegs | Status auf `wip-stuff2` |
 |---|---|---|---|
-| 615-0 Gate `wip-stuff2` | [OFF] Run 49124816127 grün | `43190430` (2026-12-13) | belegt; spätere Köpfe (`5ee167d8`, `abde7cc8`, `02504067`, `7c2cbe77`) Ergebnis steht aus |
+| 615-0 Gate `wip-stuff2` | [OFF] Run 49124816127 grün | `43190430` (2026-12-13) | belegt; spätere Köpfe (`5ee167d8`, `abde7cc8`, `02504067`, `7c2cbe77`, Integration 2026-12-13 abends) Ergebnis steht aus |
 | 615-1 Compute-Trial (GSP-RM 615 bootet, Parity-Digests = Stock, Leistung) | [HW] `run-20261209-135225` | `wip-stuff` `af04a89a` | **neu zu belegen** (Teilbeleg: `cuda_basic` im Desktop, nvdiag 12, s. u.; Parity-Suite und Leistung nicht) |
 | 615-H H0 Replayable Faults | [HW] `run-20261209-155907` | `wip-stuff` ab `bb3f223d` | **neu zu belegen** |
-| 615-H H2 `va_space_mm` | [HW] nvdiag 12 | `wip-stuff2` `1073d3dc` | belegt |
-| hwmon über RUSD | [HW] nvdiag 13 | `wip-stuff2` `1073d3dc` | belegt |
-| CUDA im Desktop-Betrieb | [HW] nvdiag 12 | `wip-stuff2` `881639a3` | belegt |
-| mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | belegt |
-| VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | belegt (Build-Lücke) |
-| Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 | `wip-stuff2` `02504067`, srcversion `2E71E326A95E9E40835A283` | belegt (sddm-Login selbst nicht eigens geprüft; die Sitzung lief darüber) |
-| Vsync 144 Hz (NV9010) | [HW] nvdiag 18 | `wip-stuff2` `02504067` | belegt (enthält NV9010 als Blatt `a29038aa`, noch nicht `2f881c70`) |
-| OpenGL ohne root (#1206) | [HW] nvdiag 18 | `wip-stuff2` `02504067` | belegt (`glxinfo`, `glxgears`, `vkcube` als gee) |
+| 615-H H2 `va_space_mm` | [HW] nvdiag 12 | `wip-stuff2` `1073d3dc` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
+| hwmon über RUSD | [HW] nvdiag 13 | `wip-stuff2` `1073d3dc` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
+| CUDA im Desktop-Betrieb | [HW] nvdiag 12 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
+| mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
+| VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (Build-Lücke) |
+| Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 | `wip-stuff2` `02504067`, srcversion `2E71E326A95E9E40835A283` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (sddm-Login selbst nicht eigens geprüft; die Sitzung lief darüber) |
+| Vsync 144 Hz (NV9010) | [HW] nvdiag 18 | `wip-stuff2` `02504067` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (enthält NV9010 als Blatt `a29038aa`, noch nicht `2f881c70`) |
+| OpenGL ohne root (#1206) | [HW] nvdiag 18 | `wip-stuff2` `02504067` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (`glxinfo`, `glxgears`, `vkcube` als gee) |
 | Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 | `wip-stuff` `42cbc998` | **neu zu belegen** |
 | Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers | `wip-stuff`, 2026-12-10 | **neu zu belegen** |
-| 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 | `wip-stuff2` `02504067` | belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
+| 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 | `wip-stuff2` `02504067` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
 | 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
 | 615-4 Sauberes Entladen | — | — | offen → nvdiag 20 |
 | 615-4 Suspend ohne / mit Desktop | — | — | offen → nvdiag 21 / 22 (erwartet [ANN]: 22 scheitert, GSP-RM wird beim Resume kalt gebootet) |
@@ -50,6 +50,15 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-13
+
+- **[OFF] Review-Gate modeset-bridge `4ef7ac6d`**: Run 49167983635 auf `review/modeset-bridge-pfn` (`61a40943` = Fix +
+  `review/general` + master-Testfix `32b066d1`) grün.
+- **Struktureller Bruch (Upstream-Merge #1505, PR-Integrationen):** #1505 betrifft GV100-IRQ/P2P und `GpuTable`
+  (`translating_iommu`), keinen auf der 4090 belegten Pfad [ANN]. `nvidia_rs_drm.c` (Stage 2) läuft im Stage-1-Desktop
+  nicht. Geändert für belegte Pfade: GMCAPI-Boot (`81847695`: verlorener RPC in den optionalen Setup-Controls stoppt den
+  Boot; `64a6fc57`: Parent-Suche für Binary-API-/Display-Objekte) betrifft 615-1, H0, Desktop und alles danach.
+  Deshalb sind die [HW]-Belege auf `02504067`/`881639a3`/`1073d3dc` bis zum nächsten Lauf auf dem neuen Kopf
+  **neu zu belegen** (ein Lauf von nvdiag 18 genügt für Desktop, Vsync, OpenGL; 12 für CUDA/H2).
 
 - **[HW] nvdiag 19 (615-4 Hotplug), abgebrochener Teil**, 18:15–18:17. Build: Repo `02504067`, geladenes Modul =
   Repo-Modul, srcversion `2E71E326A95E9E40835A283`. Quelle: `nvrs-diag19-teil.tar.gz`. Monitore laut nvidia-settings
