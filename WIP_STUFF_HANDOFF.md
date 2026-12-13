@@ -398,6 +398,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 
 ### 2026-12-14
 
+- **NVENC belegt** (nvdiag 17, zweiter Lauf: h264 51,6 / hevc 50,2 / av1 54,6 dB, byte-gleich mit Lauf 1). Noch neu zu
+  belegen an der Konsole: 14 (VDPAU), 11, 10; dazu Stock-Vergleich `nvd24`/`nvd17` und MTG Arena.
+
 - §8a: Entscheidungen des Nutzers eingetragen (Ort `tools/`, keine Konfigurationsdatei, sondern Erkennen und
   mehrere Fälle abdecken, Ausgabe Englisch). Bleibt Notiz.
 

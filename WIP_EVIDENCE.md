@@ -36,7 +36,7 @@ für `wip-stuff2`.
 | CUDA im Desktop-Betrieb | [HW] nvdiag 12 (`nvd12` im Desktop, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (Laden von `nvt24`, srcversion aus derselben Sitzung, im Archiv nicht festgehalten) | belegt (an der Konsole und im Desktop) |
 | mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
 | VDPAU, NVDEC-Dekodierung | [HW] nvdiag 17 mit ffmpeg (2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (im Archiv festgehalten) | NVDEC belegt (`-hwaccel cuda` und `h264_cuvid`: 300 Bilder bitgleich mit Software; Transcode NVDEC → hevc_nvenc 300 Bilder). VDPAU (14, Konsole) noch neu zu belegen |
-| NVENC h264/hevc/av1 | [HW] nvdiag 17 mit ffmpeg (2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **Teilbeleg:** je 300 Bilder, in Software dekodierbar; PSNR-Messung dieses Laufs ungültig (Paarung nach Zeit, s. Log) → `nvd17` erneut |
+| NVENC h264/hevc/av1 | [HW] nvdiag 17 mit ffmpeg (2026-12-14, zweiter Lauf) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (je 300 Bilder, PSNR nach Bildindex h264 51,58 / hevc 50,18 / av1 54,57 dB bei 20 Mbit/s, Schwelle 40). Stock-Vergleich offen |
 | Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (3 Monitore korrekt laut Nutzer; sddm-Login darüber) |
 | Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxgears` 144,31 / 143,86 FPS) |
 | OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). kein Flackern/Zucken (Nutzer, nachgereicht) |
@@ -52,6 +52,14 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+
+- **[HW] nvdiag 17 mit ffmpeg, zweiter Lauf (PSNR nach Bildindex):** Build `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D`; geladene = Repo-srcversion, Repo
+  HEAD `6bacf0f4`. **RESULT PASS.** NVDEC (`-hwaccel cuda`, `h264_cuvid`) wieder 300 Bilder bitgleich mit Software.
+  NVENC 1080p60 testsrc2, 20 Mbit/s, 300 Bilder: `h264_nvenc` 51,58 dB, `hevc_nvenc` 50,18 dB, `av1_nvenc` 54,57 dB
+  (Bezug: libx264 20 Mbit/s 50,6 dB). Ausgabegrößen byte-gleich mit dem ersten Lauf (14663907 / 12875187 / 14806421 B):
+  NVENC ist auf demselben Build deterministisch. Transcode NVDEC → hevc_nvenc 300 Bilder. UUID MATCH; Konsole und
+  Archiv maskiert. mpv lief nicht (ffmpeg vorhanden, Standard seit `ba2888f4`). Kernel-Log im Lauf: keine Xid, keine
+  RM-Fehlerantwort, kein Oops. Quelle: `nvrs-diag17.tar.gz`.
 
 - **[HW] nvdiag 17 mit ffmpeg (`wip/ffmpeg_check.sh`), Desktop:** Build `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D`; geladene = Repo-srcversion, Repo HEAD
   `654c19e7`. ffmpeg 6.1.6 mit `cuda`-hwaccel, `*_cuvid`, `h264/hevc/av1_nvenc`. Quelle: `nvrs-diag17.tar.gz`.
