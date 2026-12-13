@@ -143,6 +143,7 @@ static mut NVOS61_VBLANK_CBS: [Nvos61VblankCb; MAX_NVOS61_VBLANK_CBS] = [Nvos61V
     ancestors: [0; VBLANK_CB_ANCESTORS],
     gpu_id: 0,
     head: 0,
+    armed_edge: 0,
     p_proc: 0,
     p_parm1: 0,
     p_parm2: 0,
