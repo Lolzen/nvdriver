@@ -25,6 +25,14 @@ pub trait RegisterIo {
     fn refresh_msgq(&mut self, _ring: &mut [u8]) -> Result<(), NvStatus> {
         Ok(())
     }
+    /// Begins a command sequence on the MMU invalidate registers that no other issuer on the host may
+    /// interleave with (RM holds its GPU lock there; nvdriver's HMM invalidation callback issues one
+    /// without the RM API lock). The token goes to [`Self::end_mmu_invalidate`]. Register-only mocks
+    /// use the no-op default.
+    fn begin_mmu_invalidate(&mut self) -> usize {
+        0
+    }
+    fn end_mmu_invalidate(&mut self, _token: usize) {}
 }
 /// Selects only the verified BAR0 PCI-config-window HAL variant.
 pub struct ConfigWindow<B: RegisterIo> {

@@ -2025,6 +2025,24 @@ void nv_rs_pci_context_irq_unlock(struct nv_rs_pci *p, unsigned long flags)
     raw_spin_unlock_irqrestore(&p->fifo_context_irq, flags);
 }
 
+/* One writer of a GPU's NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE(_PDB) sequence at a time. RM serializes
+ * kgmmuCommitTlbInvalidate under its GPU lock; the HMM invalidation callback issues it without the RM API
+ * lock, so every issuer takes this. Held only for the register writes and the busy poll. */
+static DEFINE_RAW_SPINLOCK(nv_rs_mmu_invalidate_irq);
+
+unsigned long nv_rs_mmu_invalidate_lock(void)
+{
+    unsigned long flags;
+
+    raw_spin_lock_irqsave(&nv_rs_mmu_invalidate_irq, flags);
+    return flags;
+}
+
+void nv_rs_mmu_invalidate_unlock(unsigned long flags)
+{
+    raw_spin_unlock_irqrestore(&nv_rs_mmu_invalidate_irq, flags);
+}
+
 unsigned long nv_rs_pci_pmu_mutex_lock(struct nv_rs_pci *p)
 {
     unsigned long flags;

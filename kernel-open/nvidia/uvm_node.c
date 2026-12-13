@@ -11,6 +11,8 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/sched/mm.h>
+#include <linux/spinlock.h>
+#include <linux/wait.h>
 #include <linux/slab.h>
 #include <linux/swiotlb.h>
 #include <linux/sysfs.h>
@@ -25,6 +27,7 @@
 #include "dmabuf_p2p.h"
 #include "rmapi_node.h"
 #include "uvm_node.h"
+#include "hmm_adapter.h"
 
 #define NV_RS_UVM_MAP_EXTERNAL_ALLOCATION 0x21
 struct nv_rs_external_map_diagnostic {
@@ -48,12 +51,29 @@ extern int nv_rs_uvm_file_ioctl(void *file, u32 command, u8 *block, size_t lengt
                                 bool mm_same, void *mm_other, bool mm_live,
                                 struct nv_rs_external_map_diagnostic *diagnostic);
 extern bool nv_rs_uvm_file_mm_enabled(void *file);
+extern bool nv_rs_uvm_file_pageable_access(void *file);
 extern bool nv_rs_uvm_file_is_mm(void *file);
 extern void nv_rs_uvm_file_mm_shutdown(void *file);
 extern int nv_rs_uvm_file_mmap(void *file, void *vma, u64 start, u64 end,
                                u64 offset, bool shared_rw, bool same_mm);
 extern void nv_rs_uvm_file_vma_closed(void *file, u64 start);
 extern void nv_rs_uvm_file_release(void *file);
+extern bool nv_rs_uvm_fault_deferred_get(u32 index, void **file, u32 *gpu_id, u64 *va, bool *write);
+/* nv_rs_uvm::HmmPteSlot: where a GPU PTE of an HMM page is, in a table of the tree (gpu_id, root_phys) */
+struct nv_rs_hmm_pte_slot {
+    void *dev;
+    void *cpu;
+    u64 dma;
+    u32 offset;
+    bool coherent;
+    u64 root_phys;
+};
+extern bool nv_rs_uvm_fault_deferred_map(u32 index, u64 dma, bool writable,
+                                         struct nv_rs_hmm_pte_slot *slot);
+extern bool nv_rs_uvm_hmm_tlb_invalidate(u32 gpu_id);
+extern void nv_rs_uvm_fault_deferred_prepare(u32 index);
+extern u32 nv_rs_uvm_fault_deferred_complete(u32 *replays, u32 *cancelled_gpu_id,
+                                             u64 *cancelled_inst_ptr, u64 *cancelled_va);
 extern void nv_rs_uvm_node_cleanup(void);
 extern void nv_rs_uvm_retire_gpu_page_trees(struct device *dev);
 extern bool nv_rs_uvm_drain_deferred_frees(void);
@@ -103,6 +123,9 @@ void nv_rs_uvm_schedule_deferred_drain(void)
 }
 static atomic_t nv_rs_uvm_fault_poll_active = ATOMIC_INIT(0);
 static void nv_rs_uvm_fault_work_fn(struct work_struct *work);
+/* HMM H3b: faults on pageable addresses the fault service deferred (below the handle) */
+static u32 nv_rs_uvm_deferred_collect(void);
+static void nv_rs_uvm_deferred_pass(u32 count);
 static DECLARE_DELAYED_WORK(nv_rs_uvm_fault_work, nv_rs_uvm_fault_work_fn);
 static const struct file_operations nv_rs_uvm_fops;
 
@@ -131,11 +154,26 @@ int nv_rs_uvm_insert_page(void *vma_ptr, u64 addr, void *cpu_ptr);
 void *nv_rs_uvm_kvzalloc(size_t size);
 void nv_rs_uvm_kvfree(void *ptr);
 
+/* The RC recovery and Xid 31 of the channel of a cancelled fault; the caller holds the RM API node lock. */
+static void nv_rs_uvm_fault_cancelled(u32 gpu_id, u64 inst_ptr, u64 va)
+{
+    extern u32 nv_rs_rmapi_rc_recover_fault(u32 gpu_id, u64 inst_ptr, u32 xid_code,
+                                            u32 *ch_out, u32 *tsg_out, u32 *diag_out);
+    u32 chid = 0, tsg_id = 0, diag[3] = {0, 0, 0}, notified;
+
+    notified = nv_rs_rmapi_rc_recover_fault(gpu_id, inst_ptr, 31, &chid, &tsg_id, diag);
+    pr_err("NVRM: Xid (PCI:%04x:%02x:%02x.0): 31, pid=%d, name=%s, Channel %08x, TSG %u, FaultVA 0x%llx (inst=0x%llx notified=%u gr_st=0x%x ctx=0x%x eng=0x%x)\n",
+           (gpu_id >> 16) & 0xffffu, (gpu_id >> 8) & 0xffu, gpu_id & 0xffu,
+           task_pid_nr(current), current->comm, chid, tsg_id, (unsigned long long)va,
+           (unsigned long long)inst_ptr, notified, diag[0], diag[1], diag[2]);
+}
+
 static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
 {
     u32 mapped = 0;
     u32 replays = 0;
     u32 raw = 0;
+    u32 deferred = 0;
     u32 cancelled_gpu_id = 0;
     u64 cancelled_inst_ptr = 0;
     u64 cancelled_va = 0;
@@ -144,34 +182,24 @@ static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
         return;
     /* only tried: the RM API side may stop this worker while it holds the lock (same order as elsewhere) */
     if (nv_rs_rmapi_node_trylock()) {
-        u32 chid = 0, tsg_id = 0, diag[3] = {0, 0, 0}, notified = 0;
         if (mutex_trylock(&nv_rs_uvm_lock)) {
             raw = nv_rs_uvm_service_replayable_faults(&mapped, &replays,
                                                       &cancelled_gpu_id,
                                                       &cancelled_inst_ptr,
                                                       &cancelled_va);
+            deferred = nv_rs_uvm_deferred_collect();
             mutex_unlock(&nv_rs_uvm_lock);
         }
-        if (cancelled_inst_ptr != 0) {
-            extern u32 nv_rs_rmapi_rc_recover_fault(u32 gpu_id, u64 inst_ptr, u32 xid_code,
-                                                    u32 *ch_out, u32 *tsg_out, u32 *diag_out);
-            notified = nv_rs_rmapi_rc_recover_fault(cancelled_gpu_id, cancelled_inst_ptr,
-                                                    31, &chid, &tsg_id, diag);
-        }
+        if (cancelled_inst_ptr != 0)
+            nv_rs_uvm_fault_cancelled(cancelled_gpu_id, cancelled_inst_ptr, cancelled_va);
         nv_rs_rmapi_node_unlock();
         if (raw > 0) {
             pr_info("nvidia_rs: UVM replayable fault batch serviced: raw=%u mapped=%u replays=%u\n",
                     raw, mapped, replays);
         }
-        if (cancelled_inst_ptr != 0) {
-            pr_err("NVRM: Xid (PCI:%04x:%02x:%02x.0): 31, pid=%d, name=%s, Channel %08x, TSG %u, FaultVA 0x%llx (inst=0x%llx notified=%u gr_st=0x%x ctx=0x%x eng=0x%x)\n",
-                   (cancelled_gpu_id >> 16) & 0xffffu, (cancelled_gpu_id >> 8) & 0xffu,
-                   cancelled_gpu_id & 0xffu, task_pid_nr(current), current->comm,
-                   chid, tsg_id, (unsigned long long)cancelled_va,
-                   (unsigned long long)cancelled_inst_ptr, notified,
-                   diag[0], diag[1], diag[2]);
-        }
     }
+    if (deferred)
+        nv_rs_uvm_deferred_pass(deferred);
     if (atomic_read(&nv_rs_uvm_fault_poll_active))
         queue_delayed_work(system_unbound_wq, &nv_rs_uvm_fault_work, 1);
 }
@@ -568,6 +596,11 @@ int nv_rs_uvm_insert_page(void *vma_ptr, u64 addr, void *cpu_ptr)
  * - a VA-space file closed without an mm file drops the structure reference (uvm_va_space_destroy for
  *   UVM_VA_SPACE_MM_STATE_UNINITIALIZED).
  * mm and mm_uvm_file change under nv_rs_uvm_lock.
+ *
+ * HMM H3a: other users of the mm (the pageable-fault service, H3b) retain it with nv_rs_uvm_mm_retain while it is
+ * bound (uvm_va_space_mm_retain, uvm_va_space_mm.c:241-268) and release it with nv_rs_uvm_mm_release; closing the mm
+ * file stops new retainers, then waits for the last one before the mm goes (uvm_va_space_mm_shutdown's
+ * last_retainer_wait_queue, :424-426). mm_alive and mm_retained change under mm_lock.
  */
 struct nv_rs_uvm_handle {
     void *state;
@@ -575,7 +608,369 @@ struct nv_rs_uvm_handle {
     struct mm_struct *mm;
     /* mm file: the VA-space file it holds */
     struct file *mm_uvm_file;
+    /* VA-space file: the mm is bound (UVM_VA_SPACE_MM_STATE_ALIVE) and how many hold it */
+    spinlock_t mm_lock;
+    bool mm_alive;
+    unsigned int mm_retained;
+    wait_queue_head_t mm_wait;
+    /* VA-space file: __mmu_notifier_register succeeded on the mm (pageable access only) */
+    bool mm_notifier;
+    /* on nv_rs_uvm_handles, under nv_rs_uvm_lock: the fault worker finds the file of a deferred fault */
+    struct list_head link;
+    /* VA-space file: the HMM blocks of its mm; only the fault worker adds one, while it retains the
+     * mm, and they go once the mm file's release saw the last retainer leave */
+    struct list_head hmm_blocks;
 };
+
+static LIST_HEAD(nv_rs_uvm_handles);
+
+struct mm_struct *nv_rs_uvm_mm_retain(struct nv_rs_uvm_handle *va)
+{
+    struct mm_struct *mm = NULL;
+
+    if (!va)
+        return NULL;
+    spin_lock(&va->mm_lock);
+    if (va->mm_alive && va->mm) {
+        va->mm_retained++;
+        mm = va->mm;
+    }
+    spin_unlock(&va->mm_lock);
+    return mm;
+}
+
+void nv_rs_uvm_mm_release(struct nv_rs_uvm_handle *va)
+{
+    bool wake;
+
+    if (!va)
+        return;
+    spin_lock(&va->mm_lock);
+    if (!WARN_ON(va->mm_retained == 0))
+        va->mm_retained--;
+    wake = va->mm_retained == 0 && !va->mm_alive;
+    spin_unlock(&va->mm_lock);
+    if (wake)
+        wake_up(&va->mm_wait);
+}
+
+static bool nv_rs_uvm_mm_unretained(struct nv_rs_uvm_handle *va)
+{
+    bool none;
+
+    spin_lock(&va->mm_lock);
+    none = va->mm_retained == 0;
+    spin_unlock(&va->mm_lock);
+    return none;
+}
+
+bool nv_rs_uvm_vma_is_managed(struct vm_area_struct *vma)
+{
+    return vma && vma->vm_file && vma->vm_file->f_op == &nv_rs_uvm_fops;
+}
+
+#define NV_RS_HMM_BLOCK_SIZE (2ull << 20)
+#define NV_RS_HMM_BLOCK_PAGES (NV_RS_HMM_BLOCK_SIZE >> PAGE_SHIFT)
+
+/* A uvm_va_block_t of an HMM range (uvm_hmm.c:603 hmm_va_block_find_create) for one GPU: at most
+ * the 2 MiB-aligned block around the fault, clipped to its VMA and to the blocks around it, with the
+ * MMU interval notifier over it and the pages the GPU maps (H3b maps them where the CPU has them). */
+struct nv_rs_hmm_block {
+    struct list_head link;
+    u64 start;
+    u64 end;
+    u32 gpu_id;
+    struct nv_rs_hmm_notifier *notifier;
+    /* the device every dma below is mapped for, NULL until the first */
+    void *dev;
+    /* the page tree the PTEs below are in (its root), 0 when none: set by the first mapping, cleared when
+     * the tree goes (nv_rs_uvm_hmm_tree_gone) */
+    u64 root_phys;
+    /* indexed by the page's place in its 2 MiB-aligned block: the hmm pfn, its dma address and its GPU PTE */
+    u64 pfn[NV_RS_HMM_BLOCK_PAGES];
+    u64 dma[NV_RS_HMM_BLOCK_PAGES];
+    struct nv_rs_hmm_pte_slot pte[NV_RS_HMM_BLOCK_PAGES];
+};
+
+/* Drops the pages of [first, last] of the block: DMA unmapped, PTE records forgotten. Their GPU PTEs are
+ * gone (invalidated) or their tree is (tree_gone, release). */
+static void nv_rs_uvm_hmm_block_drop(struct nv_rs_hmm_block *block, u64 first, u64 last)
+{
+    u64 i;
+
+    for (i = first; i <= last; i++) {
+        if (block->dma[i])
+            nv_rs_hmm_dma_unmap(block->dev, block->dma[i]);
+        block->dma[i] = 0;
+        block->pfn[i] = 0;
+        memset(&block->pte[i], 0, sizeof(block->pte[i]));
+    }
+}
+
+/* hmm_invalidate's GPU side (uvm_hmm.c:416-517), nv_rs_hmm_lock held: the block's PTEs in [start, end) are
+ * cleared, the GPU's TLB is invalidated and waited for (uvm_tracker_wait), then the pages' DMA mappings go
+ * (uvm_va_block_remove_cpu_chunks). Called from hmm_adapter.c's notifier callback. */
+void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end)
+{
+    struct nv_rs_hmm_block *block = (struct nv_rs_hmm_block *)(uintptr_t)cookie;
+    u64 base, first, last, i;
+    bool cleared = false;
+
+    if (!block)
+        return;
+    start = max(start, block->start);
+    end = min(end, block->end);
+    if (start >= end)
+        return;
+    base = block->start & ~(NV_RS_HMM_BLOCK_SIZE - 1);
+    first = (start - base) >> PAGE_SHIFT;
+    last = ((end - 1) - base) >> PAGE_SHIFT;
+    for (i = first; i <= last; i++) {
+        struct nv_rs_hmm_pte_slot *pte = &block->pte[i];
+
+        if (!block->dma[i] || !pte->cpu)
+            continue;
+        nv_rs_uvm_write64_for_dev(pte->dev, pte->cpu, pte->dma, pte->coherent, pte->offset, 0);
+        cleared = true;
+    }
+    if (cleared && !nv_rs_uvm_hmm_tlb_invalidate(block->gpu_id))
+        pr_err("nvidia_rs: HMM invalidation: GPU %08x TLB invalidate did not complete\n", block->gpu_id);
+    nv_rs_uvm_hmm_block_drop(block, first, last);
+}
+
+/* A page tree goes (SysmemPageTree::destroy, nv_rs_uvm_lock held): the blocks forget the PTEs they keep in
+ * its tables and let their pages' DMA mappings go, as nothing on the GPU maps them any more. */
+void nv_rs_uvm_hmm_tree_gone(u32 gpu_id, u64 root_phys)
+{
+    struct nv_rs_uvm_handle *handle;
+    struct nv_rs_hmm_block *block;
+
+    nv_rs_hmm_lock();
+    list_for_each_entry(handle, &nv_rs_uvm_handles, link) {
+        list_for_each_entry(block, &handle->hmm_blocks, link) {
+            if (block->gpu_id != gpu_id || block->root_phys != root_phys)
+                continue;
+            nv_rs_uvm_hmm_block_drop(block, 0, NV_RS_HMM_BLOCK_PAGES - 1);
+            block->root_phys = 0;
+        }
+    }
+    nv_rs_hmm_unlock();
+}
+
+static void nv_rs_uvm_hmm_blocks_free(struct nv_rs_uvm_handle *va)
+{
+    struct nv_rs_hmm_block *block, *next;
+
+    list_for_each_entry_safe(block, next, &va->hmm_blocks, link) {
+        /* mmu_interval_notifier_remove waits for a running invalidation of the block */
+        nv_rs_hmm_notifier_remove(block->notifier);
+        /* the VA space's channels are stopped (mm shutdown), so the GPU no longer reads these PTEs */
+        nv_rs_hmm_lock();
+        list_del(&block->link);
+        nv_rs_uvm_hmm_block_drop(block, 0, NV_RS_HMM_BLOCK_PAGES - 1);
+        nv_rs_hmm_unlock();
+        kvfree(block);
+    }
+}
+
+/* The block of gpu_id that covers addr, created over the hole around it when there is none
+ * (uvm_range_tree_find_hole_in). The caller holds mmap_lock and retains the mm. */
+static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, struct mm_struct *mm,
+                                                    u32 gpu_id, u64 addr, u64 vm_start, u64 vm_end)
+{
+    struct nv_rs_hmm_block *block;
+    u64 start = max(vm_start, addr & ~(NV_RS_HMM_BLOCK_SIZE - 1));
+    u64 end = min(vm_end, (addr & ~(NV_RS_HMM_BLOCK_SIZE - 1)) + NV_RS_HMM_BLOCK_SIZE);
+
+    list_for_each_entry(block, &va->hmm_blocks, link) {
+        if (block->gpu_id != gpu_id)
+            continue;
+        if (addr >= block->start && addr < block->end)
+            return block;
+        if (block->end <= addr)
+            start = max(start, block->end);
+        else if (block->start > addr)
+            end = min(end, block->start);
+    }
+    /* mmu_interval_notifier_insert under mmap_lock needs the notifier registered beforehand
+     * (uvm_va_space_mm_register at UVM_INITIALIZE), as in the module */
+    if (!READ_ONCE(va->mm_notifier) || start >= end)
+        return NULL;
+    block = kvzalloc(sizeof(*block), GFP_KERNEL_ACCOUNT);
+    if (!block)
+        return NULL;
+    block->start = start;
+    block->end = end;
+    block->gpu_id = gpu_id;
+    if (nv_rs_hmm_notifier_insert(mm, start, end - start, (u64)(uintptr_t)block, &block->notifier)) {
+        kvfree(block);
+        return NULL;
+    }
+    list_add(&block->link, &va->hmm_blocks);
+    return block;
+}
+
+/* One deferred fault through the worker's pass. */
+struct nv_rs_uvm_deferred {
+    /* the VA-space file, its mm retained; NULL when it has no live mm (the fault is cancelled) */
+    struct nv_rs_uvm_handle *va;
+    struct mm_struct *mm;
+    struct nv_rs_hmm_block *block;
+    u32 gpu_id;
+    u64 addr;
+    bool write;
+    /* 0: pfn and seq hold the page; -EBUSY: ask again; other: cancel */
+    int err;
+    u64 pfn;
+    unsigned long seq;
+    /* a dma the new page replaced, unmapped once the batch replayed (its TLB entries are gone) */
+    u64 stale_dma;
+};
+
+/* the deferred faults of one pass: at most the Rust side's queue (MAX_DEFERRED) */
+#define NV_RS_UVM_DEFERRED_MAX 256
+static struct nv_rs_uvm_deferred nv_rs_uvm_deferred[NV_RS_UVM_DEFERRED_MAX];
+
+/* Under nv_rs_uvm_lock: each deferred fault's VA-space file, with its mm retained
+ * (uvm_va_space_mm_or_current_retain), so the file stays until the pass releases it. */
+static u32 nv_rs_uvm_deferred_collect(void)
+{
+    u32 n = 0;
+
+    while (n < NV_RS_UVM_DEFERRED_MAX) {
+        struct nv_rs_uvm_deferred *d = &nv_rs_uvm_deferred[n];
+        struct nv_rs_uvm_handle *handle;
+        void *state = NULL;
+
+        memset(d, 0, sizeof(*d));
+        if (!nv_rs_uvm_fault_deferred_get(n, &state, &d->gpu_id, &d->addr, &d->write))
+            break;
+        list_for_each_entry(handle, &nv_rs_uvm_handles, link) {
+            if (handle->state == state) {
+                d->mm = nv_rs_uvm_mm_retain(handle);
+                if (d->mm)
+                    d->va = handle;
+                break;
+            }
+        }
+        n++;
+    }
+    return n;
+}
+
+/* Without the UVM and RM API locks: hmm_range_fault on the faulting page (hmm_make_resident_cpu,
+ * uvm_hmm.c:2479), under the mm's mmap_lock taken first (uvm_va_space_mm.h:155). */
+static void nv_rs_uvm_deferred_fault(struct nv_rs_uvm_deferred *d)
+{
+    u64 vm_start = 0, vm_end = 0;
+    bool io_pfnmap = false;
+
+    if (!d->va) {
+        d->err = -ESRCH;
+        return;
+    }
+    mmap_read_lock(d->mm);
+    d->err = nv_rs_hmm_vma_check(d->mm, d->addr, &vm_start, &vm_end, NULL, &io_pfnmap);
+    if (!d->err && io_pfnmap)
+        d->err = -EFAULT;
+    if (!d->err) {
+        d->block = nv_rs_uvm_hmm_block(d->va, d->mm, d->gpu_id, d->addr, vm_start, vm_end);
+        if (!d->block)
+            d->err = -ENOMEM;
+    }
+    if (!d->err)
+        d->err = nv_rs_hmm_range_fault(d->block->notifier, d->addr, 1, d->write, &d->pfn, &d->seq);
+    mmap_read_unlock(d->mm);
+}
+
+/* Under both locks and nv_rs_hmm_lock, the page unchanged since hmm_range_fault: its dma for the
+ * GPU, then the GPU PTE. A fault without a page is cancelled. */
+static void nv_rs_uvm_deferred_map(u32 index, struct nv_rs_uvm_deferred *d)
+{
+    struct nv_rs_hmm_block *block = d->block;
+    struct nv_rs_hmm_pte_slot slot = { 0 };
+    u64 page, dma = 0;
+    void *dev = NULL;
+
+    /* the mm file's release started: the VA space is shut down (UVM_VA_SPACE_MM_STATE_RELEASED) */
+    if (d->err || !d->va || !d->va->mm_alive) {
+        nv_rs_uvm_fault_deferred_map(index, 0, false, &slot);
+        return;
+    }
+    page = (d->addr >> PAGE_SHIFT) & (NV_RS_HMM_BLOCK_PAGES - 1);
+    if (block->dma[page] && block->pfn[page] == d->pfn) {
+        dma = block->dma[page];
+    } else {
+        dma = nv_rs_hmm_dma_map(block->gpu_id, d->pfn, &dev);
+        if (dma) {
+            if (!block->dev)
+                block->dev = dev;
+            d->stale_dma = block->dma[page];
+            block->dma[page] = dma;
+            block->pfn[page] = d->pfn;
+        }
+    }
+    if (nv_rs_uvm_fault_deferred_map(index, dma, nv_rs_hmm_pfn_writable(d->pfn), &slot)) {
+        /* one tree per block: a GPU VA space registered anew after its tree went starts afresh */
+        block->root_phys = slot.root_phys;
+        block->pte[page] = slot;
+    }
+}
+
+/* The deferred faults of the last service: hmm_range_fault without the locks, then, with them,
+ * map the pages and end the held batches. A page that changed meanwhile, or a lock that is
+ * busy, leaves the batch held for the next run of the worker, which starts the pass again. */
+static void nv_rs_uvm_deferred_pass(u32 count)
+{
+    u32 i, mapped = 0, replays = 0, cancelled_gpu_id = 0;
+    u64 cancelled_inst_ptr = 0, cancelled_va = 0;
+    bool again = false, done = false;
+
+    for (i = 0; i < count; i++)
+        nv_rs_uvm_deferred_fault(&nv_rs_uvm_deferred[i]);
+    if (nv_rs_rmapi_node_trylock()) {
+        if (mutex_trylock(&nv_rs_uvm_lock)) {
+            /* the page tables first: nothing may allocate under nv_rs_hmm_lock (reclaim can invalidate) */
+            for (i = 0; i < count; i++) {
+                if (!nv_rs_uvm_deferred[i].err)
+                    nv_rs_uvm_fault_deferred_prepare(i);
+            }
+            nv_rs_hmm_lock();
+            for (i = 0; i < count; i++) {
+                struct nv_rs_uvm_deferred *d = &nv_rs_uvm_deferred[i];
+
+                if (d->err == -EBUSY ||
+                    (!d->err && nv_rs_hmm_read_retry(d->block->notifier, d->seq)))
+                    again = true;
+            }
+            if (!again) {
+                for (i = 0; i < count; i++)
+                    nv_rs_uvm_deferred_map(i, &nv_rs_uvm_deferred[i]);
+            }
+            nv_rs_hmm_unlock();
+            if (!again) {
+                mapped = nv_rs_uvm_fault_deferred_complete(&replays, &cancelled_gpu_id,
+                                                          &cancelled_inst_ptr, &cancelled_va);
+                done = true;
+            }
+            mutex_unlock(&nv_rs_uvm_lock);
+        }
+        if (cancelled_inst_ptr != 0)
+            nv_rs_uvm_fault_cancelled(cancelled_gpu_id, cancelled_inst_ptr, cancelled_va);
+        nv_rs_rmapi_node_unlock();
+    }
+    for (i = 0; i < count; i++) {
+        struct nv_rs_uvm_deferred *d = &nv_rs_uvm_deferred[i];
+
+        if (done && d->stale_dma)
+            nv_rs_hmm_dma_unmap(d->block->dev, d->stale_dma);
+        if (d->va)
+            nv_rs_uvm_mm_release(d->va);
+    }
+    if (done)
+        pr_info("nvidia_rs: UVM deferred faults serviced: faults=%u mapped=%u replays=%u\n",
+                count, mapped, replays);
+}
 
 static int nv_rs_uvm_open(struct inode *inode, struct file *file)
 {
@@ -588,6 +983,10 @@ static int nv_rs_uvm_open(struct inode *inode, struct file *file)
     handle = kzalloc(sizeof(*handle), GFP_KERNEL_ACCOUNT);
     if (!handle)
         return -ENOMEM;
+    spin_lock_init(&handle->mm_lock);
+    init_waitqueue_head(&handle->mm_wait);
+    INIT_LIST_HEAD(&handle->link);
+    INIT_LIST_HEAD(&handle->hmm_blocks);
     handle->state = kvzalloc(nv_rs_uvm_file_size(), GFP_KERNEL_ACCOUNT);
     if (!handle->state) {
         kfree(handle);
@@ -595,6 +994,11 @@ static int nv_rs_uvm_open(struct inode *inode, struct file *file)
     }
     nv_rs_rmapi_node_lock();
     err = nv_rs_uvm_file_init(handle->state);
+    if (!err) {
+        mutex_lock(&nv_rs_uvm_lock);
+        list_add(&handle->link, &nv_rs_uvm_handles);
+        mutex_unlock(&nv_rs_uvm_lock);
+    }
     nv_rs_rmapi_node_unlock();
     if (err) {
         kvfree(handle->state);
@@ -619,6 +1023,10 @@ static int nv_rs_uvm_release(struct inode *inode, struct file *file)
         struct nv_rs_uvm_handle *va = handle->mm_uvm_file->private_data;
 
         nv_rs_uvm_file_mm_shutdown(va->state);
+        /* UVM_VA_SPACE_MM_STATE_RELEASED: no new retainers */
+        spin_lock(&va->mm_lock);
+        va->mm_alive = false;
+        spin_unlock(&va->mm_lock);
         mm = va->mm;
         va->mm = NULL;
     } else {
@@ -627,9 +1035,16 @@ static int nv_rs_uvm_release(struct inode *inode, struct file *file)
         handle->mm = NULL;
     }
     nv_rs_uvm_file_release(handle->state);
+    list_del(&handle->link);
     mutex_unlock(&nv_rs_uvm_lock);
     nv_rs_rmapi_node_unlock();
     if (handle->mm_uvm_file) {
+        struct nv_rs_uvm_handle *va = handle->mm_uvm_file->private_data;
+
+        /* the last retainer is done with the mm before it goes (uvm_va_space_mm_shutdown) */
+        wait_event(va->mm_wait, nv_rs_uvm_mm_unretained(va));
+        /* uvm_hmm_va_space_destroy: the blocks' notifiers go while the mm is still grabbed */
+        nv_rs_uvm_hmm_blocks_free(va);
         /* uvm_va_space_mm_unregister's mmdrop, then uvm_release_mm's mmput and fput */
         if (mm) {
             mmdrop(mm);
@@ -719,6 +1134,7 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
     struct file *target_file = NULL;
     struct nv_rs_uvm_handle *other_handle = NULL;
     struct mm_struct *put_mm = NULL;
+    struct mm_struct *register_mm = NULL;
     void *mm_other = NULL;
     bool mm_same = false;
     bool mm_live = false;
@@ -777,6 +1193,9 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
         rc = nv_rs_uvm_file_ioctl(handle->state, cmd, buf, size, mm_same, mm_other, mm_live, &diagnostic);
         if (cmd == NV_RS_UVM_MM_INITIALIZE && put_mm && !was_mm && nv_rs_uvm_file_is_mm(handle->state)) {
             /* bound: this file now holds the user reference and the VA-space file */
+            spin_lock(&other_handle->mm_lock);
+            other_handle->mm_alive = true;
+            spin_unlock(&other_handle->mm_lock);
             handle->mm_uvm_file = target_file;
             target_file = NULL;
             put_mm = NULL;
@@ -787,6 +1206,7 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
         nv_rs_uvm_file_mm_enabled(handle->state)) {
         mmgrab(current->mm);
         handle->mm = current->mm;
+        register_mm = nv_rs_uvm_file_pageable_access(handle->state) ? current->mm : NULL;
     }
     if (nv_rs_runtime_engines()) {
         size_t status_off = 0;
@@ -816,6 +1236,16 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
     nv_rs_rmapi_node_unlock();
     if (put_mm)
         mmput(put_mm);
+    /* uvm_va_space_mm_register's __mmu_notifier_register for pageable access, with none of our locks held (it takes
+     * the mmap_lock for write); without it the pageable-fault service leaves this VA space's faults alone */
+    if (register_mm) {
+        int nrc = nv_rs_hmm_register_mm(register_mm);
+
+        WRITE_ONCE(handle->mm_notifier, nrc == 0);
+        if (nrc)
+            pr_warn_ratelimited("nvidia_rs: UVM: mmu notifier registration failed (%d); no pageable faults for this VA space\n",
+                                nrc);
+    }
     if (target_file)
         fput(target_file);
     if (rc == 0 && size && copy_to_user((void __user *)arg, buf, size))
@@ -908,7 +1338,7 @@ static bool nv_rs_sysfs_nvidia_uvm_linked;
 /*
  * The stock open module's switches for the VA space's mm and HMM (OGKM 615.71.09 uvm_va_space_mm.c:159,
  * uvm_hmm.c:29), same names, types and defaults. They count only with a 6xx driver profile, and only for what the
- * kernel side implements (uvm_node.rs: HMM_SUPPORT).
+ * kernel side implements (uvm_node.rs: hmm_support).
  */
 static int uvm_enable_va_space_mm = 1;
 module_param(uvm_enable_va_space_mm, int, 0444);

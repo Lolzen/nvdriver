@@ -246,3 +246,166 @@ Code on `pr/uvm-hmm-h2` (stacked on `pr/uvm-hmm-h1`). Evidence [OGKM 615] (`kern
   `UVM_REGISTER_GPU_VASPACE` before it answers `NV_ERR_PAGE_TABLE_NOT_AVAIL`, as stock. `UVM_PAGEABLE_MEM_ACCESS`
   stays 0 until H3.
 - Tests (core): `kernel_mm_initialize_needs_a_live_mm`, `mm_shutdown_stops_and_detaches_the_channels_and_closes_registration`.
+
+## 11. H3: GPU faults on pageable addresses (plan, step 1 of the REA loop)
+
+Status: **analysis and plan, no code yet** (2026-12-13). Evidence [OGKM 615] (`kernel-open/nvidia-uvm/uvm_hmm.c`,
+`uvm_gpu_replayable_faults.c`, `uvm_va_space_mm.h`); [HW] from the nvdiag runs of 2026-12-13; [CODE] the tree at
+`pr/uvm-hmm-h2`. The REA pass against the closed 615.71.09 `nvidia-uvm.ko` is still owed.
+
+### 11.1 What stock does on a GPU fault at a `malloc()` address [OGKM 615]
+
+1. **Dispatch** (`service_fault_batch_dispatch`, `uvm_gpu_replayable_faults.c:1940-2000`): a fault outside every UVM
+   `va_range` goes to `uvm_hmm_va_block_find_create` when the VA space has an mm, else it is `NV_ERR_INVALID_ADDRESS`
+   (cancelled).
+2. **Locks** (`service_fault_batch`, `:2280-2300`; `uvm_va_space_mm_retain_lock`, `uvm_va_space_mm.h:155-161`): per VA
+   space of the batch, the service **retains the mm and takes `mmap_lock` for read before the VA space lock**. Lock
+   order: mmap_lock → VA space → VA block. Faults are fetched and translated to a VA space before any of these.
+3. **HMM block** (`hmm_va_block_find_create`, `uvm_hmm.c:603-689`): `find_vma`, a `uvm_va_block_t` over the
+   `UVM_VA_BLOCK_SIZE` (2 MiB) aligned interval clipped to holes between `va_range`s and other HMM blocks, and an
+   `mmu_interval_notifier_insert` over exactly that interval (`uvm_hmm_notifier_ops`).
+4. **Service** (`uvm_hmm_va_block_service_locked`, `:3050-3203`): with device-private memory (`gpu->parent->devmem`) the
+   pages are migrated to vidmem (`migrate_vma_*`). Making them CPU-resident goes through `hmm_make_resident_cpu`
+   (`:2479-2541`): `hmm_range_fault` with `HMM_PFN_REQ_FAULT` (`| HMM_PFN_REQ_WRITE` for a write fault or a writable
+   VMA), the VA block lock dropped around it, `mmu_interval_read_begin` before and the block's `changed` counter after
+   (retry on `-EBUSY` or a change); `VM_IO | VM_PFNMAP` VMAs go through `uvm_populate_pageable_vma` instead.
+5. **Invalidation** (`hmm_invalidate`, `:416-517`): ignores `MMU_NOTIFY_SOFT_DIRTY`/`RELEASE`; returns false when
+   `!mmu_notifier_range_blockable` (only the OOM reaper); otherwise takes the VA block lock, bumps `changed`,
+   `mmu_interval_set_seq`, unmaps every GPU mapping of the clipped region and waits for it, `munmap` bookkeeping on
+   `UNMAP`/`CLEAR`, and drops the stale `struct page` pointers. Linux handles the CPU side.
+
+### 11.2 What nvidia_rs has [CODE]
+
+- H0 (`kernel/ga10x_faults.rs`) fetches replayable faults on AD10x and hands each to `FaultPageMapper::map_fault_page`;
+  `uvm_node.rs::ManagedFaultMapper` maps only managed ranges (pages nvidia_rs allocated) into its GPU page trees
+  (`PAGE_TREES`) and answers `FaultMapResult::Cancel` for any other address.
+- The worker (`nv_rs_uvm_fault_work_fn`, `uvm_node.c`) is a kworker that **trylocks the RM API node lock and then
+  `nv_rs_uvm_lock`** and does fetch, map and replay under both. The mmap path takes the same locks with `mmap_lock`
+  held (mmap_lock → UVM lock).
+- H0 is off by default (`ga10x_replayable_faults=0`); without a registered fault buffer no GPU fault reaches nvidia_rs
+  at all.
+- H2: the VA-space file holds the creating mm (`mmgrab`), the mm file a user reference (`mmget`); there is no
+  retain/release for other users of the mm yet.
+
+### 11.3 The rule that shapes H3
+
+`hmm_range_fault` takes `mmap_lock` and may sleep; the invalidate callback runs with the mm's locks held and needs ours.
+So **no `mmap_lock` while holding `nv_rs_uvm_lock` or the RM API node lock**: a pageable fault is found under our
+locks, serviced with our locks dropped (mm retained, `mmap_lock` read, `hmm_range_fault`), and mapped after retaking
+them, guarded by the interval notifier's sequence number. This is stock's order (11.1 step 2), split in two because
+our fetch needs our locks.
+
+### 11.4 Steps (each one PR on top of the last, gate per push)
+
+| Step | Content |
+|---|---|
+| **H3a** | Kernel facilities, no caller yet: `hmm_adapter.c` (one facility: HMM) with `mmu_interval_notifier_insert/remove` whose invalidate calls into Rust, one-region `hmm_range_fault` (`HMM_PFN_REQ_FAULT`/`WRITE`, `mmu_interval_read_begin`/`retry`), `dma_map_page` for the GPU, `__mmu_notifier_register` at `UVM_INITIALIZE` once pageable access is on (`uvm_va_space_mm_register`). The mm's retainer count with the wait in `mm_shutdown` (`uvm_va_space_mm_retain`/`release`, the part H2 left out). |
+| **H3b** | Fault split: `ManagedFaultMapper` answers a new `FaultMapResult::Defer` for an address outside every range of a VA space whose mm is alive; the batch replays only after the deferred faults are serviced. A deferred pass with our locks dropped: retain the mm, `mmap_lock` read, `find_vma` (none or `!uvm_hmm_vma_is_valid` → cancel, as stock), HMM block (2 MiB, clipped to managed/external ranges, notifier inserted), `hmm_range_fault`; then our locks, sequence check (retry on change), PTEs for the system pages in the VA space's GPU page tree, TLB invalidate, replay. |
+| **H3c** | Invalidation and teardown: the notifier unmaps the block's GPU PTEs (TLB invalidate), unmaps the DMA addresses and bumps the sequence; `mm_shutdown` and VA-space destroy remove every notifier (with our locks dropped: `mmu_interval_notifier_remove` waits for a running invalidate) and flush the fault buffer (the H2 item). |
+| **H3d** | Switch on: `hmm_support().pageable_faults` (was the constant `HMM_SUPPORT`, §11.10), per-VA-space `pageable.cdmm_enabled` (`uvm_va_space.c:845-850`), `UVM_PAGEABLE_MEM_ACCESS` = 1 only on a GPU whose replayable fault buffer is registered (H0), else 0 as today. |
+| **H3e** | Tests: core unit tests for the block table and sequence handling; then a trial with a CUDA kernel on `malloc()` memory (nvdiag), against stock 615. |
+
+### 11.5 Deliberate deviation until H4
+
+Stock migrates the pages to vidmem on a GPU fault (device-private pages, `migrate_vma_*`). H3 maps the system pages
+into the GPU page table where they are (CPU residency, remote GPU mapping), which stock also does when its policy keeps
+pages on the CPU. Migration is H4. Until then a CUDA kernel on `malloc()` memory works but reads system memory over
+PCIe.
+
+### 11.6 H3a (code, no caller yet)
+
+- `kernel-open/nvidia/hmm_adapter.c`/`.h` (new; facility: HMM): `nv_rs_hmm_register_mm` (`__mmu_notifier_register(NULL,
+  mm)` under the mmap_lock for write), `nv_rs_hmm_notifier_insert`/`_remove` (`mmu_interval_notifier`, cookie for H3c),
+  `nv_rs_hmm_vma_check` (`uvm_hmm_vma_is_valid`), `nv_rs_hmm_range_fault` (`mmu_interval_read_begin` + `hmm_range_fault`,
+  `HMM_PFN_REQ_FAULT` and `WRITE` on request, no device-private owner until H4), `nv_rs_hmm_read_retry`, `nv_rs_hmm_lock`,
+  `nv_rs_hmm_dma_map`/`_unmap` (no page reference: valid until the invalidation). The invalidate callback ignores
+  soft-dirty/release, refuses non-blockable ranges and advances the sequence under `nv_rs_hmm_mutex`; unmapping GPU
+  PTEs is H3c. Without `CONFIG_HMM_MIRROR` and `CONFIG_MMU_NOTIFIER` every entry point answers `-EOPNOTSUPP`.
+- `uvm_node.c`: the mm's retainers (`nv_rs_uvm_mm_retain`/`_release`, `mm_alive` set by the bind, cleared at the mm
+  file's shutdown, the release waits for the last retainer before `mmdrop`/`mmput`), `nv_rs_uvm_vma_is_managed`, and
+  after `UVM_INITIALIZE`, with no lock held, `nv_rs_hmm_register_mm` when the VA space has pageable access
+  (`nv_rs_uvm_file_pageable_access`, false until H3d); a failed registration leaves the VA space out of the
+  pageable-fault service.
+
+### 11.7 H3b, part 1 (core, no fault is deferred yet)
+
+- **Fault to VA space** [S: `uvm_gpu.c:3834` `uvm_parent_gpu_fault_entry_to_va_space`, 615]: the module keys each
+  registered user channel by its instance block (`instance_ptr`, address and aperture) and resolves a fault packet's
+  `instance_ptr` to the channel's GPU VA space. `ChannelInfo` now carries the instance block (`InstancePtr`), the
+  registered channel keeps it, and `VaSpace::fault_gpu_va_space` answers the lookup for its own channels. The GA10x
+  retain path reports the video-memory instance block nvdriver allocated for the GSP-RM channel (`Chan::inst`), the
+  pre-GSP path the RM channel's `Instance` (aperture mapped by `InstAperture::of_instance_block`, the same encoding
+  as the fault packet's `INST_APERTURE`).
+- **Deferred faults** [S: `service_fault_batch`, `uvm_gpu_replayable_faults.c`]: the module services every fault of
+  a batch, pageable ones included, before `push_replay_on_gpu`. A new `FaultMapResult::Defer` lets the mapper keep a
+  fault it cannot service under the fault worker's locks (§11.3). The batch's replay and cancel are then held
+  (`ReplayableFaultRing::held_batch`), nothing new is fetched, and `complete_deferred` issues them once the deferred
+  faults' results are known. The per-fault accounting is one type, `BatchTally`, for both passes.
+- Inert: no mapper returns `Defer` before H3b part 2, which also guarantees that every held batch completes.
+
+### 11.8 H3b, part 2 (kernel: the deferred pass, still inert)
+
+- **Defer** [S: `service_fault_batch_dispatch`, `uvm_gpu_replayable_faults.c:1940-2000`]: a fault outside every managed
+  range resolves to its VA space by instance block (§11.7). If that VA space has pageable memory access, the mapper
+  queues the fault (`DEFERRED`, at most one batch of 32 per ring) and returns `Defer`; otherwise it cancels, as before.
+- **The pass** (`uvm_node.c`, the fault worker): under the UVM lock it retains each deferred fault's mm
+  (`nv_rs_uvm_mm_retain`, which also keeps the VA-space file: the mm file's release waits for the last retainer).
+  Without our locks, under `mmap_read_lock` (taken first, `uvm_va_space_mm.h:155`), it checks the VMA
+  (`uvm_hmm_vma_is_valid`), finds or creates the HMM block and runs `hmm_range_fault` on the page
+  (`hmm_make_resident_cpu`, `uvm_hmm.c:2479`). It then retakes the locks (try only, as the worker always does) and
+  `nv_rs_hmm_lock`. If any page changed (`mmu_interval_read_retry`, or `-EBUSY`), the batch stays held and the next run
+  of the worker starts the pass again. Otherwise each page gets its DMA address for the GPU and its PTE (read-only
+  unless `HMM_PFN_WRITE`), and the held batches replay or cancel (`complete_deferred`). A fault whose mm is gone, whose
+  VMA is invalid or whose page cannot be had is cancelled.
+- **HMM blocks** [S: `hmm_va_block_find_create`, `uvm_hmm.c:603-689`]: per VA space and GPU, the 2 MiB-aligned block
+  around the fault clipped to its VMA and to the blocks around it, each with an MMU interval notifier, inserted under
+  `mmap_lock` as the module does (the notifier was registered at `UVM_INITIALIZE`; without that registration no block
+  is made). They go after the mm file's release saw the last retainer leave, before the mm is dropped
+  (`uvm_hmm_va_space_destroy`).
+- **Not yet (H3c, done in §11.9)**: an invalidation only advances the notifier sequence. The GPU PTEs of an invalidated range stay
+  and its pages are neither unmapped from the GPU nor released from DMA until the VA space goes, so nothing may switch
+  pageable access on before H3c. The invalidation will need the GPU page tree under the UVM lock, which ranks above
+  `nv_rs_hmm_lock`; H3c has to resolve that ordering (the module takes the block lock inside the notifier).
+
+### 11.9 H3c (invalidation unmaps the GPU side, as stock)
+
+- **Stock** [S: `hmm_invalidate`, `uvm_hmm.c:416-517`, 615]: under the block lock the callback advances the sequence,
+  unmaps the range on every GPU that maps it (`uvm_va_block_unmap`), waits for the TLB invalidate (`uvm_tracker_wait`;
+  UVM pushes `MEM_OP` TLB invalidates on its own channel, `uvm_hal_ampere_host_tlb_invalidate_va`) and removes the
+  CPU chunks. HMM chunks hold no page reference (`uvm_pmm_sysmem.c:507`): safety comes from the synchronous unmap.
+- **Here**: the callback (`hmm_adapter.c`, `nv_rs_hmm_lock` held) calls `nv_rs_uvm_hmm_invalidate` (`uvm_node.c`):
+  it clears the block's GPU PTEs in the range with CPU stores into the page tables (the worker recorded each PTE's
+  place when it mapped the page, `HmmPteSlot`; a table stays until its tree is destroyed), invalidates the GPU's TLB
+  and waits for it, then unmaps the pages' DMA. Same order as stock, synchronous, no page reference.
+- **TLB invalidate without the RM API lock**: nvdriver has no UVM channel on a GPU run by GSP-RM, so the invalidate
+  goes through the VF registers `NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE(_PDB)` (every PDB), as CPU-RM itself does on
+  such a GPU [S: `kgmmuCommitTlbInvalidate_TU102`, `kern_gmmu_tu102.c:95`] and as `ga10x_flush` already did. RM
+  serializes that register sequence under its GPU lock; here every issuer (TLB invalidates in `ga10x_mem.rs`, VF fault
+  replays through `RegisterIo::begin_mmu_invalidate`) takes one host spinlock (`nv_rs_mmu_invalidate_lock`,
+  `pci_adapter.c`), so the callback can issue one while another thread holds the RM API lock. Pageable faults are
+  deferred only on GPUs run by GSP-RM; a pre-GSP GPU would need its own path.
+- **Trees that go**: `SysmemPageTree::destroy` (UVM lock held) reports `(gpu_id, root_phys)` to
+  `nv_rs_uvm_hmm_tree_gone` before freeing the tables; the blocks drop the PTE records and DMA mappings in it.
+- **Lock order**: RM API node lock, UVM lock, `nv_rs_hmm_lock`, invalidate spinlock. Nothing allocates under
+  `nv_rs_hmm_lock` (reclaim can call the callback): the worker makes the 4 KiB table before it takes the lock
+  (`nv_rs_uvm_fault_deferred_prepare`). The callback takes only `nv_rs_hmm_lock` and the spinlock.
+- Still off: H3d switches pageable access on.
+
+### 11.10 H3d (switched on with the replayable fault service)
+
+- **Stock** [S: `uvm_va_space_init_pageable_mem_access_enabled`, `uvm_va_space.c:188-202`; `uvm_hmm_is_enabled`,
+  `uvm_hmm.c:146-152`, 615]: `pageable.access_enabled` when the VA space has its mm, `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS`
+  is clear and HMM is on system wide (kernel config, `uvm_disable_hmm` false); `UVM_PAGEABLE_MEM_ACCESS` and
+  `..._ON_GPU` report it (`uvm.c:993`, `uvm_gpu.c:4247`). `cdmm_enabled` is set at the first GPU registration to
+  `!numa.enabled` for a discrete GPU (`uvm_va_space.c:843-851`): true for every GPU nvdriver runs (no NUMA mode, no
+  integrated GPU), so it adds no condition here.
+- **Here**: the constant `HMM_SUPPORT` became `hmm_support()` (`kernel/uvm_node.rs`). Its `pageable_faults` is true
+  while a GPU run by GSP-RM has its replayable fault buffer registered (`ga10x_faults::any_registered`, i.e.
+  `ga10x_replayable_faults=1`, MMU v2). The core's `Environment` then gives stock's answer above.
+- **Deviation**: stock always services replayable faults; nvdriver's service is opt-in. Without it no pageable
+  address could be serviced, so pageable access stays off and libcuda keeps to managed and device memory, as before.
+  The answer is taken per request: a VA space made before the buffer was registered has no MMU notifiers on its mm
+  (§11.6), makes no HMM block and cancels its pageable faults; the buffer is registered when GSP-RM boots, before a
+  client can open the GPU.
+- **On the card** (H3e): a CUDA kernel reading and writing `malloc()` memory, then the CPU reading it back; a
+  `munmap`/`free` while a kernel runs (invalidation); `mprotect` to read-only (write fault cancelled).

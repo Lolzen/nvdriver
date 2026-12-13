@@ -17,6 +17,7 @@
 //! `UVM_FD_INITIALIZING` and `NV_ERR_BUSY_RETRY` cannot occur), managed memory (a range
 //! created by `mmap` is tracked but never populated), tools, peer access, ATS.
 pub use super::channel_stop::{ChannelStop, TreeHold};
+use super::fault_packet::InstAperture;
 use super::gpu_ops::Unavailable;
 use super::ioctl::{self, errno, get32, get64, put32, put64, uuid, MappingAttributes};
 use super::status;
@@ -278,6 +279,15 @@ pub struct ChannelResource {
     pub page_size: u64,
 }
 
+/// `UvmGpuChannelInstanceInfo::instanceDescriptor` as the module keys it: the channel's
+/// instance block, matched against a fault packet's `instance_ptr`
+/// (`uvm_gpu_phys_address_t`: address and aperture).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstancePtr {
+    pub aperture: InstAperture,
+    pub address: u64,
+}
+
 /// What `nvUvmInterfaceRetainChannel` reports that the bookkeeping needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChannelInfo {
@@ -286,6 +296,9 @@ pub struct ChannelInfo {
     pub runlist_id: u32,
     /// `tsgId` when `bTsgChannel`.
     pub tsg: Option<u32>,
+    /// The channel's instance block, `None` when the backend does not know it (no fault on
+    /// this channel then resolves to the VA space).
+    pub instance: Option<InstancePtr>,
     pub resources: [ChannelResource; MAX_CHANNEL_RESOURCES],
     pub resource_count: usize,
 }
@@ -706,6 +719,8 @@ struct Channel {
     client: u32,
     object: u32,
     token: u64,
+    /// `uvm_user_channel_t::instance_ptr`, the key of `parent_gpu->instance_ptr_table`.
+    instance: Option<InstancePtr>,
     /// Start of the VA range of each resource, in the module's sorted order.
     ranges: [u64; MAX_CHANNEL_RESOURCES],
     resource_count: usize,
@@ -1150,6 +1165,19 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
 
     fn gpu_va_space(&self, gpu: u8) -> Option<u64> {
         self.gpus[usize::from(gpu)].and_then(|gpu| gpu.va_space)
+    }
+
+    /// `uvm_parent_gpu_fault_entry_to_va_space` (`uvm_gpu.c:3834`, 615): the GPU VA space of the
+    /// registered channel whose instance block is `instance`, `None` (`NV_ERR_INVALID_CHANNEL`)
+    /// when no channel of this VA space has it. The module looks the channel up in the parent
+    /// GPU's instance-pointer table; each VA space here answers for its own channels.
+    pub fn fault_gpu_va_space(&self, instance: InstancePtr) -> Option<u64> {
+        let channel = self
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.instance == Some(instance))?;
+        self.gpu_va_space(channel.gpu)
     }
 
     /// `uvm_api_create_range_group`.
@@ -2172,6 +2200,7 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
             token: 0,
             runlist_id: 0,
             tsg: None,
+            instance: None,
             resources: [ChannelResource {
                 id: 0,
                 descriptor: 0,
@@ -2237,6 +2266,7 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
             client: rm.client,
             object: rm.object,
             token: info.token,
+            instance: info.instance,
             ranges: [0; MAX_CHANNEL_RESOURCES],
             resource_count: 0,
         };
@@ -2276,6 +2306,7 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
                 client: channel.client,
                 object: channel.object,
                 token: channel.token,
+                instance: channel.instance,
                 ranges: [0; MAX_CHANNEL_RESOURCES],
                 resource_count: channel.resource_count,
             });
@@ -3407,6 +3438,20 @@ impl<const R: usize, const C: usize> KernelFile<R, C> {
     /// reference on the creating mm for it (`uvm_va_space_mm_register`, `mmgrab`).
     pub fn mm_enabled(&self, environment: &Environment) -> bool {
         self.kind == 1 && self.va_space.mm_enabled(environment)
+    }
+
+    /// A VA space with pageable memory access (`va_space->pageable.access_enabled`): `UVM_INITIALIZE` also registers
+    /// the MMU notifiers on its mm (`uvm_va_space_mm_register`, HMM H3a).
+    pub fn pageable_access(&self, environment: &Environment) -> bool {
+        self.kind == 1 && self.va_space.pageable_access(environment)
+    }
+
+    /// [`VaSpace::fault_gpu_va_space`] for a VA-space file, `None` for any other file.
+    pub fn fault_gpu_va_space(&self, instance: InstancePtr) -> Option<u64> {
+        if self.kind != 1 {
+            return None;
+        }
+        self.va_space.fault_gpu_va_space(instance)
     }
 
     /// The mm file bound to this VA space goes (`uvm_release_mm` -> `uvm_va_space_mm_unregister`):
