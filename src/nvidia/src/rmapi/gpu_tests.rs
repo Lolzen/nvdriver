@@ -13710,7 +13710,8 @@ mod pr10_tests {
         assert!(node.server.object(cl, 0x9011).is_none());
         assert!(node.classes.find(cl, 0x9011).is_none());
 
-        // An exact free of a reservation is local and reports the server's status.
+        // An exact free of a reservation is local and reports the server's status; a second free of
+        // the now absent handle is the server's no-op `NV_OK` (`free_target`).
         let (st, dev) = alloc(&mut node, &who, cl, CLASS_DEVICE, &device_block(cl));
         assert_eq!(st, 0);
         assert_eq!(
@@ -13719,7 +13720,7 @@ mod pr10_tests {
         );
         assert_eq!(node.free_placeholder(who.owner, cl, 0x9013), status::OK);
         assert!(node.server.object(cl, 0x9013).is_none());
-        assert_ne!(node.free_placeholder(who.owner, cl, 0x9013), status::OK);
+        assert_eq!(node.free_placeholder(who.owner, cl, 0x9013), status::OK);
     }
 
     #[test]
