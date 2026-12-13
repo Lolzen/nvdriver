@@ -36,8 +36,9 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
   -f ref=<branch>` (`build.yml` läuft per Push nur auf `master`; die PR-Branches bleiben ohne Workflow-Änderung).
   Ergebnis: `gh api "repos/Lolzen/nvdriver/actions/workflows/build.yml/runs?event=workflow_dispatch&per_page=5"`,
-  Fehler in den Job-Logs (`.../actions/jobs/<id>/logs`). Keine lokalen Testsuiten (`cargo test`, `validate_all.sh`
-  usw.). Lokal nur, was der Gate nicht liefert und zur Diagnose nötig ist, z. B. `make -C src/nvidia` und
+  Fehler in den Job-Logs (`.../actions/jobs/<id>/logs`). Keine lokalen Testsuiten (`cargo test`, `validate_all.sh`,
+  `tools/test_kernel_unit.sh` und die anderen `tools/test_*.sh`-Fixtures usw.; vom Nutzer am 2026-12-13 erneut
+  eingeschärft: "wir haben github tests"). Auch zum reinen Kompilieren nach einem Fix: pushen und Gate starten. Lokal nur, was der Gate nicht liefert und zur Diagnose nötig ist, z. B. `make -C src/nvidia` und
   `objdump -dr kernel-open/nvidia/nv-rust.o_binary`, um den Aufrufer eines `memcpy` zu finden (der Gate meldet nur
   den Namen und lädt das Objekt nicht hoch), sowie `cargo fmt --all` und `python3 tools/driver_profile.py generate`
   zum Erzeugen. Eine Basis ohne `workflow_dispatch` (alte Upstream-PR-Basis, HTTP 422) erst auf `master` heben.
