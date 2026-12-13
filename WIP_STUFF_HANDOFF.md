@@ -363,6 +363,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-14
 
+- **nvdiag 17 grün** (UUID MATCH auf `b81865c4`; mpv nvdec nur Software, mpv-Build ohne CUDA, wie zuvor).
+  `nv_mask` übersah UUIDs ohne Bindestriche (`uuid_check.txt`): behoben in `wip-tools`. Ältere Archive mit
+  `uuid_check.txt` (Fälle 16/17) auf der Maschine des Nutzers nicht weitergeben.
+
 - **hwmon belegt** (nvdiag 13 im Desktop, alte Fassung ohne srcversion, über die Sitzung `b81865c4` zugeordnet).
   Erster Lesezugriff weiter leer (`-ENODATA`), danach gültig, wie zuvor.
 

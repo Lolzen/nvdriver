@@ -35,7 +35,7 @@ für `wip-stuff2`.
 | hwmon über RUSD | [HW] nvdiag 13 (Desktop, 2026-12-14 00:23) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (aus der Sitzung zugeordnet, s. Log) | belegt (Verhalten wie zuvor) |
 | CUDA im Desktop-Betrieb | [HW] nvdiag 12 (`nvd12` im Desktop, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (Laden von `nvt24`, srcversion aus derselben Sitzung, im Archiv nicht festgehalten) | belegt (an der Konsole und im Desktop) |
 | mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
-| VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (Build-Lücke) |
+| VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (Build-Lücke). Teilbeleg 2026-12-14: nvdiag 17 auf `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (UUID MATCH; NVDEC zero-copy weiter nicht prüfbar, Void-mpv ohne `cuda-hwaccel`); VDPAU und `nvdec-copy` (14/15, Konsole) noch nicht |
 | Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (3 Monitore korrekt laut Nutzer; sddm-Login darüber) |
 | Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxgears` 144,31 / 143,86 FPS) |
 | OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). kein Flackern/Zucken (Nutzer, nachgereicht) |
@@ -51,6 +51,18 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+
+- **[HW] nvdiag 17 im Desktop, 743–757 s nach dem Boot:** derselbe Boot wie `nvt24`/`nvd12`/`nvd13` (Kernel-Log
+  enthält deren Zeilen), also Build `b81865c4`, srcversion `9056297F…`; Fall 17 hielt sie selbst nicht fest (ab
+  `wip-tools` nach `c7d5a24e` über `nv_env`). Quelle: `nvrs-diag17.tar.gz`.
+  - UUID CUDA (`cuDeviceGetUuid_v2`) = Vulkan `deviceUUID`: **MATCH**; `vulkaninfo` rc 0.
+  - mpv `--hwdec=nvdec` mit OpenGL und Vulkan: rc 0, Video bis zum Ende, aber „Could not create device“ → Software-
+    Dekodierung. mpv-Build ohne `cuda-hwaccel`/`cuda-interop` (Feature-Liste: nur `vaapi*`, `vdpau`, `vulkan`), wie am
+    2026-12-12; kein Treiberbefund, zero-copy mit diesem mpv nicht prüfbar.
+  - Kernel-Log im Lauf ohne Befund (`0x12a` → `0x56` 1×, `0x20800146` → `0x63` 2×, bekannt).
+  - Maskierung: `uuid_check.txt` enthielt die GPU-UUID als 32 Hex-Zeichen ohne Bindestriche, die `nv_mask` nicht
+    erfasste. `nv_mask` maskiert jetzt auch diese Form (nach „uuid“). Die hier ausgepackte Kopie ist maskiert; das
+    Archiv auf der Maschine des Nutzers nicht.
 
 - **[HW] nvdiag 13 im Desktop, 00:23–00:24 (623 s nach dem Boot):** alte Fassung von Fall 13 ohne srcversion im
   Archiv. Zuordnung: derselbe Boot wie `nvt24` (54 s) und `nvd12` (495 s), laut Nutzer kein Neuladen dazwischen
