@@ -35,7 +35,8 @@ use nv_rs_core::gpu::ga10x_gsp as fw;
 use nv_rs_core::gpu::registers::RegisterIo;
 use nv_rs_core::uvm::r620_faults::{self as rf, GmmuStaticInfo};
 use nv_rs_core::uvm::replayable_faults::{
-    CoalescedFault, FaultPageMapper, ReplayType, ReplayableFaultRing, RingRegs, ServiceSummary,
+    BatchTally, CoalescedFault, CompletedBatches, FaultPageMapper, ReplayType, ReplayableFaultRing,
+    RingRegs, ServiceSummary,
 };
 
 unsafe extern "C" {
@@ -109,6 +110,14 @@ impl RegisterIo for Bar0 {
         self.0.wr(offset, value);
         Ok(())
     }
+
+    fn begin_mmu_invalidate(&mut self) -> usize {
+        crate::ga10x_mem::mmu_invalidate_lock()
+    }
+
+    fn end_mmu_invalidate(&mut self, token: usize) {
+        crate::ga10x_mem::mmu_invalidate_unlock(token);
+    }
 }
 
 fn free_buffer(e: &mut Entry) {
@@ -116,6 +125,12 @@ fn free_buffer(e: &mut Entry) {
         unsafe { nv_rs_uvm_free_fault_buffer(e.dev, e.cpu, e.dma, e.bytes) };
     }
     *e = Entry::empty();
+}
+
+/// Whether a GPU run by GSP-RM has its replayable fault buffer registered (`ga10x_replayable_faults=1`):
+/// only there is a GPU fault on a pageable address serviced (`uvm_node.rs`, `defer_pageable`).
+pub(crate) fn any_registered() -> bool {
+    table().iter().any(|e| e.gpu_id != 0 && e.ring.enabled)
 }
 
 /// `kgmmuFaultBufferReplayableAllocate` for a GPU whose GSP-RM has just booted (`ga10x::publish_facts`). Failures are
@@ -296,6 +311,36 @@ pub(crate) fn any_enabled() -> bool {
 /// One service pass over every GA10x GPU with a buffer (`uvm_node.rs::nv_rs_uvm_service_replayable_faults`, under
 /// `nv_rs_uvm_lock` too). `(summary, gpu of the first cancelled fault)`.
 #[inline(never)]
+/// Completes the held batch of every ring ([`ReplayableFaultRing::complete_deferred`]) with the
+/// results `resolved` gives for its GPU. The caller holds the RM API node lock.
+pub(crate) fn complete_all(
+    resolved: &mut impl FnMut(u32) -> BatchTally,
+    done: &mut CompletedBatches,
+) {
+    for e in table().iter_mut() {
+        if e.gpu_id == 0 || e.ring.held_batch.is_none() {
+            continue;
+        }
+        // a GPU on its way down takes its ring with it
+        let Some(g) = ga10x::get(e.gpu_id) else {
+            e.ring.held_batch = None;
+            continue;
+        };
+        let mut io = Bar0(g.mem.regs);
+        match e.ring.complete_deferred(&mut io, &resolved(e.gpu_id)) {
+            Ok(result) => done.add(e.gpu_id, result),
+            Err(st) => ga10x_gsp::error(
+                g.pci,
+                b"replayable faults: deferred batch completion failed (status)\0",
+                u64::from(st.0),
+                0,
+                0,
+                0,
+            ),
+        }
+    }
+}
+
 pub(crate) fn service_all(mapper: &mut impl FaultPageMapper) -> Option<(ServiceSummary, u32)> {
     let mut total: Option<(ServiceSummary, u32)> = None;
     for e in table().iter_mut() {
@@ -339,6 +384,7 @@ pub(crate) fn service_all(mapper: &mut impl FaultPageMapper) -> Option<(ServiceS
                 pages_mapped: 0,
                 already_mapped: 0,
                 cancelled: 0,
+                deferred: 0,
                 replay_issued: ReplayType::None,
                 first_cancelled: None,
             },
@@ -349,6 +395,7 @@ pub(crate) fn service_all(mapper: &mut impl FaultPageMapper) -> Option<(ServiceS
         t.pages_mapped = t.pages_mapped.saturating_add(s.pages_mapped);
         t.already_mapped = t.already_mapped.saturating_add(s.already_mapped);
         t.cancelled = t.cancelled.saturating_add(s.cancelled);
+        t.deferred = t.deferred.saturating_add(s.deferred);
         if s.replay_issued != ReplayType::None {
             t.replay_issued = s.replay_issued;
         }

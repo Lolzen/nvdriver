@@ -8,6 +8,7 @@
 //! * `captured_uvm_requests_are_answered_as_by_the_original` (ignored): the 192 UVM ioctls
 //!   of a captured libcuda run on the original driver, replied byte for byte.
 use super::channel_stop;
+use super::fault_packet::InstAperture;
 use super::gpu_ops::Unavailable;
 use super::ioctl::{self, put32, put64, MappingAttributes};
 use super::status;
@@ -228,6 +229,10 @@ impl Backend for Mock {
             token: 0x9000 + u64::from(channel.object),
             runlist_id: 0,
             tsg: None,
+            instance: Some(InstancePtr {
+                aperture: InstAperture::Video,
+                address: 0x1000 * u64::from(channel.object),
+            }),
             resources: [ChannelResource::default(); MAX_CHANNEL_RESOURCES],
             resource_count: 0,
         };
@@ -1965,6 +1970,36 @@ fn resource(id: u32, alignment: u64, size: u64, page_size: u64) -> ChannelResour
         size,
         page_size,
     }
+}
+
+#[test]
+fn a_fault_resolves_to_the_gpu_va_space_of_its_registered_channel() {
+    let (mut file, mut mock) = ready();
+    let instance = |address| InstancePtr {
+        aperture: InstAperture::Video,
+        address,
+    };
+    let va_space = |file: &TestFile, address| {
+        file.va_space()
+            .and_then(|va_space| va_space.fault_gpu_va_space(instance(address)))
+    };
+    assert_eq!(va_space(&file, 0x84_000), None);
+    assert_eq!(
+        register_channel(&mut file, &mut mock, &UUID_A, 0x84, 0, 0),
+        0
+    );
+    let gpu_va_space = va_space(&file, 0x84_000);
+    assert!(gpu_va_space.is_some());
+    // another instance block, or the same address in another aperture, is no channel of it
+    assert_eq!(va_space(&file, 0x85_000), None);
+    assert_eq!(
+        file.va_space()
+            .and_then(|va_space| va_space.fault_gpu_va_space(InstancePtr {
+                aperture: InstAperture::SystemCoherent,
+                address: 0x84_000,
+            })),
+        None
+    );
 }
 
 #[test]

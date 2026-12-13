@@ -24,6 +24,8 @@ use nv_rs_core::gpu::ga10x_gsp::{self as fw, VfTlbInvalidate};
 use nv_rs_core::uvm::mmu_v3;
 
 unsafe extern "C" {
+    fn nv_rs_mmu_invalidate_lock() -> usize;
+    fn nv_rs_mmu_invalidate_unlock(flags: usize);
     fn nv_rs_ga10x_bar0_fill32(pci: *mut c_void, offset: u64, value: u32, count: u32) -> i32;
     fn nv_rs_ga10x_bar0_write_vram_ptes(
         pci: *mut c_void,
@@ -104,6 +106,16 @@ pub(crate) const SPARSE_PDE: u64 = 0x8;
 /// MMU v2 sparse PTE (`make_sparse_pte_pascal` / `NV_MMU_VER2_PTE`): `VALID = FALSE (0)`,
 /// `VOL = TRUE (1 << 3)`. Reads return 0 and writes are silently dropped without MMU fault.
 pub(crate) const SPARSE_PTE: u64 = 0x8;
+
+/// Takes the host's MMU invalidate lock (`pci_adapter.c`) for one command sequence on the VF invalidate
+/// registers; the result goes to [`mmu_invalidate_unlock`].
+pub(crate) fn mmu_invalidate_lock() -> usize {
+    unsafe { nv_rs_mmu_invalidate_lock() }
+}
+
+pub(crate) fn mmu_invalidate_unlock(flags: usize) {
+    unsafe { nv_rs_mmu_invalidate_unlock(flags) }
+}
 
 /// The memory side of one GA10x GPU. Valid all-zero.
 pub(crate) struct Ga10xMem {
@@ -629,10 +641,19 @@ impl Ga10xMem {
         } else {
             VfTlbInvalidate::VideoPdb(pdb)
         };
-        command.issue(
+        self.issue_invalidate(command)
+    }
+
+    /// Writes `command` to the VF invalidate registers and waits for it. The HMM invalidation callback
+    /// issues one without the RM API lock, so every issuer holds the invalidate lock (`pci_adapter.c`).
+    fn issue_invalidate(&self, command: VfTlbInvalidate) -> Result<(), i32> {
+        let flags = mmu_invalidate_lock();
+        let result = command.issue(
             || self.invalidate_wait(),
             |reg, value| self.regs.wr(reg, value),
-        )
+        );
+        mmu_invalidate_unlock(flags);
+        result
     }
 
     fn update_bar1_root(&self, root: u64, entry: u64, turing: bool) -> Result<(), i32> {
@@ -646,10 +667,7 @@ impl Ga10xMem {
         if self.rd64(root) != entry {
             return Err(EIO);
         }
-        VfTlbInvalidate::TuringBar1(root).issue(
-            || self.invalidate_wait(),
-            |reg, value| self.regs.wr(reg, value),
-        )
+        self.issue_invalidate(VfTlbInvalidate::TuringBar1(root))
     }
 
     // ---- page-table entries ----

@@ -8793,6 +8793,13 @@ pub(crate) fn ga10x_retain_into(
     out.token = (u64::from(client) << 32) | u64::from(object);
     out.runlist_id = runlist;
     out.tsg = Some(tsg);
+    // the instance block nvdriver allocated in video memory for the GSP-RM channel
+    out.instance = g.objs.channel_instance(client, object).map(|address| {
+        nv_rs_core::uvm::va_space::InstancePtr {
+            aperture: nv_rs_core::uvm::fault_packet::InstAperture::Video,
+            address,
+        }
+    });
     let n = n.min(out.resources.len());
     for i in 0..n {
         out.resources[i] = nv_rs_core::uvm::va_space::ChannelResource {

@@ -8,6 +8,8 @@
 # The replacements must be signed with a MOK key (MOK_KEY/MOK_CERT or the usual locations, tools/sign_modules.sh).
 # On a machine without Secure Boot, module.sig_enforce or lockdown, NV_RS_ALLOW_UNSIGNED=1 accepts unsigned modules;
 # every boot entry that loads them must then not enforce signatures either.
+# NV_RS_EXTRA_ARGS adds module parameters to the nvidia_rs load, split at blanks (for example
+# NV_RS_EXTRA_ARGS="ga10x_replayable_faults=1" for the replayable fault service and, with it, pageable memory access).
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -424,12 +426,14 @@ modprobe video || true
 
 # uvm_sysfs_compat: libcuda checks /sys/module/nvidia_uvm/initstate before it opens /dev/nvidia-uvm and otherwise
 # asks nvidia-modprobe -u for the stock module (masked above): without it cuInit fails with 999
+read -r -a EXTRA_ARGS <<< "${NV_RS_EXTRA_ARGS:-}"
 insmod "${RS_KO}" \
     compat_chardev_major=1 \
     uvm_sysfs_compat=1 \
     pci_target="${PCI_BDF}" \
     runtime_engines=1 \
-    "${RELEASE_ARGS[@]}"
+    "${RELEASE_ARGS[@]}" \
+    "${EXTRA_ARGS[@]}"
 
 bind_nvidia_rs
 

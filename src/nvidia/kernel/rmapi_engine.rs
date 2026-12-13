@@ -10112,6 +10112,25 @@ impl LiveEnginePool {
             .any(|e| e.active && e.fault_ring.enabled)
     }
 
+    /// Completes the held fault batch of every engine with the results `resolved` gives for its GPU.
+    pub fn complete_deferred_faults(
+        &mut self,
+        resolved: &mut impl FnMut(u32) -> nv_rs_core::uvm::replayable_faults::BatchTally,
+        done: &mut nv_rs_core::uvm::replayable_faults::CompletedBatches,
+    ) {
+        for eng in self.engines.iter_mut() {
+            if !eng.active || eng.fault_ring.held_batch.is_none() {
+                continue;
+            }
+            let mut ring = eng.fault_ring;
+            let result = ring.complete_deferred(eng, &resolved(eng.gpu_id));
+            eng.fault_ring = ring;
+            if let Ok(result) = result {
+                done.add(eng.gpu_id, result);
+            }
+        }
+    }
+
     pub fn service_all_replayable_faults(
         &mut self,
         mapper: &mut impl FaultPageMapper,
@@ -10122,6 +10141,7 @@ impl LiveEnginePool {
             pages_mapped: 0,
             already_mapped: 0,
             cancelled: 0,
+            deferred: 0,
             replay_issued: ReplayType::None,
             first_cancelled: None,
         };
@@ -10136,6 +10156,7 @@ impl LiveEnginePool {
                     total.pages_mapped = total.pages_mapped.saturating_add(s.pages_mapped);
                     total.already_mapped = total.already_mapped.saturating_add(s.already_mapped);
                     total.cancelled = total.cancelled.saturating_add(s.cancelled);
+                    total.deferred = total.deferred.saturating_add(s.deferred);
                     if s.replay_issued != ReplayType::None {
                         total.replay_issued = s.replay_issued;
                     }
