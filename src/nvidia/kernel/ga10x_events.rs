@@ -259,10 +259,12 @@ struct VblankEdges {
     edges: [AtomicU64; MAX_DISP_HEADS as usize],
 }
 
-/// Vblank edge counts by GPU. An entry is claimed by whichever comes first, its GPU's first vblank registration or
-/// its first counted edge, and is never released, so a dispatch outside the RM locks reads it without the GPU object.
-/// Racing claimers of one GPU take the same entry: entries are tried in order and a taken entry is never freed, so
-/// each finds the other's claim before any later free entry.
+/// Vblank edge counts by GPU, read by a dispatch outside the RM locks without the GPU object. Only a vblank
+/// registration claims its GPU's entry, and the GPU gives it back when its interrupt is closed (`stop`); claims and
+/// releases both run under the RM API node lock, so one GPU never holds two entries. A GPU holds an entry only while it
+/// is a published GA10x GPU, and there are more entries than GA10x slots, so a live GPU always finds one: how many
+/// GPUs came and went before does not matter, and neither does unregistering. The counts are never reset: they only
+/// grow, so a registration on the entry's next GPU arms at whatever count it finds.
 ///
 /// A vblank registration claims its GPU's entry and notes its head's count when it is installed, then the count each
 /// of its notifications read; it is notified only once the count has moved past that
@@ -283,8 +285,8 @@ impl<const N: usize> VblankEdgeTable<N> {
         )
     }
 
-    /// The entry of `gpu_id`; with `claim`, a free entry is claimed for it when it has none. `None` when it has none
-    /// (and, with `claim`, none is free).
+    /// The entry of `gpu_id`; with `claim` (under the RM API node lock), a free entry is claimed for it when it has
+    /// none. `None` when it has none (and, with `claim`, none is free).
     fn entry(&self, gpu_id: u32, claim: bool) -> Option<&VblankEdges> {
         let key = gpu_id.wrapping_add(1);
         if key == 0 {
@@ -305,9 +307,10 @@ impl<const N: usize> VblankEdgeTable<N> {
     }
 
     /// Counts a vblank edge of `head` of `gpu_id`. Without an entry for the GPU the edge is not counted: no
-    /// registration of the GPU can exist then.
+    /// registration of the GPU exists then, and one claiming the entry later arms at a count that excludes this edge,
+    /// which came before it.
     fn count(&self, gpu_id: u32, head: u32) {
-        if let Some(edges) = self.entry(gpu_id, true).and_then(|entry| entry.edges.get(head as usize)) {
+        if let Some(edges) = self.entry(gpu_id, false).and_then(|entry| entry.edges.get(head as usize)) {
             edges.fetch_add(1, Ordering::AcqRel);
         }
     }
@@ -324,9 +327,23 @@ impl<const N: usize> VblankEdgeTable<N> {
         let edges = self.entry(gpu_id, false)?.edges.get(head as usize)?;
         Some(edges.load(Ordering::Acquire))
     }
+
+    /// Gives `gpu_id`'s entry back (under the RM API node lock, once the GPU's interrupt is closed, so no edge of it is
+    /// counted any more). A dispatch for the GPU then finds no entry and notifies nobody.
+    fn release(&self, gpu_id: u32) {
+        let key = gpu_id.wrapping_add(1);
+        if key == 0 {
+            return;
+        }
+        for entry in self.0.iter() {
+            let _ = entry.key.compare_exchange(key, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
 }
 
-static VBLANK_EDGES: VblankEdgeTable<32> = VblankEdgeTable::new();
+const VBLANK_EDGE_ENTRIES: usize = 32;
+const _: () = assert!(VBLANK_EDGE_ENTRIES >= crate::ga10x::MAX_GPUS);
+static VBLANK_EDGES: VblankEdgeTable<VBLANK_EDGE_ENTRIES> = VblankEdgeTable::new();
 
 /// Counts a vblank edge of `head` of `gpu_id` (hard IRQ, before the head's bit is set in `vblank_pending`).
 fn count_vblank_edge(gpu_id: u32, head: u32) {
@@ -343,6 +360,11 @@ pub(crate) fn vblank_edges(gpu_id: u32, head: u32) -> Option<u64> {
     VBLANK_EDGES.edges(gpu_id, head)
 }
 
+/// See [`VblankEdgeTable::release`].
+fn release_vblank_edges(gpu_id: u32) {
+    VBLANK_EDGES.release(gpu_id);
+}
+
 #[cfg(test)]
 mod vblank_edge_tests {
     use super::*;
@@ -353,6 +375,7 @@ mod vblank_edge_tests {
     #[test]
     fn a_full_table_refuses_the_registration_and_notifies_nobody() {
         let table = VblankEdgeTable::<2>::new();
+        assert_eq!(table.arm(0x100, 0), Some(0));
         table.count(0x100, 0);
         assert_eq!(table.arm(0x200, 0), Some(0));
         assert_eq!(table.arm(0x300, 0), None);
@@ -364,15 +387,16 @@ mod vblank_edge_tests {
         assert_eq!(table.edges(0x200, 0), Some(0));
     }
 
-    /// The GPU's first edge and its first registration in either order: an edge counted before the registration (the
-    /// IRQ claimed the entry) is not delivered to it, one counted after (the registration claimed it) is, once.
+    /// The GPU's first edge and its first registration in either order: an edge before the registration (no entry yet,
+    /// so not counted) is not delivered to it, one counted after (the registration claimed the entry) is, once.
     #[test]
     fn the_first_edge_reaches_only_a_registration_installed_before_it() {
         let table = VblankEdgeTable::<4>::new();
-        // IRQ first: it claims the entry and counts edge 1, then the registration arms at 1.
+        // IRQ first: the GPU has no entry, so the edge is not counted; the registration then claims it at 0.
         table.count(0x100, 1);
+        assert_eq!(table.edges(0x100, 1), None);
         let seen = table.arm(0x100, 1).unwrap();
-        assert_eq!(seen, 1);
+        assert_eq!(seen, 0);
         assert!(!vblank_dispatch_reaches(table.edges(0x100, 1), seen));
 
         // Registration first: it claims the entry at 0, then the IRQ counts edge 1 in the same entry.
@@ -386,10 +410,10 @@ mod vblank_edge_tests {
         assert!(!vblank_dispatch_reaches(table.edges(0x200, 1), seen));
     }
 
-    /// A registration and the IRQ claiming the same GPU at once take one entry, so every counted edge is in the
-    /// entry the registration armed on.
+    /// The IRQ counting while the registration claims the GPU's entry: one entry is taken, edges before the claim are
+    /// not counted, and the registration is notified exactly when an edge was counted after its arm.
     #[test]
-    fn racing_claims_of_one_gpu_take_one_entry() {
+    fn the_irq_racing_the_claim_counts_only_into_the_claimed_entry() {
         for _ in 0..200 {
             let table = std::boxed::Box::leak(std::boxed::Box::new(VblankEdgeTable::<4>::new()));
             let table: &'static VblankEdgeTable<4> = table;
@@ -402,9 +426,37 @@ mod vblank_edge_tests {
             irq.join().unwrap();
             let claimed = table.0.iter().filter(|entry| entry.key.load(Ordering::Acquire) != 0).count();
             assert_eq!(claimed, 1);
-            assert_eq!(table.edges(0x100, 0), Some(16));
-            assert!(seen <= 16);
-            assert_eq!(vblank_dispatch_reaches(table.edges(0x100, 0), seen), seen < 16);
+            let edges = table.edges(0x100, 0).unwrap();
+            assert!(seen <= edges && edges <= 16);
+            assert_eq!(vblank_dispatch_reaches(Some(edges), seen), seen < edges);
+        }
+    }
+
+    /// More GPUs over time than entries: each removed GPU gives its entry back, so the next GPU can register, while
+    /// the removed one is neither counted nor notified. A GPU that only had edges (no registration) holds no entry.
+    #[test]
+    fn a_removed_gpu_gives_its_entry_back() {
+        let table = VblankEdgeTable::<2>::new();
+        for gpu in 0..64u32 {
+            table.count(0x1000 + gpu, 0);
+        }
+        assert!(table.0.iter().all(|entry| entry.key.load(Ordering::Acquire) == 0));
+        let mut live = [0x100u32, 0x200];
+        for gpu in live {
+            assert!(table.arm(gpu, 0).is_some());
+        }
+        for next in 0x300..0x340u32 {
+            assert_eq!(table.arm(next, 0), None);
+            let gone = live[0];
+            table.release(gone);
+            table.count(gone, 0);
+            assert_eq!(table.edges(gone, 0), None);
+            assert!(!vblank_dispatch_reaches(table.edges(gone, 0), 0));
+            let seen = table.arm(next, 0).unwrap();
+            assert!(!vblank_dispatch_reaches(table.edges(next, 0), seen));
+            table.count(next, 0);
+            assert!(vblank_dispatch_reaches(table.edges(next, 0), seen));
+            live = [live[1], next];
         }
     }
 }
@@ -1169,6 +1221,8 @@ pub(crate) fn stop(g: &mut Ga10xGpu, hardware_live: bool) {
     }
     if closed {
         e.armed.store(false, Ordering::Release);
+        // no edge of the GPU is counted any more: its vblank edge entry goes back for the next GPU
+        release_vblank_edges(g.gpu_id);
     }
 }
 
