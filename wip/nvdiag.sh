@@ -939,6 +939,8 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
   nvt24  HMM H3e: CUDA auf malloc()/mmap(), lädt mit Replayable Faults    nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
          alles in /home/gee/nvrs-tty12-24.tar.gz                           nur nvdriver
+  nvtrest 11, 14 und 10 nacheinander (mpv-Vulkan, VDPAU, Stress), ein Neustart;
+         alles in /home/gee/nvrs-tty11-14-10.tar.gz                        nur nvdriver
 
 Aus der laufenden nvdriver-Sitzung, lädt Stage 1 neu (X-Sitzung endet, Login kommt nach ~1 min wieder), kein Neustart:
   nvr12  CUDA und H2 auf dem neu gebauten Modul                           nur nvdriver

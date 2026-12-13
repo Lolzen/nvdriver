@@ -31,6 +31,7 @@ alias nvt16='sudo bash "$NVDIAG" tty 16'        # NVDEC zero-copy, UUID
 alias nvt21='sudo bash "$NVDIAG" tty 21'        # Suspend ohne Desktop
 alias nvt24='sudo bash "$NVDIAG" tty 24 hmm'    # HMM H3e (lädt mit ga10x_replayable_faults=1)
 alias nvtall='sudo bash "$NVDIAG" tty "12 24" hmm' # 12 und 24, ein Laden, ein Neustart -> nvrs-tty12-24.tar.gz
+alias nvtrest='sudo bash "$NVDIAG" tty "11 14 10"' # mpv-Vulkan, VDPAU, Stress; ein Neustart -> nvrs-tty11-14-10.tar.gz
 
 # --- Aus der laufenden nvdriver-Sitzung: Stage 1 neu laden (X-Sitzung endet, Login kommt wieder), Test, Archiv ------
 # Kein Neustart. Nur nvdriver. Läuft abgekoppelt; Fortschritt in /home/gee/nvrs-ttyNN.log.
