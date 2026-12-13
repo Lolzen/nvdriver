@@ -360,9 +360,41 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   `CONFIG_MODVERSIONS` aus, X11; installiert 615.71.09. Kernel 7.x: Firmware-Prüfung über `userspace_init_fs`, nicht
   `init_task.fs` (Fix im #863-Branch).
 
+## 8a. Nebenprojekt: Bring-up-Testsuite (Idee des Nutzers, 2026-12-14)
+
+Ziel: aus `wip/nvdiag.sh` und den Hilfsskripten eine Testsuite machen, die die Prüfungen nach und nach selbst
+durchgeht, **möglichst ohne Neustarts**, und am Ende ein maskiertes Sammelarchiv mit einer Übersicht liefert. Gedacht
+auch für andere Leute beim Bring-up auf ihrer Karte (nicht nur RTX 4090/Void). Noch nicht begonnen; bis dahin gilt
+weiter `nvdiag.sh` mit den Aliasen (§1).
+
+- **Reihenfolge nach Kosten:** (1) im laufenden Desktop ohne Neuladen (heute 13, 17, 18, 19, 23, 24 und 12 unter
+  nvdriver; 17, 18, 19, 22, 23, 24 auch unter Stock als Vergleich); (2) Neuladen aus dem Desktop ohne Neustart
+  (`reload`, heute 12, 13, 24); (3) Konsole mit **einem** Neustart am Ende für alle Konsolen-Fälle zusammen (heute
+  `tty "<Liste>"`, z. B. 10, 11, 14, 15, 21); Suspend und Entladen (20, 21, 22) zuletzt.
+- **Fortsetzen nach Neustart/Reload:** Zustandsdatei (welche Stufe, welche Fälle erledigt, Build/srcversion), damit
+  ein Aufruf nach dem Neustart dort weitermacht; jeder Fall prüft vorher, dass das geladene Modul der erwartete Build
+  ist (`nv_env`-Warnung heute).
+- **Werkzeuge erkennen, Ersatz wählen:** je Prüfung die verfügbaren Programme feststellen und SKIP statt FAIL, wenn
+  eines fehlt; Ersatzwege wie heute in Fall 17 (ffmpeg, sonst mpv; `nvd17 mpv` zusätzlich). Ebenso `vdpauinfo`,
+  `vulkaninfo`, `glxinfo`, `glmark2`, Python-ctypes für CUDA.
+- **Ergebnisformat:** jede Prüfung `OK/FAIL/SKIP/INFO` mit Messwert und Sollwert, Ergebnis je Fall `RESULT`; eine
+  Gesamtübersicht (Fall, Treiber, Build, Ergebnis). Stock-Lauf derselben Suite als Vergleichsbasis.
+- **Prüfungen messen, nicht nur laufen lassen:** bitgleich wo möglich (NVDEC gegen Software, CUDA-Rundlauf),
+  sonst mit Schwelle (PSNR nach Bildindex, Vsync-FPS). Messmethode vorher mit einem bekannten Fall prüfen (Lehre aus
+  der ersten PSNR-Messung, s. Logbuch 2026-12-14).
+- **Sicherheit:** UUID-Maskierung vor jeder Ausgabe und im Archiv (beide Formen, mit und ohne Bindestriche);
+  Gesundheitsprüfung (Taint, D-Prozesse) vor und nach jedem Fall, Abbruch statt Weitermachen bei einem D-Prozess;
+  Neustart nur über den bestehenden Weg (`nv_reboot`, bei hängendem Treiber sysrq).
+- **Offen zu klären:** Ort (eigenes Repo oder `tools/` upstream; die Fälle sind heute auf die Maschine des Nutzers
+  zugeschnitten: Pfade `/home/gee`, PCI-Adresse, sddm/runit), Konfigurationsdatei für diese Werte, Sprache der
+  Ausgabe.
+
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+
+- **Nebenprojekt Bring-up-Testsuite** als §8a aufgenommen (Wunsch des Nutzers). Fall 17: ffmpeg ist der Standard,
+  mpv nur noch Ersatz ohne ffmpeg oder mit `nvd17 mpv` (`wip-tools` `ba2888f4`).
 
 - **nvdiag 17 + ffmpeg:** NVDEC belegt (bitgleich mit Software, zwei Wege, Transcode). NVENC liefert alle Bilder,
   aber die PSNR-Messung war falsch (Zeitpaarung, ~31 dB auch verlustfrei); behoben (Index-Paarung, 40 dB). Nächster
