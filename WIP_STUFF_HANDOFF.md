@@ -123,7 +123,7 @@ und ohne `alloc_seq`/`host_retired`. Der aktuelle Upstream-Stand `upr/1205` (7 C
 
 | Prüfung | Wer | Ergebnis |
 |---|---|---|
-| fmt, clippy, `test --no-run`, IBT-Build + Objekt-Gate, Profile | Agent | ☐ nach der Integration |
+| Build gate (`build.yml` per `workflow_dispatch`: fmt, clippy, Lib-Tests, Fixture-Gates, Kernelmodul-Build, Offline-Python-Tests) | Agent stößt an, Nutzer meldet | ☑ grün auf `0abcb7e8` (2026-12-13, mit H2) |
 | `cargo test`, `make modules`, `validate_all.sh` | Nutzer | ☐ |
 
 Zuletzt auf `wip-stuff` [OFF]: größter Stack **1016 von 1024 Byte**; bei neuem Code im Auge behalten.
@@ -307,6 +307,9 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **Gate `wip-stuff2` grün** auf `0abcb7e8` (mit H2), Abschnitt 3 nachgetragen. Nächster Schritt für H2: Lauf auf der
+  Karte (`cuda_basic` / Compute-Trial, `UVM_MM_INITIALIZE` = 0 im Trace).
 
 - **H2 in `wip-stuff2` gemergt** (`07723036`): Gate auf `pr/uvm-hmm-h2` grün nach `ff59c562` (der erste Lauf war rot:
   der Shutdown-Test griff auf private Teile von `VaSpace` zu, und vier `KernelFile::ioctl`-Testaufrufe hatten
