@@ -40,6 +40,9 @@ CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS = 88
 MADV_DONTNEED = 4
 PROT_READ = 1
 N = 1 << 20  # 4 MiB of u32: two HMM blocks and more
+# Private anonymous memory, as malloc() gives: Python's mmap(-1, ...) is MAP_SHARED (shmem), where MADV_DONTNEED keeps
+# the data, so the DONTNEED check could neither see zero pages nor tell a stale GPU mapping from a correct one.
+PRIVATE = mmap.MAP_PRIVATE  # Python adds MAP_ANONYMOUS for fileno -1
 
 fails = 0
 
@@ -100,7 +103,7 @@ function = C.c_void_p()
 cu("cuModuleGetFunction", C.byref(function), module, b"add_one")
 
 # 1. memory the CPU wrote first: the GPU maps the pages where they are
-heap = mmap.mmap(-1, N * 4)
+heap = mmap.mmap(-1, N * 4, flags=PRIVATE)
 values = words(heap, N)
 for i in range(0, N, 4097):
     values[i] = i
@@ -112,7 +115,7 @@ check("GPU added 1 (spot)", values[4097], 4098)
 check("GPU added 1 (last page)", values[N - 1], 8)
 
 # 2. memory nobody touched yet: hmm_range_fault faults the pages in for the GPU
-fresh = mmap.mmap(-1, N * 4)
+fresh = mmap.mmap(-1, N * 4, flags=PRIVATE)
 fresh_values = words(fresh, N)
 check("kernel on untouched memory", launch(function, C.addressof(fresh_values), N), 0)
 check("untouched pages read 0 then 1", (fresh_values[0], fresh_values[N // 2], fresh_values[N - 1]), (1, 1, 1))
@@ -129,10 +132,11 @@ for _ in range(10):
 check("ten more rounds", values[0], 11)
 
 # 5. last: a write to read-only memory is a fatal fault (the context ends, as with the stock driver)
+before = fresh_values[0]
 check("mprotect read-only", libc.mprotect(C.c_void_p(C.addressof(fresh_values)), N * 4, PROT_READ), 0)
 status = launch(function, C.addressof(fresh_values), N)
 print(f"INFO write to read-only memory: status {status} (stock: 700 CUDA_ERROR_ILLEGAL_ADDRESS)", flush=True)
-check("read-only memory unchanged on the CPU", fresh_values[0], 1)
+check("read-only memory unchanged on the CPU", fresh_values[0], before)
 
 print("RESULT", "PASS" if fails == 0 else f"FAIL ({fails})", flush=True)
 sys.exit(1 if fails else 0)
