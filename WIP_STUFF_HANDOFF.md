@@ -339,6 +339,11 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **Agent: HMM H3b Teil 2** auf `pr/uvm-hmm-h3` (`85092a1c`, Gate angestoßen; Teil 1 `f38ac093`+`ac1f46f8` grün):
+  Fault-Worker stellt Faults auf pageable Adressen zurück, `hmm_range_fault` ohne unsere Sperren unter `mmap_lock`,
+  Abbilden mit Sequenzprüfung, Batch-Abschluss. Inert bis H3d (pageable access aus). Invalidierung hebt noch nicht
+  auf (H3c, Sperrreihenfolge UVM-Lock vs. `nv_rs_hmm_lock` offen, `reports/hmm-rea` §11.8).
+
 - **vblank `d1be14b7` gemergt** (CodeRabbit, zwei Architektur-Funde zu `2f881c70`; Review-Gate Run 49141785314 grün,
   PR vorgespult). (1) Jede Ressource reserviert beim Einfügen den Platz in der Pending-Free-Liste für so viele Einträge,
   wie die Ressourcentabelle Slots hat (`Server::alloc_resource_slot`, sonst `INSUFFICIENT_RESOURCES`); damit braucht kein
