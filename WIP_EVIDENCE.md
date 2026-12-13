@@ -35,12 +35,12 @@ für `wip-stuff2`.
 | CUDA im Desktop-Betrieb | [HW] nvdiag 12 | `wip-stuff2` `881639a3` | belegt |
 | mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | belegt |
 | VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | belegt (Build-Lücke) |
-| Stage-1-Desktop: X, sddm, 3 Monitore, Composition Pipeline | [HW] `nvsddm` | `wip-stuff` mit NV9010-Fix, 2026-12-10 | **neu zu belegen** (Nutzer am 2026-12-13: X11-Sitzung auf `wip-stuff2` läuft, ohne Logs) → nvdiag 18 |
-| Vsync 144 Hz (NV9010) | [HW] `nvdisp` | `wip-stuff` `29f9f7c5` | **neu zu belegen** → nvdiag 18 (vblank-PR seither stark umgebaut) |
-| OpenGL ohne root (#1206) | [HW] `nvstrace` Lauf 11 | `wip-stuff` `9b12c03e` | **neu zu belegen** → nvdiag 18 (`glxinfo` als gee) |
+| Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 | `wip-stuff2` `02504067`, srcversion `2E71E326A95E9E40835A283` | belegt (sddm-Login selbst nicht eigens geprüft; die Sitzung lief darüber) |
+| Vsync 144 Hz (NV9010) | [HW] nvdiag 18 | `wip-stuff2` `02504067` | belegt (enthält NV9010 als Blatt `a29038aa`, noch nicht `2f881c70`) |
+| OpenGL ohne root (#1206) | [HW] nvdiag 18 | `wip-stuff2` `02504067` | belegt (`glxinfo`, `glxgears`, `vkcube` als gee) |
 | Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 | `wip-stuff` `42cbc998` | **neu zu belegen** |
 | Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers | `wip-stuff`, 2026-12-10 | **neu zu belegen** |
-| 615-4 A1 formal (Bild auf allen Ausgängen) | — | — | offen → nvdiag 18 |
+| 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 | `wip-stuff2` `02504067` | belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
 | 615-4 Hotplug | — | — | offen → nvdiag 19 |
 | 615-4 Sauberes Entladen | — | — | offen → nvdiag 20 |
 | 615-4 Suspend ohne / mit Desktop | — | — | offen → nvdiag 21 / 22 (erwartet [ANN]: 22 scheitert, GSP-RM wird beim Resume kalt gebootet) |
@@ -50,6 +50,21 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-13
+
+- **[HW] nvdiag 18 (615-4 A1 auf dem laufenden Desktop)**, 18:09–18:11. Build: Repo `02504067`, geladenes Modul =
+  Repo-Modul, srcversion `2E71E326A95E9E40835A283`; Kernel 7.3.1_1; Stack `nvidia_rs` + Bridge + Stock-`nvidia-modeset`
+  / `nvidia-drm` 615. Quelle: `nvrs-diag18.tar.gz`.
+  - Bild: 3 Monitore (X: DP-0, DP-4 primär, DP-2; 5760×1080), je 1920×1080 bei 143,85 / 143,98 / 143,85 Hz. 1920×1080
+    ist auch der erste (bevorzugte) EDID-Modus aller drei DRM-Connectors (`card0-DP-1..3`, EDID 256 B). Die Modi setzt
+    die `xorg.conf` (Anmerkung des Nutzers). HDMI-A-1/2 nicht angeschlossen. Die DRM-Connectors zeigen
+    `enabled=disabled`, weil der X-Treiber über NVKMS ausgibt, nicht über DRM-KMS (erwartet).
+  - GL: `glxinfo -B` als gee: direct rendering, OpenGL 4.6.0 / ES 3.2 NVIDIA 615.71.09, 24564 MB. Vulkan: `vulkaninfo`
+    RTX 4090, API 1.4.351, Treiber 615.71.9.0, conformance 1.4.3.3.
+  - Vsync: `glxgears` 144,16 / 142,46 FPS mit, 5461 / 5479 FPS ohne. `vkcube` 10 s durchgelaufen (rc 124).
+  - Antworten des Nutzers: alle Monitore korrekt **j**, glxgears/vkcube ohne Flackern/Artefakte **j**.
+  - Gesundheit: Taint 12288 vorher und nachher, kein D-Prozess. Kernel-Log im Lauf: nur `0x90960101` → `0x80` (1×).
+    In der ganzen Sitzung (seit Boot) nur bekannte Antworten: `0x20808546` → `0x56` 8×, `0x2080014b` → `0x57` 3×,
+    `0x90960101` → `0x80` 2×, `0x12a` → `0x56` 2×, `0x20801357` → `0x56` 1×. Kein Oops, kein Xid, keine Ablehnung.
 
 - **[OFF] `pr/gmc-vblank-v2` `2f881c70`** (Review-Runde: Import/internes Dup unter NV9010 abgelehnt, Client-Free ohne
   Listenplatz gibt alles Blatt zuerst frei): Review-Gate Run 49136340607 grün. Vorige Stände: `a29038aa` Run
