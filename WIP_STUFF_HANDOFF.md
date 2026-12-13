@@ -6,7 +6,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-13 (CodeRabbit-Fixes vblank/modeset-bridge gemergt) |
+| Zuletzt aktualisiert | 2026-12-13 (`WIP_EVIDENCE.md` und Evidenz-Pflicht; vblank `2f881c70` gemergt) |
 | Basis | `master` `6a82d2f0` (Fork = Upstream, Stand 2026-12-12) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
 | Nächster Schritt | **Agent:** HMM H3 (GPU-Faults auf pageable Adressen); offen bleibt 615-2 CPU-RM-Reserved 0x30000. **Nutzer:** Hotplug, Suspend, Spur-A2-Benchmarks bei Gelegenheit |
@@ -17,6 +17,18 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
   Erledigtes abhaken, Falsches korrigieren statt danebenschreiben, Veraltetes löschen.
 - **Evidenz getrennt halten** (AGENTS.md §1.3): **[HW]** auf der Karte des Nutzers gelaufen; **[OFF]** offline geprüft
   (Build, Gate, Unit-Tests); **[OGKM]** aus dem Quellcode der Open-GPU-Kernel-Module abgeleitet; **[ANN]** Annahme.
+- **Evidenz-Pflicht (Regel des Nutzers, 2026-12-13):** Belege stehen in `WIP_EVIDENCE.md`, nicht nur hier.
+  - Jeder Meilenstein-Beleg (Lauf auf der Karte, `nvdiag`-Fall, Trial, Gate auf `wip-stuff2`, Review-Gate, das einen
+    PR-Stand freigibt) bekommt dort im selben Commit einen Eintrag mit Datum, Kategorie, Build (Commit, bei [HW] auch
+    `srcversion`, sonst „nicht festgehalten“), Quelle (Tarball, Fall, Run-ID) und Ergebnis, und die Tabelle
+    „Gültigkeit“ wird nachgeführt.
+  - Ein ☑ in Abschnitt 4 oder 5 ohne Beleg in `WIP_EVIDENCE.md` gilt nicht. Fehlt der Beleg, steht dort „☐ Evidenz
+    fehlt“, und der Kopfblock nennt den Lauf, der ihn liefert.
+  - **Strukturelle Änderungen** (Neuaufbau oder Rebase dieses Branches wie `wip-stuff` → `wip-stuff2`, Neuschnitt der
+    PR-Branches, Upstream-Merge, der einen belegten Pfad berührt, Wechsel des Treiber-Release, Umbau eines belegten
+    Subsystems): im selben Commit in `WIP_EVIDENCE.md` den Bruch ins Log schreiben und jeden betroffenen Meilenstein
+    auf „neu zu belegen“ setzen, mit Verweis auf den letzten Beleg. Erst ein neuer Lauf auf dem neuen Stand macht ihn
+    wieder „belegt“. Der Umbau gilt erst als abgeschlossen, wenn die Gültigkeitstabelle vollständig ist.
 
 ## 1. Schnellstart und Arbeitsregeln
 
@@ -27,7 +39,7 @@ git fetch -q https://github.com/nvdriver/nvdriver master:refs/remotes/upstream/m
 git rev-list --count origin/wip-stuff2..upstream/master   # >0: master ist weiter
 ```
 
-Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, dann `HANDOFF.md`, `docs/PARITY_AND_UNLOCKS.md`,
+Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, `WIP_EVIDENCE.md`, dann `HANDOFF.md`, `docs/PARITY_AND_UNLOCKS.md`,
 `docs/DRIVER_PROFILES.md`, `docs/GSP_EVENTS.md`. PR-Plan im Detail: `git show
 origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
 
@@ -128,7 +140,7 @@ und ohne `alloc_seq`/`host_retired`. Der aktuelle Upstream-Stand `upr/1205` (7 C
 
 Zuletzt auf `wip-stuff` [OFF]: größter Stack **1016 von 1024 Byte**; bei neuem Code im Auge behalten.
 
-## 4. Was auf der Karte läuft [HW] (RTX 4090, 615.71.09, Stand `wip-stuff` 2026-12-10)
+## 4. Was auf der Karte läuft [HW] (RTX 4090, 615.71.09; je Punkt Beleg und Gültigkeit in `WIP_EVIDENCE.md` §1)
 
 - **Compute (615-1, `run-20261209-135225`):** GSP-RM 615 bootet; nvidia-smi, `cuda_basic`, Parity-Suite mit allen
   Digests = Stock 615; Leistung gleich oder besser (HBM D2D 918 GB/s, FP16 ~171 TFLOPS).
@@ -326,6 +338,11 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **`WIP_EVIDENCE.md` angelegt, Evidenz-Pflicht in §0** (Regel des Nutzers): Belege aus diesem Handoff und dem alten
+  `wip-stuff`-Logbuch übernommen. Nach dem Neuaufbau vom 2026-12-12 sind auf `wip-stuff2` neu zu belegen: Compute-Trial
+  615-1, H0, Stage-1-Desktop, Vsync, OpenGL ohne root, Stress, Proton. Belegt sind H2, hwmon, CUDA im Desktop,
+  mpv-Vulkan, VDPAU/NVDEC. Desktop, Vsync und OpenGL ohne root deckt nvdiag 18.
 
 - **HMM H3 geplant** (`pr/uvm-hmm-h3` `62e668ac`, gestapelt auf H2; `reports/hmm-rea` §11) [OGKM 615]: Stock bedient einen
   GPU-Fault auf eine `malloc()`-Adresse über einen HMM-VA-Block (2 MiB, `mmu_interval_notifier`) und `hmm_range_fault`,
