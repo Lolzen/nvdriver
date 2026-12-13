@@ -85,7 +85,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
 | `pr/uvm-hmm-h1` | `800dc96a` | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
 | `pr/uvm-hmm-h2` | `ff59c562` | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
-| `pr/gmc-vblank-v2` | `b8e22fc4` | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup) |
+| `pr/gmc-vblank-v2` | `a29038aa` | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup) |
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
 | `pr/ga10x-gmcapi-boot-v2` | `5e6c8044` | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
@@ -388,7 +388,12 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   Merge-Commit `aab856fb` Run 49127800144 grün. Danach `6b3365bc`/`b8e22fc4`: Reservierung wird mit `KernelOs` und den
   Live-Engines freigegeben (`free_placeholder_with`), damit ein `0x78`-Event darunter wie in Stock (Event-Parent
   beliebig, `event_api.c:45ff`) seine Aufrufe gecancelt bekommt; Test `cpu_reservation_free_cancels_kernel_events_beneath_it`;
-  Review-Gate Run 49130229170 grün (der erste Lauf war rot: Test-OS unvollständig). **HW:** `nvstartx` + glxgears mit
+  Review-Gate Run 49130229170 grün (der erste Lauf war rot: Test-OS unvollständig). Danach `a29038aa`: ersetzt das
+  wieder — die NV9010-Reservierung nimmt keine Kinder (`server::is_childless_class`: Alloc, Dup, GSP-Mirror und ein an
+  GSP-RM weitergeleitetes RM_ALLOC/RM_DUP_OBJECT mit ihr als Parent → `INVALID_OBJECT_PARENT`), die Freigabe ist wieder
+  ein Blatt-Free ohne OS-/Engine-Seite, also kein Cancel-Wait unter den RM-Locks und keine unvollständige Free-Order.
+  Bewusste Abweichung: Stock erlaubt Events unter VblankCallback, kein Stock-Aufrufer nutzt das. Test
+  `cpu_reservation_takes_no_children`; Review-Gate Run 49133393218 grün. **HW:** `nvstartx` + glxgears mit
   vsync; mit `gsp_route_trace=1` erscheinen `vblank cb alloc refused`/`vblank cb add refused` nur bei Ablehnung.
 
 - **Gate `wip-stuff2` grün** auf `0abcb7e8` (mit H2), Abschnitt 3 nachgetragen. Nächster Schritt für H2: Lauf auf der
