@@ -80,7 +80,8 @@ nv_conns() {
 # nv_mask DIR: GPU and device UUIDs out of every text file; EDID hex dumps are never written (see nv_xrandr).
 nv_mask() {
     find "$1" -type f \( -name '*.txt' -o -name '*.log' \) -exec sed -i -E \
-        's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' {} +
+        -e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' \
+        -e 's/([Uu][Uu][Ii][Dd][^0-9a-fA-F]{0,8})[0-9a-fA-F]{32}/\1<uuid>/g' {} +
 }
 # nv_xrandr: xrandr state without the EDID hex lines (they hold the monitors' serial numbers).
 nv_xrandr() {
@@ -509,6 +510,7 @@ case "$1" in
         echo "DISPLAY fehlt: ueber den Alias nvd17 aus dem Desktop-Terminal starten"; exit 1
     fi
     D=/home/gee/nvrs-diag17$NV_SFX; rm -rf $D; mkdir -p $D; chown gee: $D
+    nv_env $D
     DSP="$2"; XA="$3"
     as_gee() { sudo -u gee env DISPLAY="$DSP" XAUTHORITY="$XA" XDG_RUNTIME_DIR="/run/user/$(id -u gee)" "$@"; }
     V=/home/gee/nvrs-test.mp4
