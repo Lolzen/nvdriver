@@ -363,6 +363,9 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-14
 
+- **hwmon belegt** (nvdiag 13 im Desktop, alte Fassung ohne srcversion, über die Sitzung `b81865c4` zugeordnet).
+  Erster Lesezugriff weiter leer (`-ENODATA`), danach gültig, wie zuvor.
+
 - **CUDA im Desktop belegt** (`nvd12` auf `b81865c4` grün). Fälle 12 und 13 schreiben jetzt die srcversion über
   `nv_env`. Offen bleibt aus dieser Runde nur der Stock-Vergleich `nvd24` (Xid-Zahl).
 

@@ -32,7 +32,7 @@ für `wip-stuff2`.
 | 615-H H0 Replayable Faults | [HW] nvdiag 24 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`ga10x_replayable_faults=Y`, ~4700 Fault-Batches bedient, GPU-Zugriffe auf Pageable-Speicher korrekt) |
 | 615-H H2 `va_space_mm` | [HW] nvdiag 12 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`uvm_mm_check` PASS 10/10) |
 | 615-H H3e HMM (CUDA auf `mmap()`-Speicher) | [HW] nvdiag 24 (`nvt24`, 2026-12-14 00:13, korrigierter Test) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`hmm_check` PASS: Zugriff auf CPU-beschriebenen und unberührten privaten Speicher, Invalidierung nach `MADV_DONTNEED`, 10 Runden, read-only → 700 wie Stock und Speicher unverändert). Offen: Stock-Vergleich der Xid-31-Zeilen beim read-only-Abbruch |
-| hwmon über RUSD | [HW] nvdiag 13 | `wip-stuff2` `1073d3dc` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
+| hwmon über RUSD | [HW] nvdiag 13 (Desktop, 2026-12-14 00:23) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (aus der Sitzung zugeordnet, s. Log) | belegt (Verhalten wie zuvor) |
 | CUDA im Desktop-Betrieb | [HW] nvdiag 12 (`nvd12` im Desktop, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (Laden von `nvt24`, srcversion aus derselben Sitzung, im Archiv nicht festgehalten) | belegt (an der Konsole und im Desktop) |
 | mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
 | VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (Build-Lücke) |
@@ -51,6 +51,15 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+
+- **[HW] nvdiag 13 im Desktop, 00:23–00:24 (623 s nach dem Boot):** alte Fassung von Fall 13 ohne srcversion im
+  Archiv. Zuordnung: derselbe Boot wie `nvt24` (54 s) und `nvd12` (495 s), laut Nutzer kein Neuladen dazwischen
+  (`nvstart` startet nur sddm), also das Laden von `nvt24`, Build `b81865c4`, srcversion `9056297F…`. Das Archiv selbst
+  belegt nur den Boot (Kernel-Zeit), nicht das Fehlen eines Neuladens. Quelle: `nvrs-diag13.tar.gz`.
+  - Erster Lesezugriff (00:23:23) überall `-ENODATA`, `sensors` einmal davor ebenso N/A. Ab 00:23:28 alle 5 s gültig:
+    Temperatur 50,5–51,1 °C, Leistung 23,5–30,9 W, Cap 500 W, GPC 1065–1350 MHz, Speicher 810 MHz, P5; mit
+    `hwmon_poll_ms=500` und nach der Umstellung auf 5000 gleich. `temp1_max`, `temp1_crit`, `in0_input` `-ENODATA`.
+    Wie der Beleg vom 2026-12-12 (Abschnitt dort: „erster Lesezugriff leer, danach … gültig“). Kernel-Log ohne Befund.
 
 - **[HW] nvdiag 12 im Desktop (`nvd12`), ~495 s nach dem Boot:** dieselbe Sitzung und dasselbe Laden wie `nvt24`
   (00:13, mit `ga10x_replayable_faults=1`; danach `nvstart`, Desktop). Build `b81865c4`, srcversion `9056297F…`; der
