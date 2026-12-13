@@ -243,13 +243,14 @@ module_matches_mok() {
     return "${rc}"
 }
 
-# This helper loads nvidia_rs on the 580.178.04 path (no ga10x_gsp_rm), and the modeset bridge loads only when it is
+# On the 580 form nvidia_rs runs the 580.178.04 path (no ga10x_gsp_rm), and the modeset bridge loads only when it is
 # built for that interface (NV_RS_MODESET_RELEASE 580.x, its MODULE_VERSION). A bridge built for a driver profile
 # (make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09) shares the output path, so the bridge this run would install
-# is checked here, before any module is replaced or the desktop is stopped.
+# is checked here, before any module is replaced or the desktop is stopped. The 615 form checks its bridge above
+# (nv_rs_check_release).
 STAGE1_BRIDGE="${REPO_ROOT}/kernel-open/modeset_bridge/nvidia_rs_modeset_bridge.ko"
 [ -f "${STAGE1_BRIDGE}" ] || STAGE1_BRIDGE="${MOD_DIR}/nvidia_rs_modeset_bridge.ko"
-if [ -f "${STAGE1_BRIDGE}" ]; then
+if [ "${NV_RS_FORM}" = 580 ] && [ -f "${STAGE1_BRIDGE}" ]; then
     BRIDGE_RELEASE="$(modinfo -F version "${STAGE1_BRIDGE}" 2>/dev/null || true)"
     case "${BRIDGE_RELEASE}" in
         580.*) ;;
