@@ -6,7 +6,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-13 |
+| Zuletzt aktualisiert | 2026-12-13 (CodeRabbit-Fixes vblank/modeset-bridge gemergt) |
 | Basis | `master` `6a82d2f0` (Fork = Upstream, Stand 2026-12-12) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
 | Nächster Schritt | **Agent:** Abschnitt 2.1 abarbeiten (je PR prüfen, was `master` schon enthält, Rest auf `master` anpassen, Branch pushen), dann die Branches hier integrieren und Abschnitt 3 prüfen. **Nutzer:** die neuen Branches als Upstream-PRs öffnen bzw. die alten PRs schließen (der Agent kann auf `nvdriver/nvdriver` keine PRs anlegen); danach Diagnose-Fall 11 (CUDA `cuInit` 999, VDPAU, mpv-Vulkan) |
@@ -85,11 +85,11 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
 | `pr/uvm-hmm-h1` | `800dc96a` | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
 | `pr/uvm-hmm-h2` | `ff59c562` | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
-| `pr/gmc-vblank-v2` | `0f3767a3` | NV9010_VBLANK_CALLBACK CPU-seitig, Größe aus der Klasse, Trace | `pr/gmc-vblank-trace` `5e7aebc6` | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt |
+| `pr/gmc-vblank-v2` | `46d136c0` | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–3 (hier gemergt); `2a45a987` (Handle-Kollision über gsp_bringup) wartet auf Gate |
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
 | `pr/ga10x-gmcapi-boot-v2` | `5e6c8044` | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
-| `pr/modeset-bridge-615-v2` | `d3f95f79` | Bridge zur Stock-`nvidia-modeset.ko` 615 | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung |
+| `pr/modeset-bridge-615-v2` | `0c967d6b` | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
 | `pr/desktop-boot-615-v2` | `5c2eb8f8` | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
 | `pr/gsp-rpc-events-per-release-v2` | `336b1c86` | GSP-RPC-Events je Release | `pr/gsp-rpc-events-per-release` `42d3dfc3` (#964) | siehe unten |
 | `pr/disp-event-actions-v2` | `4d42bf64` | NvDispApi `0xc3700901` CPU-seitig | `pr/disp-event-actions` `1f775cdf` | gestapelt auf `pr/gsp-rpc-events-per-release-v2`, unverändert |
@@ -307,6 +307,16 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **CodeRabbit-Fixes in `wip-stuff2` gemergt:** `pr/modeset-bridge-615-v2` `0c967d6b` (Konflikt nur in der `-u`-Liste:
+  `modeset_retire_gpu` zu den H2-Exporten ergänzt) und `pr/gmc-vblank-v2` `46d136c0` (Runde 1 `b5cf25d3`: Callbacks
+  als NV9010-Reservierung im RM-Namespace, Retire/Drain beim Teardown von Parent und Root, `NOT_SUPPORTED` ohne
+  GA10x-Provider; Runde 2 `ed90b0a1`/`cd337277`: NV9010 nicht kopierbar wie Stock `resCanCopy_IMPL`, NVOS61-Remove
+  gibt nur registrierte Callbacks frei; Runde 3 `46d136c0`: Drain wartet auf die Generation der Registrierung, nicht
+  auf den Slot). Review-Gates [OFF] grün: modeset-bridge Run 49111502053, vblank Run 49115226977, GitHubs Merge-Commit
+  für #1481 (`49f586c4`) Run 49116430696. Offen: `2a45a987` (NV9010-Handle gegen gsp_bringup-Objekte in beide
+  Richtungen) auf `review/gmc-vblank-v2`, Gate läuft; danach hier nachmergen. **HW:** `nvstartx` + glxgears mit
+  vsync; mit `gsp_route_trace=1` erscheinen `vblank cb alloc refused`/`vblank cb add refused` nur bei Ablehnung.
 
 - **Gate `wip-stuff2` grün** auf `0abcb7e8` (mit H2), Abschnitt 3 nachgetragen. Nächster Schritt für H2: Lauf auf der
   Karte (`cuda_basic` / Compute-Trial, `UVM_MM_INITIALIZE` = 0 im Trace).
