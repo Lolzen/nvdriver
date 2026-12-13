@@ -33,7 +33,7 @@ für `wip-stuff2`.
 | 615-H H2 `va_space_mm` | [HW] nvdiag 12 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`uvm_mm_check` PASS 10/10) |
 | 615-H H3e HMM (CUDA auf `mmap()`-Speicher) | [HW] nvdiag 24 (`nvt24`, 2026-12-14 00:13, korrigierter Test) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`hmm_check` PASS: Zugriff auf CPU-beschriebenen und unberührten privaten Speicher, Invalidierung nach `MADV_DONTNEED`, 10 Runden, read-only → 700 wie Stock und Speicher unverändert). Offen: Stock-Vergleich der Xid-31-Zeilen beim read-only-Abbruch |
 | hwmon über RUSD | [HW] nvdiag 13 | `wip-stuff2` `1073d3dc` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
-| CUDA im Desktop-Betrieb | [HW] nvdiag 12 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt. Teilbeleg 2026-12-14: nvdiag 12 auf `b81865c4` an der Konsole (sddm aus) grün, im Desktop noch nicht |
+| CUDA im Desktop-Betrieb | [HW] nvdiag 12 (`nvd12` im Desktop, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (Laden von `nvt24`, srcversion aus derselben Sitzung, im Archiv nicht festgehalten) | belegt (an der Konsole und im Desktop) |
 | mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
 | VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (Build-Lücke) |
 | Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (3 Monitore korrekt laut Nutzer; sddm-Login darüber) |
@@ -51,6 +51,14 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+
+- **[HW] nvdiag 12 im Desktop (`nvd12`), ~495 s nach dem Boot:** dieselbe Sitzung und dasselbe Laden wie `nvt24`
+  (00:13, mit `ga10x_replayable_faults=1`; danach `nvstart`, Desktop). Build `b81865c4`, srcversion `9056297F…`; der
+  Fall-12-Kopf hielt sie selbst nicht fest (`modinfo nvidia_rs` findet das unsignierte Modul nicht), ab `wip-tools`
+  nach `c7d5a24e` schreiben 12 und 13 sie über `nv_env`. Repo HEAD `c7d5a24e`. Quelle: `nvrs-diag12.tar.gz`.
+  - `uvm_mm_check` PASS (10/10). `cuda_basic` unter strace, 5× nacheinander, 3× parallel: alle rc 0,
+    `roundtrip_match True`, neun gleiche Ausgaben. Taint 12288 durchgehend. Kernel-Log: nur die drei erwarteten
+    UVM-Status aus dem Check und `0x20800146` → `0x63` 2× (bekannt); kein Xid, kein Oops.
 
 - **[HW] `nvt24` mit korrigiertem `hmm_check.py` (`MAP_PRIVATE`, `wip-tools` `afe0bb31`), 00:13, frischer Boot:**
   Build `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (Repo HEAD `be1add76`, nur WIP-Dateien neuer). Laden ohne Befund. **`hmm_check` RESULT PASS (alle 14
