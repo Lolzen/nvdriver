@@ -1105,6 +1105,49 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         self.server.free(&caller, client, object, &mut bound).status
     }
 
+    /// Reserves `(client, handle)` for a CPU-only object such as `NV9010_VBLANK_CALLBACK` (a placeholder in `Server`
+    /// and `GpuClasses`, see [`Self::mirror_gsp_placeholder`]). A handle already in `GpuClasses` is refused with
+    /// `NV_ERR_INSERT_DUPLICATE_NAME` even when `Server` does not have it: an object a gsp_bringup GPU allocated in
+    /// GSP-RM is recorded only there.
+    pub fn reserve_cpu_object(
+        &mut self,
+        caller: &Caller,
+        client: u32,
+        parent: u32,
+        handle: u32,
+        class: u32,
+    ) -> NvStatus {
+        if self.classes.find(client, handle).is_some() {
+            return status::INSERT_DUPLICATE_NAME;
+        }
+        self.mirror_gsp_placeholder(caller, client, parent, handle, class)
+    }
+
+    /// Whether `(client, handle)` is a [`Self::reserve_cpu_object`] reservation of `class`.
+    pub fn is_cpu_reservation(&self, client: u32, handle: u32, class: u32) -> bool {
+        self.classes
+            .find(client, handle)
+            .is_some_and(|e| e.kind == Kind::BinaryApi && e.instance == class)
+    }
+
+    /// For an `NV_ESC_RM_ALLOC` or `NV_ESC_RM_DUP_OBJECT` that is forwarded to GSP-RM without the local duplicate
+    /// check (gsp_bringup): when its new handle is a [`Self::reserve_cpu_object`] reservation of `class` of the same
+    /// client, writes `NV_ERR_INSERT_DUPLICATE_NAME` as the escape status and returns true. GSP-RM does not see
+    /// CPU-only objects, so the handle would otherwise name two objects.
+    pub fn refuse_forward_onto_reservation(&self, esc: u32, top: &mut [u8], class: u32) -> bool {
+        if !matches!(esc, escape::RM_ALLOC | escape::RM_DUP_OBJECT) || top.len() < 12 {
+            return false;
+        }
+        if !self.is_cpu_reservation(word(top, 0), word(top, 8), class) {
+            return false;
+        }
+        let Some(off) = status_offset(esc, top.len()) else {
+            return false;
+        };
+        top[off..off + 4].copy_from_slice(&status::INSERT_DUPLICATE_NAME.0.to_le_bytes());
+        true
+    }
+
     /// Mirrors a GSP-RM-allocated channel hierarchy object (`0xa06c`, `0x9067`, `0xc36f..=0xcb6f`)
     /// into `Server` and `GpuClasses` without R580 parameter-size validation so local CPU-RM
     /// controls (such as `0x00da_0002` `BIND_CHANNEL` and `0x59` `RM_BIND_CONTEXT_DMA`)

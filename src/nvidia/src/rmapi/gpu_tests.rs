@@ -13723,6 +13723,79 @@ mod pr10_tests {
         assert_eq!(node.free_placeholder(who.owner, cl, 0x9013), status::OK);
     }
 
+    /// A callback handle stays unique across the gsp_bringup path, where an allocation or duplicate goes to GSP-RM
+    /// without the local duplicate check and its object is recorded only in `GpuClasses`. Both orders, both escapes.
+    #[test]
+    fn cpu_reservation_handle_is_unique_across_the_forwarded_path() {
+        let mut node = Box::new(Node::new());
+        node.gpus.add(ga106(0, 0x1063)).unwrap();
+        node.gpu_open(0).unwrap();
+        let who = caller(30, false, 1);
+        let cl = root(&mut node, &who);
+        let (st, dev) = alloc(&mut node, &who, cl, CLASS_DEVICE, &device_block(cl));
+        assert_eq!(st, 0);
+
+        // Callback first: a forwarded RM_ALLOC or RM_DUP_OBJECT onto its handle is refused before it leaves.
+        assert_eq!(
+            node.reserve_cpu_object(&who, cl, dev, 0x9011, 0x9010),
+            status::OK
+        );
+        assert!(node.is_cpu_reservation(cl, 0x9011, 0x9010));
+        let mut alloc_top = [0u8; 0x30];
+        alloc_top[0..4].copy_from_slice(&cl.to_le_bytes());
+        alloc_top[4..8].copy_from_slice(&dev.to_le_bytes());
+        alloc_top[8..12].copy_from_slice(&0x9011u32.to_le_bytes());
+        alloc_top[12..16].copy_from_slice(&0x0000_5080u32.to_le_bytes());
+        assert!(node.refuse_forward_onto_reservation(escape::RM_ALLOC, &mut alloc_top, 0x9010));
+        assert_eq!(
+            u32::from_le_bytes(alloc_top[40..44].try_into().unwrap()),
+            status::INSERT_DUPLICATE_NAME.0
+        );
+        let mut dup_top = [0u8; 0x1c];
+        dup_top[0..4].copy_from_slice(&cl.to_le_bytes());
+        dup_top[4..8].copy_from_slice(&dev.to_le_bytes());
+        dup_top[8..12].copy_from_slice(&0x9011u32.to_le_bytes());
+        dup_top[12..16].copy_from_slice(&cl.to_le_bytes());
+        dup_top[16..20].copy_from_slice(&dev.to_le_bytes());
+        assert!(node.refuse_forward_onto_reservation(escape::RM_DUP_OBJECT, &mut dup_top, 0x9010));
+        assert_eq!(
+            u32::from_le_bytes(dup_top[24..28].try_into().unwrap()),
+            status::INSERT_DUPLICATE_NAME.0
+        );
+        // A fresh handle, another client's handle or another escape goes on untouched.
+        for (client, handle) in [(cl, 0x9012u32), (cl + 1, 0x9011)] {
+            let mut top = alloc_top;
+            top[0..4].copy_from_slice(&client.to_le_bytes());
+            top[8..12].copy_from_slice(&handle.to_le_bytes());
+            top[40..44].fill(0);
+            assert!(!node.refuse_forward_onto_reservation(escape::RM_ALLOC, &mut top, 0x9010));
+            assert_eq!(u32::from_le_bytes(top[40..44].try_into().unwrap()), 0);
+        }
+        let mut free_top = [0u8; 16];
+        free_top[0..4].copy_from_slice(&cl.to_le_bytes());
+        free_top[8..12].copy_from_slice(&0x9011u32.to_le_bytes());
+        assert!(!node.refuse_forward_onto_reservation(escape::RM_FREE, &mut free_top, 0x9010));
+
+        // Generic object first: an object the forwarded path allocated (by RM_ALLOC or RM_DUP_OBJECT) is recorded in
+        // `GpuClasses` only, as `on_gsp_legacy_object_alloc` does; a callback reservation on its handle is refused and
+        // leaves it as it was.
+        assert_eq!(
+            node.classes.insert_gsp_placeholder(cl, 0x9020, dev, 0x5080),
+            status::OK
+        );
+        assert!(node.server.object(cl, 0x9020).is_none());
+        assert_eq!(
+            node.reserve_cpu_object(&who, cl, dev, 0x9020, 0x9010),
+            status::INSERT_DUPLICATE_NAME
+        );
+        assert!(node.server.object(cl, 0x9020).is_none());
+        assert!(!node.is_cpu_reservation(cl, 0x9020, 0x9010));
+        assert_eq!(
+            node.classes.find(cl, 0x9020).map(|e| e.instance),
+            Some(0x5080)
+        );
+    }
+
     #[test]
     fn mirror_gsp_placeholder_retained_client_owner_and_legacy_escapes() {
         let mut node = Box::new(Node::new());
