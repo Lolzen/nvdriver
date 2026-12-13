@@ -503,9 +503,11 @@ case "$1" in
     echo fertig
     ;;
 17)
-    # Case 16 on the running desktop (no own X): CUDA vs Vulkan GPU UUID, mpv nvdec debug logs with OpenGL and
-    # Vulkan, kernel log streamed. Arguments: $2 = DISPLAY, $3 = XAUTHORITY of the desktop session (the alias passes
-    # them). Needs /home/gee/uuid_check.py. mpv opens a window for about 5 seconds, twice.
+    # Case 16 on the running desktop (no own X): CUDA vs Vulkan GPU UUID, then video decoding and encoding, kernel
+    # log streamed. Arguments: $2 = DISPLAY, $3 = XAUTHORITY of the desktop session (the alias passes them), $4 = "mpv"
+    # to run the mpv check as well (nvd17 mpv). Decoding/encoding goes through ffmpeg (ffmpeg_check.sh, no window);
+    # without ffmpeg, mpv nvdec with OpenGL and Vulkan is the fallback (a window for about 5 seconds, twice; mpv only
+    # shows whether nvdec is used, nothing bit for bit, and a mpv built without CUDA falls back to software).
     nv_preflight any
     if [ -z "$2" ]; then
         echo "DISPLAY fehlt: ueber den Alias nvd17 aus dem Desktop-Terminal starten"; exit 1
@@ -522,25 +524,38 @@ case "$1" in
     as_gee timeout 30 vulkaninfo > $D/vulkaninfo.txt 2>&1
     as_gee timeout 30 python3 "$(nv_helper uuid_check_running.py)" $D/vulkaninfo.txt > $D/uuid_check.txt 2>&1
     echo "uuid_check rc=$?" >> $D/rc.txt
-    echo "nvdiag17 mpv-gl" > /dev/kmsg
-    as_gee timeout 30 mpv --hwdec=nvdec --vo=gpu --gpu-api=opengl --msg-level=all=debug --end=5 $V > $D/mpv-nvdec-gl.txt 2>&1
-    echo "mpv nvdec opengl rc=$?" >> $D/rc.txt
-    echo "nvdiag17 mpv-vk" > /dev/kmsg
-    as_gee timeout 30 mpv --hwdec=nvdec --vo=gpu --gpu-api=vulkan --msg-level=all=debug --end=5 $V > $D/mpv-nvdec-vk.txt 2>&1
-    echo "mpv nvdec vulkan rc=$?" >> $D/rc.txt
     nv_trace 0
-    # ffmpeg: NVDEC bit for bit against software, NVENC h264/hevc/av1, NVDEC -> NVENC in GPU memory (no window)
-    echo "nvdiag17 ffmpeg" > /dev/kmsg
-    as_gee bash "$(nv_helper ffmpeg_check.sh)" $V $D > /dev/null 2>&1
-    echo "ffmpeg_check rc=$?" >> $D/rc.txt
+    HAVE_FFMPEG=0; command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null && HAVE_FFMPEG=1
+    if [ "$HAVE_FFMPEG" = 1 ]; then
+        # NVDEC bit for bit against software, NVENC h264/hevc/av1, NVDEC -> NVENC in GPU memory
+        echo "nvdiag17 ffmpeg" > /dev/kmsg
+        as_gee bash "$(nv_helper ffmpeg_check.sh)" $V $D > /dev/null 2>&1
+        echo "ffmpeg_check rc=$?" >> $D/rc.txt
+    else
+        echo "ffmpeg fehlt: mpv als Ersatz" | tee -a $D/rc.txt
+    fi
+    if [ "$HAVE_FFMPEG" = 0 ] || [ "${4:-}" = mpv ]; then
+        if command -v mpv >/dev/null; then
+            echo "nvdiag17 mpv-gl" > /dev/kmsg
+            as_gee timeout 30 mpv --hwdec=nvdec --vo=gpu --gpu-api=opengl --msg-level=all=debug --end=5 $V \
+                > $D/mpv-nvdec-gl.txt 2>&1
+            echo "mpv nvdec opengl rc=$?" >> $D/rc.txt
+            echo "nvdiag17 mpv-vk" > /dev/kmsg
+            as_gee timeout 30 mpv --hwdec=nvdec --vo=gpu --gpu-api=vulkan --msg-level=all=debug --end=5 $V \
+                > $D/mpv-nvdec-vk.txt 2>&1
+            echo "mpv nvdec vulkan rc=$?" >> $D/rc.txt
+        else
+            echo "mpv fehlt auch: kein Video-Test" | tee -a $D/rc.txt
+        fi
+    fi
     echo "nvdiag17 end" > /dev/kmsg
     sleep 1
     kill $DPID; wait $DPID 2>/dev/null
     chown -R gee: $D
     nv_mask $D   # before anything is printed: the console output gets copied around
     cat $D/rc.txt $D/uuid_check.txt
-    grep -h -E "Using hardware decoding|Using software decoding|Could not create device" $D/mpv-*.txt
-    cat $D/ffmpeg_check.txt
+    grep -h -E "Using hardware decoding|Using software decoding|Could not create device" $D/mpv-*.txt 2>/dev/null
+    cat $D/ffmpeg_check.txt 2>/dev/null
     nv_pack 17$NV_SFX
     echo "fertig: /home/gee/nvrs-diag17$NV_SFX.tar.gz"
     ;;
@@ -934,7 +949,8 @@ Aus der laufenden nvdriver-Sitzung, lädt Stage 1 neu (X-Sitzung endet, Login ko
 In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das geladene Modul:
   nvd12  CUDA und H2                                                      nur nvdriver
   nvd13  hwmon (sensors)                                                  nur nvdriver
-  nvd17  UUID CUDA = Vulkan, mpv nvdec, ffmpeg NVDEC/NVENC                nvdriver oder Stock
+  nvd17  UUID CUDA = Vulkan, ffmpeg NVDEC/NVENC (ohne ffmpeg: mpv;         nvdriver oder Stock
+         "nvd17 mpv" prüft mpv zusätzlich)
   nvd18  A1: Monitore, Modi, GL/Vulkan, Vsync (fragt nach)                nvdriver oder Stock
   nvd24  HMM-Test ohne Neuladen; unter Stock der Vergleichslauf (Xid-Zahl) nvdriver (mit Replayable Faults) oder Stock
   nvd19  Hotplug je Ausgang, Cold-Plug, DPMS (fragt nach)                 nvdriver oder Stock
