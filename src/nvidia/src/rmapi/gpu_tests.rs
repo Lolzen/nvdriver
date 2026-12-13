@@ -13684,6 +13684,80 @@ mod pr10_tests {
         assert_eq!(os.released_shared, vec![0xdead_beef]);
     }
 
+    /// The modeset `NV9010_VBLANK_CALLBACK` reservation: its handle is in the namespace, a duplicate of it is
+    /// refused as stock (`resCanCopy_IMPL` is `NV_FALSE`, `rs_server.c:1729`), and freeing its device removes it.
+    #[test]
+    fn vblank_callback_reservation_is_not_copyable_and_goes_with_its_parent() {
+        let mut node = Box::new(Node::new());
+        node.gpus.add(ga106(0, 0x1063)).unwrap();
+        node.gpu_open(0).unwrap();
+        let who = caller(30, false, 1);
+        let mut os = TestOs::default();
+        let mut eng = TestEngine::active();
+        let cl = root(&mut node, &who);
+        let (st, dev) = alloc(&mut node, &who, cl, CLASS_DEVICE, &device_block(cl));
+        assert_eq!(st, 0);
+
+        assert_eq!(
+            node.mirror_gsp_placeholder(&who, cl, dev, 0x9011, 0x9010),
+            status::OK
+        );
+        assert_eq!(
+            node.mirror_gsp_placeholder(&who, cl, dev, 0x9011, 0x9010),
+            status::INSERT_DUPLICATE_NAME
+        );
+
+        let mut dup_top = [0u8; 28];
+        dup_top[0..4].copy_from_slice(&cl.to_le_bytes());
+        dup_top[4..8].copy_from_slice(&dev.to_le_bytes());
+        dup_top[8..12].copy_from_slice(&0x9012u32.to_le_bytes());
+        dup_top[12..16].copy_from_slice(&cl.to_le_bytes());
+        dup_top[16..20].copy_from_slice(&0x9011u32.to_le_bytes());
+        run_escape(
+            &mut node,
+            &mut os,
+            &mut eng,
+            who,
+            escape::RM_DUP_OBJECT,
+            &mut dup_top,
+            &mut [],
+        );
+        assert_eq!(
+            u32::from_le_bytes(dup_top[24..28].try_into().unwrap()),
+            status::INVALID_ARGUMENT.0
+        );
+        assert!(node.server.object(cl, 0x9012).is_none());
+
+        let mut free_top = [0u8; 16];
+        free_top[0..4].copy_from_slice(&cl.to_le_bytes());
+        free_top[4..8].copy_from_slice(&cl.to_le_bytes());
+        free_top[8..12].copy_from_slice(&dev.to_le_bytes());
+        run_escape(
+            &mut node,
+            &mut os,
+            &mut eng,
+            who,
+            escape::RM_FREE,
+            &mut free_top,
+            &mut [],
+        );
+        assert_eq!(u32::from_le_bytes(free_top[12..16].try_into().unwrap()), 0);
+        assert!(node.server.object(cl, 0x9011).is_none());
+        assert!(node.classes.find(cl, 0x9011).is_none());
+
+        // An exact free of a reservation is local and reports the server's status; a second free of
+        // the now absent handle is the server's no-op `NV_OK` (`free_target`).
+        let (st, dev) = alloc(&mut node, &who, cl, CLASS_DEVICE, &device_block(cl));
+        assert_eq!(st, 0);
+        assert_eq!(
+            node.mirror_gsp_placeholder(&who, cl, dev, 0x9013, 0x9010),
+            status::OK
+        );
+        assert_eq!(node.free_placeholder(who.owner, cl, 0x9013), status::OK);
+        assert!(node.server.object(cl, 0x9013).is_none());
+        assert_eq!(node.free_placeholder(who.owner, cl, 0x9013), status::OK);
+    }
+
     #[test]
     fn mirror_gsp_placeholder_retained_client_owner_and_legacy_escapes() {
         let mut node = Box::new(Node::new());
