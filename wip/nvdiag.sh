@@ -58,6 +58,15 @@ nv_env() {
         lsmod | grep -E '^(nvidia|drm)'
         cat /sys/power/mem_sleep 2>/dev/null | sed 's/^/mem_sleep: /'
     } > "$1/env.txt" 2>&1
+    # A desktop test checks the module that is loaded, which is the repository build only after a reload.
+    local loaded repo
+    loaded=$(cat /sys/module/nvidia_rs/srcversion 2>/dev/null)
+    repo=$(modinfo -F srcversion /home/gee/nvdriver/kernel-open/nvidia_rs.ko 2>/dev/null)
+    if [ -n "$loaded" ] && [ -n "$repo" ] && [ "$loaded" != "$repo" ]; then
+        echo "WARNUNG: geladenes nvidia_rs ($loaded) ist nicht der Repo-Build ($repo)." \
+             "Für den neuen Build erst auf der TTY 'stage1', dann den Test wiederholen." | tee -a "$1/env.txt"
+        sleep 5
+    fi
 }
 # nv_conns: every DRM connector with status, enabled state, EDID size and first mode.
 nv_conns() {
