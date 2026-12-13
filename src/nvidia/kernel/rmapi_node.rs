@@ -5393,41 +5393,21 @@ pub(crate) unsafe fn reserve_modeset_object(
         gpu_access: u32::MAX,
         pinned: false,
     };
-    // An object the gsp_bringup path allocated is in `classes` (`on_gsp_legacy_object_alloc`) but not in `Server`, so
-    // the server's own duplicate check does not see it.
-    if node.classes.find(client, handle).is_some() {
-        return Err(nv_rs_core::rmapi::status::INSERT_DUPLICATE_NAME.0);
-    }
-    let st = node.mirror_gsp_placeholder(&caller, client, parent, handle, class);
+    // `reserve_cpu_object` also refuses an object the gsp_bringup path allocated: it is in `classes`
+    // (`on_gsp_legacy_object_alloc`) but not in `Server`.
+    let st = node.reserve_cpu_object(&caller, client, parent, handle, class);
     if st != nv_rs_core::rmapi::status::OK {
         return Err(st.0);
     }
     Ok(node.classes.find(client, handle).map_or(0, |e| e.gpu_id))
 }
 
-/// Refuses, before a gsp_bringup GPU forwards it to GSP-RM, an allocation (`NV_ESC_RM_ALLOC`) or duplicate
-/// (`NV_ESC_RM_DUP_OBJECT`) whose new handle names a [`reserve_modeset_object`] reservation (`NV9010_VBLANK_CALLBACK`)
-/// of the same client: the forwarded path is checked only by GSP-RM, which does not see CPU-only objects, so the
-/// handle would name two objects. Writes `NV_ERR_INSERT_DUPLICATE_NAME` as the escape status and returns true.
+/// Refuses, before a gsp_bringup GPU forwards it to GSP-RM, an allocation or duplicate whose new handle is a
+/// [`reserve_modeset_object`] reservation (`NV9010_VBLANK_CALLBACK`) of the same client
+/// (`ControlNode::refuse_forward_onto_reservation`).
 #[cfg(not(nv_rs_edu_guest))]
 fn refuse_modeset_reserved_handle(node: &Node, escape: u32, top: &mut [u8]) -> bool {
-    use nv_rs_core::rmapi::escape as esc;
-    if !matches!(escape, esc::RM_ALLOC | esc::RM_DUP_OBJECT) || top.len() < 12 {
-        return false;
-    }
-    let client = u32::from_le_bytes([top[0], top[1], top[2], top[3]]);
-    let handle = u32::from_le_bytes([top[8], top[9], top[10], top[11]]);
-    let reserved = node.classes.find(client, handle).is_some_and(|e| {
-        e.kind == nv_rs_core::rmapi::gpu::Kind::BinaryApi && e.instance == 0x9010
-    });
-    if !reserved {
-        return false;
-    }
-    let Some(off) = nv_rs_core::rmapi::node::status_offset(escape, top.len()) else {
-        return false;
-    };
-    top[off..off + 4].copy_from_slice(&nv_rs_core::rmapi::status::INSERT_DUPLICATE_NAME.0.to_le_bytes());
-    true
+    node.refuse_forward_onto_reservation(escape, top, 0x9010)
 }
 
 /// Frees a [`reserve_modeset_object`] reservation from the RM namespace (no GSP-RM side).
