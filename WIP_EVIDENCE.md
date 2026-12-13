@@ -41,7 +41,7 @@ für `wip-stuff2`.
 | Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 | `wip-stuff` `42cbc998` | **neu zu belegen** |
 | Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers | `wip-stuff`, 2026-12-10 | **neu zu belegen** |
 | 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 | `wip-stuff2` `02504067` | belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
-| 615-4 Hotplug | [HW] Angabe des Nutzers, ohne Logs | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel, die anderen zwei kommen wieder → nvdiag 23; nvdiag 19 danach |
+| 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
 | 615-4 Sauberes Entladen | — | — | offen → nvdiag 20 |
 | 615-4 Suspend ohne / mit Desktop | — | — | offen → nvdiag 21 / 22 (erwartet [ANN]: 22 scheitert, GSP-RM wird beim Resume kalt gebootet) |
 | 615-4 A3 (Stage 2) | — | — | verschoben (Stage 2 nur 580) |
@@ -50,6 +50,23 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-13
+
+- **[HW] nvdiag 19 (615-4 Hotplug), abgebrochener Teil**, 18:15–18:17. Build: Repo `02504067`, geladenes Modul =
+  Repo-Modul, srcversion `2E71E326A95E9E40835A283`. Quelle: `nvrs-diag19-teil.tar.gz`. Monitore laut nvidia-settings
+  (Screenshot des Nutzers): X-DP-0 und X-DP-4 ASUS VG249, X-DP-2 ASUS VG249Q5A (4 Lanes × 5,4 Gbit/s, 143,98 Hz).
+  Unter dem Stock-Treiber noch nicht versucht (Angabe des Nutzers).
+  - `card0-DP-1` übersprungen. Am Prompt `card0-DP-2` Kabel gezogen: `status` blieb 20 s lang `connected`
+    (Wartezeit abgelaufen); Schnappschuss 18:17:07: sysfs `card0-DP-1..3` alle `connected`, X meldet DP-0, DP-2
+    (`+3840+0`) und DP-4 weiter als `connected` mit unverändertem Modus. Das Abziehen kam also weder bei DRM noch in X an.
+  - Kernel-Log mit GSP-Route-Trace zwischen Start und Schnappschuss: keine Meldung zu Hotplug, HPD oder DP-IRQ. Der
+    Trace hat für GSP-RMs `EVENT_POST_EVENT` (`0x1003`) keine Zeile; ob GSP-RM `NV2080_NOTIFIERS_HOTPLUG` gemeldet
+    hat und ob es weitergereicht wurde, zeigt das Log deshalb nicht.
+  - Beim Start legte der Kernel-Client (NVKMS) sechs `0x7e`-Events an (86,38 s, alle Status 0). Daneben 3×
+    `0x73136a` (`NV0073_CTRL_CMD_DP_SET_MSA_PROPERTIES`) „unknown to the tables“, wie schon in nvdiag 11.
+  - Schluss [ANN]: Der Fehler liegt vor dem Modeset. Ein Hotplug-Ereignis erreicht NVKMS nicht, ob von GSP-RM nicht
+    gemeldet oder auf unserer Seite verloren. Das erklärt auch DP-2 nach Strom-aus/DPMS: Der VG249Q5A meldet sich ab
+    und wieder an, ohne dass NVKMS neu trainiert; die VG249 halten HPD im Ruhezustand. Nächster Schritt: Trace-Zeilen
+    für `POST_EVENT` und die Hotplug-Zustellung, dann nvdiag 19/23 erneut.
 
 - **[HW] Befund, Angabe des Nutzers (ohne Logs):** Nach dem versehentlichen Ziehen des Stromkabels erschien der Monitor
   am X-Ausgang DP-2 (rechts, `+3840+0`, eigene Timings 2080×1157 / 346,5 MHz, die anderen zwei 2000×1157 / 332,88 MHz)
