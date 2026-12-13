@@ -1485,7 +1485,28 @@ pub(crate) fn pre(
             return Some(0);
         }
     }
-    let m = find(client, object)?;
+    if cmd == 0x2080_0301 && params.len() >= 8 {
+        // Diagnostic for hotplug (615-4): which subdevice events a client turns on, and whether GSP-RM is told.
+        trace(
+            b"SET_NOTIFICATION (object, event, action, client)\0",
+            object,
+            rd(params, 0),
+            rd(params, 4),
+            client,
+        );
+    }
+    let Some(m) = find(client, object) else {
+        if cmd == 0x2080_0301 {
+            trace(
+                b"SET_NOTIFICATION not routed (no GSP-RM object): nvdriver's (object, client)\0",
+                object,
+                client,
+                0,
+                0,
+            );
+        }
+        return None;
+    };
     // the caller must own the client (nvdriver's server answers otherwise)
     if find_root(m.gpu, client).is_none_or(|r| r.owner != owner) {
         trace(
@@ -2029,6 +2050,13 @@ pub(crate) fn pre(
                 } else {
                     ST_INVALID_ARGUMENT
                 };
+                trace(
+                    b"SET_NOTIFICATION non-stall, kept by CPU-RM (object, event, action, status)\0",
+                    object,
+                    ev_idx,
+                    action,
+                    st,
+                );
                 wr(top, 28, st);
                 return Some(0);
             }
@@ -5842,6 +5870,16 @@ fn post_alloc(
                 eff_class,
                 err(r),
             );
+            if is_event && len >= 0x10 {
+                // Diagnostic (615-4 hotplug): what the event listens to (NV0005: hSrcResource +4, notifyIndex +12)
+                trace(
+                    b"alloc event params (object, parent, source, notify index)\0",
+                    object,
+                    parent,
+                    rd(p, 4),
+                    rd(p, 12),
+                );
+            }
             if r != Ok(0) {
                 return Some(if is_event { 0 } else { status(r) });
             }
@@ -8136,6 +8174,9 @@ fn deliver_gsp_posts(node: &Node, g: &mut crate::ga10x::Ga10xGpu, gpu: u32) -> b
             break;
         };
         let idx = pe.notify_index & 0xffff;
+        // Diagnostic (615-4 hotplug): what became of each of GSP-RM's posts. RC fan-out posts are not traced.
+        let from_gsp = pe.scope == crate::ga10x_gsp::SCOPE_GSP;
+        let (mut callbacks, mut os_files) = (0u32, 0u32);
         // nvdriver's own display IRQ callback: only `NV2080_NOTIFIERS_HOTPLUG` carries an
         // `Nv2080HotplugNotification` (plug, unplug display masks) as its event data
         if pe.scope == crate::ga10x_gsp::SCOPE_GSP && idx == NV2080_NOTIFIERS_HOTPLUG {
@@ -8151,6 +8192,13 @@ fn deliver_gsp_posts(node: &Node, g: &mut crate::ga10x::Ga10xGpu, gpu: u32) -> b
                 .flatten()
                 .find(|e| e.client == pe.client && e.handle == pe.event)
             else {
+                trace(
+                    b"GSP POST_EVENT for no event of nvdriver's (client, event, index)\0",
+                    pe.client,
+                    pe.event,
+                    pe.notify_index,
+                    0,
+                );
                 continue;
             };
             let on_subdevice = find(ev.client, ev.source).is_some_and(|m| m.class == 0x2080);
@@ -8200,6 +8248,7 @@ fn deliver_gsp_posts(node: &Node, g: &mut crate::ga10x::Ga10xGpu, gpu: u32) -> b
             };
             if hit {
                 if e.callback_fn != 0 {
+                    callbacks += 1;
                     // `osNotifyEvent` passes no event data; the list paths pass `eventData`
                     let ev_words = if pe.scope != crate::ga10x_gsp::SCOPE_GSP
                         && (pe.plug_mask != 0 || pe.unplug_mask != 0)
@@ -8230,9 +8279,19 @@ fn deliver_gsp_posts(node: &Node, g: &mut crate::ga10x::Ga10xGpu, gpu: u32) -> b
                         );
                     }
                 } else if let Some(os) = events.os.iter().flatten().find(|o| o.serial == e.record) {
+                    os_files += 1;
                     unsafe { nv_rs_rmapi_file_post(os.file) };
                 }
             }
+        }
+        if from_gsp {
+            trace(
+                b"GSP POST_EVENT delivered (index, scope, kernel callbacks, OS event files)\0",
+                idx,
+                u32::from(pe.scope),
+                callbacks,
+                os_files,
+            );
         }
         if pe.scope == crate::ga10x_gsp::SCOPE_SUBDEVICE {
             single_shot_done(gpu, idx, pe.rc_seq, |_, _, m| m.class == 0x2080);

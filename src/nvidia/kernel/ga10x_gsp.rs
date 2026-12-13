@@ -2531,6 +2531,21 @@ impl Ga10xGsp {
                 } else {
                     (0, 0)
                 };
+                // Diagnostic (615-4 hotplug): every post GSP-RM sends, with the hotplug masks it carries.
+                crate::gsp_route::trace(
+                    b"GSP POST_EVENT (client, event, notify index, data)\0",
+                    pe.client,
+                    pe.event,
+                    pe.notify_index,
+                    pe.data,
+                );
+                crate::gsp_route::trace(
+                    b"GSP POST_EVENT (notify list, status, plug mask, unplug mask)\0",
+                    u32::from(pe.notify_list),
+                    pe.status,
+                    plug_mask,
+                    unplug_mask,
+                );
                 let ev = PostedEvent {
                     client: pe.client,
                     event: pe.event,

@@ -548,14 +548,22 @@ pub(crate) fn dispatch_one_modeset(pm: PendingModeset) {
         }
     }
     if pm.plug_mask != 0 || pm.unplug_mask != 0 {
-        unsafe {
+        let callbacks = unsafe {
             crate::modeset_ffi::nv_rs_modeset_dispatch_irq(
                 1,
                 pm.gpu_id,
                 pm.plug_mask,
                 pm.unplug_mask,
-            );
-        }
+            )
+        };
+        // Diagnostic (615-4 hotplug): the masks handed to nvidia-modeset's own IRQ callbacks.
+        crate::gsp_route::trace(
+            b"hotplug -> modeset IRQ callbacks (gpu, plug mask, unplug mask, callbacks)\0",
+            pm.gpu_id,
+            pm.plug_mask,
+            pm.unplug_mask,
+            callbacks,
+        );
     }
     if let Some(g) = crate::ga10x::get(pm.gpu_id) {
         g.ev.dispatch_kernel_cbs();

@@ -339,6 +339,16 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-13
 
+- **Hotplug-Trace (615-4, DP-2)**, nur mit `gsp_route_trace=1`, ändert kein Verhalten: Zeilen für jedes
+  `EVENT_POST_EVENT` von GSP-RM (Client, Event, Index, Daten; Liste, Status, Plug-/Unplug-Maske), für sein Ziel
+  („for no event of nvdriver's“ oder „delivered“ mit Zahl der Kernel-Callbacks und OS-Event-Dateien), für die
+  Übergabe der Masken an nvidia-modeset („hotplug -> modeset IRQ callbacks“), für die Parameter jedes
+  Event-Allocs (Quelle, Notify-Index) und für jedes `NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION` (Objekt, Event,
+  Aktion; „not routed“ = von nvdrivers eigenem Server beantwortet, GSP-RM erfährt es nicht). Anlass: In nvdiag 19
+  kam nach den sechs `0x7e`-Allocs von NVKMS kein `SET_NOTIFICATION` als Control an GSP-RM vor, obwohl NVKMS 615
+  ihn direkt danach schickt (`nvkms-rm.c:2061-2077`, `NV2080_NOTIFIERS_HOTPLUG`, `ACTION_REPEAT`). Vermutung [ANN]:
+  GSP-RM wird für Hotplug nie scharfgeschaltet. Nächster Lauf: nvdiag 19 oder 23 mit diesem Build.
+
 - **nvdiag 18 [HW]** (`02504067`, Beleg in `WIP_EVIDENCE.md`): 3 Monitore 1920×1080 bei 144 Hz, OpenGL/Vulkan als gee,
   glxgears 144 FPS mit Vsync, vkcube, keine neuen RM-Fehler, Taint unverändert. Damit auf `wip-stuff2` neu belegt:
   Stage-1-Desktop, Vsync, OpenGL ohne root, A1-Bild. Weiter: nvdiag 19 (Hotplug).
