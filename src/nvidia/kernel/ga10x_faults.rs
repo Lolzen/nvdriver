@@ -127,6 +127,12 @@ fn free_buffer(e: &mut Entry) {
     *e = Entry::empty();
 }
 
+/// Whether a GPU run by GSP-RM has its replayable fault buffer registered (`ga10x_replayable_faults=1`):
+/// only there is a GPU fault on a pageable address serviced (`uvm_node.rs`, `defer_pageable`).
+pub(crate) fn any_registered() -> bool {
+    table().iter().any(|e| e.gpu_id != 0 && e.ring.enabled)
+}
+
 /// `kgmmuFaultBufferReplayableAllocate` for a GPU whose GSP-RM has just booted (`ga10x::publish_facts`). Failures are
 /// logged and leave the GPU without replayable faults: managed memory then stays mapped when it is made.
 #[inline(never)]

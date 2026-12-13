@@ -302,7 +302,7 @@ our fetch needs our locks.
 | **H3a** | Kernel facilities, no caller yet: `hmm_adapter.c` (one facility: HMM) with `mmu_interval_notifier_insert/remove` whose invalidate calls into Rust, one-region `hmm_range_fault` (`HMM_PFN_REQ_FAULT`/`WRITE`, `mmu_interval_read_begin`/`retry`), `dma_map_page` for the GPU, `__mmu_notifier_register` at `UVM_INITIALIZE` once pageable access is on (`uvm_va_space_mm_register`). The mm's retainer count with the wait in `mm_shutdown` (`uvm_va_space_mm_retain`/`release`, the part H2 left out). |
 | **H3b** | Fault split: `ManagedFaultMapper` answers a new `FaultMapResult::Defer` for an address outside every range of a VA space whose mm is alive; the batch replays only after the deferred faults are serviced. A deferred pass with our locks dropped: retain the mm, `mmap_lock` read, `find_vma` (none or `!uvm_hmm_vma_is_valid` → cancel, as stock), HMM block (2 MiB, clipped to managed/external ranges, notifier inserted), `hmm_range_fault`; then our locks, sequence check (retry on change), PTEs for the system pages in the VA space's GPU page tree, TLB invalidate, replay. |
 | **H3c** | Invalidation and teardown: the notifier unmaps the block's GPU PTEs (TLB invalidate), unmaps the DMA addresses and bumps the sequence; `mm_shutdown` and VA-space destroy remove every notifier (with our locks dropped: `mmu_interval_notifier_remove` waits for a running invalidate) and flush the fault buffer (the H2 item). |
-| **H3d** | Switch on: `HMM_SUPPORT.pageable_faults`, per-VA-space `pageable.cdmm_enabled` (`uvm_va_space.c:845-850`), `UVM_PAGEABLE_MEM_ACCESS` = 1 only on a GPU whose replayable fault buffer is registered (H0), else 0 as today. |
+| **H3d** | Switch on: `hmm_support().pageable_faults` (was the constant `HMM_SUPPORT`, §11.10), per-VA-space `pageable.cdmm_enabled` (`uvm_va_space.c:845-850`), `UVM_PAGEABLE_MEM_ACCESS` = 1 only on a GPU whose replayable fault buffer is registered (H0), else 0 as today. |
 | **H3e** | Tests: core unit tests for the block table and sequence handling; then a trial with a CUDA kernel on `malloc()` memory (nvdiag), against stock 615. |
 
 ### 11.5 Deliberate deviation until H4
@@ -390,3 +390,22 @@ PCIe.
   `nv_rs_hmm_lock` (reclaim can call the callback): the worker makes the 4 KiB table before it takes the lock
   (`nv_rs_uvm_fault_deferred_prepare`). The callback takes only `nv_rs_hmm_lock` and the spinlock.
 - Still off: H3d switches pageable access on.
+
+### 11.10 H3d (switched on with the replayable fault service)
+
+- **Stock** [S: `uvm_va_space_init_pageable_mem_access_enabled`, `uvm_va_space.c:188-202`; `uvm_hmm_is_enabled`,
+  `uvm_hmm.c:146-152`, 615]: `pageable.access_enabled` when the VA space has its mm, `UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS`
+  is clear and HMM is on system wide (kernel config, `uvm_disable_hmm` false); `UVM_PAGEABLE_MEM_ACCESS` and
+  `..._ON_GPU` report it (`uvm.c:993`, `uvm_gpu.c:4247`). `cdmm_enabled` is set at the first GPU registration to
+  `!numa.enabled` for a discrete GPU (`uvm_va_space.c:843-851`): true for every GPU nvdriver runs (no NUMA mode, no
+  integrated GPU), so it adds no condition here.
+- **Here**: the constant `HMM_SUPPORT` became `hmm_support()` (`kernel/uvm_node.rs`). Its `pageable_faults` is true
+  while a GPU run by GSP-RM has its replayable fault buffer registered (`ga10x_faults::any_registered`, i.e.
+  `ga10x_replayable_faults=1`, MMU v2). The core's `Environment` then gives stock's answer above.
+- **Deviation**: stock always services replayable faults; nvdriver's service is opt-in. Without it no pageable
+  address could be serviced, so pageable access stays off and libcuda keeps to managed and device memory, as before.
+  The answer is taken per request: a VA space made before the buffer was registered has no MMU notifiers on its mm
+  (§11.6), makes no HMM block and cancels its pageable faults; the buffer is registered when GSP-RM boots, before a
+  client can open the GPU.
+- **On the card** (H3e): a CUDA kernel reading and writing `malloc()` memory, then the CPU reading it back; a
+  `munmap`/`free` while a kernel runs (invalidation); `mprotect` to read-only (write fault cancelled).
