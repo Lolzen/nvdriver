@@ -330,13 +330,11 @@ case "$1" in
         echo "== $1: taint $(cat /proc/sys/kernel/tainted)"
         ps -eo stat,pid,comm | awk '$1 ~ /^D/'
     }
+    nv_env $D
     {
-        git -C $R log -1 --format='repo %h %s'
-        modinfo -F srcversion nvidia_rs
-        uname -r
         ls -l /dev/nvidia*
         cat /sys/module/nvidia_rs/parameters/driver_version 2>/dev/null
-    } > $D/env.txt 2>&1
+    } >> $D/env.txt 2>&1
     health before > $D/health.txt
     echo "nvdiag12 start" > /dev/kmsg
 
@@ -381,10 +379,11 @@ case "$1" in
     fi
     D=/home/gee/nvrs-diag13; rm -rf $D; mkdir -p $D; chown gee: $D
     echo "nvdiag13 start" > /dev/kmsg
+    nv_env $D
     {
         echo "hwmon dir: $H"; echo "hwmon_poll_ms: $(cat $P)"
         ls "$H"
-    } > $D/env.txt 2>&1
+    } >> $D/env.txt 2>&1
     readall() {
         for f in temp1_input temp1_max temp1_crit power1_average power1_cap in0_input gpc_clock_mhz mem_clock_mhz pstate; do
             printf '%s=%s ' $f "$(cat $H/$f 2>&1 | tr '\n' ' ')"
