@@ -693,24 +693,31 @@ static void nv_rs_gem_free_object(struct drm_gem_object *obj)
 	struct nv_rs_gem_object *nv_gem = to_nv_gem(obj);
 	struct nv_rs_drm_device *nv_dev = nv_gem->nv_dev;
 	struct nv_rs_kms_device *kms;
+	bool tracked, disowned;
 	int idx;
 
+	/* `tracked` and `kms_disowned` are written by the removal under gem_lock (nv_rs_drm_detach_kms), so they are
+	 * read under it too. */
 	kms = nv_rs_kms_enter(nv_dev, &idx);
-	if (!kms && nv_gem->tracked) {
+	mutex_lock(&nv_dev->gem_lock);
+	tracked = nv_gem->tracked;
+	mutex_unlock(&nv_dev->gem_lock);
+	if (!kms && tracked) {
 		/* The GPU is being removed: its removal takes this object off its KMS memory. */
 		nv_rs_kms_exit(idx);
 		wait_for_completion(&nv_dev->kms_detached);
 		idx = srcu_read_lock(&nv_rs_kms_srcu);
 	}
+	mutex_lock(&nv_dev->gem_lock);
 	if (nv_gem->tracked) {
-		mutex_lock(&nv_dev->gem_lock);
 		list_del_init(&nv_gem->dev_link);
 		nv_gem->tracked = false;
-		mutex_unlock(&nv_dev->gem_lock);
 	}
+	disowned = nv_gem->kms_disowned;
+	mutex_unlock(&nv_dev->gem_lock);
 	if (kms) {
 		nv_rs_gem_release_kms(nv_gem, kms);
-	} else if (nv_gem->kms_disowned && nv_gem->kms_mem) {
+	} else if (disowned && nv_gem->kms_mem) {
 		/* the pages a PRIME importer or kernel vmap used go with the object's final release */
 		nv_kms.free_memory(NULL, nv_gem->kms_mem);
 		nv_gem->kms_mem = NULL;
@@ -840,18 +847,18 @@ static vm_fault_t nv_rs_gem_vm_fault(struct vm_fault *vmf)
 
 	if (nv_gem->kind == NV_RS_GEM_NVKMS) {
 		vm_fault_t ret = VM_FAULT_SIGBUS;
-		int idx, err;
+		int idx;
 
 		/* The PTE is installed inside the section: the GPU's removal zaps the mappings only after it waited
-		 * for every section, so no PTE to a removed device's page appears after that zap. The VMA is
-		 * VM_MIXEDMAP (nv_rs_gem_mmap), as vm_insert_page() needs from a fault. */
+		 * for every section, so no PTE to a removed device's page appears after that zap. As stock
+		 * (615.71.09 nvidia-drm-gem-nvkms-memory.c:141-147), the page goes in by its PFN on the VM_PFNMAP VMA
+		 * nv_rs_gem_mmap() set up, which also takes an anonymous page of a UserPages import (vm_insert_page()
+		 * refuses those). */
 		if (nv_rs_kms_enter(nv_gem->nv_dev, &idx) && nv_gem->kms_mem &&
 		    nv_gem->kms_mem->pages &&
-		    page_offset < nv_gem->kms_mem->page_count) {
-			err = vm_insert_page(vma, vmf->address, nv_gem->kms_mem->pages[page_offset]);
-			/* -EBUSY: another fault installed it first */
-			ret = (err == 0 || err == -EBUSY) ? VM_FAULT_NOPAGE : vmf_error(err);
-		}
+		    page_offset < nv_gem->kms_mem->page_count)
+			ret = vmf_insert_pfn(vma, vmf->address,
+					     page_to_pfn(nv_gem->kms_mem->pages[page_offset]));
 		nv_rs_kms_exit(idx);
 		return ret;
 	} else if (nv_gem->kind == NV_RS_GEM_USERMEMORY &&
@@ -963,17 +970,23 @@ static int nv_rs_gem_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma
 	}
 
 	vma->vm_ops = &nv_rs_gem_vm_ops;
+	if (nv_gem->kind == NV_RS_GEM_NVKMS) {
+		/* NVKMS system pages are inserted by PFN from the fault itself (nv_rs_gem_vm_fault), on the VMA stock
+		 * drm_gem_mmap_obj() sets up for nvidia-drm's NVKMS memory: VM_IO | VM_PFNMAP, write-combined. */
+#if defined(NV_RS_HAVE_VM_FLAGS_SET)
+		vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
+#else
+		vma->vm_flags |= VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP;
+#endif
+		vma->vm_page_prot = pgprot_writecombine(vm_get_page_prot(vma->vm_flags));
+		return 0;
+	}
 #if defined(NV_RS_HAVE_VM_FLAGS_SET)
 	vm_flags_clear(vma, VM_PFNMAP);
 	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
-	/* NVKMS pages are inserted by the fault itself (nv_rs_gem_vm_fault) */
-	if (nv_gem->kind == NV_RS_GEM_NVKMS)
-		vm_flags_set(vma, VM_MIXEDMAP);
 #else
 	vma->vm_flags &= ~VM_PFNMAP;
 	vma->vm_flags |= VM_DONTEXPAND | VM_DONTDUMP;
-	if (nv_gem->kind == NV_RS_GEM_NVKMS)
-		vma->vm_flags |= VM_MIXEDMAP;
 #endif
 	vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
 	return 0;
