@@ -84,7 +84,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/gmc-hwmon-v2` | `4e5e31a6` | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | Profile neu erzeugt |
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
 | `pr/uvm-hmm-h1` | `800dc96a` | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
-| `pr/uvm-hmm-h2` | `e45541df` | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate angestoßen 2026-12-13, Ergebnis vom Nutzer; noch nicht hier gemergt) |
+| `pr/uvm-hmm-h2` | `ff59c562` | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
 | `pr/gmc-vblank-v2` | `0f3767a3` | NV9010_VBLANK_CALLBACK CPU-seitig, Größe aus der Klasse, Trace | `pr/gmc-vblank-trace` `5e7aebc6` | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt |
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
@@ -161,7 +161,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-0 | Build, Tests, Gate | A + N | ☑ auf `wip-stuff`; für `wip-stuff2` neu |
 | 615-1 | Compute-Trial 615 | N | ☑ [HW] |
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
-| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ◐ (`pr/uvm-hmm-h2`, Gate ausstehend); H3–H5 offen |
+| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ offline (Gate grün, Karte steht aus); H3–H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] Desktop läuft; offen: Hotplug, Suspend, A1/A3 formal |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton; offen: `cuInit` 999, VDPAU, mpv-Vulkan |
@@ -203,7 +203,7 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   rmapi → uvm; mmap_lock → uvm.
 - **Schritte:** H0 Replayable Faults auf AD10x ☑ [HW] (Replay per VF-Register `PRIV_MMU_INVALIDATE` 0xB830B0,
   dokumentierte Abweichung vom Stock-Host-Push; offen: Teardown/Cancel auf der Karte, Duplikate der 128 Rohpakete);
-  **H1** `Environment` aus Profil und Kernel ☑ offline (`pr/uvm-hmm-h1`, inert); **H2** `va_space_mm` ◐
+  **H1** `Environment` aus Profil und Kernel ☑ offline (`pr/uvm-hmm-h1`, inert); **H2** `va_space_mm` ☑ offline
   (`pr/uvm-hmm-h2`: Referenzen in `uvm_node.c` statt eigenem `hmm_adapter.c`, kein Mock, Prüfung über den Gate;
   `reports/hmm-rea` §10); **H3** Fault-Service für pageable Adressen über `hmm_range_fault` (ab hier läuft `malloc()`-Speicher auf der
   GPU); **H4** Migration (Device-Private, `migrate_vma_*`); **H5** Tests bis zum Trial gegen Stock 615.
@@ -307,6 +307,14 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **H2 in `wip-stuff2` gemergt** (`07723036`): Gate auf `pr/uvm-hmm-h2` grün nach `ff59c562` (der erste Lauf war rot:
+  der Shutdown-Test griff auf private Teile von `VaSpace` zu, und vier `KernelFile::ioctl`-Testaufrufe hatten
+  `mm_live` nicht). Konflikt nur in der `-u`-Liste (Bridge-Exporte hier, drei `uvm_file_mm*`-Exporte von H2;
+  Vereinigung). Gate für `wip-stuff2` angestoßen, Ergebnis vom Nutzer (ein erster Dispatch lief versehentlich noch
+  auf dem alten Kopf `06678711`, sein Ergebnis zählt nicht). **HW:** nach dem Merge `cuda_basic` bzw. ein
+  Compute-Trial: libcuda 615 muss `UVM_MM_INITIALIZE` vor `REGISTER_GPU_VASPACE` aufrufen (Stock verlangt das
+  auch); im Trace `UVM_MM_INITIALIZE` mit Status 0 statt `0x10006`.
 
 - **HMM H2 auf `pr/uvm-hmm-h2` (`e45541df`, gestapelt auf `pr/uvm-hmm-h1`), Gate angestoßen** [OGKM 615 `uvm.c`,
   `uvm_va_space_mm.c`]: `HMM_SUPPORT.va_space_mm = true`. `UVM_INITIALIZE` hält das erzeugende mm (`mmgrab`),
