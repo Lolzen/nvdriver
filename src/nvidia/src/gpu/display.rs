@@ -939,13 +939,20 @@ pub fn vblank_drain_selects(
         && (callback == target || (subtree && (target == client || ancestors.contains(&target))))
 }
 
-/// Whether a vblank dispatch of a head, whose edge count was `edges` when it was dispatched, notifies an
-/// `NV9010_VBLANK_CALLBACK` registration that found `armed` edges counted when it was installed. Only an edge counted
-/// after the installation is the registration's own: one already queued before it existed is not delivered to it. The
-/// pending head bits coalesce edges, so a dispatch stands for at least one edge up to `edges`; it reaches the
-/// registration when the latest of them is newer than the registration. Counts are 64 bits and never wrap.
+/// Whether a vblank dispatch of a head, whose edge count was `edges` when it was dispatched, notifies a registration
+/// that has seen `seen` edges: the count when it was installed, then the count its latest notification read (the
+/// caller stores `edges` as the new `seen` when it notifies). Only an edge counted after that is the registration's
+/// own: one already queued before it existed is not delivered to it, and a dispatch whose edges an earlier
+/// notification already covered (it read a count that included them) does not notify it again. The pending head bits
+/// coalesce edges, so a dispatch stands for at least one edge up to `edges`. Counts are 64 bits and never wrap.
 pub const fn vblank_edge_reaches(edges: u64, armed: u64) -> bool {
     edges > armed
+}
+
+/// [`vblank_edge_reaches`] for a dispatch whose head count may be unknown: `None` (the GPU has no edge entry, so no
+/// registration of it exists) notifies nobody.
+pub fn vblank_dispatch_reaches(edges: Option<u64>, seen: u64) -> bool {
+    edges.is_some_and(|edges| vblank_edge_reaches(edges, seen))
 }
 
 #[cfg(test)]
@@ -962,6 +969,23 @@ mod tests {
         assert!(vblank_edge_reaches(1, 0));
         // A dispatch that coalesced edges 5..=9 reaches a registration installed after edge 6.
         assert!(vblank_edge_reaches(9, 6));
+
+        // Edge 1 is taken for dispatch, a registration is installed (seen 1), edge 2 is counted before the edge-1
+        // dispatch reads the count: that dispatch reads 2 and notifies it once (for edge 2, seen becomes 2); the
+        // edge-2 dispatch then reads 2 and does not notify it again.
+        let mut seen = 1;
+        let mut notified = 0;
+        for edges in [2, 2] {
+            if vblank_edge_reaches(edges, seen) {
+                seen = edges;
+                notified += 1;
+            }
+        }
+        assert_eq!(notified, 1);
+
+        // Without an edge entry nobody is notified.
+        assert!(!vblank_dispatch_reaches(None, 0));
+        assert!(vblank_dispatch_reaches(Some(1), 0));
     }
 
     #[test]
