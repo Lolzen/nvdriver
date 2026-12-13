@@ -6487,6 +6487,9 @@ struct NonstallAction {
     act: NotifyAction,
 }
 
+/// The table's initial entry. A used entry is released by clearing `used` alone: every reader skips an unused entry and
+/// a new one is written whole. Storing this constant over an entry instead would be a `memset` call at this size, which
+/// the kernel object must not contain (`tools/check_kernel_module.py`).
 const EMPTY_NONSTALL_ACTION: NonstallAction = NonstallAction {
     used: false,
     gpu: 0,
@@ -6756,7 +6759,7 @@ fn clear_nonstall_actions_object(gpu: u32, client: u32, source: u32) {
     let mut changed = false;
     for e in table.iter_mut() {
         if e.used && e.gpu == gpu && e.client == client && e.source == source {
-            *e = EMPTY_NONSTALL_ACTION;
+            e.used = false;
             changed = true;
         }
     }
@@ -6773,7 +6776,7 @@ fn clear_nonstall_actions_client(client: u32, authorized: &[u32]) {
     let mut changed = false;
     for e in table.iter_mut() {
         if e.used && e.client == client && authorized.contains(&e.gpu) {
-            *e = EMPTY_NONSTALL_ACTION;
+            e.used = false;
             changed = true;
         }
     }
