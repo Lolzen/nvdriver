@@ -1,8 +1,27 @@
 #!/bin/bash
-# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>  (1-24, siehe die Kommentare je Fall)
-# Liegt auf wip-stuff2 (wip/), damit es zwischen Sitzungen erhalten bleibt; nie in einen Upstream-PR. Die Aliase dazu
-# stehen in wip/aliases. Hilfsskripte, die noch nur unter /home/gee liegen: uvm_mm_check.py (12), uuid_check.py (16),
-# uuid_check_running.py (17), hmm_check.py (24), nvrs-perf.py (10).
+# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help   (Fälle 1-24, Kommentare je Fall)
+# Gepflegt auf dem Branch wip-tools (nur wip/), nach wip-stuff2 gemergt; der Nutzer macht nur git pull. Nie in einen
+# Upstream-PR. Aliase: wip/aliases; Übersicht: nvhelp. Hilfsskripte (*.py) liegen in wip/, sonst unter /home/gee.
+
+NVR=/home/gee/nvdriver
+NVW="$NVR/wip"
+NV_DRV=none
+NV_SFX=
+# nv_helper NAME: the helper script from wip/, else the old copy under /home/gee.
+nv_helper() {
+    if [ -f "$NVW/$1" ]; then echo "$NVW/$1"; else echo "/home/gee/$1"; fi
+}
+# nv_trace 0|1: GSP route trace of nvidia_rs (no-op under the stock driver).
+nv_trace() {
+    [ -w /sys/module/nvidia_rs/parameters/gsp_route_trace ] && echo "$1" > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    true
+}
+# nv_driver: which kernel driver runs the GPU: nvdriver (nvidia_rs), stock (nvidia) or none.
+nv_driver() {
+    if [ -d /sys/module/nvidia_rs ]; then echo nvdriver
+    elif [ -d /sys/module/nvidia ]; then echo stock
+    else echo none; fi
+}
 
 # Helpers for cases 18-22 (615-4 desktop acceptance: A1, hotplug, unload, suspend).
 # nv_health LABEL: taint and every task in uninterruptible sleep (D), with its wait channel.
@@ -14,11 +33,14 @@ nv_health() {
 nv_stuck() {
     ps -eo pid,stat,comm,wchan:32 | awk '$2 ~ /^D/ && ($3 ~ /nv_open_q|nvidia|Xorg/) && !($3 ~ /^nvidia_rs_rt/ && $4 == "nv_rs_runtime_park_wait")'
 }
-# nv_preflight: refuses to start when the driver is not healthy (AGENTS.md section 2).
+# nv_preflight [any]: refuses to start when the driver is not healthy (AGENTS.md section 2). Without "any" only under
+# nvidia_rs; with "any" also under the stock driver (then NV_SFX=-stock names the result nvrs-diagNN-stock).
 nv_preflight() {
-    if [ ! -d /sys/module/nvidia_rs ]; then
-        echo "nvidia_rs ist nicht geladen"; exit 1
+    NV_DRV=$(nv_driver)
+    if [ "$NV_DRV" = none ] || { [ "$NV_DRV" = stock ] && [ "${1:-}" != any ]; }; then
+        echo "nvidia_rs ist nicht geladen (Treiber: $NV_DRV); dieser Fall läuft nur unter nvdriver"; exit 1
     fi
+    [ "$NV_DRV" = stock ] && NV_SFX=-stock
     if [ -n "$(nv_stuck)" ]; then
         echo "Prozess im D-Zustand, Abbruch:"; nv_stuck; exit 1
     fi
@@ -26,6 +48,8 @@ nv_preflight() {
 # nv_env DIR: which build runs (the repository HEAD can be newer than the loaded module).
 nv_env() {
     {
+        echo "Treiber: $(nv_driver)"
+        cat /proc/driver/nvidia/version 2>/dev/null
         git -C /home/gee/nvdriver log -1 --format='repo HEAD %h %s'
         echo "nvidia_rs.ko im Repo: $(stat -c '%y' /home/gee/nvdriver/kernel-open/nvidia_rs.ko 2>/dev/null)"
         echo "geladen srcversion: $(cat /sys/module/nvidia_rs/srcversion 2>/dev/null)"
@@ -61,6 +85,19 @@ nv_pack() {
     chown -R gee: "/home/gee/nvrs-diag$1" "/home/gee/nvrs-diag$1.tar.gz"
     sync
 }
+# nv_reboot: restart after a console test. Normal reboot when no task hangs in the driver; otherwise the kernel's
+# sysrq path (tools/emergency_reboot.sh), as a normal reboot can hang on a stuck driver task (AGENTS.md section 2).
+nv_reboot() {
+    sync
+    if [ -n "$(nv_stuck)" ]; then
+        echo "Prozess im D-Zustand, Neustart über sysrq:"; nv_stuck
+        sh "$NVR/tools/emergency_reboot.sh" --confirm
+    else
+        echo "Neustart in 15 s (Strg-C bricht ab)"
+        sleep 15 || exit 1
+        reboot
+    fi
+}
 
 case "$1" in
 1)
@@ -86,16 +123,16 @@ case "$1" in
     echo fertig
     ;;
 4)
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     timeout 20 Xorg :1 -verbose 6 -logfile /home/gee/xorg-test.log
     sleep 1
     dmesg | grep -iE 'nvidia|ga10x|rt RM_' | tail -600 > /home/gee/nvrs-x-trace.txt
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     chown gee: /home/gee/nvrs-x-trace.txt /home/gee/xorg-test.log
     echo fertig
     ;;
 5)
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     Xorg :1 -noreset -logfile /home/gee/xorg-red.log &
     XPID=$!
     sleep 10
@@ -106,13 +143,13 @@ case "$1" in
     kill $XPID
     sleep 2
     dmesg | grep -iE 'nvidia|ga10x|rt RM_' | tail -800 > /home/gee/nvrs-red-dmesg.txt
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     chown gee: /home/gee/xorg-red.log /home/gee/glxinfo.txt /home/gee/nvrs-red-dmesg.txt
     echo fertig
     ;;
 6)
     # sddm mit Trace, nach 30 s Logs sichern
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     sv start sddm
     sleep 30
     mkdir -p /home/gee/nvrs-sddm
@@ -120,13 +157,13 @@ case "$1" in
     cp /var/log/Xorg.0.log /home/gee/nvrs-sddm/
     tail -200 /var/log/sddm.log > /home/gee/nvrs-sddm/sddm.log
     dmesg | grep -iE 'nvidia|ga10x|rt RM_|drm' | tail -800 > /home/gee/nvrs-sddm/dmesg.txt
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     cp /var/lib/sddm/.local/share/sddm/*.log /home/gee/nvrs-sddm/ 2>/dev/null
     chown -R gee: /home/gee/nvrs-sddm
     echo fertig
     ;;
 7)
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     Xorg :1 -noreset -logfile /home/gee/xorg-g.log &
     XPID=$!
     sleep 10
@@ -138,7 +175,7 @@ case "$1" in
     kill $XPID
     sleep 2
     dmesg | grep -iE 'nvidia|ga10x|rt RM_' | tail -1500 > $D/dmesg.txt
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     cp /home/gee/xorg-g.log $D/
     cp /var/lib/sddm/.local/share/sddm/*.log $D/ 2>/dev/null
     chown -R gee: $D
@@ -147,7 +184,7 @@ case "$1" in
 8)
     D=/home/gee/nvrs-strace; rm -rf $D; mkdir -p $D; chown gee: $D
     (ls -l /dev/dri/ /dev/nvidia*; id gee; id sddm) > $D/perms.txt 2>&1
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     Xorg :1 -noreset -logfile $D/xorg.log &
     XPID=$!
     sleep 10
@@ -156,7 +193,7 @@ case "$1" in
     kill $XPID
     sleep 2
     dmesg | grep -iE 'nvidia|ga10x|rt RM_' | tail -1500 > $D/dmesg.txt
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     chown -R gee: $D
     echo fertig
     ;;
@@ -164,7 +201,7 @@ case "$1" in
     D=/home/gee/nvrs-disp; rm -rf $D; mkdir -p $D; chown gee: $D
     sed -e 's/"ForceFullCompositionPipeline" *"on"/"ForceFullCompositionPipeline" "off"/' \
         -e 's/ *{ForceCompositionPipeline=On}//g' /etc/X11/xorg.conf > $D/xorg-nocomp.conf
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     Xorg :1 -config $D/xorg-nocomp.conf -logfile $D/xorg-nocomp.log &
     XPID=$!
     sleep 10
@@ -176,13 +213,13 @@ case "$1" in
     kill $XPID
     sleep 2
     dmesg | grep -iE 'nvidia|ga10x|rt RM_' | tail -3000 > $D/dmesg.txt
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     chown -R gee: $D
     echo fertig
     ;;
 10)
     # Stresstest fuer den Field Report: glmark2 (mit/ohne Vsync), vkcube, mpv/VDPAU, 10 X-Neustarts.
-    D=/home/gee/nvrs-stress; rm -rf $D; mkdir -p $D; chown gee: $D
+    D=/home/gee/nvrs-diag10; rm -rf $D; mkdir -p $D; chown gee: $D
     log() { echo "[$(date +%T)] $*" | tee -a $D/steps.txt; }
     as_gee() { sudo -u gee env DISPLAY=:1 "$@"; }
     start_x() { Xorg :1 -logfile $D/xorg-$1.log & XPID=$!; sleep 8; }
@@ -196,7 +233,7 @@ case "$1" in
         sudo -u gee env LD_LIBRARY_PATH=$CU12 timeout 900 $P/cuda-parity-suite $P/native_hello.ptx 0000:0d:00.0 > $D/parity.json 2> $D/parity.err; log "rc=$?"
         if sudo -u gee python3 -c 'import torch' 2>/dev/null; then
             log "perf (torch)"
-            sudo -u gee env LD_LIBRARY_PATH=$CU12 timeout 600 python3 /home/gee/nvrs-perf.py $R > $D/perf.json 2> $D/perf.err
+            sudo -u gee env LD_LIBRARY_PATH=$CU12 timeout 600 python3 "$(nv_helper nvrs-perf.py)" $R > $D/perf.json 2> $D/perf.err
             log "rc=$?"
         else log "kein torch, perf uebersprungen"; fi
         log "parity suite parallel zu glmark2"
@@ -255,7 +292,7 @@ case "$1" in
         cat /proc/driver/nvidia/version
     } > $D/env.txt 2>&1
     echo "nvdiag11 start" > /dev/kmsg
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     sudo -u gee timeout 120 strace -f -s 160 -o $D/cuda.strace python3 $R/tools/ioctl_capture/cuda_basic.py > $D/cuda.txt 2>&1
     echo "cuda rc=$?" >> $D/rc.txt
     Xorg :1 -logfile $D/xorg.log & XPID=$!; sleep 8
@@ -265,7 +302,7 @@ case "$1" in
     as_gee timeout 30 strace -f -s 160 -o $D/mpv-vulkan.strace mpv --vo=gpu-next --gpu-api=vulkan --msg-level=all=v --end=10 /home/gee/nvrs-test.mp4 > $D/mpv-vulkan.txt 2>&1
     echo "mpv vulkan rc=$?" >> $D/rc.txt
     kill $XPID; wait $XPID 2>/dev/null; sleep 2
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     dmesg | sed -n '/nvdiag11 start/,$p' > $D/dmesg.txt
     chown -R gee: $D
     cat $D/rc.txt
@@ -295,15 +332,15 @@ case "$1" in
     echo "nvdiag12 start" > /dev/kmsg
 
     # 1. UVM_INITIALIZE / UVM_MM_INITIALIZE / UVM_PAGEABLE_MEM_ACCESS directly (no CUDA), /home/gee/uvm_mm_check.py
-    sudo -u gee timeout 60 python3 /home/gee/uvm_mm_check.py > $D/uvm_mm_check.txt 2>&1
+    sudo -u gee timeout 60 python3 "$(nv_helper uvm_mm_check.py)" > $D/uvm_mm_check.txt 2>&1
     echo "uvm_mm_check rc=$?" >> $D/rc.txt
     health "after uvm_mm_check" >> $D/health.txt
 
     # 2. cuda_basic once with strace and the GSP route trace
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     sudo -u gee timeout 120 strace -f -s 160 -o $D/cuda.strace python3 $R/tools/ioctl_capture/cuda_basic.py > $D/cuda.txt 2>&1
     echo "cuda strace rc=$?" >> $D/rc.txt
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     health "after cuda strace" >> $D/health.txt
 
     # 3. five in a row, then three in parallel (process exit closes the mm file each time)
@@ -322,7 +359,8 @@ case "$1" in
     grep -E 'rt UVM|Oops|BUG|WARNING|Call Trace' $D/dmesg.txt > $D/dmesg-uvm.txt
     chown -R gee: $D
     cat $D/rc.txt; grep -E 'OK|FAIL|INFO|RESULT' $D/uvm_mm_check.txt
-    echo fertig
+    nv_pack 12
+    echo "fertig: /home/gee/nvrs-diag12.tar.gz"
     ;;
 13)
     # hwmon over RUSD (#1244 rounds): a single sensors right after start, then reads every 5 s with
@@ -357,7 +395,8 @@ case "$1" in
     dmesg | sed -n '/nvdiag13 start/,$p' > $D/dmesg.txt
     chown -R gee: $D
     cat $D/sensors-once.txt; tail -4 $D/reads.txt
-    echo fertig
+    nv_pack 13
+    echo "fertig: /home/gee/nvrs-diag13.tar.gz"
     ;;
 14)
     # Hardware video decoding without mpv's EGL/VDPAU interop question: VDPAU with copy-back, NVDEC over CUDA, and
@@ -400,7 +439,7 @@ case "$1" in
     as_gee() { sudo -u gee env DISPLAY=:1 XDG_RUNTIME_DIR=$X "$@"; }
     V=/home/gee/nvrs-test.mp4
     echo "nvdiag15 start" > /dev/kmsg
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     Xorg :1 -logfile $D/xorg.log & XPID=$!; sleep 8
     as_gee timeout 30 vulkaninfo > $D/vulkaninfo.txt 2>&1; echo "vulkaninfo rc=$?" >> $D/rc.txt
     as_gee timeout 30 mpv --hwdec=nvdec-copy --vo=gpu --msg-level=all=v --end=10 $V > $D/mpv-nvdec-copy.txt 2>&1
@@ -410,7 +449,7 @@ case "$1" in
     as_gee timeout 30 strace -f -s 160 -o $D/mpv-nvdec-vk.strace mpv --hwdec=nvdec --vo=gpu --gpu-api=vulkan --msg-level=all=v --end=10 $V > $D/mpv-nvdec-vk.txt 2>&1
     echo "mpv nvdec vulkan rc=$?" >> $D/rc.txt
     kill $XPID; wait $XPID 2>/dev/null; sleep 2
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     dmesg | sed -n '/nvdiag15 start/,$p' > $D/dmesg.txt
     grep -A12 -i "externalSemaphore\|VkExternalSemaphoreProperties\|SEMAPHORE_HANDLE_TYPE" $D/vulkaninfo.txt > $D/vulkan-semaphores.txt
     chown -R gee: $D
@@ -432,10 +471,10 @@ case "$1" in
     dmesg -w > $D/dmesg.txt 2>&1 & DPID=$!
     sleep 1
     echo "nvdiag16 start" > /dev/kmsg
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     Xorg :1 -logfile $D/xorg.log & XPID=$!; sleep 8
     as_gee timeout 30 vulkaninfo > $D/vulkaninfo.txt 2>&1
-    as_gee timeout 30 python3 /home/gee/uuid_check.py $D/vulkaninfo.txt > $D/uuid_check.txt 2>&1
+    as_gee timeout 30 python3 "$(nv_helper uuid_check.py)" $D/vulkaninfo.txt > $D/uuid_check.txt 2>&1
     echo "uuid_check rc=$?" >> $D/rc.txt
     echo "nvdiag16 mpv-gl" > /dev/kmsg
     as_gee timeout 30 mpv --hwdec=nvdec --vo=gpu --gpu-api=opengl --msg-level=all=debug --end=5 $V > $D/mpv-nvdec-gl.txt 2>&1
@@ -444,7 +483,7 @@ case "$1" in
     as_gee timeout 30 mpv --hwdec=nvdec --vo=gpu --gpu-api=vulkan --msg-level=all=debug --end=5 $V > $D/mpv-nvdec-vk.txt 2>&1
     echo "mpv nvdec vulkan rc=$?" >> $D/rc.txt
     kill $XPID; wait $XPID 2>/dev/null; sleep 2
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     echo "nvdiag16 end" > /dev/kmsg
     sleep 1
     kill $DPID; wait $DPID 2>/dev/null
@@ -457,22 +496,20 @@ case "$1" in
     # Case 16 on the running desktop (no own X): CUDA vs Vulkan GPU UUID, mpv nvdec debug logs with OpenGL and
     # Vulkan, kernel log streamed. Arguments: $2 = DISPLAY, $3 = XAUTHORITY of the desktop session (the alias passes
     # them). Needs /home/gee/uuid_check.py. mpv opens a window for about 5 seconds, twice.
-    if [ ! -d /sys/module/nvidia_rs ] || [ ! -e /dev/nvidia-uvm ]; then
-        echo "nvidia_rs ist nicht geladen"; exit 1
-    fi
+    nv_preflight any
     if [ -z "$2" ]; then
         echo "DISPLAY fehlt: ueber den Alias nvd17 aus dem Desktop-Terminal starten"; exit 1
     fi
-    D=/home/gee/nvrs-diag17; rm -rf $D; mkdir -p $D; chown gee: $D
+    D=/home/gee/nvrs-diag17$NV_SFX; rm -rf $D; mkdir -p $D; chown gee: $D
     DSP="$2"; XA="$3"
     as_gee() { sudo -u gee env DISPLAY="$DSP" XAUTHORITY="$XA" XDG_RUNTIME_DIR="/run/user/$(id -u gee)" "$@"; }
     V=/home/gee/nvrs-test.mp4
     dmesg -w > $D/dmesg.txt 2>&1 & DPID=$!
     sleep 1
     echo "nvdiag17 start" > /dev/kmsg
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     as_gee timeout 30 vulkaninfo > $D/vulkaninfo.txt 2>&1
-    as_gee timeout 30 python3 /home/gee/uuid_check_running.py $D/vulkaninfo.txt > $D/uuid_check.txt 2>&1
+    as_gee timeout 30 python3 "$(nv_helper uuid_check_running.py)" $D/vulkaninfo.txt > $D/uuid_check.txt 2>&1
     echo "uuid_check rc=$?" >> $D/rc.txt
     echo "nvdiag17 mpv-gl" > /dev/kmsg
     as_gee timeout 30 mpv --hwdec=nvdec --vo=gpu --gpu-api=opengl --msg-level=all=debug --end=5 $V > $D/mpv-nvdec-gl.txt 2>&1
@@ -480,22 +517,23 @@ case "$1" in
     echo "nvdiag17 mpv-vk" > /dev/kmsg
     as_gee timeout 30 mpv --hwdec=nvdec --vo=gpu --gpu-api=vulkan --msg-level=all=debug --end=5 $V > $D/mpv-nvdec-vk.txt 2>&1
     echo "mpv nvdec vulkan rc=$?" >> $D/rc.txt
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     echo "nvdiag17 end" > /dev/kmsg
     sleep 1
     kill $DPID; wait $DPID 2>/dev/null
     chown -R gee: $D
     cat $D/rc.txt $D/uuid_check.txt
     grep -h -E "Using hardware decoding|Using software decoding|Could not create device" $D/mpv-*.txt
-    echo fertig
+    nv_pack 17$NV_SFX
+    echo "fertig: /home/gee/nvrs-diag17$NV_SFX.tar.gz"
     ;;
 
 18)
     # 615-4 A1 on the running desktop: connectors, monitors and modes, GL/Vulkan, glxgears with and without vsync,
     # vkcube, two questions. $2 = DISPLAY, $3 = XAUTHORITY (the alias nvd18 passes them). Windows open for ~40 s.
-    nv_preflight
+    nv_preflight any
     if [ -z "$2" ]; then echo "DISPLAY fehlt: ueber den Alias nvd18 aus dem Desktop-Terminal starten"; exit 1; fi
-    D=/home/gee/nvrs-diag18; rm -rf $D; mkdir -p $D; chown gee: $D
+    D=/home/gee/nvrs-diag18$NV_SFX; rm -rf $D; mkdir -p $D; chown gee: $D
     DSP="$2"; XA="$3"
     as_gee() { sudo -u gee env DISPLAY="$DSP" XAUTHORITY="$XA" XDG_RUNTIME_DIR="/run/user/$(id -u gee)" "$@"; }
     nv_env $D
@@ -520,17 +558,17 @@ case "$1" in
     { echo "alle Monitore korrekt: $a1"; echo "glxgears/vkcube sauber: $a2"; echo "Anmerkung: $note"; } > $D/answers.txt
     echo "nvdiag18 end" > /dev/kmsg; sleep 1; kill $DPID; wait $DPID 2>/dev/null
     nv_health after >> $D/health.txt
-    nv_pack 18
+    nv_pack 18$NV_SFX
     cat $D/rc.txt $D/connectors.txt; grep -h FPS $D/gears-*.txt | tail -4
-    echo "fertig: /home/gee/nvrs-diag18.tar.gz"
+    echo "fertig: /home/gee/nvrs-diag18$NV_SFX.tar.gz"
     ;;
 19)
     # 615-4 hotplug on the running desktop, interactive: each connected output unplugged and replugged, a cold plug
     # of an output that was dark at the start, and DPMS off/on. Kernel log streamed with the GSP route trace.
     # $2 = DISPLAY, $3 = XAUTHORITY (alias nvd19). Press Enter blind when the terminal's monitor is the one unplugged.
-    nv_preflight
+    nv_preflight any
     if [ -z "$2" ]; then echo "DISPLAY fehlt: ueber den Alias nvd19 aus dem Desktop-Terminal starten"; exit 1; fi
-    D=/home/gee/nvrs-diag19; rm -rf $D; mkdir -p $D; chown gee: $D
+    D=/home/gee/nvrs-diag19$NV_SFX; rm -rf $D; mkdir -p $D; chown gee: $D
     DSP="$2"; XA="$3"
     as_gee() { sudo -u gee env DISPLAY="$DSP" XAUTHORITY="$XA" XDG_RUNTIME_DIR="/run/user/$(id -u gee)" "$@"; }
     snap() { # snap LABEL
@@ -549,9 +587,9 @@ case "$1" in
     nv_health before > $D/health.txt
     dmesg -w > $D/dmesg.txt 2>&1 & DPID=$!
     # Ctrl-C: trace off, log stream stopped, partial results packed
-    trap 'echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace; kill $DPID 2>/dev/null; echo "abgebrochen" >> $D/results.txt; nv_pack 19; echo "abgebrochen, Teil in /home/gee/nvrs-diag19.tar.gz"; exit 130' INT TERM
+    trap 'nv_trace 0; kill $DPID 2>/dev/null; echo "abgebrochen" >> $D/results.txt; nv_pack 19$NV_SFX; echo "abgebrochen, Teil in /home/gee/nvrs-diag19$NV_SFX.tar.gz"; exit 130' INT TERM
     sleep 1; echo "nvdiag19 start" > /dev/kmsg
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     snap start
     for c in /sys/class/drm/card*-*; do
         [ "$(cat "$c/status" 2>/dev/null)" = connected ] || continue
@@ -576,12 +614,12 @@ case "$1" in
     snap dpms-on
     echo "dpms: Bild ok: $ok" >> $D/results.txt
     read -r -p "Anmerkung (Enter = keine): " note; echo "Anmerkung: $note" >> $D/results.txt
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     echo "nvdiag19 end" > /dev/kmsg; sleep 1; kill $DPID; wait $DPID 2>/dev/null
     nv_health after >> $D/health.txt
-    nv_pack 19
+    nv_pack 19$NV_SFX
     cat $D/results.txt $D/health.txt
-    echo "fertig: /home/gee/nvrs-diag19.tar.gz"
+    echo "fertig: /home/gee/nvrs-diag19$NV_SFX.tar.gz"
     ;;
 20)
     # 615-4 clean unload: the running Stage 1 stack is unloaded and loaded again by reload_stage1.sh (sddm stop, rmmod
@@ -622,14 +660,14 @@ case "$1" in
     pgrep -a Xorg > $D/xorg-before-suspend.txt 2>&1
     timeout 30 nvidia-smi > $D/smi-before.txt 2>&1; echo "nvidia-smi vorher rc=$?" >> $D/rc.txt
     nv_health "vor suspend" >> $D/health.txt
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     echo "nvdiag21 suspend" > /dev/kmsg; sync
     rtcwake -m mem -s 20 > $D/rtcwake.txt 2>&1; echo "rtcwake rc=$?" >> $D/rc.txt
     echo "nvdiag21 resumed" > /dev/kmsg; sync
     sleep 5
     nv_health "nach resume" >> $D/health.txt
     timeout 60 nvidia-smi > $D/smi-after.txt 2>&1; echo "nvidia-smi nachher rc=$?" >> $D/rc.txt; sync
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     if [ -z "$(nv_stuck)" ]; then
         sv start sddm; sleep 30
         pgrep -a Xorg > $D/xorg-after.txt 2>&1; echo "Xorg nach sddm-Start: rc=$?" >> $D/rc.txt
@@ -644,10 +682,10 @@ case "$1" in
     # 615-4 suspend, stage b: with the desktop running. 20 s suspend to RAM, then: does the same Xorg live, do xrandr
     # and glxinfo still work. If not, sddm is restarted once. $2 = DISPLAY, $3 = XAUTHORITY. Runs detached (alias
     # nvd22). Note afterwards what the screen showed. Dark for 5 minutes and no login screen: restart.
-    nv_preflight
+    nv_preflight any
     command -v rtcwake >/dev/null || { echo "rtcwake fehlt (util-linux)"; exit 1; }
     if [ -z "$2" ]; then echo "DISPLAY fehlt: ueber den Alias nvd22 aus dem Desktop-Terminal starten"; exit 1; fi
-    D=/home/gee/nvrs-diag22; rm -rf $D; mkdir -p $D; chown gee: $D
+    D=/home/gee/nvrs-diag22$NV_SFX; rm -rf $D; mkdir -p $D; chown gee: $D
     DSP="$2"; XA="$3"
     as_gee() { sudo -u gee env DISPLAY="$DSP" XAUTHORITY="$XA" XDG_RUNTIME_DIR="/run/user/$(id -u gee)" "$@"; }
     nv_env $D
@@ -658,7 +696,7 @@ case "$1" in
     as_gee bash -c "$(declare -f nv_xrandr); nv_xrandr" > $D/xrandr-before.txt 2>&1
     as_gee timeout 30 glxinfo -B > $D/glxinfo-before.txt 2>&1; echo "glxinfo vorher rc=$?" >> $D/rc.txt
     cp /var/log/Xorg.0.log $D/xorg-before.log 2>/dev/null
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     echo "nvdiag22 suspend" > /dev/kmsg; sync
     rtcwake -m mem -s 20 > $D/rtcwake.txt 2>&1; echo "rtcwake rc=$?" >> $D/rc.txt
     echo "nvdiag22 resumed" > /dev/kmsg; sync
@@ -669,7 +707,7 @@ case "$1" in
     as_gee timeout 30 glxinfo -B > $D/glxinfo-after.txt 2>&1; GRC=$?; echo "glxinfo nachher rc=$GRC" >> $D/rc.txt
     timeout 60 nvidia-smi > $D/smi-after.txt 2>&1; echo "nvidia-smi nachher rc=$?" >> $D/rc.txt
     cp /var/log/Xorg.0.log $D/xorg-after.log 2>/dev/null; sync
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     if { ! kill -0 "$XPID" 2>/dev/null || [ $GRC -ne 0 ]; } && [ -z "$(nv_stuck)" ]; then
         echo "Desktop kaputt: sddm wird neu gestartet" >> $D/rc.txt
         sv restart sddm; sleep 30
@@ -677,7 +715,7 @@ case "$1" in
     fi
     nv_health end >> $D/health.txt
     echo "nvdiag22 end" > /dev/kmsg; sleep 1; kill $DPID; wait $DPID 2>/dev/null
-    nv_pack 22
+    nv_pack 22$NV_SFX
     ;;
 
 23)
@@ -685,9 +723,9 @@ case "$1" in
     # route trace and the kernel log streamed. First the current state and a re-enable through xrandr, then the
     # power-off repro, then the DPMS repro; after each a re-enable when the picture does not come back.
     # $2 = DISPLAY, $3 = XAUTHORITY (alias nvd23), $4 = X output (default DP-2), $5 = its position (default 3840x0).
-    nv_preflight
+    nv_preflight any
     if [ -z "$2" ]; then echo "DISPLAY fehlt: ueber den Alias nvd23 aus dem Desktop-Terminal starten"; exit 1; fi
-    D=/home/gee/nvrs-diag23; rm -rf $D; mkdir -p $D; chown gee: $D
+    D=/home/gee/nvrs-diag23$NV_SFX; rm -rf $D; mkdir -p $D; chown gee: $D
     DSP="$2"; XA="$3"; OUT="${4:-DP-2}"; POS="${5:-3840x0}"
     as_gee() { sudo -u gee env DISPLAY="$DSP" XAUTHORITY="$XA" XDG_RUNTIME_DIR="/run/user/$(id -u gee)" "$@"; }
     snap() { # snap LABEL
@@ -710,9 +748,9 @@ case "$1" in
     nv_env $D
     nv_health before > $D/health.txt
     dmesg -w > $D/dmesg.txt 2>&1 & DPID=$!
-    trap 'echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace; kill $DPID 2>/dev/null; echo "abgebrochen" >> $D/answers.txt; nv_pack 23; echo "abgebrochen, Teil in /home/gee/nvrs-diag23.tar.gz"; exit 130' INT TERM
+    trap 'nv_trace 0; kill $DPID 2>/dev/null; echo "abgebrochen" >> $D/answers.txt; nv_pack 23$NV_SFX; echo "abgebrochen, Teil in /home/gee/nvrs-diag23$NV_SFX.tar.gz"; exit 130' INT TERM
     sleep 1; echo "nvdiag23 start out=$OUT pos=$POS" > /dev/kmsg
-    echo 1 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 1
     snap jetzt
     if ask jetzt-dunkel "Ist $OUT JETZT dunkel?"; then
         recover jetzt
@@ -733,13 +771,13 @@ case "$1" in
     fi
     ask andere "Kamen die anderen Monitore jedes Mal wieder?" || true
     read -r -p "Monitor-Modell von $OUT und der anderen (Enter = weglassen): " model; echo "Modelle: $model" >> $D/answers.txt
-    echo 0 > /sys/module/nvidia_rs/parameters/gsp_route_trace
+    nv_trace 0
     echo "nvdiag23 end" > /dev/kmsg; sleep 1; kill $DPID; wait $DPID 2>/dev/null
     trap - INT TERM
     nv_health after >> $D/health.txt
-    nv_pack 23
+    nv_pack 23$NV_SFX
     cat $D/answers.txt $D/rc.txt 2>/dev/null
-    echo "fertig: /home/gee/nvrs-diag23.tar.gz"
+    echo "fertig: /home/gee/nvrs-diag23$NV_SFX.tar.gz"
     ;;
 24)
     # HMM H3: a CUDA kernel on malloc()/mmap() memory (pageable memory access). nvidia_rs must be loaded with
@@ -755,7 +793,7 @@ case "$1" in
     dmesg -w > "$D/dmesg.txt" 2>&1 & DPID=$!
     sleep 1
     echo "nvdiag24 start" > /dev/kmsg
-    sudo -u gee timeout 120 python3 /home/gee/hmm_check.py > "$D/hmm_check.txt" 2>&1
+    sudo -u gee timeout 120 python3 "$(nv_helper hmm_check.py)" > "$D/hmm_check.txt" 2>&1
     echo "hmm_check rc=$?" >> "$D/rc.txt"
     echo "nvdiag24 cuda_basic" > /dev/kmsg
     sudo -u gee timeout 60 python3 /home/gee/nvdriver/tools/ioctl_capture/cuda_basic.py > "$D/cuda_basic.txt" 2>&1
@@ -770,7 +808,80 @@ case "$1" in
     echo "fertig: /home/gee/nvrs-diag24.tar.gz"
     ;;
 
+tty)
+    # tty CASE [hmm]: a console test (no desktop). Loads Stage 1 (with ga10x_replayable_faults=1 for "hmm") and stops
+    # sddm, checks the load, runs CASE, packs /home/gee/nvrs-diagCASE.tar.gz (on a failure with the kernel log), then
+    # restarts the machine: after the archive is written, whether the test passed or failed.
+    N="${2:-}"; MODE="${3:-}"
+    [ -n "$N" ] || { echo "Aufruf: nvdiag.sh tty <Fall> [hmm]"; exit 2; }
+    D=/home/gee/nvrs-diag$N; L=/home/gee/nvrs-tty$N.log
+    exec > >(tee "$L") 2>&1
+    FAILED=0
+    fail() { echo "FEHLER: $*"; FAILED=1; }
+    echo "== tty $N $MODE $(date)"
+    git -C "$NVR" log -1 --format='repo HEAD %h %s'
+    if [ -n "$(nv_stuck)" ]; then
+        fail "Prozess im D-Zustand schon vor dem Laden"; nv_stuck
+    else
+        extra=""; [ "$MODE" = hmm ] && extra="ga10x_replayable_faults=1"
+        echo "== Stage 1 laden (NV_RS_EXTRA_ARGS='$extra')"
+        if NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 NV_RS_EXTRA_ARGS="$extra" \
+            timeout 600 bash "$NVR/tools/reload_stage1.sh"; then
+            sv stop sddm; sleep 5
+        else
+            fail "reload_stage1.sh rc=$?"
+        fi
+    fi
+    if [ "$FAILED" = 0 ]; then
+        { [ -d /sys/module/nvidia_rs ] && [ -e /dev/nvidia-uvm ]; } || fail "nvidia_rs oder /dev/nvidia-uvm fehlt nach dem Laden"
+        if [ "$MODE" = hmm ] && [ "$(cat /sys/module/nvidia_rs/parameters/ga10x_replayable_faults 2>/dev/null)" != Y ]; then
+            fail "ga10x_replayable_faults ist nicht Y"
+        fi
+        dmesg | grep -q "lost RPCs" && fail "GSP-RM hat beim Setup RPCs verloren (dmesg: lost RPCs)"
+        echo "srcversion: $(cat /sys/module/nvidia_rs/srcversion 2>/dev/null)"
+    fi
+    if [ "$FAILED" = 0 ]; then
+        echo "== Fall $N"
+        bash "$0" "$N"; rc=$?
+        echo "Fall $N rc=$rc"
+        [ "$rc" = 0 ] || fail "Fall $N rc=$rc"
+    fi
+    mkdir -p "$D"
+    [ "$FAILED" = 0 ] || dmesg > "$D/dmesg-fehler.txt" 2>&1
+    echo "== Ergebnis: $([ "$FAILED" = 0 ] && echo OK || echo FEHLER), Archiv /home/gee/nvrs-diag$N.tar.gz"
+    cp "$L" "$D/tty.log"
+    nv_pack "$N"
+    nv_reboot
+    ;;
+help)
+    cat <<'EOF'
+nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
+
+Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER neu (auch bei Fehler):
+  nvt10  Stress: CUDA-Parity, glmark2, vkcube, mpv, 10 X-Neustarts       nur nvdriver
+  nvt11  CUDA/VDPAU/mpv-Vulkan mit strace                                nur nvdriver
+  nvt12  CUDA und H2 (uvm_mm_check, cuda_basic 9x)                       nur nvdriver
+  nvt14  VDPAU/NVDEC-Dekodierung                                          nur nvdriver
+  nvt15  NVDEC-Interop                                                    nur nvdriver
+  nvt16  NVDEC zero-copy, UUID                                            nur nvdriver
+  nvt21  Suspend ohne Desktop (20 s rtcwake)                              nur nvdriver
+  nvt24  HMM H3e: CUDA auf malloc()/mmap(), lädt mit Replayable Faults    nur nvdriver
+
+In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart:
+  nvd12  CUDA und H2                                                      nur nvdriver
+  nvd13  hwmon (sensors)                                                  nur nvdriver
+  nvd17  UUID CUDA = Vulkan, mpv nvdec                                    nvdriver oder Stock
+  nvd18  A1: Monitore, Modi, GL/Vulkan, Vsync (fragt nach)                nvdriver oder Stock
+  nvd19  Hotplug je Ausgang, Cold-Plug, DPMS (fragt nach)                 nvdriver oder Stock
+  nvd20  Entladen und Neuladen (Desktop geht weg, Login kommt wieder)     nur nvdriver
+  nvd22  Suspend mit Desktop (Desktop geht weg)                           nvdriver oder Stock
+  nvd23  DP-Ausgang dunkel nach Monitor-aus (fragt nach)                  nvdriver oder Stock
+Unter Stock heißt das Archiv nvrs-diagNN-stock.tar.gz (Vergleichsbasis), Trace-Schalter entfallen.
+
+Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
+EOF
+    ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall> (1-24)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-24)"
     ;;
 esac

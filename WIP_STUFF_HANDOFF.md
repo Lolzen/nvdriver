@@ -44,10 +44,24 @@ Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, `WIP_EVIDENCE.md`, dann `HANDOFF.m
 origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
 
 - **Sprache:** Antworten an den Nutzer auf Deutsch.
-- **Diagnose-Skripte des Nutzers liegen hier (2026-12-13):** `wip/nvdiag.sh` (Fälle 1–24) und `wip/aliases` (in
-  `~/.bashrc` per `. /home/gee/nvdriver/wip/aliases`). Neue Fälle und Aliase dort ändern und pushen, nicht als Datei in
-  den Chat; der Nutzer holt sie per `git pull`. Hilfsskripte, die noch nur unter `/home/gee` liegen:
-  `uvm_mm_check.py`, `uuid_check.py`, `uuid_check_running.py`, `hmm_check.py`, `nvrs-perf.py`. Nie in einen Upstream-PR.
+- **Diagnose-Skripte und Aliase (Regel des Nutzers, 2026-12-13):**
+  - **Ort:** Branch `wip-tools` (nur `wip/`: `nvdiag.sh`, `aliases`, Hilfsskripte `*.py`). Jede Änderung dort
+    committen und pushen, dann `wip-tools` nach `wip-stuff2` mergen und pushen. Der Nutzer macht nur `git pull` in
+    `/home/gee/nvdriver` (auf `wip-stuff2`); `~/.bashrc` bindet `wip/aliases` ein. Nie Skripte als Datei in den Chat,
+    nie in einen Upstream-PR. `nvhelp` zeigt die Übersicht (Fall `help` in `nvdiag.sh`, bei jeder Änderung nachführen).
+  - **Kurze Aliase:** jeder Test ist ein einziger Alias, der alles selbst macht (Laden, Prüfen, Test, Archiv mit
+    maskierten UUIDs unter `/home/gee/nvrs-diagNN[-stock].tar.gz`). Mehrschrittige Abläufe nie als Anleitung, sondern
+    als neuer Alias bzw. Fall.
+  - **Konsolen-Tests (TTY):** Alias `nvtNN` → `nvdiag.sh tty NN [hmm]`. Lädt Stage 1 selbst, prüft das Laden (Modul,
+    `/dev/nvidia-uvm`, bei `hmm` `ga10x_replayable_faults=Y`, kein „lost RPCs“), läuft den Fall, schreibt das Archiv
+    (bei Fehler mit vollem `dmesg`) und **startet danach immer neu**, ob der Test gelang oder nicht. Neustart normal
+    mit 15 s Wartezeit; hängt ein Treiber-Task im D-Zustand, über `tools/emergency_reboot.sh --confirm` (sysrq).
+  - **X11-Tests (laufende Sitzung):** Alias `nvdNN`, kein Neustart. Je Test in Alias-Kommentar und `nvhelp` angeben:
+    „nur nvdriver“ oder „nvdriver oder Stock“. Unter Stock (`nv_preflight any`) heißt das Archiv `…-stock` und dient
+    als Vergleichsbasis; Trace-Schalter von `nvidia_rs` entfallen dort (`nv_trace`). Stand: 17, 18, 19, 22, 23
+    nvdriver oder Stock; 12, 13, 20 nur nvdriver.
+  - **Hilfsskripte** (`uvm_mm_check.py`, `uuid_check.py`, `uuid_check_running.py`, `hmm_check.py`, `nvrs-perf.py`):
+    `nv_helper` nimmt sie aus `wip/`, sonst noch aus `/home/gee`. Fehlen in `wip-tools`, bis der Nutzer sie hochlädt.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
   -f ref=<branch>` (`build.yml` läuft per Push nur auf `master`; die PR-Branches bleiben ohne Workflow-Änderung).
@@ -342,6 +356,12 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-13
+
+- **`wip-tools` angelegt** (Regel oben): `nvdiag.sh` mit `tty`-Ablauf (Laden, Prüfen, Fall, Archiv, Neustart),
+  `help`, Stock-Fällen (`-stock`), `nv_helper`, Fall 10 jetzt `nvrs-diag10`; Fälle 12, 13, 17 packen selbst. Aliase
+  neu: `nvt10/11/12/14/15/16/21/24`, `nvd12/13/17-20/22/23`, `nvhelp`; entfallen: `nvd11`, `nvd14`–`16`, `nvd24`,
+  `nvdcheck`, `nvdall`, `nvstress`, `nv3`–`nv6`, `nvsddm`, `nvdbg`, `nvgreet`, `nvstrace`, `nvdisp` (Fälle 3–9 bleiben
+  im Skript).
 
 - **`wip/nvdiag.sh` und `wip/aliases` angelegt** (Stand des Nutzers). Korrigiert: Fall 24 (HMM H3e) schrieb nach
   `nvrs-diag18` und überschrieb damit Fall 18, jetzt `nvrs-diag24` mit `nv_pack` (UUIDs maskiert); `nvd24` rief Fall 18
