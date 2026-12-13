@@ -7695,7 +7695,7 @@ fn kernel_event_callbacks_0x78_and_0x7e_require_kernel_caller_and_allow_disp_com
 /// callback event (`0x78`) allocated beneath it as a generic free does: its queued invocations are cancelled.
 #[test]
 fn cpu_reservation_free_cancels_kernel_events_beneath_it() {
-    use super::memory::{NoOs, OsMemory, OsToken};
+    use super::memory::{MappingContext, NoOs, OsMemory, OsToken};
     use nv_rs_abi::NvStatus;
 
     #[derive(Default)]
@@ -7716,6 +7716,64 @@ fn cpu_reservation_free_cancels_kernel_events_beneath_it() {
         }
         fn free_pages(&mut self, a: u32, b: OsToken, c: u64, d: bool, e: u32) {
             NoOs.free_pages(a, b, c, d, e)
+        }
+        fn kernel_map(&mut self, a: u32, b: OsToken, c: u64) -> Result<(), NvStatus> {
+            NoOs.kernel_map(a, b, c)
+        }
+        fn kernel_unmap(&mut self, a: u32, b: OsToken) {
+            NoOs.kernel_unmap(a, b)
+        }
+        fn user_map(
+            &mut self,
+            a: OsToken,
+            b: u64,
+            c: u32,
+            d: u64,
+            e: u32,
+        ) -> Result<u64, NvStatus> {
+            NoOs.user_map(a, b, c, d, e)
+        }
+        fn user_unmap(&mut self, a: OsToken, b: u64) {
+            NoOs.user_unmap(a, b)
+        }
+        fn match_offset(&mut self, a: OsToken, b: u64) -> Option<u64> {
+            NoOs.match_offset(a, b)
+        }
+        fn add_context(&mut self, a: &MappingContext) -> NvStatus {
+            NoOs.add_context(a)
+        }
+        fn lock_user_pages(&mut self, a: u64, b: u64, c: bool) -> Result<OsToken, NvStatus> {
+            NoOs.lock_user_pages(a, b, c)
+        }
+        fn unlock_user_pages(&mut self, a: OsToken, b: u64, c: bool) {
+            NoOs.unlock_user_pages(a, b, c)
+        }
+        fn lookup_user_io(&mut self, a: u64, b: u64) -> NvStatus {
+            NoOs.lookup_user_io(a, b)
+        }
+        fn register_user_pages(
+            &mut self,
+            a: u32,
+            b: OsToken,
+            c: u64,
+            d: bool,
+        ) -> Result<OsToken, NvStatus> {
+            NoOs.register_user_pages(a, b, c, d)
+        }
+        fn unregister_user_pages(&mut self, a: u32, b: OsToken, c: u64) {
+            NoOs.unregister_user_pages(a, b, c)
+        }
+        fn reserve_page_tables(&mut self, a: u32, b: u64, c: u64) -> NvStatus {
+            NoOs.reserve_page_tables(a, b, c)
+        }
+        fn flush_gpu_cache(&mut self, a: u32) {
+            NoOs.flush_gpu_cache(a)
+        }
+        fn map_video(&mut self, a: u32, b: u64, c: u64, d: i32) -> Result<u64, NvStatus> {
+            NoOs.map_video(a, b, c, d)
+        }
+        fn unmap_video(&mut self, a: u32, b: u64) {
+            NoOs.unmap_video(a, b)
         }
         fn cancel_kernel_event(&mut self, _gpu: u32, client: u32, handle: u32) {
             self.cancelled.push((client, handle));
