@@ -1085,22 +1085,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
 
     /// Frees `(client, object)` from `Server` and `GpuClasses` only, for an object that has no
     /// GSP-RM or hardware side (a `mirror_gsp_placeholder` reservation), and returns the status.
-    /// Without an operating-system side; see [`Self::free_placeholder_with`].
+    /// A CPU-only reservation (`reserve_cpu_object`) takes no children (`server::is_childless_class`), so this is a
+    /// leaf free: no operating-system or engine side and no event cancellation are needed.
     pub fn free_placeholder(&mut self, owner: u64, client: u32, object: u32) -> NvStatus {
-        self.free_placeholder_with(&mut NoOs, &mut NoEngine, owner, client, object)
-    }
-
-    /// [`Self::free_placeholder`] with the caller's operating-system and engine sides, which tear down the objects
-    /// below the placeholder as a generic free does: a kernel callback event (`0x78`) beneath it has its queued
-    /// invocations cancelled (`OsMemory::cancel_kernel_event`) before this returns.
-    pub fn free_placeholder_with(
-        &mut self,
-        os: &mut dyn OsMemory,
-        engine: &mut dyn Engine,
-        owner: u64,
-        client: u32,
-        object: u32,
-    ) -> NvStatus {
         let caller = Caller {
             owner,
             admin: true,
@@ -1108,11 +1095,13 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             pid: 0,
             pinned: false,
         };
+        let mut os = NoOs;
+        let mut engine = NoEngine;
         let mut bound = Bound {
             classes: &mut self.classes,
             gpus: &mut self.gpus,
-            os,
-            engine,
+            os: &mut os,
+            engine: &mut engine,
             nested: &mut [],
         };
         let st = self.server.free(&caller, client, object, &mut bound).status;
@@ -1127,8 +1116,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
     /// and `GpuClasses`, see [`Self::mirror_gsp_placeholder`]). A handle already in `GpuClasses` is refused with
     /// `NV_ERR_INSERT_DUPLICATE_NAME` even when `Server` does not have it: an object a gsp_bringup GPU allocated in
     /// GSP-RM is recorded only there. The room its own free needs in the pending-free list is taken first, so the
-    /// release of the reservation (a leaf: NV9010 has no children and cannot be duplicated) cannot fail for want of
-    /// memory; without that room the reservation is refused with `NV_ERR_NO_MEMORY`.
+    /// release of the reservation (a leaf: nothing is allocated, duplicated or mirrored beneath NV9010,
+    /// `server::is_childless_class`, and it cannot be duplicated) cannot fail for want of memory; without that room
+    /// the reservation is refused with `NV_ERR_NO_MEMORY`.
     pub fn reserve_cpu_object(
         &mut self,
         caller: &Caller,
@@ -1156,18 +1146,25 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
     /// For an `NV_ESC_RM_ALLOC` or `NV_ESC_RM_DUP_OBJECT` that is forwarded to GSP-RM without the local duplicate
     /// check (gsp_bringup): when its new handle is a [`Self::reserve_cpu_object`] reservation of `class` of the same
     /// client, writes `NV_ERR_INSERT_DUPLICATE_NAME` as the escape status and returns true. GSP-RM does not see
-    /// CPU-only objects, so the handle would otherwise name two objects.
+    /// CPU-only objects, so the handle would otherwise name two objects. When its parent is such a reservation, writes
+    /// `NV_ERR_INVALID_OBJECT_PARENT` and returns true: the reservation takes no children
+    /// (`server::is_childless_class`).
     pub fn refuse_forward_onto_reservation(&self, esc: u32, top: &mut [u8], class: u32) -> bool {
         if !matches!(esc, escape::RM_ALLOC | escape::RM_DUP_OBJECT) || top.len() < 12 {
             return false;
         }
-        if !self.is_cpu_reservation(word(top, 0), word(top, 8), class) {
+        let client = word(top, 0);
+        let st = if self.is_cpu_reservation(client, word(top, 8), class) {
+            status::INSERT_DUPLICATE_NAME
+        } else if self.is_cpu_reservation(client, word(top, 4), class) {
+            status::INVALID_OBJECT_PARENT
+        } else {
             return false;
-        }
+        };
         let Some(off) = status_offset(esc, top.len()) else {
             return false;
         };
-        top[off..off + 4].copy_from_slice(&status::INSERT_DUPLICATE_NAME.0.to_le_bytes());
+        top[off..off + 4].copy_from_slice(&st.0.to_le_bytes());
         true
     }
 

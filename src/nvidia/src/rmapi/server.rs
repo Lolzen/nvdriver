@@ -199,6 +199,15 @@ pub(crate) const fn is_non_copyable_class(class: u32) -> bool {
     matches!(class, 0xc639 | 0xc640 | 0x9010)
 }
 
+/// Classes that take no child objects here. `NV9010_VBLANK_CALLBACK` is a CPU-only reservation whose release must
+/// stay a leaf free: no pending-free list growth and no event cancellation (which waits for a running callback) under
+/// the RM locks. Stock accepts any-parent classes such as events (`0x78`) beneath a `VblankCallback`
+/// (`eventapiConstruct_IMPL` checks only `hSrcResource`); no stock caller does so, and nvidia-modeset allocates none.
+/// Allocation, duplication and mirroring beneath it are refused with `NV_ERR_INVALID_OBJECT_PARENT`.
+pub(crate) const fn is_childless_class(class: u32) -> bool {
+    matches!(class, 0x9010)
+}
+
 /// Validated destination/source authorization and `resCanCopy` state produced by
 /// [`Server::validate_dup`] for [`Server::commit_dup`].
 #[derive(Clone, Copy)]
@@ -975,7 +984,11 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         if is_non_copyable_class(src.class) {
             return Err(status::INVALID_ARGUMENT);
         }
-        if !parent_in_server {
+        if !parent_in_server
+            || self
+                .object(dst_client, dst_parent)
+                .is_some_and(|p| is_childless_class(p.class))
+        {
             return Err(status::INVALID_OBJECT_PARENT);
         }
         if !self.may_share_from(caller, src_client, Some(dst_client), Some(src_slot)) {
@@ -1517,6 +1530,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             return status::INVALID_CLASS;
         }
         if let Some(parent) = parent {
+            if is_childless_class(parent.class) {
+                return status::INVALID_OBJECT_PARENT;
+            }
             if !descriptor.multi_instance {
                 let parent_has_children = parent.handle == request.root
                     || self
@@ -1698,7 +1714,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let Some(parent_obj) = self.object(root, parent) else {
             return status::OBJECT_NOT_FOUND;
         };
-        if !descriptor.any_parent && !descriptor.parents.contains(&parent_obj.internal_class) {
+        if is_childless_class(parent_obj.class)
+            || (!descriptor.any_parent && !descriptor.parents.contains(&parent_obj.internal_class))
+        {
             return status::INVALID_OBJECT_PARENT;
         }
         if handle == 0 || handle == root || (RESTRICTED_FIRST..=RESTRICTED_LAST).contains(&handle) {

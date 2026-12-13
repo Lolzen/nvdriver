@@ -7726,10 +7726,11 @@ fn kernel_event_callbacks_0x78_and_0x7e_require_kernel_caller_and_allow_disp_com
     assert_eq!(rec78.callback_arg, 0);
 }
 
-/// Freeing a CPU-only callback reservation (`NV9010_VBLANK_CALLBACK`) with the caller's OS side tears down a kernel
-/// callback event (`0x78`) allocated beneath it as a generic free does: its queued invocations are cancelled.
+/// A CPU-only callback reservation (`NV9010_VBLANK_CALLBACK`) takes no children: a kernel callback event (`0x78`)
+/// or a mirrored object beneath it is refused with `NV_ERR_INVALID_OBJECT_PARENT`, so its release stays a leaf free
+/// that cancels nothing and needs no more pending-free room than the reservation took.
 #[test]
-fn cpu_reservation_free_cancels_kernel_events_beneath_it() {
+fn cpu_reservation_takes_no_children() {
     use super::memory::{MappingContext, NoOs, OsMemory, OsToken};
     use nv_rs_abi::NvStatus;
 
@@ -7878,7 +7879,7 @@ fn cpu_reservation_free_cancels_kernel_events_beneath_it() {
         status::OK
     );
 
-    // A kernel callback event beneath the reservation, with the subdevice as its source.
+    // A kernel callback event beneath the reservation, with the subdevice as its source, is refused.
     let mut kev = [0u8; 24];
     kev[0..4].copy_from_slice(&kclient.to_le_bytes());
     kev[4..8].copy_from_slice(&0x2080u32.to_le_bytes());
@@ -7887,24 +7888,31 @@ fn cpu_reservation_free_cancels_kernel_events_beneath_it() {
     kev[16..24].copy_from_slice(&0xffff_ffff_c002_0000u64.to_le_bytes());
     assert_eq!(
         alloc64(&mut node, &mut os, kclient, 0x9011, 0x9012, 0x78, &mut kev),
-        0
+        status::INVALID_OBJECT_PARENT.0
     );
-    assert!(node.classes.events.event(kclient, 0x9012).is_some());
-
-    assert_eq!(
-        node.free_placeholder_with(
-            &mut os,
-            &mut super::channel::NoEngine,
-            super::server::KERNEL_MODESET_OWNER,
-            kclient,
-            0x9011
-        ),
-        status::OK
-    );
-    assert!(os.cancelled.contains(&(kclient, 0x9012)));
     assert!(node.classes.events.event(kclient, 0x9012).is_none());
     assert!(node.server.object(kclient, 0x9012).is_none());
+    // The same event beneath the subdevice is accepted.
+    assert_eq!(
+        alloc64(&mut node, &mut os, kclient, 0x2080, 0x9012, 0x78, &mut kev),
+        0
+    );
+    // Nor is a GSP-RM object mirrored beneath it.
+    assert_eq!(
+        node.mirror_gsp_placeholder(&kcaller, kclient, 0x9011, 0x9013, 0x5080),
+        status::INVALID_OBJECT_PARENT
+    );
+    assert!(node.server.object(kclient, 0x9013).is_none());
+
+    // The release is a leaf free: nothing is cancelled and the event beneath the subdevice stays.
+    assert_eq!(
+        node.free_placeholder(super::server::KERNEL_MODESET_OWNER, kclient, 0x9011),
+        status::OK
+    );
+    assert!(os.cancelled.is_empty());
     assert!(node.server.object(kclient, 0x9011).is_none());
+    assert!(node.classes.find(kclient, 0x9011).is_none());
+    assert!(node.classes.events.event(kclient, 0x9012).is_some());
 }
 
 #[test]
@@ -13991,6 +13999,29 @@ mod pr10_tests {
         free_top[0..4].copy_from_slice(&cl.to_le_bytes());
         free_top[8..12].copy_from_slice(&0x9011u32.to_le_bytes());
         assert!(!node.refuse_forward_onto_reservation(escape::RM_FREE, &mut free_top, 0x9010));
+        // A fresh handle with the reservation as its parent is refused too: the reservation takes no children.
+        let mut child_top = alloc_top;
+        child_top[4..8].copy_from_slice(&0x9011u32.to_le_bytes());
+        child_top[8..12].copy_from_slice(&0x9012u32.to_le_bytes());
+        child_top[40..44].fill(0);
+        assert!(node.refuse_forward_onto_reservation(escape::RM_ALLOC, &mut child_top, 0x9010));
+        assert_eq!(
+            u32::from_le_bytes(child_top[40..44].try_into().unwrap()),
+            status::INVALID_OBJECT_PARENT.0
+        );
+        let mut child_dup = dup_top;
+        child_dup[4..8].copy_from_slice(&0x9011u32.to_le_bytes());
+        child_dup[8..12].copy_from_slice(&0x9012u32.to_le_bytes());
+        child_dup[24..28].fill(0);
+        assert!(node.refuse_forward_onto_reservation(
+            escape::RM_DUP_OBJECT,
+            &mut child_dup,
+            0x9010
+        ));
+        assert_eq!(
+            u32::from_le_bytes(child_dup[24..28].try_into().unwrap()),
+            status::INVALID_OBJECT_PARENT.0
+        );
 
         // Generic object first: an object the forwarded path allocated (by RM_ALLOC or RM_DUP_OBJECT) is recorded in
         // `GpuClasses` only, as `on_gsp_legacy_object_alloc` does; a callback reservation on its handle is refused and
