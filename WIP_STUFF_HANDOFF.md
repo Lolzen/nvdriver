@@ -85,7 +85,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
 | `pr/uvm-hmm-h1` | `800dc96a` | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
 | `pr/uvm-hmm-h2` | `ff59c562` | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
-| `pr/gmc-vblank-v2` | `2a45a987` | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup) |
+| `pr/gmc-vblank-v2` | `f3c2302b` | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup) |
 | `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
 | `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
 | `pr/ga10x-gmcapi-boot-v2` | `5e6c8044` | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
@@ -316,7 +316,11 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
   auf den Slot). Review-Gates [OFF] grün: modeset-bridge Run 49111502053, vblank Run 49115226977, GitHubs Merge-Commit
   für #1481 (`49f586c4`) Run 49116430696. Runde 4 `2a45a987` (NV9010-Handle gegen gsp_bringup-Objekte in beide
   Richtungen: `refuse_modeset_reserved_handle` vor `forward_escape`, `reserve_modeset_object` prüft `classes`) nach
-  grünem Review-Gate (Run 49117649716) ebenfalls hier gemergt. **HW:** `nvstartx` + glxgears mit
+  grünem Review-Gate (Run 49117649716) ebenfalls hier gemergt. Danach `f3c2302b`: beide Prüfungen in den Core
+  (`ControlNode::reserve_cpu_object`, `refuse_forward_onto_reservation`) mit Test
+  `cpu_reservation_handle_is_unique_across_the_forwarded_path` (beide Reihenfolgen, RM_ALLOC und RM_DUP_OBJECT), weil
+  CodeRabbit einen HW-Test verlangte, den eine einzelne GPU nicht herstellen kann (braucht GA10x-Route + gsp_bringup in
+  einem Client); Review-Gate Run 49119484226 grün. **HW:** `nvstartx` + glxgears mit
   vsync; mit `gsp_route_trace=1` erscheinen `vblank cb alloc refused`/`vblank cb add refused` nur bei Ablehnung.
 
 - **Gate `wip-stuff2` grün** auf `0abcb7e8` (mit H2), Abschnitt 3 nachgetragen. Nächster Schritt für H2: Lauf auf der
