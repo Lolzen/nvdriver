@@ -422,8 +422,11 @@ MASK
 modprobe drm_ttm_helper || true
 modprobe video || true
 
+# uvm_sysfs_compat: libcuda checks /sys/module/nvidia_uvm/initstate before it opens /dev/nvidia-uvm and otherwise
+# asks nvidia-modprobe -u for the stock module (masked above): without it cuInit fails with 999
 insmod "${RS_KO}" \
     compat_chardev_major=1 \
+    uvm_sysfs_compat=1 \
     pci_target="${PCI_BDF}" \
     runtime_engines=1 \
     "${RELEASE_ARGS[@]}"
