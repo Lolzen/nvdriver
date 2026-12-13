@@ -35,7 +35,8 @@ für `wip-stuff2`.
 | hwmon über RUSD | [HW] nvdiag 13 (Desktop, 2026-12-14 00:23) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (aus der Sitzung zugeordnet, s. Log) | belegt (Verhalten wie zuvor) |
 | CUDA im Desktop-Betrieb | [HW] nvdiag 12 (`nvd12` im Desktop, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (Laden von `nvt24`, srcversion aus derselben Sitzung, im Archiv nicht festgehalten) | belegt (an der Konsole und im Desktop) |
 | mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
-| VDPAU, NVDEC-Dekodierung | [HW] nvdiag 14/15/17 | `wip-stuff2`, Build nicht festgehalten | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt (Build-Lücke). Teilbeleg 2026-12-14: nvdiag 17 auf `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (UUID MATCH; NVDEC zero-copy weiter nicht prüfbar, Void-mpv ohne `cuda-hwaccel`); VDPAU und `nvdec-copy` (14/15, Konsole) noch nicht |
+| VDPAU, NVDEC-Dekodierung | [HW] nvdiag 17 mit ffmpeg (2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (im Archiv festgehalten) | NVDEC belegt (`-hwaccel cuda` und `h264_cuvid`: 300 Bilder bitgleich mit Software; Transcode NVDEC → hevc_nvenc 300 Bilder). VDPAU (14, Konsole) noch neu zu belegen |
+| NVENC h264/hevc/av1 | [HW] nvdiag 17 mit ffmpeg (2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **Teilbeleg:** je 300 Bilder, in Software dekodierbar; PSNR-Messung dieses Laufs ungültig (Paarung nach Zeit, s. Log) → `nvd17` erneut |
 | Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (3 Monitore korrekt laut Nutzer; sddm-Login darüber) |
 | Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxgears` 144,31 / 143,86 FPS) |
 | OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). kein Flackern/Zucken (Nutzer, nachgereicht) |
@@ -51,6 +52,22 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+
+- **[HW] nvdiag 17 mit ffmpeg (`wip/ffmpeg_check.sh`), Desktop:** Build `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D`; geladene = Repo-srcversion, Repo HEAD
+  `654c19e7`. ffmpeg 6.1.6 mit `cuda`-hwaccel, `*_cuvid`, `h264/hevc/av1_nvenc`. Quelle: `nvrs-diag17.tar.gz`.
+  - UUID CUDA = Vulkan MATCH. mpv weiter Software-Dekodierung (Build ohne CUDA, wie zuvor).
+  - **NVDEC:** `-hwaccel cuda -hwaccel_output_format cuda` (Bilder bleiben im CUDA-Speicher, `hwdownload` schlüge
+    sonst fehl) und `h264_cuvid`: je 300 Bilder von `nvrs-test.mp4`, Bild-MD5 bitgleich mit dem Software-Decoder.
+    Transcode NVDEC → `hevc_nvenc` im GPU-Speicher: 300 Bilder.
+  - **NVENC:** `h264_nvenc`, `hevc_nvenc`, `av1_nvenc` je 300 Bilder testsrc2 1080p60 bei 20 Mbit/s, in Software mit
+    allen Bildern dekodierbar. Die gemeldeten PSNR (31,27 / 31,28 / 31,27 dB) sind **ungültig**: der Vergleich paarte
+    Bilder nach Zeit, Matroska rundet 1/60 s auf Millisekunden, so traf jedes dritte Bild seinen Nachbarn; ein
+    verlustfreies x264-Video ergibt damit ebenfalls 31,27 dB (hier nachgemessen; nach Bildindex: inf, x264 20 Mbit/s
+    50,6 dB). Skript paart jetzt nach Index, Schwelle 40 dB (`wip-tools`). Die Bildqualität von NVENC ist also noch
+    nicht gemessen, nur Bildzahl und Dekodierbarkeit.
+  - Kernel-Log im Lauf: keine Xid, keine RM-Fehlerantwort, kein Oops.
+  - Konsole: Fall 16/17 gaben `uuid_check.txt` vor dem Maskieren aus (die Ausgabe landete so im Chat). Jetzt wird
+    vor der Ausgabe maskiert. Das Archiv selbst war maskiert.
 
 - **[HW] nvdiag 17 im Desktop, 743–757 s nach dem Boot:** derselbe Boot wie `nvt24`/`nvd12`/`nvd13` (Kernel-Log
   enthält deren Zeilen), also Build `b81865c4`, srcversion `9056297F…`; Fall 17 hielt sie selbst nicht fest (ab

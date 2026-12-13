@@ -364,6 +364,10 @@ Quelle `reports/hmm-rea/README.md` (auf `pr/uvm-hmm`), [OGKM 615] `kernel-open/n
 
 ### 2026-12-14
 
+- **nvdiag 17 + ffmpeg:** NVDEC belegt (bitgleich mit Software, zwei Wege, Transcode). NVENC liefert alle Bilder,
+  aber die PSNR-Messung war falsch (Zeitpaarung, ~31 dB auch verlustfrei); behoben (Index-Paarung, 40 dB). Nächster
+  Lauf `nvd17` misst die NVENC-Qualität. Fall 16/17 maskieren jetzt vor der Konsolenausgabe.
+
 - **Fall 17 + ffmpeg** (`wip/ffmpeg_check.sh`): NVDEC über `-hwaccel cuda` (Bilder bleiben im CUDA-Speicher, kein
   stiller Rückfall) und über `*_cuvid`, je Bild-MD5 bitgleich mit Software; NVENC h264/hevc/av1 auf testsrc2 1080p60
   (300 Bilder, PSNR >= 25 dB); Transcode NVDEC → hevc_nvenc. Ersetzt den mpv-zero-copy-Weg, den Void-mpv nicht kann.
