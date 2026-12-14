@@ -55,6 +55,20 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[HW] PR-Evidenz-Lauf 2 (Konsole), `wip-stuff2` `83b9dfe2`, srcversion `8A6537975B0F1543F286F3F`:**
+  - nvdiag 24 (`nvt24`, `ga10x_replayable_faults=1`): `hmm_check` RESULT PASS, Schreiben auf read-only-Speicher →
+    `cuCtxSynchronize` 700 wie Stock; danach `cuda_basic` rc 0. Kernel-Log: `GSP-RM: RC triggered (engine, chid,
+    type, fault address) 1 8 1f …` (GR, Typ 31 = MMU-Fehler), also RC_TRIGGERED → Notifier → CUDA 700 auf der Karte
+    durchlaufen. Taint 12288 vorher/nachher, kein WARN/BUG/Oops, nichts verworfen. **Abweichung:** 0 Xid-Zeilen, Stock 1
+    (Xid 31 „MMU Fault … FAULT_RO_VIOLATION“). Ursache: GMCAPI-Event `0x40001` = `MMU_FAULT_QUEUED` (`gmcapi_table.h`,
+    Kategorie MEMORY_MGMT 0x04, fire-and-forget; Stock `gmcapiMmuFaultQueued` → `osQueueMMUFaultHandler`,
+    `kernel_gsp.c:1178`) wird von nvidia_rs nur geloggt („GMCAPI event not handled in boot-only mode“). [OGKM]
+  - nvdiag 26 (`nvt26`, `uvm_hmm_migration=1`, HMM H4, kein offener PR): FAIL. `hmm-ce`-Kanalbau scheitert in
+    Schritt d mit Status 0x63, 47550 Wiederholungen (665700 Logzeilen); `hmm_check` danach überall 700,
+    `hmm_migrate_check` Timeout. Taint unverändert, kein Oops.
+  - nvdiag 21 (`nvt21`, Suspend ohne Desktop): Konsolen-Log endet bei „Fall 21 23:48:52“ (sddm aus), kein Archiv;
+    `nvdiag22.out` leer, kein Archiv. Ausgang beider Suspend-Läufe offen (Nutzer fragen).
+  Quelle: `nvrs-tty24.tar.gz`, `nvrs-tty26.tar.gz`, `nvrs-tty21.log`, `nvdiag22.out`.
 - **[HW] PR-Evidenz-Lauf 1 im Desktop, 2026-12-14 23:53–23:57, `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F`, Stock-Userspace 615.71.09, Kernel 7.3.1_1:**
   ein Boot, Stage 1 bei 38 s geladen (Profil 615.71.09, GSP_INIT nach 1688 ms ab booter-load). In allen fünf
   Archiven Taint 12288 vorher/nachher, keine Xid, kein WARN/BUG/Oops, kein „RC queue“/„FIFO full“/„deferred table full“.
