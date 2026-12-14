@@ -123,7 +123,7 @@ if [ "${NV_RS_FORM}" = 615 ]; then
     # (1b), so the operator can install it and run again with the earlier desktop entry still offered.
     MISSING_RELEASE_FW="$(nv_rs_release_fw_missing "${KVER}" "${NV_RS_FORM}" "${NV_RS_RELEASE}")"
     if [ -n "${MISSING_RELEASE_FW}" ]; then
-        echo "error: GSP-RM ${NV_RS_RELEASE} firmware missing under /lib/firmware:${MISSING_RELEASE_FW}" \
+        echo "error: GSP-RM ${NV_RS_RELEASE} firmware not usable under /lib/firmware:${MISSING_RELEASE_FW}" \
             "(installed by the ${NV_RS_RELEASE} driver itself); Stage 1 cannot boot the GPU without it" >&2
         exit 1
     fi

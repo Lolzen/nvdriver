@@ -102,6 +102,41 @@ class UnknownCompressionTests(unittest.TestCase):
         self.assertEqual(self.lookup([NAME + ".zst"], "xz")[0], 1)
 
 
+class FirmwareDiagnosticsTests(unittest.TestCase):
+    """The callers keep fw_file_exists' distinction: a firmware present only compressed, with unknown support, is
+    reported as such in their final message, not as missing."""
+
+    def run_checks(self, files, script):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "firmware").mkdir()
+            for relative in files:
+                (work / "firmware" / relative).parent.mkdir(parents=True, exist_ok=True)
+                (work / "firmware" / relative).touch()
+            (work / "pci/0000:01:00.0").mkdir(parents=True)
+            (work / "pci/0000:01:00.0/device").write_text("0x2684\n")
+            return subprocess.run(
+                ["bash", "-c", '. "$1"; export NV_RS_FIRMWARE_DIR="$2/firmware" NV_RS_FW_CLASS_PATH="" '
+                 'NV_RS_KERNEL_CONFIG="$2/none" NV_RS_PCI_SYSFS="$2/pci"; ' + script, "x",
+                 str(ROOT / "tools/desktop_release.sh"), tmp], capture_output=True, text=True, timeout=10)
+
+    def test_release_firmware(self):
+        result = self.run_checks(["nvidia/615.71.09/gsp_ga10x.bin.zst"],
+                                 'nv_rs_release_fw_missing 0.0.0-x 615 615.71.09')
+        self.assertIn("nvidia/615.71.09/gsp_ga10x.bin (only compressed", result.stdout)
+        self.assertIn("nvidia/615.71.09/ucodes_ga10x.bin (missing)", result.stdout)
+        self.assertNotIn("gsp_ga10x.bin (missing)", result.stdout)
+
+    def test_cold_boot_ucode(self):
+        ucode = ["nvidia/ad102/gsp/" + n for n in ("bootloader-580.bin.zst", "booter_load-580.bin",
+                                                     "booter_unload-580.bin")]
+        result = self.run_checks(ucode, 'nv_rs_boot_ucode_ok 0.0.0-x 0000:01:00.0 580.178.04 /repo "testing"')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("bootloader-580.bin (only compressed", result.stderr)
+        self.assertIn("scrubber-580.bin (missing)", result.stderr)
+        self.assertNotIn("booter_load-580.bin", result.stderr.split("cold-boot ucode", 1)[1].splitlines()[0])
+
+
 class EntryFirmwarePathTests(unittest.TestCase):
     def path(self, text, override=None):
         """(printed path, status) of nv_rs_cmdline_firmware_path TEXT."""

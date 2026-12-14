@@ -223,7 +223,7 @@ class DesktopInstallRetryTests(unittest.TestCase):
         # Stage 1 cannot boot the GPU without it: the install stops while the earlier entries are still offered.
         result, ops, menu = self.retry(firmware=False)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("firmware missing", result.stderr)
+        self.assertIn("firmware not usable", result.stderr)
         self.assertEqual(ops, [], ops)
         self.assertIn("nv_rs_desktop=stage1", menu)
         self.assertIn("nv_rs_desktop=stage2", menu)
@@ -253,7 +253,7 @@ class DesktopInstallRetryTests(unittest.TestCase):
         # unless its own command line sets that path, so the install stops while the earlier entries are offered.
         result, ops, menu = self.retry(custom_firmware=True)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("firmware missing", result.stderr)
+        self.assertIn("firmware not usable", result.stderr)
         self.assertEqual(ops, [], ops)
         self.assertIn("nv_rs_desktop=stage2", menu)
         result, ops, menu = self.retry(custom_firmware=True, grub_cmdline="quiet firmware_class.path=/work/custom")
