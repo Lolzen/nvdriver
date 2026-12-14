@@ -8985,6 +8985,8 @@ pub(crate) fn rusd_link(
         node.classes.rusd.add_kernel_mask(gpu, rusd::hwmon_poll_mask());
     }
     g.rusd_fresh = nv_rs_core::gpu::hwmon_telemetry::RusdFreshness::new();
+    // the hwmon adapter drops values it read in an earlier session, however fresh they are
+    crate::ga10x::rusd_session_begin(gpu);
     // through `g`, which this path already holds: a lookup (`rusd_send`) would make a second `&mut` to it. GSP-RM
     // 580 is told the interval once, in this first request (`_gpushareddataInitPollingFrequency`)
     let mut first = true;

@@ -399,11 +399,15 @@ impl<A: RmAlloc> Table<A> {
     /// the empty mask and the default interval, sent as such (the stock init path ignores the result). A GSP-RM
     /// started again under live objects (nvdriver unloads GSP-RM on suspend) is then asked for their union; when it
     /// does not take that request, the update stays pending for [`Self::reconcile`], as a failed one of freed objects.
+    /// The kernel side's subscription starts here. Without live objects its bits go in that first request, so the
+    /// link sends one request, as without them: a refused one is followed by the empty one (no kernel subscription
+    /// then), an unanswered one leaves the subscription in doubt until the next link.
     pub fn link(
         &mut self,
         gpu: u32,
         mut send: impl FnMut(u32, PollRequest) -> NvStatus,
     ) -> NvStatus {
+        let objects = self.objects.iter().flatten().any(|o| o.gpu == gpu);
         let Some(b) = self.buffer_mut(gpu) else {
             return status::NOT_SUPPORTED;
         };
@@ -412,21 +416,51 @@ impl<A: RmAlloc> Table<A> {
         b.dirty = false;
         b.unconfirmed = false; // a GSP-RM just linked has no earlier request
         b.reconcile_failures = 0;
-        let _ = send(
+        let (kernel, interval_ms) = (
+            if objects { 0 } else { b.kernel_mask },
+            b.default_interval_ms,
+        );
+        let first = send(
             gpu,
             PollRequest {
-                mask: 0,
-                interval_ms: b.default_interval_ms,
+                mask: kernel,
+                interval_ms,
             },
         );
-        // the kernel side's subscription starts here: the whole kernel mask, not only bits GSP-RM confirmed
-        let st = self.update(gpu, send, true);
+        // the kernel side's subscription: the whole kernel mask, not only bits GSP-RM confirmed
+        let mut all_kernel = true;
+        let mut in_doubt = false;
+        if kernel != 0 {
+            if first == status::OK {
+                if let Some(b) = self.buffer_mut(gpu) {
+                    b.last_mask = kernel;
+                }
+            } else if first == UNCONFIRMED {
+                all_kernel = false;
+                in_doubt = true;
+            } else {
+                if let Some(b) = self.buffer_mut(gpu) {
+                    b.kernel_mask = 0;
+                }
+                let _ = send(
+                    gpu,
+                    PollRequest {
+                        mask: 0,
+                        interval_ms,
+                    },
+                );
+            }
+        }
+        let st = self.update(gpu, send, all_kernel);
         // a refused update stays pending; an unconfirmed one is pending when it changed the objects' state
         // (`send_rpc`), not when only the kernel side's subscription is in doubt (the next link asks again)
         if st != status::OK && st != UNCONFIRMED {
             if let Some(b) = self.buffer_mut(gpu) {
                 b.dirty = true;
             }
+        }
+        if in_doubt && st == status::OK {
+            return UNCONFIRMED;
         }
         st
     }

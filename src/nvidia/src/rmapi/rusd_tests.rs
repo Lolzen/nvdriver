@@ -613,14 +613,8 @@ fn the_kernel_poll_mask_joins_every_request() {
     // an object's mask is united with the kernel's, as stock unites the permanent mask
     assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
     assert_eq!(t.alloc_poll(1, 0x10, 0x4, gsp.send()), status::OK);
-    assert_eq!(
-        gsp.sent,
-        [
-            (GPU, req(0, 500)),
-            (GPU, req(0x1b, 500)),
-            (GPU, req(0x1f, 500))
-        ]
-    );
+    // without objects the link sends one request, with the kernel bits
+    assert_eq!(gsp.sent, [(GPU, req(0x1b, 500)), (GPU, req(0x1f, 500))]);
     assert_eq!(t.buffer(GPU).unwrap().kernel_mask, 0x1b);
     // a GPU without a buffer
     t.add_kernel_mask(OTHER, 0x1b);
@@ -741,10 +735,10 @@ fn an_unconfirmed_link_subscription_leaves_the_objects_agreement_alone() {
     assert_eq!(t.link(GPU, gsp.send()), status::OK);
     assert!(t.kernel_subscribed(GPU, 0x1c));
     assert!(!t.needs_reconcile());
+    // the first link, without objects, sent one request; the second, under an object, the empty one and the union
     assert_eq!(
         gsp.sent,
         [
-            (GPU, req(0, 500)),
             (GPU, req(0x18, 500)),
             (GPU, req(0x4, 500)),
             (GPU, req(0, 500)),
@@ -761,7 +755,28 @@ fn a_kernel_mask_recorded_before_the_link_is_part_of_its_request() {
     assert!(!t.kernel_subscribed(GPU, 0x1b));
     assert_eq!(t.link(GPU, gsp.send()), status::OK);
     assert!(t.kernel_subscribed(GPU, 0x1b));
-    assert_eq!(gsp.sent, [(GPU, req(0, 500)), (GPU, req(0x1b, 500))]);
+    // one request, as a link without the kernel bits: nothing else runs under the node's lock at bring-up
+    assert_eq!(gsp.sent, [(GPU, req(0x1b, 500))]);
+}
+
+#[test]
+fn a_refused_first_request_is_followed_by_the_empty_one() {
+    let mut t = table();
+    let mut sent = Vec::new();
+    let mut send = |gpu, r: PollRequest| {
+        sent.push((gpu, r));
+        if r.mask != 0 {
+            REFUSED
+        } else {
+            status::OK
+        }
+    };
+    t.add_kernel_mask(GPU, 0x1b);
+    assert_eq!(t.link(GPU, &mut send), status::OK);
+    assert_eq!(t.buffer(GPU).unwrap().kernel_mask, 0);
+    assert!(!t.kernel_subscribed(GPU, 0x1b));
+    assert!(!t.needs_reconcile());
+    assert_eq!(sent, [(GPU, req(0x1b, 500)), (GPU, req(0, 500))]);
 }
 
 /// A RUSD buffer: `timestamps` answers the timestamp loads in turn (then the buffer's own value).
