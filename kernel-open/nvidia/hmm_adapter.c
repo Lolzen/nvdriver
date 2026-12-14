@@ -275,6 +275,7 @@ bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
 #include <linux/ioport.h>
 #include <linux/memremap.h>
 #include <linux/migrate.h>
+#include <linux/rmap.h>
 #include <linux/spinlock.h>
 
 #if !defined(NV_RS_HAVE_PAGE_PGMAP)
