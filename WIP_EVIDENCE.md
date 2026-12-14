@@ -143,7 +143,8 @@ für `wip-stuff2`.
   weder Host-Test noch [HW].
 - **Struktureller Bruch: `pr/uvm-hmm-h4` `1615fe44` in `wip-stuff2` gemergt** (HMM H4a–H4e). Ohne
   `uvm_hmm_migration=1` ändert sich der Fault-Pfad nicht (Schalter aus), aber `modeset_vram_alloc` geht über das
-  gemeinsame `kernel_vram_alloc` und der BAR1-/VF-Invalidate über die Sperre: Desktop-Belege danach neu.
+  gemeinsame `kernel_vram_alloc`: Desktop-Belege danach neu. (BAR1-Root und VF-Invalidate-Sperre ändert der Merge
+  nicht, sie kamen mit dem master-Merge und H3.)
 - **Probe für HMM H4 angelegt, noch kein Lauf:** nvdiag 26 (`nvt26` mit Migration, `nvt26n` ohne, `nvd26` unter
   Stock), `wip-tools` `c80633db`, in `wip-stuff2` gemergt. Prüft Inhalte nach GPU-zuerst, CPU/GPU-Runden,
   CPU-zuerst, `munmap` und Prozessende mit Seiten auf der GPU; ob Seiten wanderten, zeigen nur INFO-Zeilen (Grafikspeicher,
