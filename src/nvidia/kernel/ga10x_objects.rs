@@ -2992,6 +2992,9 @@ enum RcTarget {
 
 /// The channel lookup of `_kgspRpcRCTriggered`:
 ///
+/// - The engine's chid manager (`kfifoGetChidMgrFromType`, here a valid runlist) first; without one the handler
+///   returns before any notification. 580.178.04 looks it up for every record (kernel_gsp.c:613-619), 615.71.09+ for
+///   a PF record only, ahead of either lookup below (615 kernel_gsp.c:734-744).
 /// - On a PF (`IS_GFID_PF`, gfid 0 on bare metal) the one with `chid` on the runlist of the engine
 ///   (`kfifoChidMgrGetKernelChannel`), or from 615.71.09 with `rcChannelInfoType` not `CHANNEL_INFO` the one whose
 ///   instance block is `instblkAddr` (`kfifoConvertInstToKernelChannel_GM107` compares aperture, address and gfid).
@@ -3020,12 +3023,13 @@ fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
             RcTarget::Subdevices
         };
     }
+    // 615.71.09+: the PF record's chid manager, before the channel is looked up by chid or by instance block
+    let Some(rl) = runlist else {
+        return RcTarget::Nobody;
+    };
     let by_chid = !rc.has_info_type
         || rc.info_type == nv_rs_core::gpu::gsp_event::RC_CHANNEL_INFO_TYPE_CHANNEL_INFO;
     let found = if by_chid {
-        let Some(rl) = runlist else {
-            return RcTarget::Nobody;
-        };
         (0..g.objs.chan.len()).find(|&c| {
             // two fields, not a copy of the entry (that would be a memcpy call in the kernel object)
             let ch = &g.objs.chan[c];
@@ -3563,6 +3567,40 @@ mod tests {
         });
         assert!(later == RcTarget::NoChannel);
         assert!(earlier == RcTarget::Channel(0));
+    }
+
+    #[test]
+    fn rc_target_needs_the_chid_manager_before_an_instance_block_lookup() {
+        // 615.71.09 `_kgspRpcRCTriggered` (kernel_gsp.c:734-768): on a PF the engine's chid manager is looked up
+        // first, and a failure returns before `kfifoConvertInstToKernelChannel_HAL`
+        let gpu_id = 0x0007_0006u32;
+        let inst = 0x0012_3000u64;
+        let (without, with) = crate::ga10x_gsp::with_test_enodev_transport(false, |gsp| {
+            crate::ga10x::with_test_control_gpu(gpu_id, gsp, || {
+                let g = crate::ga10x::get(gpu_id).unwrap();
+                g.objs.chan[0].client = 0xc1e0_0006;
+                g.objs.chan[0].handle = 0xc56f_0006;
+                g.objs.chan[0].chid = 3;
+                g.objs.chan[0].inst = inst;
+                let rc = ga10x_gsp::RcRecord {
+                    nv2080_engine: 0x01, // GR0 -> RM_ENGINE_TYPE_GR0
+                    has_info_type: true,
+                    info_type: nv_rs_core::gpu::gsp_event::RC_CHANNEL_INFO_TYPE_CHANNEL_INFO + 1,
+                    instblk: inst,
+                    instblk_aperture: INST_BLOCK_APERTURE_VIDEO_MEMORY,
+                    cpu_writes_notifier: true,
+                    // queued after the channel registered (its `rc_seq` is 0)
+                    seq: 1,
+                    ..ga10x_gsp::RcRecord::default()
+                };
+                let without = rc_target(g, &rc);
+                g.runlist[0x01] = 0;
+                g.runlist_valid[0x01] = true;
+                (without, rc_target(g, &rc))
+            })
+        });
+        assert!(without == RcTarget::Nobody);
+        assert!(with == RcTarget::Channel(0));
     }
 
     #[test]
