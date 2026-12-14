@@ -55,6 +55,16 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[HW] nvdiag 26 unter Stock (`nvd26`, 23:14, Stock 615.71.09, Kernel 7.3.1_1), Vergleichslauf HMM H4:**
+  `hmm_migrate_check` RESULT PASS (GPU zuerst, 8 CPU/GPU-Runden, CPU zuerst, `munmap` mit Seiten auf der GPU,
+  Kindprozess mit 64 MiB endet sauber), `hmm_check` PASS (read-only → 700). Taint 12288 vorher/nachher, kein WARN.
+  **Genau 1 Xid 31** (`Xid (PCI:0000:0d:00): 31, pid=…, name=python3, intr 00000000. MMU Fault: ENGINE GRAPHICS GPC7
+  GPCCLIENT_T1_0 faulted @ 0x7fef_62e03000 … FAULT_RO_VIOLATION`), wie im Stock-Lauf von nvdiag 24.
+  **Befund: Stock hat nicht in den Grafikspeicher migriert.** INFO: 0 MiB Grafikspeicher für 16 MiB GPU-geschriebene
+  Seiten, Rücklesen 16 MiB in 3 ms (mit Migration wären es ~4096 CPU-Faults mit Kopie), `nvidia-smi` 647 → 648 MiB.
+  Ursache offen: Kernel ohne `CONFIG_DEVICE_PRIVATE` (Stock-UVM hätte dann keinen Gerätespeicher für HMM) oder eine
+  Stock-Policy, die erstbeschriebene HMM-Seiten im Systemspeicher lässt. Kein `uvm`-/`hmm`-Eintrag im Kernel-Log.
+  Quelle: `nvrs-diag26-stock.tar.gz`.
 - **[HW] 615-Reload im selben Boot (nachgetragen aus dem Archiv `nvrs-diag17.tar.gz` vom 2026-12-13):** Das
   Kernel-Log zeigt vor dem Fall einen vollständigen Teardown des laufenden Stage-1-Stapels und einen neuen Attach:
   122,95 s `nvidia-modeset: Unloading`, Bridge entladen, Events gestoppt; 123,12 s `GSP-RM suspended`; 123,15 s
