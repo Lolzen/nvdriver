@@ -212,6 +212,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
   Big-Page-PTEs 0x180000 ☑ und User-Register-Access-Map 0x80000 ☑ (`pr/fb-heap-gmc-stock-reserve`, Reserve-Heap
   0x5e50000 = Stock); Konsolenregion 0x3c0000 ☑ (`pr/gmc-console-mem-size`, `RmSetConsolePreservationParams`
   osinit.c:1084 [OGKM]; beim Merge mit #1104 gilt Stock: nur das erste BAR-Kind, 615 nv.c:6620ff).
+  **Stand 2026-12-14 ([HW] nvdiag 10 auf `b81865c4`): +0xF0000 statt der erwarteten +0x30000; 0xC0000 unerklärt.**
   **☐ CPU-RM-Reserved 0x30000** (`memmgrPreInitReservedMemory_GM107`: Display-Instmem 0x10000, BAR1/BAR2-Instanzblöcke,
   BAR2-PD/PT, 64-KiB-aligned): offen ist, wie die CPU-RM als GSP-Client `bar2.cpuVisibleLimit`/`cpuInvisibleLimit`
   setzt und welche HAL die PD-Größe liefert. Im nächsten Trial erwartet: Heap nur noch 0x30000 über Stock, `dmesg`
@@ -397,6 +398,11 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+
+- **`nvtrest` ausgewertet:** mpv-Vulkan, VDPAU (`vdpau-copy`), Stress (Parity = Stock, glmark2, vkcube, 10
+  X-Neustarts) belegt. Befunde: `total_mem` +0xF0000 über Stock (erwartet +0x30000, Rest unerklärt, §5 Heap-Lücke);
+  glmark2 mit Vsync unbegrenzt (offen); CUDA+GL parallel lief wegen Skriptfehler nicht (behoben). `nv_mask` übersah
+  JSON/strace (GPU-UUID in den Parity-JSONs): behoben. Nutzer ist jetzt unter Stock: `nvd24`, `nvd17` als Vergleich.
 
 - **MTG Arena** (Proton/Vulkan) auf `b81865c4`: ~15 + ~30 min ohne Fehler (Angabe des Nutzers). Nutzer startet neu
   und führt `nvtrest` aus.

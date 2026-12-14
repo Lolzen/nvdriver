@@ -34,13 +34,13 @@ für `wip-stuff2`.
 | 615-H H3e HMM (CUDA auf `mmap()`-Speicher) | [HW] nvdiag 24 (`nvt24`, 2026-12-14 00:13, korrigierter Test) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`hmm_check` PASS: Zugriff auf CPU-beschriebenen und unberührten privaten Speicher, Invalidierung nach `MADV_DONTNEED`, 10 Runden, read-only → 700 wie Stock und Speicher unverändert). Offen: Stock-Vergleich der Xid-31-Zeilen beim read-only-Abbruch |
 | hwmon über RUSD | [HW] nvdiag 13 (Desktop, 2026-12-14 00:23) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (aus der Sitzung zugeordnet, s. Log) | belegt (Verhalten wie zuvor) |
 | CUDA im Desktop-Betrieb | [HW] nvdiag 12 (`nvd12` im Desktop, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (Laden von `nvt24`, srcversion aus derselben Sitzung, im Archiv nicht festgehalten) | belegt (an der Konsole und im Desktop) |
-| mpv-Vulkan (libplacebo) | [HW] nvdiag 11 | `wip-stuff2` `881639a3` | **neu zu belegen** (GMCAPI-Boot-Fixes `81847695`/`64a6fc57`, 2026-12-13); davor belegt |
-| VDPAU, NVDEC-Dekodierung | [HW] nvdiag 17 mit ffmpeg (2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (im Archiv festgehalten) | NVDEC belegt (`-hwaccel cuda` und `h264_cuvid`: 300 Bilder bitgleich mit Software; Transcode NVDEC → hevc_nvenc 300 Bilder). VDPAU (14, Konsole) noch neu zu belegen |
+| mpv-Vulkan (libplacebo) | [HW] nvdiag 11 (`nvtrest`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`gpu-next`/Vulkan, Vulkan-Gerät erstellt, Wiedergabe bis Dateiende) |
+| VDPAU, NVDEC-Dekodierung | [HW] nvdiag 17 mit ffmpeg (2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (im Archiv festgehalten) | NVDEC belegt (`-hwaccel cuda` und `h264_cuvid`: 300 Bilder bitgleich mit Software; Transcode NVDEC → hevc_nvenc 300 Bilder). VDPAU belegt (nvdiag 14/11 `nvtrest`: `vdpauinfo` NVIDIA VDPAU 615.71.09, `mpv --hwdec=vdpau-copy` auf der GPU) |
 | NVENC h264/hevc/av1 | [HW] nvdiag 17 mit ffmpeg (2026-12-14, zweiter Lauf) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (je 300 Bilder, PSNR nach Bildindex h264 51,58 / hevc 50,18 / av1 54,57 dB bei 20 Mbit/s, Schwelle 40). Stock-Vergleich offen |
 | Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (3 Monitore korrekt laut Nutzer; sddm-Login darüber) |
 | Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxgears` 144,31 / 143,86 FPS) |
 | OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). kein Flackern/Zucken (Nutzer, nachgereicht) |
-| Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 | `wip-stuff` `42cbc998` | **neu zu belegen** |
+| Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 (`nvtrest`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (Parity-Suite = Stock außer `total_mem`/`pageable_memory_access`, glmark2 26078/26064, vkcube 20 s, 10 X-Neustarts). CUDA+glmark2 gleichzeitig nicht gelaufen (Skriptfehler, behoben) |
 | Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers (2026-12-14) | `wip-stuff2` `b81865c4` (Zuordnung über die Zeit: Desktop-Sitzung seit `nvt24`, kein Log) | belegt (zwei Sitzungen, ~15 und ~30 min, ohne gemeldeten Fehler) |
 | 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
 | 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
@@ -52,6 +52,31 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+
+- **[HW] `nvtrest` (Fälle 11, 14, 10 an der Konsole, ein Laden ohne Replayable Faults), 00:45–01:01:** Build `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D`
+  (srcversion im Konsolen-Log), Repo HEAD `6e97d24a`. Alle Fälle rc 0. Taint 12288 vor und nach Fall 10. Kernel-Log:
+  keine Xid, kein Oops; RM-Fehlerantworten nur bekannte (`0x12a`, `0x2080014b`, `0x20801357`, `0x20808546`, `0x3d0e`,
+  `0x90e70102` → `0x56`/`0x57`; `0x90e70113` → `0x55`; `0x2080132f` FB_STATS → `0xffff`). Quelle:
+  `nvrs-tty11-14-10.tar.gz`.
+  - **Fall 11:** `cuda_basic` rc 0. `vdpauinfo`: NVIDIA VDPAU 615.71.09, Oberflächen/Decoder gelistet. mpv-Vulkan
+    (`gpu-next`, libplacebo): Vulkan-Gerät erstellt, Wiedergabe bis Dateiende (Dekodierung Software, kein hwdec
+    verlangt). mpv `--hwdec=vdpau` (zero-copy) → „Could not create device“, Software.
+  - **Fall 14:** `mpv --hwdec=vdpau-copy` → „Using hardware decoding (vdpau-copy)“ (VDPAU auf der GPU). `--hwdec=nvdec`
+    → Software (mpv ohne CUDA). `--gpu-context=x11` → mpv lehnt die Option ab (Build ohne GLX-Kontext): VDPAU-GL
+    zero-copy mit diesem mpv nicht prüfbar. Kein Treiberbefund.
+  - **Fall 10:** CUDA-Parity-Suite `passed`, alle Digests und Prüfungen = Stock-Referenz; Abweichungen nur
+    `pageable_memory_access` 0 (Laden ohne Replayable Faults; mit ihnen 1, Fall 12/24) und `total_mem` **+0xF0000**
+    über Stock (25334644736 statt 25333661696). Laut §2 „Heap-Lücke“ erwartet waren nur noch +0x30000 (CPU-RM-
+    Reserved); die Big-Page-, Access-Map- und Konsolen-Fixes (`pr/fb-heap-gmc-stock-reserve-v2`,
+    `pr/gmc-console-mem-size-v2`) sind in `wip-stuff2`. Die übrigen 0xC0000 sind **nicht erklärt** (offen, kein
+    Kernel-Log-Eintrag dazu im Archiv). glmark2 26078 (`__GL_SYNC_TO_VBLANK=1`) / 26064 (=0): mit Vsync nicht auf
+    144 begrenzt, Ursache nicht untersucht (eigenes X auf :1). vkcube 20 s, `vulkaninfo` rc 0, 10 X-Neustarts mit
+    `glxinfo` rc 0. `probe_fb_stats` rc 2 (FB_STATS_GET fehlt, bekannt). mpv `--hwdec=vdpau` Software (s. o.).
+  - Skriptfehler Fall 10: „Parity parallel zu glmark2“ lief vor dem Start von X, glmark2 brach sofort ab („Could not
+    initialize canvas“); CUDA und GL gleichzeitig damit **nicht** geprüft. Behoben (`wip-tools` `8d574681`: nach
+    `start_x`; mpv dort `vdpau-copy`; `nv_env`).
+  - Maskierung: die Parity-JSONs (`uuid`) und die strace-Dateien waren unmaskiert, weil `nv_mask` nur `*.txt`/`*.log`
+    bearbeitete. Jetzt alle Textdateien (`wip-tools`). Die hiesige Kopie ist maskiert; das Archiv beim Nutzer nicht.
 
 - **[HW] Vulkan/Proton, MTG Arena (Angabe des Nutzers):** zweimal gestartet, eine Runde ~15 min, danach länger
   (vorsichtig ~30 min), ohne gemeldeten Fehler. Build über die Zeit zugeordnet: die Desktop-Sitzung nach `nvt24`/
