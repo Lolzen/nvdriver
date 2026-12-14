@@ -6,7 +6,7 @@
  *  1. Live GSP-RM / Display RM session management via nvidia_rs.ko's exported
  *     nv_rs_modeset_* interface (0x0073 DispCommon, NvDisplay *70, DispSfUser *71,
  *     Core *7d, Window *7e channels, NV0073 connector/EDID/SOR discovery).
- *  2. Clean-room KAPI (`nv_rs_kms_get_ops`) exported directly to `nvidia_rs_drm.ko`:
+ *  2. Clean-room KAPI (`nv_rs_kms_get_ops_v2`, layout NV_RS_KMS_OPS_VERSION) exported directly to `nvidia_rs_drm.ko`:
  *     GPU discovery, connector/EDID enumeration, real page-backed GEM/scanout
  *     memory allocation & handle sharing, atomic head/window commit + vblank
  *     dispatch, and semaphore surface explicit-sync primitives.
@@ -6434,10 +6434,18 @@ static void kms_release_issuer_permissions(u64 issuer_id)
 	mutex_unlock(&nv_rs_modeset_owner_lock);
 }
 
-int nv_rs_kms_get_ops(struct nv_rs_kms_ops *out_ops)
+static_assert(NV_RS_KMS_OPS_VERSION == 2U, "rename nv_rs_kms_get_ops_v2 with NV_RS_KMS_OPS_VERSION");
+
+/* A caller built against another table layout is refused before anything is written to its table. */
+int nv_rs_kms_get_ops_v2(struct nv_rs_kms_ops *out_ops, size_t ops_size, u32 version)
 {
 	if (!out_ops)
 		return -EINVAL;
+	if (version != NV_RS_KMS_OPS_VERSION || ops_size != sizeof(*out_ops)) {
+		pr_err("nvidia_rs_modeset: KMS operations table v%u (%zu bytes) requested, v%u (%zu bytes) provided; nvidia_rs_drm and nvidia_rs_modeset come from different builds\n",
+		       version, ops_size, NV_RS_KMS_OPS_VERSION, sizeof(*out_ops));
+		return -EINVAL;
+	}
 	memset(out_ops, 0, sizeof(*out_ops));
 	out_ops->enumerate_gpus          = kms_enumerate_gpus;
 	out_ops->set_drm_callbacks       = kms_set_drm_callbacks;
@@ -6471,7 +6479,7 @@ int nv_rs_kms_get_ops(struct nv_rs_kms_ops *out_ops)
 	out_ops->release_issuer_permissions = kms_release_issuer_permissions;
 	return 0;
 }
-EXPORT_SYMBOL(nv_rs_kms_get_ops);
+EXPORT_SYMBOL(nv_rs_kms_get_ops_v2);
 
 /* ---- Userspace /dev/nvidia-rs-modeset (/dev/nvidia-modeset) chardev ---- */
 

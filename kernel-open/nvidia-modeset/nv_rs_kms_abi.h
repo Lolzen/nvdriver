@@ -302,6 +302,18 @@ struct nv_rs_kms_ops {
 	void (*release_issuer_permissions)(u64 issuer_id);
 };
 
-int nv_rs_kms_get_ops(struct nv_rs_kms_ops *out_ops);
+/*
+ * Layout version of struct nv_rs_kms_ops. Bump it, and the version in the getter's name with it, whenever a member is
+ * added, removed or moved. The exported name carries the version, so a nvidia_rs_drm.ko built against another layout
+ * finds no getter and fails to load, with or without CONFIG_MODVERSIONS; the getter also checks the caller's table size
+ * and version before it writes a byte.
+ */
+#define NV_RS_KMS_OPS_VERSION 2U
+
+int nv_rs_kms_get_ops_v2(struct nv_rs_kms_ops *out_ops, size_t ops_size, u32 version);
+
+/* The caller's side: names its own table's size and the layout it was built for. */
+#define nv_rs_kms_get_ops(out_ops) \
+	nv_rs_kms_get_ops_v2((out_ops), sizeof(*(out_ops)), NV_RS_KMS_OPS_VERSION)
 
 #endif /* _NV_RS_KMS_ABI_H_ */
