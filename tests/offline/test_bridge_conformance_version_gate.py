@@ -198,14 +198,17 @@ class TestBridgeConformanceVersionGate(unittest.TestCase):
     def test_modeset_target_major_refuses_another_patch_release_of_stock(self) -> None:
         """A major-only target admits every 615.x stock tree, but the bridge is built and labelled for one release
         and stock nvidia-modeset.ko accepts only its own at load: a stock tree of another 615 release is refused
-        before any symbol is compared, whether the bridge release came from `--release` or from the target."""
+        (exit 2) before any symbol is compared. A full-release target already refused it (require_stock_release
+        exits with its message)."""
         ms = load_module("check_modeset_symbol_conformance", "tools/check_modeset_symbol_conformance.py")
-        for extra in (["--target-stock-abi", "615"], ["--target-stock-abi", "615.71.09"]):
-            with self.subTest(extra=extra):
-                self._run_615_modeset_check(ms, extra, stock_version="615.80.02", expect_rc=2)
+        self._run_615_modeset_check(ms, ["--target-stock-abi", "615"], stock_version="615.80.02", expect_rc=2)
+        self._run_615_modeset_check(
+            ms, ["--target-stock-abi", "615.71.09"], stock_version="615.80.02",
+            expect_rc="ERROR: target stock ABI is 615.71.09 but the stock nvidia.ko is 615.80.02",
+        )
 
     def _run_615_modeset_check(self, ms, extra: list[str], stock_version: str = "615.71.09",
-                               expect_rc: int = 0) -> None:
+                               expect_rc: int | str = 0) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             for name in ("rust.o", "nv_rs.ko", "nv_rs.symvers", "bridge.ko", "bridge.symvers",
