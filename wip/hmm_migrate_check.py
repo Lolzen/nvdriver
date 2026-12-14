@@ -10,6 +10,7 @@ the pages still where the GPU left them (case 26 runs that as a child process: t
 """
 import ctypes as C
 import mmap
+import resource
 import subprocess
 import sys
 import time
@@ -82,6 +83,12 @@ def check(name, got, want):
 
 def info(text):
     print(f"INFO {text}", flush=True)
+
+
+def minor_faults():
+    """CPU page faults of this process so far: reading back a page that sits in video memory (a device-private page)
+    faults (migrate_to_ram), one in system memory does not."""
+    return resource.getrusage(resource.RUSAGE_SELF).ru_minflt
 
 
 cuda = C.CDLL("libcuda.so.1")
@@ -169,10 +176,14 @@ first, first_values = fresh(N)
 check("GPU writes untouched memory", launch(store_index, C.addressof(first_values), N), 0)
 info(f"video memory used by 16 MiB GPU-written pages: {before - free_mib()} MiB "
      f"(with migration about 16, without about 0)")
-start = time.monotonic()
+start, faults = time.monotonic(), minor_faults()
 check("CPU reads what the GPU wrote (sampled words, every page)",
       mismatches(first_values, N, lambda i: i ^ KEY), (0, None))
+faults = minor_faults() - faults
 info(f"CPU read-back of 16 MiB: {1000 * (time.monotonic() - start):.0f} ms")
+# the clearest sign of migration: CPU faults while reading pages the GPU wrote (8 or more for 16 MiB when they moved
+# to video memory: one per migrated range, up to one per page; 0 when they stayed in system memory)
+info(f"CPU faults while reading back: {faults} -> {'MIGRATED' if faults >= 8 else 'not migrated'}")
 
 # 2. back and forth: per round the CPU writes one word of every page (the page comes back) and the GPU adds 1 to
 #    every word (the page goes to the GPU again)

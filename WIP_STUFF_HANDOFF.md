@@ -409,10 +409,11 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
-- **nvdiag 26 unter Stock ausgewertet:** alle Werte PASS, 1× Xid 31, aber **keine Migration** in den Grafikspeicher
-  (0 MiB, Rücklesen 3 ms). Bevor nvdrivers Migration als Stock-Parität gilt, klären, ob der Kernel 7.3.1_1
-  `CONFIG_DEVICE_PRIVATE`/`CONFIG_ZONE_DEVICE` hat (ohne sie migriert Stock nicht, und nvdrivers H4-Gerätespeicher
-  fällt ebenfalls weg). Xid-31-Fix für GSP-GPUs: `pr/uvm-hmm-h4` `efca9498`, Gate läuft.
+- **nvdiag 26 unter Stock ausgewertet:** alle Werte PASS, 1× Xid 31. Ob Stock migriert hat, ist aus den INFO-Werten
+  nicht ablesbar (0 MiB über `cuMemGetInfo`, 3 ms Rücklesen; beides auch mit Migration möglich). Laut Policy und
+  Konfiguration (HMM an setzt `CONFIG_DEVICE_PRIVATE` voraus) migriert Stock. `hmm_migrate_check` zählt jetzt die
+  CPU-Faults beim Rücklesen (`wip-tools` `c1ed14b0`, hier gemergt): `nvd26` unter Stock wiederholen. Xid-31-Fix für
+  GSP-GPUs: `pr/uvm-hmm-h4` `efca9498`, Gate läuft.
 - **Fixups-PR (`pr/gsp-rpc-events-review-fixups`), CodeRabbit-Runde aus dem Erste-Profil-PR:** `fab168fc` (GMC-Fatal, Legacy-EIO, `Ok((0,true))`, Profil-Parser; Gate 49402230951 grün), `7f44efaf` (RC-Ring: Drains lesen nur bei Platz, Posts nur wenn alle Kernel-Callbacks passen, SINGLE-Reset erst nach Übergabe; Gate 49403496198 grün, PR-Branch vorgespult), `661f313e` (RPC-Wait mit vollem RC-Ring ruft den RC-Pass inline über `rc_service`, Hook nur in `Ga10xGpu::rpc_scratch_staged`; kein RPC unter `nv_rs_rmapi_alloc_lock`, also kein Selbst-Deadlock der Notifier-Writes) [OFF]. Abgelehnt mit Begründung: nicht-blockierender ECC-Ack, Whitespace in Literalen im Digest, Nested Layouts (Follow-up).
 - **`pr/gmc-vblank-v2`:** Merge-Konflikt mit upstream `4c0a971c` gelöst (`server_tests.rs`, beide Seiten), dazu upstream `461349c7` (nur Doku); Review-Gate #228 (49405312567) grün, PR-Branch von `eeeedae6` auf `6606208c` vorgespult [OFF].
 - **615-Reload belegt (nachgetragen):** Das Kernel-Log von nvdiag 17 (2026-12-13) zeigt Teardown (Booter-Unload,

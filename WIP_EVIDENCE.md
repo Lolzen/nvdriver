@@ -60,10 +60,12 @@ für `wip-stuff2`.
   Kindprozess mit 64 MiB endet sauber), `hmm_check` PASS (read-only → 700). Taint 12288 vorher/nachher, kein WARN.
   **Genau 1 Xid 31** (`Xid (PCI:0000:0d:00): 31, pid=…, name=python3, intr 00000000. MMU Fault: ENGINE GRAPHICS GPC7
   GPCCLIENT_T1_0 faulted @ 0x7fef_62e03000 … FAULT_RO_VIOLATION`), wie im Stock-Lauf von nvdiag 24.
-  **Befund: Stock hat nicht in den Grafikspeicher migriert.** INFO: 0 MiB Grafikspeicher für 16 MiB GPU-geschriebene
-  Seiten, Rücklesen 16 MiB in 3 ms (mit Migration wären es ~4096 CPU-Faults mit Kopie), `nvidia-smi` 647 → 648 MiB.
-  Ursache offen: Kernel ohne `CONFIG_DEVICE_PRIVATE` (Stock-UVM hätte dann keinen Gerätespeicher für HMM) oder eine
-  Stock-Policy, die erstbeschriebene HMM-Seiten im Systemspeicher lässt. Kein `uvm`-/`hmm`-Eintrag im Kernel-Log.
+  **Ob Stock migriert hat, zeigt dieser Lauf nicht:** INFO 0 MiB Grafikspeicher (`cuMemGetInfo`) für 16 MiB
+  GPU-geschriebene Seiten, Rücklesen in 3 ms, `nvidia-smi` 647 → 648 MiB. `cuMemGetInfo` zählt UVMs eigene Blöcke
+  womöglich nicht, und Stock holt bei einem CPU-Fault einen ganzen Bereich zurück (3 ms passt zu ~8 Bereichen).
+  Laut Policy (`uvm_va_block.c` `block_select_processor_residency`) und Konfiguration (HMM an, also
+  `CONFIG_DEVICE_PRIVATE`, `uvm_linux.h:90`) hätte Stock migrieren müssen. Deshalb misst `hmm_migrate_check`
+  jetzt die CPU-Faults beim Rücklesen (`wip-tools` `c1ed14b0`); Stock-Lauf `nvd26` wiederholen.
   Quelle: `nvrs-diag26-stock.tar.gz`.
 - **[HW] 615-Reload im selben Boot (nachgetragen aus dem Archiv `nvrs-diag17.tar.gz` vom 2026-12-13):** Das
   Kernel-Log zeigt vor dem Fall einen vollständigen Teardown des laufenden Stage-1-Stapels und einen neuen Attach:
