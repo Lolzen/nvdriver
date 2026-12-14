@@ -117,6 +117,9 @@ für `wip-stuff2`.
 - **[OFF] HMM H4c Owner-Filter im Invalidierungs-Callback, `pr/uvm-hmm-h4` `2782f6e5`:** Review-Gate Run 49206054105
   auf `review/uvm-hmm-h4` `553f3fdf` grün (7 Jobs, Kernel-Modul-Build kompiliert `hmm_adapter.c`). Kein Verhalten
   geändert: ohne Migration trägt kein Bereich den Owner.
+- **[OFF] HMM H4b Teil 3b (Grafikspeicher-Blöcke), `pr/uvm-hmm-h4` `87765cd4`:** Review-Gate Run 49296631162 auf
+  `review/uvm-hmm-h4` `180661ea` grün (7 Jobs). Geändert ist auch der Modeset-Scanout-Pfad (`modeset_vram_alloc`
+  nutzt jetzt `kernel_vram_alloc`, gleiche Anfrage und Fehlerwerte); dafür kein [HW]-Beleg. HMM-Teil ohne Aufrufer.
 
 - **[OFF] Gate `wip-stuff2` `7f553869`** (master `cb9e2f66`, modeset-bridge `b666d709`): Run 49183958068 grün.
   Die [HW]-Belege vom 2026-12-14 gelten für den Treiber-Code `f3b0c627`; neu hinzu kommt nur master #1503 (GV100-HBM)

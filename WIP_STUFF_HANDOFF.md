@@ -208,7 +208,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-0 | Build, Tests, Gate | A + N | ☑ auf `wip-stuff`; für `wip-stuff2` neu |
 | 615-1 | Compute-Trial 615 | N | ☑ [HW] |
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
-| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ☑ [HW] (`nvt24`, 2026-12-14) + Host-Fixture [OFF]; H4 ◐ (`pr/uvm-hmm-h4`, `reports/hmm-rea` §12: H4a, H4b Teil 1+2+3a Code ohne Aufrufer, Gate grün; H4b Teil 3b (wartet auf Heap), H4c–H4e offen); H5 offen |
+| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ☑ [HW] (`nvt24`, 2026-12-14) + Host-Fixture [OFF]; H4 ◐ (`pr/uvm-hmm-h4`, `reports/hmm-rea` §12: H4a, H4b komplett, H4c-Owner-Filter, Code ohne Aufrufer, Gate grün; H4c-Migration, H4d, H4e offen); H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] A1 Bild auf allen Ausgängen ☑ (nvdiag 18, `02504067`); **Befund: DP-2 bleibt nach Monitor-aus/DPMS dunkel; nvdiag 19 (Teil): Abziehen kommt bei NVKMS nicht an** (Hotplug-Zustellung, Trace fehlt); offen: Hotplug, Entladen, Suspend (nvdiag 19–22); A3 verschoben (Stage 2 nur 580, bis Stage 2 je Release) |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA, mpv-Vulkan, VDPAU, NVDEC ☑ (2026-12-13; NVDEC zero-copy fehlt nur dem Void-mpv-Build); offen: Spur-A2-Benchmarks |
@@ -551,8 +551,13 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   `migrate_vma_pages`, Abbildung, `migrate_vma_finalize`). Offener Punkt: `copy_wait` braucht den RM-Node-Lock, der vor
   `mmap_lock` kommt (`rmapi_node.c:283-286`); Plan: Trylock wie H3b, bei Konflikt Migration abbrechen und Batch halten.
   H4c vorgebaut, soweit ohne Allokator möglich: Owner-Filter im Invalidierungs-Callback (`2782f6e5`, Stock
-  `uvm_hmm.c:447-449`), Gate grün (Run 49206054105, `553f3fdf`). Der eigentliche Migrationsablauf wartet auf H4b
-  Teil 3b (Heap).
+  `uvm_hmm.c:447-449`), Gate grün (Run 49206054105, `553f3fdf`).
+  H4b Teil 3b (`87765cd4`, Gate grün Run 49296631162, `180661ea`), nach Freigabe durch den Nutzer (Heap-Branches
+  der anderen Session berühren den Allokator nicht): 2-MiB-Wurzelblöcke aus `ControlNode.classes.memory` unter
+  `HMM_VRAM_CLIENT` über `kernel_vram_alloc`/`kernel_vram_free` (aus `modeset_vram_alloc`/`_free` ausgelagert, Modeset
+  nutzt sie mit), Exporte `nv_rs_uvm_hmm_vram_root_alloc`/`_free` (RM-Node-Lock beim Aufrufer); `hmm_adapter.c`
+  verwaltet Blöcke und 4-KiB-Seiten je Gerät unter einem Spinlock (`page_free` ohne RM-Lock), Probe `page_pgmap`
+  (6.14). H4b damit komplett, ohne Aufrufer. Nächster Schritt: H4c, Migration beim GPU-Fault (Plan §12.6).
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
