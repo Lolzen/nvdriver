@@ -135,21 +135,6 @@ static int nv_rs_hmm_vma_check(struct mm_struct *mm, u64 addr, u64 *start, u64 *
         *writable = true;
     return 0;
 }
-/* HMM H4c migration stays off (nv_rs_uvm_hmm_migration false): the pass must not reach it */
-struct nv_rs_uvm_deferred;
-struct nv_rs_hmm_devmem;
-struct nv_rs_hmm_migration;
-static void nv_rs_uvm_deferred_prealloc(struct nv_rs_uvm_deferred *d) { (void)d; assert(0); }
-static void nv_rs_uvm_deferred_migrate(u32 index, struct nv_rs_uvm_deferred *d, bool writable)
-{
-    (void)index; (void)d; (void)writable; assert(0);
-}
-static bool nv_rs_hmm_must_use_sysmem(struct mm_struct *mm, u64 addr) { (void)mm; (void)addr; assert(0); return true; }
-static void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset)
-{
-    (void)devmem; (void)offset; assert(0);
-}
-static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { assert(!m); }
 static int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *n, u64 start, u64 npages, bool write, u64 *pfns,
                                  unsigned long *seq)
 {
@@ -182,6 +167,25 @@ static bool nv_rs_uvm_lock;
 static bool mutex_trylock(bool *l) { assert(l == &nv_rs_uvm_lock); if (uvm_busy) return false; uvm_locked = true; return true; }
 static void mutex_unlock(bool *l) { assert(l == &nv_rs_uvm_lock && uvm_locked); uvm_locked = false; }
 
+"""
+
+
+MIGRATION_OFF = r"""
+/* HMM H4c migration stays off (nv_rs_uvm_hmm_migration false): the pass must not reach it */
+struct nv_rs_uvm_deferred;
+struct nv_rs_hmm_devmem;
+struct nv_rs_hmm_migration;
+static void nv_rs_uvm_deferred_prealloc(struct nv_rs_uvm_deferred *d) { (void)d; assert(0); }
+static void nv_rs_uvm_deferred_migrate(u32 index, struct nv_rs_uvm_deferred *d, bool writable)
+{
+    (void)index; (void)d; (void)writable; assert(0);
+}
+static bool nv_rs_hmm_must_use_sysmem(struct mm_struct *mm, u64 addr) { (void)mm; (void)addr; assert(0); return true; }
+static void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset)
+{
+    (void)devmem; (void)offset; assert(0);
+}
+static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { assert(!m); }
 """
 
 
@@ -477,6 +481,312 @@ int main(void)
 """
 
 
+MIGRATION_SIDE = r"""
+/* the H4c/H4d side of hmm_adapter.c and the GPU's device memory, recorded as an event trail */
+#define PAGE_SIZE (1ull << PAGE_SHIFT)
+#define NV_RS_HMM_MIGRATE_NONE 0
+#define NV_RS_HMM_MIGRATE_COPY 1
+#define NV_RS_HMM_MIGRATE_SAME 2
+struct nv_rs_hmm_devmem { int id; };
+struct nv_rs_hmm_migration { int id; };
+static struct nv_rs_hmm_devmem devmem_obj;
+static struct nv_rs_hmm_migration mig_obj;
+static char trail[512];
+static void ev(const char *what)
+{
+    if (trail[0])
+        strcat(trail, " ");
+    strcat(trail, what);
+}
+static int setup_result, copy_result, free_pages_left, root_fail, add_root_fail;
+static bool commit_result, map_video_refuses, devmem_none, mig_none;
+static u64 same_vid, src_dma_result, dst_vid, copied_dst, copied_src, mapped_vid, next_vid, block_vid;
+static bool copied_dst_video, copied_src_video, mapped_writable;
+static void *block_ptr;
+
+static int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem,
+                                   struct mm_struct *mm, u64 addr)
+{
+    (void)mm; (void)addr;
+    assert(m == &mig_obj && devmem == &devmem_obj && !node_locked && !uvm_locked && !hmm_locked);
+    ev("setup");
+    return setup_result;
+}
+static u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem)
+{
+    (void)m; (void)devmem;
+    ev("same");
+    return same_vid;
+}
+static void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset)
+{
+    (void)m; (void)devmem;
+    ev("dst");
+    dst_vid = offset;
+}
+static u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, void **dev)
+{
+    (void)m;
+    assert(gpu_id == 7);
+    ev("src_dma");
+    *dev = (void *)0xde5;
+    return src_dma_result;
+}
+static void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m) { (void)m; assert(!node_locked); ev("drop"); }
+static bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m)
+{
+    (void)m;
+    assert(node_locked && uvm_locked && !hmm_locked);
+    ev("commit");
+    return commit_result;
+}
+static void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m)
+{
+    (void)m;
+    /* the GPU mapping is written and every lock but mmap_lock dropped before the old page goes */
+    assert(!node_locked && !uvm_locked && !hmm_locked);
+    ev("finalize");
+}
+static int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_video, u64 size)
+{
+    assert(node_locked && uvm_locked && !hmm_locked && gpu_id == 7 && size == PAGE_SIZE);
+    ev("copy");
+    copied_dst = dst; copied_dst_video = dst_video; copied_src = src; copied_src_video = src_video;
+    return copy_result;
+}
+static bool nv_rs_uvm_fault_deferred_map_video(u32 index, u64 offset, bool writable, struct nv_rs_hmm_pte_slot *slot)
+{
+    assert(node_locked && uvm_locked && hmm_locked && index == 3);
+    ev("map");
+    mapped_vid = offset; mapped_writable = writable;
+    if (map_video_refuses)
+        return false;
+    slot->dev = (void *)0x7ee; slot->cpu = (void *)0x1000; slot->dma = 0x5000;
+    slot->offset = 24; slot->coherent = true; slot->root_phys = 0x900000;
+    return true;
+}
+static void nv_rs_hmm_devmem_set_block(struct nv_rs_hmm_devmem *devmem, u64 offset, void *block)
+{
+    assert(hmm_locked && devmem == &devmem_obj);
+    ev("set_block");
+    block_vid = offset; block_ptr = block;
+}
+
+/* the preallocation's side */
+static struct nv_rs_hmm_devmem *nv_rs_uvm_devmem_get(u32 gpu_id)
+{
+    assert(gpu_id == 7 && !node_locked);
+    ev("devmem");
+    return devmem_none ? NULL : &devmem_obj;
+}
+static struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(void) { return mig_none ? NULL : &mig_obj; }
+static int nv_rs_hmm_devmem_alloc_page(struct nv_rs_hmm_devmem *devmem, u64 *offset)
+{
+    assert(devmem == &devmem_obj && !node_locked);
+    ev("alloc_page");
+    if (!free_pages_left)
+        return -ENOMEM;
+    free_pages_left--;
+    *offset = next_vid;
+    next_vid += PAGE_SIZE;
+    return 0;
+}
+static int nv_rs_uvm_hmm_vram_root_alloc(u32 gpu_id, u64 *root, u32 *handle)
+{
+    assert(gpu_id == 7 && node_locked);
+    ev("root_alloc");
+    if (root_fail)
+        return -ENOMEM;
+    *root = 0x200000; *handle = 5;
+    return 0;
+}
+static int nv_rs_hmm_devmem_add_root(struct nv_rs_hmm_devmem *devmem, u64 offset, u32 handle)
+{
+    assert(devmem == &devmem_obj && !node_locked && offset == 0x200000 && handle == 5);
+    ev("add_root");
+    if (add_root_fail)
+        return -ENOMEM;
+    free_pages_left = 512; next_vid = offset;
+    return 0;
+}
+static void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle)
+{
+    assert(gpu_id == 7 && handle == 5 && node_locked);
+    ev("root_free");
+}
+"""
+
+
+MIGRATION_CHECKS = r"""
+static struct nv_rs_hmm_block mblock;
+static struct nv_rs_uvm_deferred md;
+static const u64 addr = 0x7f0000003000ull; /* page 3 of its block */
+
+static void mreset(void)
+{
+    hmm_locked = uvm_locked = node_locked = node_busy = uvm_busy = false;
+    unmaps = tlb_invalidates = tlb_fail = prepares = 0;
+    trail[0] = 0;
+    setup_result = NV_RS_HMM_MIGRATE_COPY; copy_result = 0; commit_result = true; map_video_refuses = false;
+    same_vid = 0x3000; src_dma_result = 0xabc000; dst_vid = copied_dst = copied_src = mapped_vid = block_vid = 0;
+    block_ptr = NULL;
+    devmem_none = mig_none = false; free_pages_left = 1; next_vid = 0x1000; root_fail = add_root_fail = 0;
+    memset(&mblock, 0, sizeof(mblock));
+    mblock.gpu_id = 7; mblock.dev = (void *)0xde5;
+    memset(&md, 0, sizeof(md));
+    md.gpu_id = 7; md.addr = addr; md.block = &mblock;
+    md.devmem = &devmem_obj; md.mig = &mig_obj; md.vid = 0x1000; md.vid_held = true;
+}
+
+static void expect(const char *want)
+{
+    if (strcmp(trail, want)) {
+        printf("trail \"%s\", want \"%s\"\n", trail, want);
+        assert(0);
+    }
+}
+
+static void migrate(void)
+{
+    nv_rs_uvm_deferred_migrate(3, &md, true);
+    assert(!node_locked && !uvm_locked && !hmm_locked);
+}
+
+static void migration(void)
+{
+    /* a system page moves: copy, commit, map, then finalize */
+    mreset();
+    migrate();
+    expect("setup dst src_dma copy commit map set_block finalize");
+    assert(md.migrated && !md.err && !md.vid_held && prepares == 1);
+    assert(dst_vid == 0x1000 && copied_dst == 0x1000 && copied_dst_video && copied_src == 0xabc000 && !copied_src_video);
+    assert(mapped_vid == 0x1000 && mapped_writable && block_vid == 0x1000 && block_ptr == &mblock);
+    assert(mblock.pte[3].root_phys == 0x900000 && mblock.root_phys == 0x900000 && mblock.dma[3] == 0);
+    assert(tlb_invalidates == 0 && unmaps == 1 && unmapped[0] == 0xabc000);
+
+    /* a page H3 had mapped: its TLB entries go under the lock, its dma after finalize */
+    mreset();
+    mblock.dma[3] = 0x5550000; mblock.pfn[3] = 0x77;
+    migrate();
+    expect("setup dst src_dma copy commit map set_block finalize");
+    assert(md.migrated && tlb_invalidates == 1 && mblock.dma[3] == 0 && mblock.pfn[3] == 0);
+    assert(unmaps == 2 && unmapped[0] == 0xabc000 && unmapped[1] == 0x5550000);
+
+    /* the RM API lock busy: the destination goes back before finalize, the batch is tried again */
+    mreset();
+    node_busy = true;
+    migrate();
+    expect("setup dst src_dma drop finalize");
+    assert(md.err == -EBUSY && !md.migrated && unmaps == 1 && prepares == 0);
+
+    /* the UVM lock busy: the same, with the RM API lock released */
+    mreset();
+    uvm_busy = true;
+    migrate();
+    expect("setup dst src_dma drop finalize");
+    assert(md.err == -EBUSY && !md.migrated);
+
+    /* a failed copy: nothing installed, the fault keeps H3's path */
+    mreset();
+    copy_result = -5;
+    migrate();
+    expect("setup dst src_dma copy drop finalize");
+    assert(!md.err && !md.migrated && unmaps == 1);
+
+    /* the kernel did not move the page: finalize gives the destination back itself */
+    mreset();
+    commit_result = false;
+    migrate();
+    expect("setup dst src_dma copy commit finalize");
+    assert(!md.err && !md.migrated && prepares == 0);
+
+    /* already a page of this GPU: only the mapping */
+    mreset();
+    setup_result = NV_RS_HMM_MIGRATE_SAME;
+    migrate();
+    expect("setup same map set_block finalize");
+    assert(md.migrated && mapped_vid == 0x3000 && block_vid == 0x3000 && md.vid_held && unmaps == 0);
+
+    /* nothing isolated, or setup failed */
+    mreset();
+    setup_result = NV_RS_HMM_MIGRATE_NONE;
+    migrate();
+    expect("setup finalize");
+    assert(!md.migrated && !md.err && md.vid_held);
+    mreset();
+    setup_result = -14;
+    migrate();
+    expect("setup");
+    assert(!md.migrated && !md.err);
+
+    /* no DMA address for the source */
+    mreset();
+    src_dma_result = 0;
+    migrate();
+    expect("setup dst src_dma drop finalize");
+    assert(!md.migrated && unmaps == 0);
+
+    /* the tree takes no mapping: decided (cancelled), nothing linked */
+    mreset();
+    map_video_refuses = true;
+    migrate();
+    expect("setup dst src_dma copy commit map finalize");
+    assert(md.migrated && block_ptr == NULL);
+}
+
+static void prealloc(void)
+{
+    /* a free page of a root */
+    mreset();
+    md.vid_held = false; md.devmem = NULL; md.mig = NULL; md.vid = 0;
+    nv_rs_uvm_deferred_prealloc(&md);
+    expect("devmem alloc_page");
+    assert(md.vid_held && md.vid == 0x1000 && md.mig == &mig_obj && !node_locked);
+
+    /* every root full: a new root from the RM allocator, then its first page */
+    mreset();
+    md.vid_held = false; free_pages_left = 0;
+    nv_rs_uvm_deferred_prealloc(&md);
+    expect("devmem alloc_page root_alloc add_root alloc_page");
+    assert(md.vid_held && md.vid == 0x200000 && !node_locked);
+
+    /* the RM API lock busy: nothing held */
+    mreset();
+    md.vid_held = false; free_pages_left = 0; node_busy = true;
+    nv_rs_uvm_deferred_prealloc(&md);
+    expect("devmem alloc_page");
+    assert(!md.vid_held);
+
+    /* the root cannot join: it goes back */
+    mreset();
+    md.vid_held = false; free_pages_left = 0; add_root_fail = 1;
+    nv_rs_uvm_deferred_prealloc(&md);
+    expect("devmem alloc_page root_alloc add_root root_free");
+    assert(!md.vid_held && !node_locked);
+
+    /* no device memory, or no migration state */
+    mreset();
+    md.vid_held = false; devmem_none = true;
+    nv_rs_uvm_deferred_prealloc(&md);
+    expect("devmem");
+    assert(!md.vid_held);
+    mreset();
+    md.vid_held = false; mig_none = true;
+    nv_rs_uvm_deferred_prealloc(&md);
+    expect("devmem");
+    assert(!md.vid_held);
+}
+
+int main(void)
+{
+    migration();
+    prealloc();
+    printf("HMM migration fixture passed\n");
+    return 0;
+}
+"""
+
+
 class HmmHostFixture(unittest.TestCase):
     def test_hmm_blocks_invalidation_and_deferred_pass(self):
         source = "\n".join((
@@ -498,6 +808,7 @@ class HmmHostFixture(unittest.TestCase):
             definition("struct nv_rs_uvm_deferred {"),
             line("#define NV_RS_UVM_DEFERRED_MAX"),
             line("static struct nv_rs_uvm_deferred nv_rs_uvm_deferred["),
+            MIGRATION_OFF,
             RUST_SIDE,
             definition("static u32 nv_rs_uvm_deferred_collect(void)\n{"),
             definition("static void nv_rs_uvm_deferred_fault("),
@@ -505,19 +816,40 @@ class HmmHostFixture(unittest.TestCase):
             definition("static void nv_rs_uvm_deferred_pass(u32 count)\n{"),
             CHECKS,
         ))
-        out = ROOT / "target/hmm-fixture"
-        out.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=out) as work:
-            src = Path(work) / "hmm-blocks.c"
-            binary = Path(work) / "hmm-blocks"
-            src.write_text(source)
-            subprocess.run(
-                [os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                 "-Wno-unused-function", "-fsanitize=address,undefined", "-g", str(src), "-o", str(binary)],
-                check=True,
-            )
-            result = subprocess.run([binary], check=True, timeout=30, capture_output=True, text=True)
-        self.assertIn("HMM host fixture passed", result.stdout)
+        self.assertIn("HMM host fixture passed", run(source))
+
+    def test_hmm_migration(self):
+        source = "\n".join((
+            FIXTURE,
+            definition("struct nv_rs_hmm_pte_slot {"),
+            definition("struct nv_rs_uvm_handle {"),
+            line("#define NV_RS_HMM_BLOCK_SIZE"),
+            line("#define NV_RS_HMM_BLOCK_PAGES"),
+            definition("struct nv_rs_hmm_block {"),
+            definition("struct nv_rs_uvm_deferred {"),
+            RUST_SIDE,
+            MIGRATION_SIDE,
+            definition("static void nv_rs_uvm_deferred_prealloc("),
+            definition("static void nv_rs_uvm_deferred_migrate("),
+            MIGRATION_CHECKS,
+        ))
+        self.assertIn("HMM migration fixture passed", run(source))
+
+
+def run(source):
+    """Compile `source` with the sanitizers and run it; its standard output."""
+    out = ROOT / "target/hmm-fixture"
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out) as work:
+        src = Path(work) / "hmm.c"
+        binary = Path(work) / "hmm"
+        src.write_text(source)
+        subprocess.run(
+            [os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+             "-Wno-unused-function", "-fsanitize=address,undefined", "-g", str(src), "-o", str(binary)],
+            check=True,
+        )
+        return subprocess.run([binary], check=True, timeout=30, capture_output=True, text=True).stdout
 
 
 if __name__ == "__main__":
