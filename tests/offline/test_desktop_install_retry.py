@@ -45,8 +45,11 @@ update-grub() {
     { echo "menuentry Ubuntu {}"; [ ! -f /etc/grub.d/42_nvidia_rs ] || tail -n +4 /etc/grub.d/42_nvidia_rs; } \
         > /boot/grub/grub.cfg
 }
-# what the target kernel's module tree resolves: everything but MISSING_DEP
-modprobe() { [ "${MISSING_DEP:-}" != "${@: -1}" ]; }
+# what the target kernel's module index resolves: everything but MISSING_DEP, each from /work/kmod
+modprobe() {
+    [ "${MISSING_DEP:-}" != "${@: -1}" ] || return 1
+    echo "insmod /work/kmod/${@: -1}.ko "
+}
 mokutil() { echo "SecureBoot disabled"; }
 findmnt() {
     case "$*" in
@@ -81,7 +84,8 @@ HEADER = "#!/bin/sh\nexec tail -n +3 $0\n# Managed by tools/install_desktop_boot
 class DesktopInstallRetryTests(unittest.TestCase):
     def retry(self, fail_update_at=0, after_uninstall=False, source_left=False, grub_cmdline="",
               published_arguments="", allow_unsigned=False, firmware=True, ada_gpu=False, ada_ucode=False,
-              initramfs=True, custom_firmware=False, stock_depends="", missing_dep=""):
+              initramfs=True, custom_firmware=False, stock_depends="", missing_dep="", deleted_dep="",
+              image=True):
         """Run the installer on the state an interrupted earlier run left, with /boot/grub/grub.cfg still offering
         Stage 2 (the menu was not regenerated). By default an interrupted install: /etc/grub.d/42_nvidia_rs already
         without Stage 2 (the filtered source was moved into place) and the earlier 615.71.09 hook installed. With
@@ -93,7 +97,8 @@ class DesktopInstallRetryTests(unittest.TestCase):
         installed only with ada_ucode. Without initramfs, /boot lacks the running kernel's initrd.img. With
         custom_firmware the release firmware is only in /work/custom, the running kernel's firmware_class.path.
         STOCK_DEPENDS is what modinfo gives as the stock modules' dependencies, MISSING_DEP one the target kernel's
-        module tree lacks."""
+        module index lacks, DELETED_DEP one it still names whose file is gone. Without image, /boot lacks the running
+        kernel's vmlinuz."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             for directory in ("tools", "etc/default/grub.d", "etc/grub.d", "etc/udev/rules.d",
@@ -129,6 +134,12 @@ class DesktopInstallRetryTests(unittest.TestCase):
                 (work / "etc/grub.d/42_nvidia_rs").write_text(HEADER + STAGE1 + "\n")
             if initramfs:
                 (work / "boot" / f"initrd.img-{os.uname().release}").touch()
+            if image:
+                (work / "boot" / f"vmlinuz-{os.uname().release}").touch()
+            (work / "kmod").mkdir()
+            for dep in filter(None, stock_depends.split(",")):
+                if dep != deleted_dep:
+                    (work / "kmod" / f"{dep}.ko").touch()
             (work / "boot/grub/grub.cfg").write_text(
                 "menuentry Ubuntu {}\n" + stage1(published_arguments) + "\n" + STAGE2)
             (work / "lockdown").write_text("[none] integrity confidentiality\n")
@@ -255,8 +266,20 @@ class DesktopInstallRetryTests(unittest.TestCase):
         self.assertIn("drm_kms_helper, a dependency of", result.stderr)
         self.assertEqual(ops, [], ops)
         self.assertIn("nv_rs_desktop=stage2", menu)
+        # the index still names it, but its file was deleted since the last depmod
+        result, ops, menu = self.retry(stock_depends="drm_kms_helper,drm", deleted_dep="drm_kms_helper")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("drm_kms_helper, a dependency of", result.stderr)
+        self.assertEqual(ops, [], ops)
         result, ops, menu = self.retry(stock_depends="drm_kms_helper,drm")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_missing_kernel_image_stops_before_the_entries_are_withdrawn(self):
+        result, ops, menu = self.retry(image=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no kernel image", result.stderr)
+        self.assertEqual(ops, [], ops)
+        self.assertIn("nv_rs_desktop=stage2", menu)
 
     def test_unsigned_opt_out_on_a_permissive_kernel_and_menu(self):
         result, ops, menu = self.retry(allow_unsigned=True)

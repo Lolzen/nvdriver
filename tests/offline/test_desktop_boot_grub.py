@@ -55,6 +55,7 @@ class DesktopBootGrubTests(unittest.TestCase):
             (work / "etc/default/grub").write_text(defaults)
             (work / "etc/default/grub.d/60-local.cfg").write_text(dropin)
             (work / "boot" / f"initrd.img-{os.uname().release}").touch()
+            (work / "boot" / f"vmlinuz-{os.uname().release}").touch()
             (work / "boot/grub/grub.cfg").write_text("menuentry Ubuntu {}\n")
             (work / "hooks.sh").write_text(HOOKS)
             result = subprocess.run(
