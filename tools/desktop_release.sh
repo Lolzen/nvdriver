@@ -116,16 +116,33 @@ nv_rs_stock_deps() { # nv_rs_stock_deps PATH (the stock nvidia-modeset.ko or nvi
         esac
     done
 }
-# Whether every dependency of the stock module PATH (nv_rs_stock_deps) is in kernel KVER's module tree or built into
-# it, as modprobe resolves it for that kernel without loading anything: the Stage 1 hook loads them at boot
-# (nv_rs_load_stock_deps) and stops before nvidia_rs when one is missing. Prints which and fails otherwise.
+# Whether every dependency of the stock module PATH (nv_rs_stock_deps) can be loaded on kernel KVER: modprobe resolves
+# it for that kernel without loading anything (--show-depends), and each module file it would insert is readable (its
+# index can still name a file that was deleted since the last depmod) or it is built in. The Stage 1 hook loads them at
+# boot (nv_rs_load_stock_deps) and stops before nvidia_rs when one is missing. Prints which and fails otherwise.
 nv_rs_stock_deps_installed() { # nv_rs_stock_deps_installed KVER PATH
-    local deps dep
+    local deps dep plan line found ko
     deps="$(nv_rs_stock_deps "$2")" || return 1
     for dep in ${deps}; do
-        if ! modprobe --dry-run --set-version="$1" "${dep}" > /dev/null 2>&1; then
-            echo "error: ${dep}, a dependency of $2, is not in the module tree of $1" \
-                "(modprobe --dry-run --set-version=$1 ${dep}); Stage 1 would stop before loading nvidia_rs" >&2
+        found=0
+        if plan="$(modprobe --dry-run --show-depends --set-version="$1" "${dep}" 2> /dev/null)"; then
+            found=1
+            while IFS= read -r line; do
+                case "${line}" in
+                    "insmod "*)
+                        ko="${line#insmod }"
+                        ko="${ko%% *}"
+                        [ -r "${ko}" ] || found=0
+                        ;;
+                    "builtin "*) ;;
+                esac
+            done <<< "${plan}"
+            [ -n "${plan}" ] || found=0
+        fi
+        if [ "${found}" = 0 ]; then
+            echo "error: ${dep}, a dependency of $2, cannot be loaded on $1 (modprobe --show-depends" \
+                "--set-version=$1 ${dep}: not found, or a module file it names is missing); Stage 1 would stop" \
+                "before loading nvidia_rs" >&2
             return 1
         fi
     done

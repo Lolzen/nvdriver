@@ -20,6 +20,7 @@ class DesktopInstallModules(unittest.TestCase):
             (work / "boot").mkdir()
             if initramfs:
                 (work / "boot/initramfs-test-kernel.img").touch()
+            (work / "boot/vmlinuz-test-kernel").touch()
             installed = work / "modules/test-kernel/updates/nvidia-rs"
             installed.mkdir(parents=True)
             signed = work / "signed"
