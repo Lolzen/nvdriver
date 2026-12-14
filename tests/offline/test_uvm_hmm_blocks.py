@@ -128,12 +128,28 @@ static bool retry;
 static int nv_rs_hmm_vma_check(struct mm_struct *mm, u64 addr, u64 *start, u64 *end, bool *writable, bool *io)
 {
     (void)mm;
-    assert(writable == NULL);
     if (addr < vma_start || addr >= vma_end)
         return -EFAULT;
     *start = vma_start; *end = vma_end; *io = vma_io;
+    if (writable)
+        *writable = true;
     return 0;
 }
+/* HMM H4c migration stays off (nv_rs_uvm_hmm_migration false): the pass must not reach it */
+struct nv_rs_uvm_deferred;
+struct nv_rs_hmm_devmem;
+struct nv_rs_hmm_migration;
+static void nv_rs_uvm_deferred_prealloc(struct nv_rs_uvm_deferred *d) { (void)d; assert(0); }
+static void nv_rs_uvm_deferred_migrate(u32 index, struct nv_rs_uvm_deferred *d, bool writable)
+{
+    (void)index; (void)d; (void)writable; assert(0);
+}
+static bool nv_rs_hmm_must_use_sysmem(struct mm_struct *mm, u64 addr) { (void)mm; (void)addr; assert(0); return true; }
+static void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset)
+{
+    (void)devmem; (void)offset; assert(0);
+}
+static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { assert(!m); }
 static int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *n, u64 start, u64 npages, bool write, u64 *pfns,
                                  unsigned long *seq)
 {
@@ -478,6 +494,7 @@ class HmmHostFixture(unittest.TestCase):
             definition("void nv_rs_uvm_hmm_tree_gone("),
             definition("static void nv_rs_uvm_hmm_blocks_free("),
             definition("static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block("),
+            line("static bool nv_rs_uvm_hmm_migration;"),
             definition("struct nv_rs_uvm_deferred {"),
             line("#define NV_RS_UVM_DEFERRED_MAX"),
             line("static struct nv_rs_uvm_deferred nv_rs_uvm_deferred["),

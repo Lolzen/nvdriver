@@ -717,7 +717,21 @@ impl SysmemPageTree {
         cached: bool,
         tlb: SplitTlb,
     ) -> bool {
-        let pte = mmu_v2::make_pte_4k_kind(phys, false, prot, cached, mmu_v2::PTE_KIND_PITCH);
+        self.map_page_4k_at(va, phys, false, prot, cached, tlb)
+    }
+
+    /// [`Self::map_page_4k_in`] for a page in system memory (`phys` a DMA address) or, with `is_video`, in video
+    /// memory (`phys` an offset).
+    fn map_page_4k_at(
+        &mut self,
+        va: u64,
+        phys: u64,
+        is_video: bool,
+        prot: Protection,
+        cached: bool,
+        tlb: SplitTlb,
+    ) -> bool {
+        let pte = mmu_v2::make_pte_4k_kind(phys, is_video, prot, cached, mmu_v2::PTE_KIND_PITCH);
         self.write_pte_4k_in(va, pte, tlb)
     }
 
@@ -2876,6 +2890,24 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_copy(
     }
 }
 
+/// The bytes of video memory HMM may place pages in on `gpu_id` (the client heap ends there): the size of its
+/// device-private range. 0 without an RM API node or GPU.
+///
+/// # Safety
+/// Caller holds the RM API node lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_vram_bytes(gpu_id: u32) -> u64 {
+    #[cfg(not(nv_rs_edu_guest))]
+    {
+        unsafe { crate::rmapi_node::hmm_vram_bytes(gpu_id) }
+    }
+    #[cfg(nv_rs_edu_guest)]
+    {
+        let _ = gpu_id;
+        0
+    }
+}
+
 /// Gives a root of [`nv_rs_uvm_hmm_vram_root_alloc`] back.
 ///
 /// # Safety
@@ -2923,11 +2955,39 @@ pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_map(
     writable: bool,
     slot: *mut HmmPteSlot,
 ) -> bool {
+    unsafe { deferred_map_at(index, dma, false, writable, slot) }
+}
+
+/// [`nv_rs_uvm_fault_deferred_map`] for a page migrated to the GPU's video memory at `offset` (HMM H4c): mapped
+/// cached, as every video memory page; 0 for `offset` is a valid page here, so the fault is cancelled only when the
+/// tree takes no mapping.
+///
+/// # Safety
+/// As [`nv_rs_uvm_fault_deferred_map`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_map_video(
+    index: u32,
+    offset: u64,
+    writable: bool,
+    slot: *mut HmmPteSlot,
+) -> bool {
+    unsafe { deferred_map_at(index, offset, true, writable, slot) }
+}
+
+/// The deferred fault at `index` mapped to `phys`: a DMA address (0 cancels) or, with `is_video`, a video memory
+/// offset; system memory uncached, video memory cached.
+unsafe fn deferred_map_at(
+    index: u32,
+    phys: u64,
+    is_video: bool,
+    writable: bool,
+    slot: *mut HmmPteSlot,
+) -> bool {
     let Some(Some(entry)) = deferred().get_mut(index as usize) else {
         return false;
     };
     entry.result = FaultMapResult::Cancel;
-    if dma == 0 {
+    if phys == 0 && !is_video {
         return false;
     }
     let Some(tree) = entry.tree() else {
@@ -2938,7 +2998,14 @@ pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_map(
     } else {
         Protection::ReadOnly
     };
-    if !tree.map_page_4k_in(entry.fault.page_va, dma, prot, false, SplitTlb::Unavailable) {
+    if !tree.map_page_4k_at(
+        entry.fault.page_va,
+        phys,
+        is_video,
+        prot,
+        is_video,
+        SplitTlb::Unavailable,
+    ) {
         return false;
     }
     let Some(pte) = tree.pte_4k_slot(entry.fault.page_va) else {

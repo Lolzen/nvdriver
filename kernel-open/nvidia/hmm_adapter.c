@@ -621,6 +621,12 @@ void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devme
     m->dst = migrate_pfn(page_to_pfn(dpage));
 }
 
+/* The video memory offset of the device page a _SAME migration found. */
+u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem)
+{
+    return PFN_PHYS(m->src >> MIGRATE_PFN_SHIFT) - devmem->pagemap.range.start;
+}
+
 /* migrate_vma_pages, after the copy: true when the page moved (the source is still marked to migrate). */
 bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m)
 {
@@ -702,6 +708,11 @@ u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, v
 
 void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset)
 {
+}
+
+u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem)
+{
+    return 0;
 }
 
 bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m)
