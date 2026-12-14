@@ -421,8 +421,14 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   `uvm_turing_ce.c:40-81,146-152,248-309` und `uvm_ampere_ce.c:60-116` (Teilung bei 0xFFFFFFFF, Flush nur auf der
   letzten Kopie, `DISABLE_PLC` auf C7B5), Konstanten und Methodenköpfe aus `gv100_ce_scrub`; Gate grün. Absprache mit
   dem Nutzer (2026-12-14): kein Selbsttest-Parameter im Treiber; der Kernel-CE-Kanal wird erst über die Migration
-  (H4c) auf der Karte geprüft, mit einem nvdiag-Fall in `wip-tools` (`wip/`, nicht vom Agenten geändert). Nächster
-  Schritt: H4b Teil 2, Absetzen/Warten auf `KernelCeChannel` nach RM `channelFillGpFifo`/`channelWaitForFinishPayload`.
+  (H4c) auf der Karte geprüft, mit einem nvdiag-Fall in `wip-tools` (`wip/`, nicht vom Agenten geändert).
+  Korrektur: `ff5fa381` fehlte `pub mod ce_copy;` in `gpu.rs`, der grüne Gate hat `ce_copy` nicht kompiliert;
+  nachgetragen in `cba663b5`. H4b Teil 2 (`161ffb2c`): `ga10x_kchan::copy_wait`, eine Kopie auf einem Kanal mit
+  CeUtils-Layout wie Stock CPU-RM (`_ceutilsSubmitPushBuffer`, `channelFillCePb`, `channelFillGpFifo`,
+  `channelWaitForFinishPayload`): 0x64-Byte-Block je GPFIFO-Eintrag, GP_PUT in USERD, Work-Submit-Token an
+  `NOTIFY_CHANNEL_PENDING` (BAR0 0xB80090, Turing bis Ada; Hopper+ abgelehnt), Warten auf die Finish-Payload (4 s).
+  Noch ohne Aufrufer und ohne gebundene `KchanConfig`, der Kanal wird also weiter nie gebaut. Gate läuft
+  (`review/uvm-hmm-h4` `451181c4`). Danach H4b Teil 3: Grafikspeicher-Blöcke für HMM und die `KchanConfig`.
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad

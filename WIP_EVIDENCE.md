@@ -66,9 +66,10 @@ für `wip-stuff2`.
 - **[OFF] HMM H4a (Device-Private-Pagemap, ohne Aufrufer), `pr/uvm-hmm-h4` `6b612dd7`:** Review-Gate Run 49185794383
   auf `review/uvm-hmm-h4` `2acfb4f7` grün. Kein Verhalten geändert (kein Aufrufer).
 - **[OFF] HMM H4b Teil 1 (CE-Kopier-Kodierung, ohne Aufrufer), `pr/uvm-hmm-h4` `ff5fa381`:** Review-Gate Run
-  49187950883 auf `review/uvm-hmm-h4` `ab0d89a1` grün (Vektoren in `ce_copy_tests.rs`, von Hand aus den Stock-Quellen
-  abgeleitet, kein [O]-Orakel). Kein Verhalten geändert (kein Aufrufer). Kein [HW]-Beleg: der Kernel-CE-Kanal lief
-  noch nie auf der Karte; geprüft wird er mit H4c über einen nvdiag-Fall in `wip-tools`.
+  49187950883 auf `review/uvm-hmm-h4` `ab0d89a1` grün, **belegt aber nichts über `ce_copy`**: der Commit hat
+  `pub mod ce_copy;` in `src/nvidia/src/gpu.rs` nicht enthalten, das Modul und seine Tests wurden also nicht
+  kompiliert (nachgetragen in `cba663b5`). Der Gate mit dem Modul läuft mit H4b Teil 2. Kein [HW]-Beleg: der
+  Kernel-CE-Kanal lief noch nie auf der Karte; geprüft wird er mit H4c über einen nvdiag-Fall in `wip-tools`.
 
 - **[OFF] Gate `wip-stuff2` `7f553869`** (master `cb9e2f66`, modeset-bridge `b666d709`): Run 49183958068 grün.
   Die [HW]-Belege vom 2026-12-14 gelten für den Treiber-Code `f3b0c627`; neu hinzu kommt nur master #1503 (GV100-HBM)
