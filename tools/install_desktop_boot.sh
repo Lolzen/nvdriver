@@ -101,6 +101,14 @@ if [ "${NV_RS_FORM}" = 615 ]; then
     for module in "${STOCK_MODESET}" "${STOCK_DRM}"; do
         nv_rs_stock_deps "${module}" > /dev/null || exit 1
     done
+    # Stage 1 cannot boot the GPU without the release's GSP-RM firmware: checked before the entries are withdrawn
+    # (1b), so the operator can install it and run again with the earlier desktop entry still offered.
+    MISSING_RELEASE_FW="$(nv_rs_release_fw_missing "${KVER}" "${NV_RS_FORM}" "${NV_RS_RELEASE}")"
+    if [ -n "${MISSING_RELEASE_FW}" ]; then
+        echo "error: GSP-RM ${NV_RS_RELEASE} firmware missing under /lib/firmware:${MISSING_RELEASE_FW}" \
+            "(installed by the ${NV_RS_RELEASE} driver itself); Stage 1 cannot boot the GPU without it" >&2
+        exit 1
+    fi
     STOCK_DESC="$(dirname "${STOCK_MODESET}")"
 else
     # 580 also installs Stage 2, which loads no stock module: without readable stock modules at their canonical
@@ -130,7 +138,7 @@ echo "=== 1. MOK-signing ${#desktop_modules[@]} nvidia_rs modules ==="
 # which have no quotes) nor those the menu and its source offer now, which load the replaced modules until the menu
 # is regenerated.
 NV_RS_ENTRY_CMDLINES=("/vmlinuz-${KVER} ro ${KERNEL_CMDLINE}")
-mapfile -t -O 1 NV_RS_ENTRY_CMDLINES < <(nv_rs_published_cmdlines)
+nv_rs_add_published_cmdlines || exit 1
 if [ "${NV_RS_ALLOW_UNSIGNED:-0}" = 1 ]; then
     nv_rs_unsigned_allowed || exit 1
     echo "note: NV_RS_ALLOW_UNSIGNED=1: the entries load unsigned modules; an entry that enforces signatures" \
@@ -162,10 +170,10 @@ published_has() { # published_has PATTERN: the generated menu boots an entry mat
 # install for a newer kernel leaves the older kernel's entries published). Without a hook (an interrupted uninstall
 # removes it before the menu source and regenerates the menu last) the entries still offered have no known owner:
 # they may select another kernel, which the hook installed below refuses, so they are withdrawn the same way
-# (nv_rs_entries_withdrawn).
-if nv_rs_entries_withdrawn "${NV_RS_FORM}" "${NV_RS_RELEASE}" "${KVER}"; then
+# (nv_rs_entries_withdrawn). A 580 hook that binds another GPU than this install's is withdrawn as well.
+if nv_rs_entries_withdrawn "${NV_RS_FORM}" "${NV_RS_RELEASE}" "${KVER}" "${PCI_BDF}"; then
     if [ -f "${NV_RS_BOOT_HOOK}" ]; then
-        HOOK_DESC="the installed boot hook (${HOOK_FORM} ${HOOK_VER}, kernel ${HOOK_KVER:-?})"
+        HOOK_DESC="the installed boot hook (${HOOK_FORM} ${HOOK_VER}, kernel ${HOOK_KVER:-?}, GPU ${HOOK_TARGET:-?})"
     else
         HOOK_DESC="no installed boot hook"
     fi
@@ -558,12 +566,6 @@ if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
             echo "               --chip gb202 --out-dir /lib/firmware/nvidia"
         fi
     fi
-fi
-MISSING_RELEASE_FW="$(nv_rs_release_fw_missing "${KVER}" "${NV_RS_FORM}" "${NV_RS_RELEASE}")"
-if [ -n "${MISSING_RELEASE_FW}" ]; then
-    echo ""
-    echo "WARNING: GSP-RM ${NV_RS_RELEASE} firmware missing under /lib/firmware:${MISSING_RELEASE_FW}"
-    echo "         (installed by the ${NV_RS_RELEASE} driver itself); Stage 1 cannot boot the GPU without it."
 fi
 echo ""
 echo "Installed cleanly for driver ${NV_RS_RELEASE}. Permanent default remains entry 0 (stock ${GRUB_DIST} + stock nvidia)."

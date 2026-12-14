@@ -127,9 +127,11 @@ nv_rs_load_stock_deps() { # nv_rs_load_stock_deps PATH (as nv_rs_stock_deps)
     done
 }
 
+# The firmware root request_firmware searches; NV_RS_FIRMWARE_DIR overrides it for the offline tests, whose sandbox
+# cannot write /lib/firmware.
 fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH (the request_firmware search path)
-    local dir
-    for dir in "/lib/firmware/updates/$1" "/lib/firmware/updates" "/lib/firmware/$1" "/lib/firmware"; do
+    local dir root="${NV_RS_FIRMWARE_DIR:-/lib/firmware}"
+    for dir in "${root}/updates/$1" "${root}/updates" "${root}/$1" "${root}"; do
         if [ -r "${dir}/$2" ] || [ -r "${dir}/$2.zst" ] || [ -r "${dir}/$2.xz" ]; then
             return 0
         fi
@@ -191,6 +193,12 @@ nv_rs_hook_kernel() {
     sed -n 's/^INSTALL_KVER=\(.*\)$/\1/p' "${NV_RS_BOOT_HOOK}" | head -n 1
 }
 
+# Prints the GPU the installed boot hook binds (its PCI_BDF=), nothing without one.
+nv_rs_hook_target() {
+    [ -f "${NV_RS_BOOT_HOOK}" ] || return 0
+    sed -n 's/^PCI_BDF=\(.*\)$/\1/p' "${NV_RS_BOOT_HOOK}" | head -n 1
+}
+
 # 0 when an installed boot hook loads another form than FORM, or for 615 another release than RELEASE: it would
 # refuse a bridge of FORM/RELEASE. Sets HOOK_FORM and HOOK_VER (empty without a hook).
 nv_rs_hook_differs() { # nv_rs_hook_differs FORM RELEASE
@@ -205,13 +213,20 @@ nv_rs_hook_differs() { # nv_rs_hook_differs FORM RELEASE
 # new hook refuses), or both are 615 and the hook was written for another kernel (a 615 hook loads nothing in a kernel
 # other than its INSTALL_KVER, whose stock modules it pins). A 580 hook loads from the booted kernel's module tree
 # whatever kernel it was written for, so the entries of another kernel keep working with the hook a 580 install
-# writes and stay published until its final regeneration. Sets HOOK_FORM, HOOK_VER and HOOK_KVER.
-nv_rs_entries_withdrawn() { # nv_rs_entries_withdrawn FORM RELEASE KVER
+# writes and stay published until its final regeneration, as long as that hook binds the same GPU (PCI_BDF): with
+# another target an entry of another kernel would run a hook that may not bind there, so they are withdrawn. Sets
+# HOOK_FORM, HOOK_VER, HOOK_KVER and HOOK_TARGET.
+nv_rs_entries_withdrawn() { # nv_rs_entries_withdrawn FORM RELEASE KVER PCI_BDF
     HOOK_KVER="$(nv_rs_hook_kernel)"
+    HOOK_TARGET="$(nv_rs_hook_target)"
     if nv_rs_hook_differs "$1" "$2" || [ ! -f "${NV_RS_BOOT_HOOK}" ]; then
         return 0
     fi
-    [ "$1" != 580 ] && [ "${HOOK_KVER}" != "$3" ]
+    if [ "$1" = 580 ]; then
+        [ "${HOOK_TARGET}" != "$4" ]
+    else
+        [ "${HOOK_KVER}" != "$3" ]
+    fi
 }
 
 nv_rs_init_system() { # prints systemd or runit
@@ -519,20 +534,60 @@ nv_rs_cmdline_enforces_signatures() { # nv_rs_cmdline_enforces_signatures TEXT
     nv_rs_kernel_cmdline_enforces_signatures "$(nv_rs_grub_loader_cmdline "${NV_RS_GRUB_WORDS[@]}")"
 }
 
-# Prints the argument text of the linux command (the image first, as GRUB reads it: nv_rs_cmdline_enforces_signatures)
-# of each nvidia_rs desktop entry (nv_rs_desktop=) of the menu GRUB boots and of the managed source its next
-# regeneration publishes, one entry per line: the entries that load the installed modules. The text is printed as
-# written, without the command word: quoting and blanks are GRUB's to evaluate.
-nv_rs_published_cmdlines() {
+# Adds to NV_RS_ENTRY_CMDLINES the argument text of the linux command (the image first, as GRUB reads it:
+# nv_rs_cmdline_enforces_signatures) of each nvidia_rs desktop entry (nv_rs_desktop=) of the menu GRUB boots and of
+# the managed source its next regeneration publishes: the entries that load the installed modules. The text is kept
+# as written, without the command word: quoting and blanks are GRUB's to evaluate. GRUB reads a command on as long as
+# a line ends in an unescaped backslash (an odd number of them), so the lines of such a command are taken together,
+# with their backslash and line break, which nv_rs_cmdline_enforces_signatures evaluates as GRUB does or refuses.
+# Fails with a message when a menu file exists but cannot be read: a scan that missed its entries would let the
+# unsigned opt-out pass an entry that enforces signatures. A scan without managed entries adds nothing and succeeds.
+nv_rs_add_published_cmdlines() {
     local file
     for file in "${NV_RS_GRUB_CFG:-}" /boot/grub/grub.cfg /boot/grub2/grub.cfg /etc/grub.d/42_nvidia_rs; do
         if [ -z "${file}" ] || [ ! -f "${file}" ]; then continue; fi
-        awk '$1 ~ /^linux(16|efi)?$/ && /nv_rs_desktop=/ { sub(/^[ \t]*[^ \t]+[ \t]*/, ""); print }' "${file}"
+        if ! nv_rs_add_published_from "${file}" 2>/dev/null; then
+            echo "error: cannot read ${file}, whose boot entries may load these modules" >&2
+            return 1
+        fi
     done
 }
 
+# nv_rs_add_published_cmdlines for one menu file; fails when FILE cannot be opened.
+nv_rs_add_published_from() { # nv_rs_add_published_from FILE
+    local line cmd="" more=0 trail
+    {
+        while IFS= read -r line || [ -n "${line}" ]; do
+            if [ "${more}" = 1 ]; then cmd+=$'\n'"${line}"; else cmd="${line}"; fi
+            trail="${line##*[!\\]}"
+            if [ $((${#trail} % 2)) = 1 ]; then
+                more=1
+                continue
+            fi
+            more=0
+            nv_rs_add_published_command "${cmd}"
+        done
+        # a command whose last line ends in a backslash still counts
+        if [ "${more}" = 1 ]; then nv_rs_add_published_command "${cmd}"; fi
+    } < "${file}"
+}
+
+# Adds the argument text of the GRUB command CMD (its lines joined) when it is a linux command of an nvidia_rs entry.
+nv_rs_add_published_command() { # nv_rs_add_published_command CMD
+    local rest="${1#"${1%%[![:blank:]]*}"}" word
+    word="${rest%%[[:space:]]*}"
+    case "${word}" in
+        linux | linux16 | linuxefi) ;;
+        *) return 0 ;;
+    esac
+    [[ "$1" == *nv_rs_desktop=* ]] || return 0
+    rest="${rest#"${word}"}"
+    NV_RS_ENTRY_CMDLINES+=("${rest#"${rest%%[![:blank:]]*}"}")
+}
+
 # The linux-command argument text (nv_rs_cmdline_enforces_signatures) of the boot entries that load the modules the
-# caller installs: the ones it publishes and nv_rs_published_cmdlines. Set by the caller before nv_rs_unsigned_allowed.
+# caller installs: the ones it publishes and nv_rs_add_published_cmdlines. Set by the caller before
+# nv_rs_unsigned_allowed.
 NV_RS_ENTRY_CMDLINES=()
 
 # Signing is required. NV_RS_ALLOW_UNSIGNED=1 is the operator's explicit statement that the modules may stay

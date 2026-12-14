@@ -77,14 +77,15 @@ HEADER = "#!/bin/sh\nexec tail -n +3 $0\n# Managed by tools/install_desktop_boot
 @unittest.skipUnless(sandbox_works(), "requires bubblewrap and a usable namespace")
 class DesktopInstallRetryTests(unittest.TestCase):
     def retry(self, fail_update_at=0, after_uninstall=False, source_left=False, grub_cmdline="",
-              published_arguments="", allow_unsigned=False):
+              published_arguments="", allow_unsigned=False, firmware=True):
         """Run the installer on the state an interrupted earlier run left, with /boot/grub/grub.cfg still offering
         Stage 2 (the menu was not regenerated). By default an interrupted install: /etc/grub.d/42_nvidia_rs already
         without Stage 2 (the filtered source was moved into place) and the earlier 615.71.09 hook installed. With
         after_uninstall, an interrupted uninstall: the hook is gone, and the source too unless source_left (the
         uninstall removes the hook first). GRUB_CMDLINE is /etc/default/grub's GRUB_CMDLINE_LINUX, PUBLISHED_ARGUMENTS
         are on the published Stage 1 entry's command line. With allow_unsigned, NV_RS_ALLOW_UNSIGNED=1 on a running
-        kernel that loads unsigned modules (lockdown none, no Secure Boot, no sig_enforce)."""
+        kernel that loads unsigned modules (lockdown none, no Secure Boot, no sig_enforce). Without firmware, the
+        release's GSP-RM firmware is missing."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             for directory in ("tools", "etc/default/grub.d", "etc/grub.d", "etc/udev/rules.d",
@@ -96,6 +97,10 @@ class DesktopInstallRetryTests(unittest.TestCase):
                 module.touch()
             for name in ("nvidia-modeset.ko", "nvidia-drm.ko"):
                 (work / "stock" / name).touch()
+            (work / "firmware" / "nvidia" / RELEASE).mkdir(parents=True)
+            if firmware:
+                for name in ("gsp_ga10x.bin", "ucodes_ga10x.bin"):
+                    (work / "firmware" / "nvidia" / RELEASE / name).touch()
             for script in ("install_desktop_boot.sh", "desktop_release.sh"):
                 shutil.copyfile(ROOT / "tools" / script, work / "tools" / script)
             (work / "tools/sign_modules.sh").write_text("exit 0\n")
@@ -123,6 +128,7 @@ class DesktopInstallRetryTests(unittest.TestCase):
                  "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
                  "--setenv", "NV_RS_ALLOW_UNSIGNED", "1" if allow_unsigned else "0",
                  "--setenv", "NV_RS_DRIVER_VERSION", RELEASE,
+                 "--setenv", "NV_RS_FIRMWARE_DIR", "/work/firmware",
                  "--setenv", "FAIL_UPDATE_AT", str(fail_update_at),
                  "--setenv", "BASH_ENV", "/work/hooks.sh",
                  "/bin/bash", "/work/tools/install_desktop_boot.sh"],
@@ -177,6 +183,15 @@ class DesktopInstallRetryTests(unittest.TestCase):
                 else:
                     self.assertIn("nv_rs_desktop=stage1", menu)
                     self.assertNotIn("nv_rs_desktop=stage2", menu)
+
+    def test_missing_release_firmware_stops_before_the_entries_are_withdrawn(self):
+        # Stage 1 cannot boot the GPU without it: the install stops while the earlier entries are still offered.
+        result, ops, menu = self.retry(firmware=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("firmware missing", result.stderr)
+        self.assertEqual(ops, [], ops)
+        self.assertIn("nv_rs_desktop=stage1", menu)
+        self.assertIn("nv_rs_desktop=stage2", menu)
 
     def test_unsigned_opt_out_on_a_permissive_kernel_and_menu(self):
         result, ops, menu = self.retry(allow_unsigned=True)
