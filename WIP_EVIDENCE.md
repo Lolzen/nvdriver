@@ -55,6 +55,9 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **Struktureller Bruch (klein):** `pr/uvm-hmm-h4` `efca9498` gemergt: auf GSP-GPUs kein eigenes RC und keine eigene
+  Xid 31 mehr für abgebrochene Faults (Stock-Parität). Betrifft H3e/H4 (Xid-Zählung in nvdiag 24/26); vor dem grünen
+  Gate gemergt.
 - **[HW] nvdiag 26 unter Stock (`nvd26`, 23:14, Stock 615.71.09, Kernel 7.3.1_1), Vergleichslauf HMM H4:**
   `hmm_migrate_check` RESULT PASS (GPU zuerst, 8 CPU/GPU-Runden, CPU zuerst, `munmap` mit Seiten auf der GPU,
   Kindprozess mit 64 MiB endet sauber), `hmm_check` PASS (read-only → 700). Taint 12288 vorher/nachher, kein WARN.

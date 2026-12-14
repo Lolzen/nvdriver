@@ -3018,6 +3018,21 @@ unsafe fn deferred_map_at(
     true
 }
 
+/// The cancelled fault the fault worker recovers and logs (`uvm_node.c` `nv_rs_uvm_fault_cancelled`: RC and Xid 31),
+/// or none (`(0, 0, 0)`) on a GPU GSP-RM runs. Stock UVM only cancels a fatal fault and leaves the recovery to RM
+/// ("cancel all faults to trigger RC", `uvm_gpu_replayable_faults.c:2662, :2953`, 615.71.09); with GSP-RM that RM is
+/// the firmware, which recovers the channel and reports it once (`RC_TRIGGERED`, and `OS_ERROR_LOG`, the one Xid 31
+/// CPU-RM prints: `kernel_gsp.c` `_kgspRpcOsErrorLog`). nvdriver's own recovery (`rc_recover_fault`) works on the
+/// native engines only: on such a GPU it changed nothing and logged one extra Xid 31 per cancelled batch (54 and 106
+/// lines where stock logs 1, nvdiag 24).
+fn cancel_report(gpu_id: u32, inst_ptr: u64, va: u64) -> (u32, u64, u64) {
+    if crate::ga10x::is_ga10x(gpu_id) {
+        (0, 0, 0)
+    } else {
+        (gpu_id, inst_ptr, va)
+    }
+}
+
 /// Ends the deferred pass: the held batch of every fault ring replays or cancels with its deferred
 /// faults' results (one never decided is cancelled), and the queue empties. Returns the pages
 /// mapped; the first cancelled fault goes to the outputs as `nv_rs_uvm_service_replayable_faults`
@@ -3053,7 +3068,7 @@ pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_complete(
     }
     let (gpu_id, inst_ptr, va) = done
         .first_cancelled
-        .map_or((0, 0, 0), |(gpu, fault)| (gpu, fault.inst_ptr, fault.page_va));
+        .map_or((0, 0, 0), |(gpu, fault)| cancel_report(gpu, fault.inst_ptr, fault.page_va));
     unsafe {
         ptr::write(replays_out, done.replays);
         ptr::write(cancelled_gpu_id_out, gpu_id);
@@ -3103,14 +3118,16 @@ pub unsafe extern "C" fn nv_rs_uvm_service_replayable_faults(
                 );
             }
             if let Some(fatal) = summary.first_cancelled {
+                let (gpu_id, inst_ptr, va) =
+                    cancel_report(cancelled_gpu_id, fatal.inst_ptr, fatal.page_va);
                 if !cancelled_gpu_id_out.is_null() {
-                    ptr::write(cancelled_gpu_id_out, cancelled_gpu_id);
+                    ptr::write(cancelled_gpu_id_out, gpu_id);
                 }
                 if !cancelled_inst_ptr_out.is_null() {
-                    ptr::write(cancelled_inst_ptr_out, fatal.inst_ptr);
+                    ptr::write(cancelled_inst_ptr_out, inst_ptr);
                 }
                 if !cancelled_va_out.is_null() {
-                    ptr::write(cancelled_va_out, fatal.page_va);
+                    ptr::write(cancelled_va_out, va);
                 }
             }
             summary.raw_fetched
