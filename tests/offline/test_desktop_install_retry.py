@@ -186,7 +186,10 @@ class DesktopInstallRetryTests(unittest.TestCase):
     def test_unsigned_opt_out_refused_when_an_entry_enforces_signatures(self):
         # The running kernel loads unsigned modules, but the entry this install publishes (GRUB_CMDLINE_LINUX) or the
         # one the menu already offers would refuse them: nothing is withdrawn, replaced or regenerated.
-        for grub_cmdline, published in (("quiet module.sig_enforce=1", ""), ("quiet", "lockdown=integrity ")):
+        # GRUB removes the quotes in either before the kernel reads the arguments.
+        for grub_cmdline, published in (("quiet module.sig_enforce=1", ""), ("quiet", "lockdown=integrity "),
+                                        ("quiet module.sig_enforce='1'", ""), ("quiet 'lockdown=integrity'", ""),
+                                        ("quiet", "'module.sig_enforce=1' ")):
             with self.subTest(grub_cmdline=grub_cmdline, published=published):
                 result, ops, menu = self.retry(grub_cmdline=grub_cmdline, published_arguments=published,
                                                allow_unsigned=True)

@@ -126,9 +126,10 @@ KERNEL_CMDLINE="$(
 echo "=== 1. MOK-signing ${#desktop_modules[@]} nvidia_rs modules ==="
 # Signing is required (a missing key stops here, before anything changes) unless NV_RS_ALLOW_UNSIGNED=1 on a kernel
 # that loads unsigned modules, and no entry that loads these modules enforces signatures: neither the entries this
-# install publishes (their command line is KERNEL_CMDLINE) nor those the menu and its source offer now, which load
-# the replaced modules until the menu is regenerated.
-NV_RS_ENTRY_CMDLINES=("${KERNEL_CMDLINE}")
+# install publishes (KERNEL_CMDLINE is written into their linux line as GRUB text, after the image and root= ro,
+# which have no quotes) nor those the menu and its source offer now, which load the replaced modules until the menu
+# is regenerated.
+NV_RS_ENTRY_CMDLINES=("/vmlinuz-${KVER} ro ${KERNEL_CMDLINE}")
 mapfile -t -O 1 NV_RS_ENTRY_CMDLINES < <(nv_rs_published_cmdlines)
 if [ "${NV_RS_ALLOW_UNSIGNED:-0}" = 1 ]; then
     nv_rs_unsigned_allowed || exit 1
@@ -156,13 +157,13 @@ withdraw_entries() { # withdraw_entries AWK_TITLE_PATTERN
 published_has() { # published_has PATTERN: the generated menu boots an entry matching PATTERN
     [ -f "${NV_RS_GRUB_CFG}" ] && grep -q "$1" "${NV_RS_GRUB_CFG}"
 }
-# The hook is global and the 615 hook pins the stock modules of the kernel it was written for: a hook for another
-# kernel is replaced like one for another release. Without a hook (an interrupted uninstall removes it before the
-# menu source and regenerates the menu last) the entries still offered have no known owner: they may select another
-# kernel, which the hook installed below refuses, so they are withdrawn the same way.
-HOOK_KVER="$(nv_rs_hook_kernel)"
-if nv_rs_hook_differs "${NV_RS_FORM}" "${NV_RS_RELEASE}" || [ ! -f "${NV_RS_BOOT_HOOK}" ] \
-    || [ "${HOOK_KVER}" != "${KVER}" ]; then
+# The hook is global and the 615 hook pins the stock modules of the kernel it was written for: for 615 a hook for
+# another kernel is replaced like one for another release (a 580 hook loads the booted kernel's modules, so a 580
+# install for a newer kernel leaves the older kernel's entries published). Without a hook (an interrupted uninstall
+# removes it before the menu source and regenerates the menu last) the entries still offered have no known owner:
+# they may select another kernel, which the hook installed below refuses, so they are withdrawn the same way
+# (nv_rs_entries_withdrawn).
+if nv_rs_entries_withdrawn "${NV_RS_FORM}" "${NV_RS_RELEASE}" "${KVER}"; then
     if [ -f "${NV_RS_BOOT_HOOK}" ]; then
         HOOK_DESC="the installed boot hook (${HOOK_FORM} ${HOOK_VER}, kernel ${HOOK_KVER:-?})"
     else

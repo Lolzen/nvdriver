@@ -87,12 +87,21 @@ class ReloadSignaturePolicyTests(unittest.TestCase):
         self.assertTrue(self.replaced(ops), result.stdout + result.stderr)
 
     def test_unsigned_replacement_refused_for_an_enforcing_entry(self):
-        for arguments in ("quiet module.sig_enforce=1", "lockdown=integrity"):
+        # GRUB removes the quotes before the kernel reads the arguments.
+        for arguments in ("quiet module.sig_enforce=1", "lockdown=integrity", "quiet 'module.sig_enforce=1'",
+                          "module.sig_enforce='1'", 'lockdown="integrity"'):
             with self.subTest(arguments=arguments):
                 result, ops = self.reload(arguments)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("enforces signatures", result.stderr)
                 self.assertEqual(ops, [], ops)
+
+    def test_unsigned_replacement_refused_for_an_entry_grub_evaluates_at_boot(self):
+        # A variable's value is GRUB's state when the entry boots: it may hold an enforcing argument.
+        result, ops = self.reload("quiet $extra_cmdline")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("depends on how GRUB evaluates", result.stderr)
+        self.assertEqual(ops, [], ops)
 
 
 if __name__ == "__main__":

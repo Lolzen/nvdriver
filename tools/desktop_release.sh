@@ -199,6 +199,21 @@ nv_rs_hook_differs() { # nv_rs_hook_differs FORM RELEASE
     [ "${HOOK_FORM}" != "$1" ] || { [ "$1" = 615 ] && [ "${HOOK_VER}" != "$2" ]; }
 }
 
+# 0 when the nvidia_rs entries the menu offers are withdrawn before an install of FORM/RELEASE for kernel KVER
+# replaces anything: the installed hook would refuse what the install puts in its place (nv_rs_hook_differs), there is
+# no hook (an interrupted uninstall removes it first: the entries left have no known owner and may select a kernel the
+# new hook refuses), or both are 615 and the hook was written for another kernel (a 615 hook loads nothing in a kernel
+# other than its INSTALL_KVER, whose stock modules it pins). A 580 hook loads from the booted kernel's module tree
+# whatever kernel it was written for, so the entries of another kernel keep working with the hook a 580 install
+# writes and stay published until its final regeneration. Sets HOOK_FORM, HOOK_VER and HOOK_KVER.
+nv_rs_entries_withdrawn() { # nv_rs_entries_withdrawn FORM RELEASE KVER
+    HOOK_KVER="$(nv_rs_hook_kernel)"
+    if nv_rs_hook_differs "$1" "$2" || [ ! -f "${NV_RS_BOOT_HOOK}" ]; then
+        return 0
+    fi
+    [ "$1" != 580 ] && [ "${HOOK_KVER}" != "$3" ]
+}
+
 nv_rs_init_system() { # prints systemd or runit
     if [ -d /run/systemd/system ]; then
         echo systemd
@@ -285,58 +300,248 @@ nv_rs_signature_required() {
     [ "${sb}" = 1 ]
 }
 
-# Prints the first argument of the kernel command line CMDLINE that makes that boot load only signed modules, and
-# fails when there is none: module.sig_enforce set anywhere on it (bare is true, a value as kstrtobool reads it; the
-# parameter is bool_enable_only, so a later false does not clear it: kernel/module/signing.c, kernel/params.c, names
-# compared with - and _ alike) or lockdown=integrity|confidentiality (security/lockdown/lockdown.c; module_sig_check
-# refuses unsigned modules from integrity up). Secure Boot and CONFIG_MODULE_SIG_FORCE are not on the command line:
-# nv_rs_signature_required reads them from the running kernel, the one the entries boot.
-nv_rs_cmdline_enforces_signatures() { # nv_rs_cmdline_enforces_signatures CMDLINE
-    local - tok name value
-    set -f
-    for tok in $1; do
-        tok="${tok//\"/}"
-        name="${tok%%=*}"
-        value=""
-        case "${tok}" in *=*) value="${tok#*=}" ;; esac
-        case "${name//-/_}" in
+# The words GRUB's `linux` command receives from its argument text TEXT, in NV_RS_GRUB_WORDS, as GRUB evaluates them
+# (grub-core/script/yylex.l and grub_script_arglist_to_argv in script/execute.c): blanks (space, tab) separate words,
+# a word that starts with # starts a comment to the end of the line; single quotes keep their text, double quotes
+# take \$ \\ \" (and drop \newline), keep any other backslash; outside quotes \c is c. Quoted text is wildcard-escaped
+# and the whole word unescaped again (\xHH stays), so quoted text arrives unchanged. Sets NV_RS_GRUB_WHY and fails (2)
+# for text
+# whose words depend on GRUB's state when the entry boots, which this cannot know: a variable ($, also in double
+# quotes), an unterminated quote, a line break or a trailing backslash, the control characters | & ; < > { }, and a
+# word GRUB may expand as a path pattern (it starts with / ( or * and has a wildcard or a backslash: commands/
+# wildcard.c, whose unescape differs in \xHH at the end).
+nv_rs_grub_words() { # nv_rs_grub_words TEXT
+    local LC_ALL=C s="$1" i=0 j n c q e w
+    n=${#s}
+    NV_RS_GRUB_WORDS=()
+    NV_RS_GRUB_WHY=""
+    while :; do
+        while [ "${i}" -lt "${n}" ] && [[ "${s:i:1}" == [$' \t'] ]]; do i=$((i + 1)); done
+        if [ "${i}" -ge "${n}" ] || [ "${s:i:1}" = "#" ]; then return 0; fi
+        e=""
+        while [ "${i}" -lt "${n}" ]; do
+            c="${s:i:1}"
+            q=""
+            case "${c}" in
+                ' ' | $'\t') break ;;
+                \\)
+                    if [ $((i + 1)) -ge "${n}" ] || [ "${s:i+1:1}" = $'\n' ]; then
+                        NV_RS_GRUB_WHY="a trailing backslash"
+                        return 2
+                    fi
+                    e+="${s:i:2}"
+                    i=$((i + 2))
+                    continue
+                    ;;
+                "'")
+                    j=$((i + 1))
+                    while [ "${j}" -lt "${n}" ] && [ "${s:j:1}" != "'" ]; do q+="${s:j:1}"; j=$((j + 1)); done
+                    if [ "${j}" -ge "${n}" ]; then NV_RS_GRUB_WHY="an unterminated quote"; return 2; fi
+                    i=$((j + 1))
+                    ;;
+                '"')
+                    j=$((i + 1))
+                    while :; do
+                        if [ "${j}" -ge "${n}" ]; then NV_RS_GRUB_WHY="an unterminated quote"; return 2; fi
+                        c="${s:j:1}"
+                        case "${c}" in
+                            '"') break ;;
+                            '$') NV_RS_GRUB_WHY="a GRUB variable"; return 2 ;;
+                            \\)
+                                case "${s:j+1:1}" in
+                                    '$' | '"' | \\) q+="${s:j+1:1}"; j=$((j + 2)); continue ;;
+                                    $'\n') j=$((j + 2)); continue ;;
+                                esac
+                                ;;
+                        esac
+                        q+="${c}"
+                        j=$((j + 1))
+                    done
+                    i=$((j + 1))
+                    ;;
+                '$') NV_RS_GRUB_WHY="a GRUB variable"; return 2 ;;
+                '|' | '&' | ';' | '<' | '>' | '{' | '}' | $'\n') NV_RS_GRUB_WHY="GRUB syntax (${c@Q})"; return 2 ;;
+                *)
+                    e+="${c}"
+                    i=$((i + 1))
+                    continue
+                    ;;
+            esac
+            # wildcard_escape: \ * ? escaped, \xHH kept
+            j=0
+            while [ "${j}" -lt "${#q}" ]; do
+                c="${q:j:1}"
+                if [ "${c}" = \\ ] && [[ "${q:j+1:3}" == x[0-9a-fA-F][0-9a-fA-F] ]]; then
+                    e+="${q:j:4}"
+                    j=$((j + 4))
+                    continue
+                fi
+                case "${c}" in \\ | '*' | '?') e+=\\ ;; esac
+                e+="${c}"
+                j=$((j + 1))
+            done
+        done
+        if [[ "${e}" == [/\(*]* && "${e}" == *[\\*?]* ]]; then
+            NV_RS_GRUB_WHY="a GRUB path pattern (${e@Q})"
+            return 2
+        fi
+        # wildcard_unescape: \c is c, \xHH stays
+        w=""
+        j=0
+        while [ "${j}" -lt "${#e}" ]; do
+            c="${e:j:1}"
+            if [ "${c}" = \\ ]; then
+                if [[ "${e:j+1:3}" == x[0-9a-fA-F][0-9a-fA-F] ]]; then
+                    w+="${e:j:4}"
+                    j=$((j + 4))
+                    continue
+                fi
+                j=$((j + 1))
+                c="${e:j:1}"
+            fi
+            w+="${c}"
+            j=$((j + 1))
+        done
+        NV_RS_GRUB_WORDS+=("${w}")
+    done
+}
+
+# The kernel command line GRUB's `linux` command builds from the words WORD... (the image first): BOOT_IMAGE= and the
+# words separated by spaces, each \ ' " escaped with a backslash (\xHH stays) and a word with a space in double quotes
+# (grub_create_loader_cmdline, grub-core/lib/cmdline.c; loader/i386/linux.c).
+nv_rs_grub_loader_cmdline() { # nv_rs_grub_loader_cmdline WORD...
+    local LC_ALL=C w out="BOOT_IMAGE=" sep="" j c x
+    for w in "$@"; do
+        x=""
+        j=0
+        while [ "${j}" -lt "${#w}" ]; do
+            c="${w:j:1}"
+            if [ "${c}" = \\ ] && [[ "${w:j+1:3}" == x[0-9a-fA-F][0-9a-fA-F] ]]; then
+                x+="${w:j:4}"
+                j=$((j + 4))
+                continue
+            fi
+            case "${c}" in \\ | "'" | '"') x+=\\ ;; esac
+            x+="${c}"
+            j=$((j + 1))
+        done
+        case "${w}" in *' '*) x="\"${x}\"" ;; esac
+        out+="${sep}${x}"
+        sep=" "
+    done
+    printf '%s' "${out}"
+}
+
+# Prints the first parameter of the kernel command line CMDLINE that makes that boot load only signed modules, and
+# fails (1) when there is none. The arguments are split as the kernel splits them (next_arg, lib/cmdline.c: spaces as
+# isspace reads them, Latin-1 0xa0 included; double quotes group, one around the argument and one around the value are
+# dropped) up to the first bare --, after which they belong to init (parse_args, kernel/params.c). Names compare with
+# - and _ alike (parameq). Enforcing: module.sig_enforce, bare (true) or with a value kstrtobool reads as true; it is
+# bool_enable_only, so a later false does not clear it (kernel/module/signing.c, kernel/params.c); or
+# lockdown=integrity|confidentiality (security/lockdown/lockdown.c; module_sig_check refuses unsigned modules from
+# integrity up).
+nv_rs_kernel_cmdline_enforces_signatures() { # nv_rs_kernel_cmdline_enforces_signatures CMDLINE
+    local LC_ALL=C s="$1" n p=0 i c start quoted inq equals arg cut vs param value has_value sp=$' \t\n\v\f\r\xa0'
+    n=${#s}
+    while :; do
+        while [ "${p}" -lt "${n}" ] && [[ "${sp}" == *"${s:p:1}"* ]]; do p=$((p + 1)); done
+        [ "${p}" -lt "${n}" ] || return 1
+        quoted=0
+        inq=0
+        if [ "${s:p:1}" = '"' ]; then
+            p=$((p + 1))
+            quoted=1
+            inq=1
+        fi
+        start=${p}
+        i=0
+        equals=0
+        while [ $((start + i)) -lt "${n}" ]; do
+            c="${s:start+i:1}"
+            if [ "${inq}" = 0 ] && [[ "${sp}" == *"${c}"* ]]; then break; fi
+            if [ "${equals}" = 0 ] && [ "${c}" = = ]; then equals=${i}; fi
+            if [ "${c}" = '"' ]; then inq=$((1 - inq)); fi
+            i=$((i + 1))
+        done
+        arg="${s:start:i}"
+        p=$((start + i + 1))
+        cut=${i}
+        if [ "${equals}" = 0 ]; then
+            has_value=0
+        else
+            has_value=1
+            vs=$((equals + 1))
+            if [ "${arg:vs:1}" = '"' ]; then
+                vs=$((vs + 1))
+                if [ "${arg:i-1:1}" = '"' ]; then cut=$((i - 1)); fi
+            fi
+        fi
+        if [ "${quoted}" = 1 ] && [ "${i}" -gt 0 ] && [ "${arg:i-1:1}" = '"' ]; then cut=$((i - 1)); fi
+        if [ "${has_value}" = 0 ]; then
+            param="${arg:0:cut}"
+            [ "${param}" != "--" ] || return 1
+            value=""
+        else
+            param="${arg:0:equals}"
+            value=""
+            if [ "${cut}" -gt "${vs}" ]; then value="${arg:vs:cut-vs}"; fi
+        fi
+        case "${param//-/_}" in
             module.sig_enforce)
-                case "${tok}" in
-                    *=*) case "${value}" in [eEyYtT1]* | [oO][nN]*) ;; *) continue ;; esac ;;
-                esac
+                if [ "${has_value}" = 1 ]; then
+                    case "${value}" in [eEyYtT1]* | [oO][nN]*) ;; *) continue ;; esac
+                fi
                 ;;
             lockdown)
+                [ "${has_value}" = 1 ] || continue
                 case "${value}" in integrity | confidentiality) ;; *) continue ;; esac
                 ;;
             *) continue ;;
         esac
-        printf '%s\n' "${tok}"
+        if [ "${has_value}" = 1 ]; then printf '%s=%s\n' "${param}" "${value}"; else printf '%s\n' "${param}"; fi
         return 0
     done
-    return 1
 }
 
-# Prints the kernel arguments of each nvidia_rs desktop entry (nv_rs_desktop=) of the menu GRUB boots and of the
-# managed source its next regeneration publishes, one entry per line: the entries that load the installed modules.
+# Prints the first kernel parameter that makes a boot of the GRUB `linux` command with the argument text TEXT (the
+# image first, as on the entry's linux line) load only signed modules, and fails (1) when there is none: the text as
+# GRUB evaluates it (nv_rs_grub_words), the command line GRUB builds from it (nv_rs_grub_loader_cmdline), the
+# parameters the kernel reads from that (nv_rs_kernel_cmdline_enforces_signatures). Prints why and fails (2) when
+# the text cannot be evaluated without booting it. Secure Boot and CONFIG_MODULE_SIG_FORCE are not on the command
+# line: nv_rs_signature_required reads them from the running kernel, the one the entries boot.
+nv_rs_cmdline_enforces_signatures() { # nv_rs_cmdline_enforces_signatures TEXT
+    local -a NV_RS_GRUB_WORDS=()
+    local NV_RS_GRUB_WHY=""
+    if ! nv_rs_grub_words "$1"; then
+        printf '%s\n' "${NV_RS_GRUB_WHY}"
+        return 2
+    fi
+    nv_rs_kernel_cmdline_enforces_signatures "$(nv_rs_grub_loader_cmdline "${NV_RS_GRUB_WORDS[@]}")"
+}
+
+# Prints the argument text of the linux command (the image first, as GRUB reads it: nv_rs_cmdline_enforces_signatures)
+# of each nvidia_rs desktop entry (nv_rs_desktop=) of the menu GRUB boots and of the managed source its next
+# regeneration publishes, one entry per line: the entries that load the installed modules. The text is printed as
+# written, without the command word: quoting and blanks are GRUB's to evaluate.
 nv_rs_published_cmdlines() {
     local file
     for file in "${NV_RS_GRUB_CFG:-}" /boot/grub/grub.cfg /boot/grub2/grub.cfg /etc/grub.d/42_nvidia_rs; do
         if [ -z "${file}" ] || [ ! -f "${file}" ]; then continue; fi
-        awk '$1 ~ /^linux(16|efi)?$/ && /nv_rs_desktop=/ { $1 = ""; $2 = ""; print }' "${file}"
+        awk '$1 ~ /^linux(16|efi)?$/ && /nv_rs_desktop=/ { sub(/^[ \t]*[^ \t]+[ \t]*/, ""); print }' "${file}"
     done
 }
 
-# The kernel command lines of the boot entries that load the modules the caller installs: the ones it publishes and
-# nv_rs_published_cmdlines. Set by the caller before nv_rs_unsigned_allowed.
+# The linux-command argument text (nv_rs_cmdline_enforces_signatures) of the boot entries that load the modules the
+# caller installs: the ones it publishes and nv_rs_published_cmdlines. Set by the caller before nv_rs_unsigned_allowed.
 NV_RS_ENTRY_CMDLINES=()
 
 # Signing is required. NV_RS_ALLOW_UNSIGNED=1 is the operator's explicit statement that the modules may stay
 # unsigned: it is honored only on a running kernel that loads unsigned modules (nv_rs_signature_required), and only
-# when no boot entry that loads these modules (NV_RS_ENTRY_CMDLINES) enforces signatures on its command line
-# (nv_rs_cmdline_enforces_signatures). Prints why and fails when unsigned modules are not allowed; the callers stop
-# then, before anything is replaced.
+# when no boot entry that loads these modules (NV_RS_ENTRY_CMDLINES) enforces signatures on its kernel command line
+# (nv_rs_cmdline_enforces_signatures), nor has a linux line whose evaluation depends on GRUB's state at boot. Prints
+# why and fails when unsigned modules are not allowed; the callers stop then, before anything is replaced.
 nv_rs_unsigned_allowed() {
-    local cmdline enforcing
+    local cmdline enforcing rc
     [ "${NV_RS_ALLOW_UNSIGNED:-0}" = 1 ] || return 1
     if nv_rs_signature_required; then
         echo "error: NV_RS_ALLOW_UNSIGNED=1, but the running kernel loads only signed modules" \
@@ -344,10 +549,17 @@ nv_rs_unsigned_allowed() {
         return 1
     fi
     for cmdline in "${NV_RS_ENTRY_CMDLINES[@]}"; do
-        if enforcing="$(nv_rs_cmdline_enforces_signatures "${cmdline}")"; then
+        rc=0
+        enforcing="$(nv_rs_cmdline_enforces_signatures "${cmdline}")" || rc=$?
+        if [ "${rc}" = 0 ]; then
             echo "error: NV_RS_ALLOW_UNSIGNED=1, but a boot entry that loads these modules enforces signatures" \
-                "(${enforcing} on its command line): sign the modules (MOK_KEY/MOK_CERT) and run without" \
-                "NV_RS_ALLOW_UNSIGNED, or remove ${enforcing} from GRUB_CMDLINE_LINUX* and regenerate the menu" >&2
+                "(${enforcing} on its kernel command line): sign the modules (MOK_KEY/MOK_CERT) and run without" \
+                "NV_RS_ALLOW_UNSIGNED, or remove it from GRUB_CMDLINE_LINUX* and regenerate the menu" >&2
+            return 1
+        elif [ "${rc}" != 1 ]; then
+            echo "error: NV_RS_ALLOW_UNSIGNED=1, but whether a boot entry that loads these modules enforces" \
+                "signatures depends on how GRUB evaluates its linux line (${enforcing}): sign the modules" \
+                "(MOK_KEY/MOK_CERT) and run without NV_RS_ALLOW_UNSIGNED" >&2
             return 1
         fi
     done
