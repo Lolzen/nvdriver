@@ -208,7 +208,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-0 | Build, Tests, Gate | A + N | ☑ auf `wip-stuff`; für `wip-stuff2` neu |
 | 615-1 | Compute-Trial 615 | N | ☑ [HW] |
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
-| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ☑ [HW] (`nvt24`, 2026-12-14) + Host-Fixture [OFF]; H4 ◐ (`pr/uvm-hmm-h4`, `reports/hmm-rea` §12: H4a, H4b komplett, H4c-Owner-Filter, Code ohne Aufrufer, Gate grün; H4c-Migration, H4d, H4e offen); H5 offen |
+| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ☑ [HW] (`nvt24`, 2026-12-14) + Host-Fixture [OFF]; H4 ◐ (`pr/uvm-hmm-h4` `1615fe44`, in `wip-stuff2` gemergt; `reports/hmm-rea` §12: H4a–H4e gebaut, Gate grün, Schalter `uvm_hmm_migration` Standard aus; Kartentest nvdiag 26 offen); H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] A1 Bild auf allen Ausgängen ☑ (nvdiag 18, `02504067`); **Befund: DP-2 bleibt nach Monitor-aus/DPMS dunkel; nvdiag 19 (Teil): Abziehen kommt bei NVKMS nicht an** (Hotplug-Zustellung, Trace fehlt); offen: Hotplug, Entladen, Suspend (nvdiag 19–22); A3 verschoben (Stage 2 nur 580, bis Stage 2 je Release) |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA, mpv-Vulkan, VDPAU, NVDEC ☑ (2026-12-13; NVDEC zero-copy fehlt nur dem Void-mpv-Build); offen: Spur-A2-Benchmarks |
@@ -407,6 +407,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **`pr/uvm-hmm-h4` (`1615fe44`) in `wip-stuff2` gemergt** (Nutzer): HMM H4a–H4e, Modulparameter
+  `uvm_hmm_migration` (Standard aus). Konflikt nur in der `-u`-Liste (`src/nvidia/Makefile`), als Vereinigung
+  gelöst. Damit läuft nvdiag 26 (`nvt26`/`nvt26n`) auf dem nächsten Build; Gate für `wip-stuff2` angestoßen.
 - **#1571 CodeRabbit-Runde 2 (`753a2c34` + Testfix `58f0d613`; Gate 49325433299 grün auf `12ff7de2`, PR-Branch vorgespult, in `wip-stuff2` gemergt):** GRUB-Quoting. `nv_rs_cmdline_enforces_signatures` nimmt
   jetzt den Argumenttext der `linux`-Zeile (Image zuerst) und bildet ihn exakt nach: GRUB-Wortauswertung
   (`script/yylex.l`, `execute.c`), Loader-Kommandozeile (`lib/cmdline.c` `grub_create_loader_cmdline`, BOOT_IMAGE=,

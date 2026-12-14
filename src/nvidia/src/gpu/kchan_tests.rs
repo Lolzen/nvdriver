@@ -59,18 +59,7 @@ const SCRUB_SPEC: Spec = Spec {
     request_flags: OS04_FLAGS_CHANNEL_SKIP_SCRUBBER,
     uvm_owned: false,
     extra: None,
-    geometry: Geometry {
-        channel_pages: 109,
-        channel_size: 4096 * 0x64 + 4096 * 8 + 8,
-        gpfifo_offset: 4096 * 0x64,
-        gpfifo_entries: 4096,
-        pb_va: 0x0000_0010_0000_0000,
-        notifier_va: 0x0000_0010_0010_0000,
-        notifier_size: 0x30,
-        zero_word: Some(4096 * 0x64 + 4096 * 8),
-        channel_cache: MEMORY_UNCACHED,
-        userd_page: None,
-    },
+    geometry: CEUTILS_GEOMETRY,
 };
 
 /// Stock-UVM-like 9-RPC spec (`nv_gpu_ops.c:6122-6447`): cached channel buffer, optional sysmem
@@ -936,4 +925,62 @@ fn multi_arch_classes_and_request_flags_sanitization() {
             | (3 << OS04_FLAGS_USERD_INDEX_VALUE_SHIFT)
             | (2 << OS04_FLAGS_USERD_INDEX_PAGE_VALUE_SHIFT)
     );
+}
+
+#[test]
+fn ceutils_submit_layout() {
+    let g = SCRUB_SPEC.geometry;
+    assert_eq!(g.host_semaphore_offset(), 0x6_c000);
+    assert_eq!(g.finish_payload_offset(), 0x6_c004);
+    assert_eq!(
+        g.ce_submit(0),
+        Some(CeSubmit {
+            put: 1,
+            block_offset: 0x64,
+            block_va: 0x0000_0010_0000_0064,
+            entry_offset: 0x6_4000,
+        })
+    );
+    // the ring wraps: the last entry is followed by block 0
+    assert_eq!(
+        g.ce_submit(4095),
+        Some(CeSubmit {
+            put: 0,
+            block_offset: 0,
+            block_va: 0x0000_0010_0000_0000,
+            entry_offset: 0x6_bff8,
+        })
+    );
+    assert_eq!(g.ce_submit(4096), None);
+    // no room for both semaphore words
+    assert_eq!(
+        Geometry {
+            channel_size: g.channel_size - 1,
+            ..g
+        }
+        .ce_submit(0),
+        None
+    );
+    // blocks would overlap the ring
+    assert_eq!(
+        Geometry {
+            gpfifo_offset: 4096 * 0x64 - 4,
+            ..g
+        }
+        .ce_submit(0),
+        None
+    );
+    // the UVM layout keeps USERD right after the ring, where the semaphore words would go
+    assert_eq!(UVM_SPEC.geometry.ce_submit(0), None);
+}
+
+#[test]
+fn hmm_ce_spec_is_a_ceutils_channel() {
+    let g = HMM_CE_SPEC.geometry;
+    assert!(g.fits());
+    assert!(g.fits_va_space(VA_LIMIT_V3, SPLIT_VAS_START, SPLIT_VAS_SIZE));
+    assert_eq!(g.zero_word, Some(g.host_semaphore_offset() as u32));
+    assert_eq!(g.channel_size as u64, g.finish_payload_offset() + 4);
+    assert!(g.ce_submit(0).is_some());
+    assert!(kernel_client::contains(HMM_CE_SPEC.handles.client));
 }

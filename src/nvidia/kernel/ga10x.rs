@@ -345,6 +345,8 @@ pub(crate) struct Ga10xGpu {
     pub zbc_mutated: bool,
     /// Per-GPU cache of immutable RM controls and `GET_INFO` indices (`rmapi_cache.c`).
     pub rm_ctrl_cache: nv_rs_core::gpu::rm_ctrl_cache::RmCtrlCache,
+    /// HMM migration's kernel copy-engine channel ([`crate::ga10x_kchan::HMM_CE`]), built on first use.
+    pub hmm_ce: crate::ga10x_kchan::KernelCeChannel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2416,6 +2418,9 @@ impl Ga10xGpu {
         // `kgmmuFaultBufferReplayableDestroy`: GSP-RM lets go of the replayable fault buffer before it unloads
         crate::ga10x_faults::unlink(self);
         crate::ga10x_events::stop(self, true);
+        if self.hmm_ce.is_busy() {
+            let _ = crate::ga10x_kchan::release(self, &crate::ga10x_kchan::HMM_CE);
+        }
         crate::ga10x_objects::release_all(self);
         for i in [3usize, 4, 5, 6, 10, 11] {
             let (pa, sz) = (self.gr_global_pa[i], self.gr_global_size[i]);

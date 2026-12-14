@@ -55,6 +55,7 @@ static void mutex_init(struct mutex*m){(void)m;}
 static void mutex_lock(struct mutex*m){(void)m;}
 static void mutex_unlock(struct mutex*m){(void)m;}
 typedef struct { bool held; } raw_spinlock_t;
+#define DEFINE_RAW_SPINLOCK(name) raw_spinlock_t name = {false}
 #define raw_spin_lock_init(lock) ((lock)->held = false)
 #define raw_spin_lock_irqsave(lock, flags) do { \
     assert(!(lock)->held); (lock)->held = true; (flags) = 1; \

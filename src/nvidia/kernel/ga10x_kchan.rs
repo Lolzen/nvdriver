@@ -18,10 +18,14 @@ use core::ptr;
 use core::sync::atomic::{fence, Ordering};
 
 use crate::ga10x::Ga10xGpu;
-use crate::ga10x_gsp::{self, EBUSY, EINVAL, ENOMEM};
+use crate::ga10x_gsp::{self, EBUSY, EINVAL, EIO, ENOMEM, EOPNOTSUPP, ETIMEDOUT};
 use crate::ga10x_objects as objs;
 use nv_rs_core::gpu::gsp_gmc::rm_layout::ChannelAlloc;
-use nv_rs_core::gpu::kchan::{self, Build, ChannelMemory, Classes, PageRuns, Rpc, Spec, Step};
+use nv_rs_core::fifo::USERD_GP_PUT;
+use nv_rs_core::gpu::ce_copy::{self, CopyClass, PhysAddress, MAX_SINGLE_COPY};
+use nv_rs_core::gpu::kchan::{
+    self, Build, ChannelMemory, Classes, PageRuns, Rpc, Spec, Step, CE_BLOCK_BYTES,
+};
 
 unsafe extern "C" {
     fn nv_rs_rmapi_os_alloc_pages(
@@ -83,6 +87,10 @@ pub(crate) struct KernelCeChannel {
     pub pb_token: u64,
     pub pb_cpu: *mut u32,
     pub pb_bytes: u32,
+    /// GPFIFO entry of the last submission (`lastSubmittedEntry`) and its finish payload (`lastSubmittedPayload`),
+    /// both 0 after a build ([`copy_wait`]).
+    pub last_put: u32,
+    pub payload: u32,
 }
 
 impl KernelCeChannel {
@@ -243,6 +251,11 @@ pub(crate) fn build(g: &mut Ga10xGpu, cfg: &KchanConfig) -> Result<(), Fail> {
                 return Err(Fail::errno(Step::Client, EBUSY));
             }
         }
+    }
+    {
+        let s = ch(g, cfg);
+        s.last_put = 0;
+        s.payload = 0;
     }
     match build_inner(g, cfg) {
         Ok(()) => Ok(()),
@@ -804,4 +817,135 @@ fn release_with(g: &mut Ga10xGpu, cfg: &KchanConfig, idle: bool, drain: Option<f
     s.inst = 0;
     s.build.channel = false;
     true
+}
+
+fn hmm_ce_slot(g: &mut Ga10xGpu) -> &mut KernelCeChannel {
+    &mut g.hmm_ce
+}
+
+/// HMM migration's kernel copy-engine channel ([`kchan::HMM_CE_SPEC`], a CeUtils channel with VRAM USERD).
+pub(crate) static HMM_CE: KchanConfig = KchanConfig {
+    spec: kchan::HMM_CE_SPEC,
+    request_userd_sysmem: false,
+    slot: hmm_ce_slot,
+    pick_ce: pick_first_async_ce,
+    notes: KchanNotes {
+        copy_engine: b"hmm-ce: copy engine (type, runlist, pbdma, grce)\0",
+        chosen: b"hmm-ce: chosen (ce, runlist, pbdma, type)\0",
+        rpc: b"hmm-ce: rpc (step, object/cmd, status, errno)\0",
+        mapped: b"hmm-ce: mapped (first dma, runs, pages, cache)\0",
+        built: b"hmm-ce: built (chid, tsg, token, vas root)\0",
+        userd: b"hmm-ce: userd (sysmem, addr, reason)\0",
+        client_free: b"hmm-ce: client free (status, errno)\0",
+        free_unconfirmed: b"hmm-ce: client free unconfirmed, kept (chid, tsg)\0",
+        tlb_failed: b"hmm-ce: tlb invalidate failed, kept (chid, tsg)\0",
+        ids_kept: b"hmm-ce: ids kept (chid, tsg)\0",
+    },
+};
+
+/// `NVC361_NOTIFY_CHANNEL_PENDING` (0x90) in the usermode region, which Turing through Ada place at
+/// `NV_VIRTUAL_FUNCTION` (BAR0 0xB80000; `gpuGetRegBaseOffset_TU102`, `kern_gpu_tu102.c:284-296`;
+/// `kfifoUpdateUsermodeDoorbell_IMPL`, `kernel_fifo.c:4054-4085`).
+const VF_NOTIFY_CHANNEL_PENDING: u32 = 0xb8_0090;
+/// `GPU_TIMEOUT_DEFAULT` in graphics mode (`osGetTimeoutParams`, `os.c:2264-2286`).
+const DEFAULT_TIMEOUT_US: u64 = 4_000_000;
+
+/// Copies `size` bytes (at most [`MAX_SINGLE_COPY`]) between physical addresses on the channel and waits until the
+/// copy engine has released its finish payload, as stock CPU-RM's CeUtils copy (`ceutilsMemcopy_IMPL` ->
+/// `_ceutilsSubmitPushBuffer`, `ce_utils.c:559-646`, 778-1000; `channelWaitForFreeEntry`, `channelFillGpFifo`,
+/// `channelWaitForFinishPayload`, `channel_utils.c:340-575`). The channel's geometry must have the CeUtils layout
+/// ([`kchan::Geometry::ce_submit`]). Turing through Ada only: Hopper and later ring the doorbell elsewhere.
+pub(crate) fn copy_wait(
+    g: &mut Ga10xGpu,
+    cfg: &KchanConfig,
+    class: CopyClass,
+    dst: PhysAddress,
+    src: PhysAddress,
+    size: u64,
+) -> Result<(), i32> {
+    if g.mem.v3 {
+        return Err(EOPNOTSUPP);
+    }
+    let geo = &cfg.spec.geometry;
+    let s = ch(g, cfg);
+    if !s.build.channel || s.held || s.pb_cpu.is_null() || size == 0 || size > MAX_SINGLE_COPY {
+        return Err(EINVAL);
+    }
+    let sub = geo.ce_submit(s.last_put).ok_or(EINVAL)?;
+    let host_sema = geo.host_semaphore_offset() as u32;
+    let finish = geo.finish_payload_offset() as u32;
+    // channelWaitForFreeEntry: the host has read the block of `put` once its semaphore moved past it
+    if !ga10x_gsp::poll_busy(DEFAULT_TIMEOUT_US, || s.pb_read(host_sema) != sub.put) {
+        return Err(ETIMEDOUT);
+    }
+    if s.payload == 0 {
+        s.pb_write(finish, 0)?;
+    }
+    let payload = s.payload.wrapping_add(1);
+    let mut block = [0u32; (CE_BLOCK_BYTES / 4) as usize];
+    let mut len = 0;
+    if !ce_copy::push_ceutils_copy(
+        class,
+        dst,
+        src,
+        size,
+        geo.pb_va + u64::from(finish),
+        payload,
+        geo.pb_va + u64::from(host_sema),
+        sub.put,
+        &mut block,
+        &mut len,
+    ) {
+        return Err(EINVAL);
+    }
+    for (i, &word) in block[..len].iter().enumerate() {
+        s.pb_write(sub.block_offset + (i as u32) * 4, word)?;
+    }
+    let [entry0, entry1] = ce_copy::gpfifo_entry(sub.block_va, (len as u32) * 4);
+    s.pb_write(sub.entry_offset, entry0)?;
+    s.pb_write(sub.entry_offset + 4, entry1)?;
+    // osFlushCpuWriteCombineBuffer before GP_PUT, and again before the doorbell
+    fence(Ordering::SeqCst);
+    match (s.userd_sysmem, geo.userd_page) {
+        (true, Some(page)) => s.pb_write((page << 12) + USERD_GP_PUT as u32, sub.put)?,
+        (true, None) => return Err(EINVAL),
+        (false, _) => {
+            let userd = s.userd;
+            g.mem.wr32(userd + USERD_GP_PUT, sub.put);
+        }
+    }
+    fence(Ordering::SeqCst);
+    let s = ch(g, cfg);
+    let token = s.token;
+    s.last_put = sub.put;
+    s.payload = payload;
+    g.mem.regs.wr(VF_NOTIFY_CHANNEL_PENDING, token);
+    let s = ch(g, cfg);
+    // READ_CHANNEL_PAYLOAD_SEMA >= targetPayload, compared across the 32-bit wrap
+    if ga10x_gsp::poll_busy(DEFAULT_TIMEOUT_US, || {
+        s.pb_read(finish).wrapping_sub(payload) as i32 >= 0
+    }) {
+        Ok(())
+    } else {
+        Err(ETIMEDOUT)
+    }
+}
+
+/// One copy for HMM migration (`reports/hmm-rea` §12.6): builds [`HMM_CE`] on first use (stock UVM sets its channels
+/// up with the GPU, nvdriver when the first migration needs one), then [`copy_wait`] with the GPU's copy class.
+/// `-EOPNOTSUPP` for a copy class [`CopyClass`] does not encode; a failed build is its errno, else `-EIO`.
+pub(crate) fn hmm_copy(
+    g: &mut Ga10xGpu,
+    dst: PhysAddress,
+    src: PhysAddress,
+    size: u64,
+) -> Result<(), i32> {
+    let class = g
+        .ce_classes()
+        .and_then(|c| CopyClass::from_class(c.copy))
+        .ok_or(EOPNOTSUPP)?;
+    if !g.hmm_ce.build.channel {
+        build(g, &HMM_CE).map_err(|f| if f.errno != 0 { f.errno } else { EIO })?;
+    }
+    copy_wait(g, &HMM_CE, class, dst, src, size)
 }

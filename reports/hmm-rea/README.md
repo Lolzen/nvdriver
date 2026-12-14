@@ -409,3 +409,129 @@ PCIe.
   client can open the GPU.
 - **On the card** (H3e): a CUDA kernel reading and writing `malloc()` memory, then the CPU reading it back; a
   `munmap`/`free` while a kernel runs (invalidation); `mprotect` to read-only (write fault cancelled).
+
+## 12. H4: migration to video memory (`migrate_vma_*`), plan
+
+H3 maps a pageable page where the CPU has it (§11.5). Stock 615 migrates it to the faulting GPU's video memory when its
+residency policy says so, through ZONE_DEVICE private pages. Evidence below is [S] OGKM 615.71.09 source; the closed
+binaries were not inspected.
+
+### 12.1 What stock does
+
+- **Device-private pages per GPU** [S: `uvm_devmem_init`, `uvm_devmem.c:521-546`; `devmem_alloc_pagemap`, `:221-260`]:
+  one `MEMORY_DEVICE_PRIVATE` pagemap of `max_allocatable_address` bytes (the GPU's allocatable video memory), from
+  `request_free_mem_region` + `memremap_pages`, `owner = &g_uvm_global`. A GPU page's PFN is
+  `(pagemap.range.start + chunk->address) >> PAGE_SHIFT` (`uvm_devmem_get_gpu_pfn`, `:262-268`). Ops
+  (`uvm_devmem_ops`, `:192-200`): `page_free` frees the GPU chunk (`devmem_page_free`, `:161-168`, lazily through
+  `va_block_lazy_free`), `migrate_to_ram` is the CPU fault on such a page (`devmem_fault`, `:176-185` ->
+  `uvm_va_space_cpu_fault_hmm`). Skipped without HMM or when `UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES()` is false; the
+  range is kept for reuse when the GPU goes (`uvm_devmem_deinit`, `:548-560`).
+- **Residency** [S: `uvm_va_block_select_residency`, `uvm_va_block.c:11485`; `block_select_processor_residency`,
+  `:11283`]: the faulting processor unless policy (preferred location, accessed-by, read duplication, thrashing) says
+  otherwise; a target without memory falls back to the CPU.
+- **GPU fault, target a GPU** [S: `uvm_hmm_va_block_service_locked`, `uvm_hmm.c:3050-3200`]: under mmap_lock, the VA
+  space lock, the block's `migrate_lock` and block lock: pre-allocate the destination GPU chunks
+  (`uvm_va_block_populate_pages_gpu`), `migrate_vma_setup` with `MIGRATE_VMA_SELECT_SYSTEM | DEVICE_PRIVATE |
+  DEVICE_COHERENT`, `pgmap_owner = &g_uvm_global`; `uvm_hmm_gpu_fault_alloc_and_copy` (DMA-map the sources, CE copy
+  into the chunks, `:2945-2994`); `migrate_vma_pages`; `uvm_hmm_gpu_fault_finalize_and_map` (wait for the copy, map
+  the GPU, `:2995-3049`); `migrate_vma_finalize`. Nothing isolated -> make the pages resident on the CPU and retry.
+- **CPU fault on a device page** [S: `uvm_hmm.c` `devmem_fault_*`, `:2283-2400`]: migrate back to system memory
+  (allocate CPU pages, CE copy, unmap the GPU, finalize).
+- **Invalidation** keeps ignoring its own `MMU_NOTIFY_MIGRATE` (owner `&g_uvm_global`, `uvm_hmm.c:446-451`).
+
+### 12.2 What nvdriver has
+
+- Video memory allocation on a GPU run by GSP-RM (`ga10x_mem.rs`), a kernel copy-engine channel constructor with no
+  consumer yet (`ga10x_kchan.rs`, `KernelCeChannel`), BAR1 CPU access, and the H3 path (blocks, notifiers, deferred
+  pass, PTE slots, VF TLB invalidate).
+- No UVM-owned video memory pool, no copy submission/completion API on the kernel CE channel, no ZONE_DEVICE.
+
+### 12.3 Steps (each its own gate; nothing switches migration on before H4e)
+
+| Step | Content |
+|---|---|
+| H4a | Device-private pagemap per GPU run by GSP-RM, sized to its allocatable video memory (`request_free_mem_region`, `memremap_pages`, owner shared with the notifier filter); `page_free` and `migrate_to_ram` stubs that keep it inert; teardown at GPU removal only with no device page left (else kept, as stock keeps the range). Host fixture. |
+| H4b | Video memory chunks for HMM pages from nvdriver's allocator, and a copy path on the kernel CE channel (push + semaphore completion) for system<->video pages; host fixture for the push encoding against the OGKM HAL (`uvm_hal_*_ce_memcopy`). |
+| H4c | GPU fault -> migrate: the deferred pass gains the stock order (pre-allocate, `migrate_vma_setup`, copy, `migrate_vma_pages`, map the video page in the tree, `migrate_vma_finalize`), residency = the faulting GPU (stock default without policy ioctls), fallback to H3's remote mapping when nothing isolates. |
+| H4d | CPU fault on a device page (`migrate_to_ram`): copy back, unmap the GPU PTE + VF TLB invalidate, finalize. |
+| H4e | Invalidation of device pages, VA-space and GPU teardown (evict every device page to system memory first), then switch on; card test (`hmm_check` plus a GPU-first-touch case). |
+
+The abort path for fatal faults (Xid 31) stays as it is until the stock comparison (nvdiag 24) is in.
+
+### 12.4 H4a (code, no caller yet)
+
+`hmm_adapter.c`: `nv_rs_hmm_devmem_get(size)` returns a kept range of that size or makes a new MEMORY_DEVICE_PRIVATE
+pagemap (`request_free_mem_region`, `memremap_pages`, owner `nv_rs_hmm_devmem_owner_id()`); `nv_rs_hmm_devmem_put`
+keeps it for reuse; `nv_rs_hmm_devmem_pfn(devmem, offset)` is `uvm_devmem_get_gpu_pfn`; `nv_rs_hmm_devmem_exit` frees
+the kept ranges at module unload (`nv_rs_uvm_node_exit`), as `uvm_devmem_exit`. The ops are inert until their steps:
+`page_free`/`folio_free` warns (no device page is handed out before H4b), `migrate_to_ram` answers SIGBUS (H4d). Built
+only with HMM mirror, MMU notifiers and `CONFIG_DEVICE_PRIVATE`, and not on arm64 without `DIRECT_MAP_PHYSMEM_END`
+(`UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES()`); `folio_free` (6.19) is probed like stock's conftest. The caller comes
+with H4c: the pagemap costs one `struct page` per 4 KiB of video memory, so it is made when migration is first needed
+for a GPU, outside every nvidia_rs lock (`memremap_pages` sleeps and allocates).
+
+### 12.5 H4b, what it takes (plan)
+
+nvdriver's kernel CE channel (`ga10x_kchan.rs`, built as `ceutilsConstruct_IMPL`) has no submission or completion path
+yet; the copy for H4 is RM's kernel-channel copy, not UVM's pushbuffer manager, since that is the channel nvdriver has.
+The stock sequence to derive, all [S] `src/kernel/gpu/mem_mgr/` 615.71.09:
+
+- `ceutilsMemcopy_IMPL` (`ce_utils.c:778`): split into chunks, `channelPushMemoryProperties` (`channel_utils.c:1020`:
+  the CE methods for source/destination aperture and physical addressing, line length, `LAUNCH_DMA`), a semaphore
+  release, then `_ceutilsSubmitPushBuffer` (`ce_utils.c:559`).
+- `channelFillGpFifo` (`channel_utils.c:451`): the GPFIFO entry, GP_PUT in USERD, the work-submit doorbell with the
+  channel's token.
+- `channelWaitForFinishPayload` (`channel_utils.c:341`): poll the semaphore payload.
+
+Pieces: (1) the push encoding (CE class methods for the GPU's copy class) as a pure function in `nv_rs_core` with
+vectors from the OGKM HAL/class headers; (2) submit + wait on `KernelCeChannel` under the RM API node lock; (3) video
+memory chunks for HMM from `ga10x_mem`'s client range, freed through the device page's `page_free`. Before (2) runs on
+the card, the channel build itself (`ga10x_kchan::build`) has never had a consumer: H4b is the first, so its first
+hardware run needs the usual one-GPU, health-checked procedure.
+
+### 12.6 H4c, GPU fault -> migrate (plan; [S] OGKM 615.71.09 `kernel-open/nvidia-uvm/`)
+
+**Where stock decides to migrate.** `block_select_processor_residency` (`uvm_va_block.c:11283-11440`): a GPU fault on
+an HMM page goes to the CPU (remote map, H3's path) when `uvm_hmm_must_use_sysmem` holds (`uvm_hmm.c:4015-4040`:
+migrations disabled, CoW-shared VMA, not anonymous, `VM_SPECIAL`, DAX, hugetlb) or the page is not migratable;
+otherwise, with no policy set (no preferred location, no `accessed_by`, no read duplication, no thrashing pin,
+`uvm_perf_map_remote_on_native_atomics_fault = 0`, `uvm_perf_thrashing.c:330`), it becomes resident on the faulting
+GPU. `pageable.migrations_enabled` is true whenever pageable access is, unless `uvm_disable_sam_migration` or
+`UVM_INIT_FLAGS_DISABLE_PAGEABLE_MIGRATIONS` (`uvm_va_space.c:205-217`).
+
+**The stock order** (`uvm_hmm_va_block_service_locked`, `uvm_hmm.c:3050-3200`), all under `mmap_lock`, the VA space
+lock, the block's `migrate_lock` and the block lock:
+
+1. Pre-allocate the destination GPU chunks (`uvm_va_block_populate_pages_gpu`), before any source page is locked.
+2. `migrate_vma_setup` with `SELECT_SYSTEM | SELECT_DEVICE_PRIVATE | SELECT_DEVICE_COHERENT` and `pgmap_owner` the
+   driver's owner, wrapped so the block's own invalidation is ignored (`migrate_vma_setup_locked`, `:557-570`). The
+   invalidation callback also skips `MMU_NOTIFY_MIGRATE`/`MMU_NOTIFY_EXCLUSIVE` ranges carrying the driver's owner
+   (`:447-449`).
+3. `dmamap_src_sysmem_and_fill_dst` (`:2840-2944`): per page with `MIGRATE_PFN_MIGRATE`: a system page becomes the
+   copy source (DMA-mapped, CPU mapping already replaced by a migration PTE); no source page (empty anonymous) is
+   fine, the GPU page starts zeroed; a swap-cache page aborts with `NV_WARN_MISMATCHED_TARGET`. `fill_dst_pfn`
+   (`:2121-2176`) turns the chunk into its device page (`zone_device_page_init`, chunk as page data) and sets
+   `dst_pfns[i] = migrate_pfn(pfn)`; a page already on this GPU is only remapped. Chunks of pages that do not migrate
+   are freed.
+4. The copy (`uvm_va_block_service_copy`). Nothing migrating: `migrate_vma_finalize` and fall back to
+   `hmm_make_resident_cpu` (H3).
+5. `migrate_vma_pages`, then `uvm_hmm_gpu_fault_finalize_and_map` (`:2995-3048`): drop pages the kernel did not
+   migrate, map the rest on the GPU, `sync_page_and_chunk_state` (`:1927`) waits for the copy before
+   `migrate_vma_finalize` releases the source pages.
+
+**In nvdriver.** H3b's deferred pass already runs `hmm_range_fault` outside nvdriver's locks under `mmap_read_lock`;
+H4c adds the residency choice above and, for a migrating page, steps 1-5 in that same phase: chunk from H4b part 3b,
+the H4a device page and PFN, the copy with `ga10x_kchan::copy_wait` on `HMM_CE` (sys->vid; zero fill for an empty
+page), the video PTE in the tree, finalize. The H3 notifier gains stock's owner filter for `MMU_NOTIFY_MIGRATE`.
+
+**Lock order, the open design point.** `copy_wait` (like everything in `ga10x_kchan`) runs under the RM API node lock,
+and that lock is held across `pin_user_pages`, i.e. it is taken before `mmap_lock` (`rmapi_node.c:283-286`). Step 4
+runs with `mmap_lock` held and the source pages locked by `migrate_vma_setup`, so blocking on the node lock there is
+the reverse order (a pending `mmap_lock` writer turns two readers into a deadlock). Stock has no such lock on its
+copy path (UVM pushes on its own channels). Plan: take the node lock with `nv_rs_rmapi_node_trylock` in step 4, as
+H3b does for its map step; on contention abandon the migration (`migrate_vma_finalize` with nothing committed, free
+the chunks) and keep the batch held for the next worker pass. A channel submit path with its own lock would avoid
+the retries but needs USERD out of the BAR0 window (system-memory USERD) and is left for later.
+
+**Not in H4c:** CPU faults on device pages (H4d), eviction and teardown of device pages (H4e). The H3 abort path for
+fatal faults (Xid 31) stays untouched until the stock comparison (nvdiag 24) is in.

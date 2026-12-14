@@ -381,6 +381,103 @@ impl Geometry {
     pub const fn fits(&self) -> bool {
         self.fits_va_space(VA_LIMIT_V2, SPLIT_VAS_START, SPLIT_VAS_SIZE)
     }
+
+    /// `semaOffset` (`channel_utils.c:246`): the host semaphore word right after the GPFIFO ring.
+    pub const fn host_semaphore_offset(&self) -> u64 {
+        self.gpfifo_offset as u64 + self.gpfifo_entries as u64 * 8
+    }
+
+    /// `finishPayloadOffset` (`channel_utils.c:247`): the finish payload word after the host semaphore.
+    pub const fn finish_payload_offset(&self) -> u64 {
+        self.host_semaphore_offset() + 4
+    }
+
+    /// Where the submission after GPFIFO entry `last` goes on a CeUtils-style channel buffer: one
+    /// [`CE_BLOCK_BYTES`] pushbuffer block per GPFIFO entry in front of the ring, both semaphore words after it
+    /// (`channelWaitForFreeEntry`, `channelFillCePb`, `channelFillGpFifo`, `_ceutilsSubmitPushBuffer`,
+    /// `channel_utils.c:394-575`, `ce_utils.c:559-646`). `None` if the geometry has no such layout or `last` is not an
+    /// entry of the ring.
+    pub const fn ce_submit(&self, last: u32) -> Option<CeSubmit> {
+        let entries = self.gpfifo_entries;
+        if entries == 0
+            || last >= entries
+            || (entries as u64) * (CE_BLOCK_BYTES as u64) > self.gpfifo_offset as u64
+            || self.finish_payload_offset() + 4 > self.channel_size as u64
+            || match self.userd_page {
+                // the semaphore words must not land in a system-memory USERD page
+                Some(p) => {
+                    (p as u64 + 1) << 12 > self.host_semaphore_offset()
+                        && ((p as u64) << 12) < self.finish_payload_offset() + 4
+                }
+                None => false,
+            }
+        {
+            return None;
+        }
+        // `putIndex = (lastSubmittedEntry + 1) % channelNumGpFifioEntries`
+        let put = (last + 1) % entries;
+        let block = put * CE_BLOCK_BYTES;
+        Some(CeSubmit {
+            put,
+            block_offset: block,
+            block_va: self.pb_va + block as u64,
+            // the entry is written at `lastSubmittedEntry`, `GP_PUT` becomes `putIndex` (`channel_utils.c:491-511`)
+            entry_offset: self.gpfifo_offset + last * 8,
+        })
+    }
+}
+
+/// `CE_METHOD_SIZE_PER_BLOCK` (`ce_utils_sizes.h`): the pushbuffer block of one CeUtils GPFIFO entry.
+pub const CE_BLOCK_BYTES: u32 = 0x64;
+
+/// A CeUtils channel buffer (`channelSetupChannelBufferSizes`, `channel_utils.c:216-248`; `ce_utils_sizes.h`):
+/// `NUM_COPY_BLOCKS` (4096) blocks of [`CE_BLOCK_BYTES`], the GPFIFO ring of 4096 entries, the host semaphore and
+/// the finish payload; uncached, with USERD in kernel-side video memory (`mem_utils_gm107.c:141-147`, `:1017-1084`).
+/// The host semaphore word is zeroed once the channel is up (`mem_utils.c:2043`).
+pub const CEUTILS_GEOMETRY: Geometry = Geometry {
+    channel_pages: 109,
+    channel_size: 4096 * CE_BLOCK_BYTES + 4096 * 8 + 8,
+    gpfifo_offset: 4096 * CE_BLOCK_BYTES,
+    gpfifo_entries: 4096,
+    pb_va: 0x0000_0010_0000_0000,
+    notifier_va: 0x0000_0010_0010_0000,
+    notifier_size: 0x30,
+    zero_word: Some(4096 * CE_BLOCK_BYTES + 4096 * 8),
+    channel_cache: MEMORY_UNCACHED,
+    userd_page: None,
+};
+
+/// The kernel copy-engine channel HMM migration copies on (`reports/hmm-rea` §12.5): a CeUtils channel
+/// (`_memUtilsAllocateChannel` always asks for `SKIP_SCRUBBER`, `mem_utils_gm107.c:1082`) under the UVM kernel
+/// client. Object handles from the range RM generates internal handles in (`0xcaf0_0000`).
+pub const HMM_CE_SPEC: Spec = Spec {
+    handles: Handles {
+        client: kernel_client::UVM,
+        device: 0xcaf0_0020,
+        subdevice: 0xcaf0_0021,
+        vaspace: 0xcaf0_0022,
+        channel: 0xcaf0_0023,
+        copy: 0xcaf0_0024,
+        group: 0xcaf0_0025,
+        error_notifier: 0xcaf0_0026,
+        userd: 0xcaf0_0027,
+    },
+    request_flags: OS04_FLAGS_CHANNEL_SKIP_SCRUBBER,
+    uvm_owned: false,
+    extra: None,
+    geometry: CEUTILS_GEOMETRY,
+};
+
+/// One submission on a CeUtils-style channel buffer ([`Geometry::ce_submit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CeSubmit {
+    /// The new `GP_PUT` and host semaphore value (`putIndex`).
+    pub put: u32,
+    /// Byte offset and GPU VA of the block in the channel buffer.
+    pub block_offset: u32,
+    pub block_va: u64,
+    /// Byte offset of the GPFIFO entry in the channel buffer.
+    pub entry_offset: u32,
 }
 
 /// Static specification of one kernel copy-engine channel instance.

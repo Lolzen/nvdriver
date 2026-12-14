@@ -717,7 +717,21 @@ impl SysmemPageTree {
         cached: bool,
         tlb: SplitTlb,
     ) -> bool {
-        let pte = mmu_v2::make_pte_4k_kind(phys, false, prot, cached, mmu_v2::PTE_KIND_PITCH);
+        self.map_page_4k_at(va, phys, false, prot, cached, tlb)
+    }
+
+    /// [`Self::map_page_4k_in`] for a page in system memory (`phys` a DMA address) or, with `is_video`, in video
+    /// memory (`phys` an offset).
+    fn map_page_4k_at(
+        &mut self,
+        va: u64,
+        phys: u64,
+        is_video: bool,
+        prot: Protection,
+        cached: bool,
+        tlb: SplitTlb,
+    ) -> bool {
+        let pte = mmu_v2::make_pte_4k_kind(phys, is_video, prot, cached, mmu_v2::PTE_KIND_PITCH);
         self.write_pte_4k_in(va, pte, tlb)
     }
 
@@ -2801,6 +2815,113 @@ pub extern "C" fn nv_rs_uvm_hmm_tlb_invalidate(gpu_id: u32) -> bool {
     hmm_tlb_invalidate(gpu_id).is_some_and(|invalidate| invalidate())
 }
 
+/// A 2 MiB root of video memory for HMM device pages on `gpu_id` out of the RM video allocator (stock UVM's PMM
+/// takes its root chunks from the PMA): 0 with its offset and handle, or a negative errno (`-ENODEV` without an
+/// RM API node or GPU, `-ENOMEM` when the heap has no room).
+///
+/// # Safety
+/// Caller holds the RM API node lock; `offset` and `handle` are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_vram_root_alloc(
+    gpu_id: u32,
+    offset: *mut u64,
+    handle: *mut u32,
+) -> i32 {
+    if offset.is_null() || handle.is_null() {
+        return -22; // -EINVAL
+    }
+    #[cfg(not(nv_rs_edu_guest))]
+    let root = unsafe { crate::rmapi_node::hmm_vram_root_alloc(gpu_id) };
+    #[cfg(nv_rs_edu_guest)]
+    let root: Result<(u64, u32), i32> = {
+        let _ = gpu_id;
+        Err(-19) // -ENODEV
+    };
+    match root {
+        Ok((at, h)) => {
+            unsafe {
+                *offset = at;
+                *handle = h;
+            }
+            0
+        }
+        Err(e) => e,
+    }
+}
+
+/// Copies `size` bytes (a page) for HMM migration on `gpu_id` on its kernel copy-engine channel and waits for the
+/// copy: from `src` to `dst`, each video memory (offset) when its `_video` flag is set, else system memory (DMA
+/// address). 0 or a negative errno.
+///
+/// # Safety
+/// Caller holds the RM API node lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_copy(
+    gpu_id: u32,
+    dst: u64,
+    dst_video: bool,
+    src: u64,
+    src_video: bool,
+    size: u64,
+) -> i32 {
+    #[cfg(not(nv_rs_edu_guest))]
+    {
+        use nv_rs_core::gpu::ce_copy::{Aperture, PhysAddress};
+        let at = |address, video: bool| PhysAddress {
+            aperture: if video {
+                Aperture::Video
+            } else {
+                Aperture::System
+            },
+            address,
+        };
+        let Some(g) = crate::ga10x::get(gpu_id) else {
+            return -19; // -ENODEV
+        };
+        match crate::ga10x_kchan::hmm_copy(g, at(dst, dst_video), at(src, src_video), size) {
+            Ok(()) => 0,
+            Err(e) => e,
+        }
+    }
+    #[cfg(nv_rs_edu_guest)]
+    {
+        let _ = (gpu_id, dst, dst_video, src, src_video, size);
+        -19 // -ENODEV
+    }
+}
+
+/// The bytes of video memory HMM may place pages in on `gpu_id` (the client heap ends there): the size of its
+/// device-private range. 0 without an RM API node or GPU.
+///
+/// # Safety
+/// Caller holds the RM API node lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_vram_bytes(gpu_id: u32) -> u64 {
+    #[cfg(not(nv_rs_edu_guest))]
+    {
+        unsafe { crate::rmapi_node::hmm_vram_bytes(gpu_id) }
+    }
+    #[cfg(nv_rs_edu_guest)]
+    {
+        let _ = gpu_id;
+        0
+    }
+}
+
+/// Gives a root of [`nv_rs_uvm_hmm_vram_root_alloc`] back.
+///
+/// # Safety
+/// Caller holds the RM API node lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_vram_root_free(gpu_id: u32, handle: u32) {
+    #[cfg(not(nv_rs_edu_guest))]
+    unsafe {
+        crate::rmapi_node::hmm_vram_root_free(gpu_id, handle)
+    };
+    #[cfg(nv_rs_edu_guest)]
+    let _ = (gpu_id, handle);
+}
+
 /// Makes the 4 KiB table that will hold the deferred fault's PTE at `index`, before the pass takes
 /// `nv_rs_hmm_lock`: an allocation under that lock could reclaim into the HMM invalidation callback,
 /// which takes it. A new table's entries are invalid.
@@ -2834,11 +2955,39 @@ pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_map(
     writable: bool,
     slot: *mut HmmPteSlot,
 ) -> bool {
+    unsafe { deferred_map_at(index, dma, false, writable, slot) }
+}
+
+/// [`nv_rs_uvm_fault_deferred_map`] for a page migrated to the GPU's video memory at `offset` (HMM H4c): mapped
+/// cached, as every video memory page; 0 for `offset` is a valid page here, so the fault is cancelled only when the
+/// tree takes no mapping.
+///
+/// # Safety
+/// As [`nv_rs_uvm_fault_deferred_map`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_map_video(
+    index: u32,
+    offset: u64,
+    writable: bool,
+    slot: *mut HmmPteSlot,
+) -> bool {
+    unsafe { deferred_map_at(index, offset, true, writable, slot) }
+}
+
+/// The deferred fault at `index` mapped to `phys`: a DMA address (0 cancels) or, with `is_video`, a video memory
+/// offset; system memory uncached, video memory cached.
+unsafe fn deferred_map_at(
+    index: u32,
+    phys: u64,
+    is_video: bool,
+    writable: bool,
+    slot: *mut HmmPteSlot,
+) -> bool {
     let Some(Some(entry)) = deferred().get_mut(index as usize) else {
         return false;
     };
     entry.result = FaultMapResult::Cancel;
-    if dma == 0 {
+    if phys == 0 && !is_video {
         return false;
     }
     let Some(tree) = entry.tree() else {
@@ -2849,7 +2998,14 @@ pub unsafe extern "C" fn nv_rs_uvm_fault_deferred_map(
     } else {
         Protection::ReadOnly
     };
-    if !tree.map_page_4k_in(entry.fault.page_va, dma, prot, false, SplitTlb::Unavailable) {
+    if !tree.map_page_4k_at(
+        entry.fault.page_va,
+        phys,
+        is_video,
+        prot,
+        is_video,
+        SplitTlb::Unavailable,
+    ) {
         return false;
     }
     let Some(pte) = tree.pte_4k_slot(entry.fault.page_va) else {

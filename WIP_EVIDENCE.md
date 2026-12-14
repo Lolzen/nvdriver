@@ -141,6 +141,9 @@ für `wip-stuff2`.
 - **[OFF] HMM H4d (`migrate_to_ram`) + H4c-Abbruch-Fix, `pr/uvm-hmm-h4` `2c153a4e`:** Review-Gate Run 49317707896 auf
   `review/uvm-hmm-h4` `2c4b5982` grün (7 Jobs; Kernel-Modul-Build gegen 6.8). Hinter dem ausgeschalteten Schalter;
   weder Host-Test noch [HW].
+- **Struktureller Bruch: `pr/uvm-hmm-h4` `1615fe44` in `wip-stuff2` gemergt** (HMM H4a–H4e). Ohne
+  `uvm_hmm_migration=1` ändert sich der Fault-Pfad nicht (Schalter aus), aber `modeset_vram_alloc` geht über das
+  gemeinsame `kernel_vram_alloc` und der BAR1-/VF-Invalidate über die Sperre: Desktop-Belege danach neu.
 - **Probe für HMM H4 angelegt, noch kein Lauf:** nvdiag 26 (`nvt26` mit Migration, `nvt26n` ohne, `nvd26` unter
   Stock), `wip-tools` `c80633db`, in `wip-stuff2` gemergt. Prüft Inhalte nach GPU-zuerst, CPU/GPU-Runden,
   CPU-zuerst, `munmap` und Prozessende mit Seiten auf der GPU; ob Seiten wanderten, zeigen nur INFO-Zeilen (Grafikspeicher,
