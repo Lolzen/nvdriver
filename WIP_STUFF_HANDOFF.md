@@ -406,7 +406,8 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   sofort, sodass der Zap beim Entfernen die VMA verfehlte. (2) Ein Kernel-vmap von statischem BAR1 (`ioremap_wc`)
   wird beim Entfernen nicht mehr ausgehängt: der Speicher wird wie Systemseiten „disowned“, die Video-Allokation geht
   sofort, die Kernel-Abbildung erst bei der letzten Freigabe des GEM-Objekts (Stock: `:39-47`). Review-Gate auf
-  `review/modeset-bridge-bar1-revoke` (`e54e8f21`) Run 49186196605 läuft; PR-Branch erst danach vorspulen.
+  `review/modeset-bridge-bar1-revoke` (`e54e8f21`) Run 49186196605 grün (7 Jobs); `pr/modeset-bridge-615-v2` auf
+  `5287ae56` vorgespult und in `wip-stuff2` gemergt. Antworttext an CodeRabbit an den Nutzer gegeben.
 
 - **Agent (HMM, `pr/uvm-hmm-h4`, nicht in `wip-stuff2` gemergt):** Host-Fixture `tests/offline/test_uvm_hmm_blocks.py`
   (`a071929c`): Blocktabelle (Zuschnitt auf VMA/Nachbarn, je GPU, kein Block ohne Notifier/bei Insert-Fehler),
