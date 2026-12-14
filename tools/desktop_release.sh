@@ -150,6 +150,48 @@ nv_rs_release_fw_missing() { # nv_rs_release_fw_missing KVER FORM RELEASE
     done
 }
 
+# Checks the 580 boot ucodes a cold boot of PCI_BDF's chip needs, whatever the release (the AD10x SEC2 scrubber with
+# the GSP bootloader and booters, the Blackwell GSP-FMC; src/nvidia/kernel/ga10x_gsp.rs). Prints what is missing and
+# how to extract it and fails, unless NV_RS_ALLOW_MISSING_FW=1. WHAT says what the caller would do next.
+# NV_RS_PCI_SYSFS overrides the PCI device directory (the offline tests).
+nv_rs_boot_ucode_ok() { # nv_rs_boot_ucode_ok KVER PCI_BDF DRIVER_VER REPO_ROOT WHAT
+    local dev_file="${NV_RS_PCI_SYSFS:-/sys/bus/pci/devices}/$2/device" dev_hex dev chip kind what missing="" fw hint
+    [ -r "${dev_file}" ] || return 0
+    dev_hex="$(cat "${dev_file}" 2>/dev/null || echo 0)"
+    dev=$((dev_hex))
+    if [ "${dev}" -ge $((0x2680)) ] && [ "${dev}" -le $((0x28ff)) ]; then
+        chip=ad102 kind="Ada Lovelace" what="GSP boot/scrubber"
+        for fw in bootloader-580.bin booter_load-580.bin booter_unload-580.bin; do
+            fw_file_exists "$1" "nvidia/ad102/gsp/${fw}" || missing="${missing} ${fw}"
+        done
+        if ! fw_file_exists "$1" "nvidia/ad102/gsp/scrubber-580.bin" &&
+           ! fw_file_exists "$1" "nvidia/ad102/sec2/scrubber-580.bin"; then
+            missing="${missing} scrubber-580.bin"
+        fi
+    elif { [ "${dev}" -ge $((0x2b80)) ] && [ "${dev}" -le $((0x2dff)) ]; } ||
+         { [ "${dev}" -ge $((0x2f00)) ] && [ "${dev}" -le $((0x2fff)) ]; }; then
+        chip=gb202 kind="Blackwell" what="GSP-FMC"
+        for fw in bootloader-580.bin fmc-580.bin; do
+            fw_file_exists "$1" "nvidia/gb202/gsp/${fw}" || missing="${missing} ${fw}"
+        done
+    fi
+    [ -n "${missing}" ] || return 0
+    hint="/usr/src/nvidia-$3/nvidia/nv-kernel.o_binary"
+    if [ "${3#580}" = "$3" ] || [ ! -r "${hint}" ]; then
+        hint="$(find /usr/src -maxdepth 3 -path '/usr/src/nvidia-580*/nvidia/nv-kernel.o_binary' 2>/dev/null | head -n 1 || true)"
+        [ -n "${hint}" ] || hint="/usr/src/nvidia-580.178.04/nvidia/nv-kernel.o_binary"
+    fi
+    echo "error: ${kind} GPU ($2, dev=${dev_hex}) is missing /lib/firmware/nvidia/${chip}/gsp/:${missing}" >&2
+    echo "       Extract the 580 ${kind} ${what} ucode before $5:" >&2
+    echo "         sudo python3 $4/tools/extract_gsp_boot_ucode.py --rm-object \"${hint}\" --chip ${chip} --out-dir /lib/firmware/nvidia" >&2
+    if [ "${NV_RS_ALLOW_MISSING_FW:-0}" = 1 ]; then
+        echo "       NV_RS_ALLOW_MISSING_FW=1: going on without it" >&2
+        return 0
+    fi
+    echo "       Stage 1 cannot cold-boot the GPU without it (set NV_RS_ALLOW_MISSING_FW=1 to override)." >&2
+    return 1
+}
+
 # --- The machine around the desktop: init system, display manager, module signatures ---
 # Ubuntu runs systemd and GDM with Secure Boot and a MOK; Void Linux runs runit and its display manager as a runit
 # service. The scripts differ only in how the boot hook is started, how the display manager is stopped and
@@ -225,7 +267,7 @@ nv_rs_entries_withdrawn() { # nv_rs_entries_withdrawn FORM RELEASE KVER PCI_BDF
     if [ "$1" = 580 ]; then
         [ "${HOOK_TARGET}" != "$4" ]
     else
-        [ "${HOOK_KVER}" != "$3" ]
+        [ "${HOOK_KVER}" != "$3" ] || [ "${HOOK_TARGET}" != "$4" ]
     fi
 }
 
@@ -539,7 +581,8 @@ nv_rs_cmdline_enforces_signatures() { # nv_rs_cmdline_enforces_signatures TEXT
 # the managed source its next regeneration publishes: the entries that load the installed modules. The text is kept
 # as written, without the command word: quoting and blanks are GRUB's to evaluate. GRUB reads a command on as long as
 # a line ends in an unescaped backslash (an odd number of them), so the lines of such a command are taken together,
-# with their backslash and line break, which nv_rs_cmdline_enforces_signatures evaluates as GRUB does or refuses.
+# with their backslash and line break, which nv_rs_cmdline_enforces_signatures evaluates as GRUB does or refuses. A
+# comment line (its first word begins with #) ends at its line break whatever it ends in, as GRUB's does.
 # Fails with a message when a menu file exists but cannot be read: a scan that missed its entries would let the
 # unsigned opt-out pass an entry that enforces signatures. A scan without managed entries adds nothing and succeeds.
 nv_rs_add_published_cmdlines() {
@@ -558,7 +601,14 @@ nv_rs_add_published_from() { # nv_rs_add_published_from FILE
     local line cmd="" more=0 trail
     {
         while IFS= read -r line || [ -n "${line}" ]; do
-            if [ "${more}" = 1 ]; then cmd+=$'\n'"${line}"; else cmd="${line}"; fi
+            if [ "${more}" = 1 ]; then
+                cmd+=$'\n'"${line}"
+            else
+                cmd="${line}"
+                if [[ "${line}" =~ ^[[:blank:]]*# ]]; then
+                    continue
+                fi
+            fi
             trail="${line##*[!\\]}"
             if [ $((${#trail} % 2)) = 1 ]; then
                 more=1

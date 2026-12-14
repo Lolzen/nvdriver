@@ -225,6 +225,15 @@ class PublishedEntryTests(unittest.TestCase):
         self.assertTrue(run_policy(PUBLISHED + "nv_rs_unsigned_allowed", permissive, allow_unsigned="1",
                                    files={"/boot/grub/grub.cfg": escaped}))
 
+    def test_a_comment_ending_in_a_backslash_continues_nothing(self):
+        # GRUB ends a comment at its line break: the linux line below it is a command of its own, which enforces.
+        permissive = "[none] integrity confidentiality"
+        commented = ("menuentry 'Ubuntu — nvidia_rs Desktop (Stage 1)' {\n"
+                     "\t# path ends with \\\n"
+                     "\tlinux\t/vmlinuz-6.8 root=UUID=r ro module.sig_enforce=1 nv_rs_desktop=stage1\n}\n")
+        self.assertFalse(run_policy(PUBLISHED + "nv_rs_unsigned_allowed", permissive, allow_unsigned="1",
+                                    files={"/boot/grub/grub.cfg": STOCK_ENTRY + commented}))
+
     @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
     def test_an_unreadable_menu_stops_the_scan(self):
         # A menu the scan cannot read may hold the only enforcing entry: the scan fails instead of finding none.
