@@ -415,7 +415,10 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   aus `fbUsableMemSize` berechnet (gleiches Ergebnis 0x5e50000) und oben aus dem schnellsten passenden Bereich
   geschnitten (`memmgrRegionSetupCommon`). `FB_GET_FB_REGION_INFO` beantwortet die Stock-CPU-RM selbst und lässt
   reservierte und interne Heap-Bereiche weg (`mem_mgr_ctrl.c:642`); nvdriver reicht die Abfrage an GSP-RM weiter.
-  Umsetzung auf `pr/fb-heap-cpu-rm-reserved` (von `28a8cca8`) begonnen.
+  Umgesetzt: `pr/fb-heap-cpu-rm-reserved` `728ce40d` (von `28a8cca8`; Review-Gate 49200484875 grün), in
+  `wip-stuff2` gemergt (`e26420d6`, Gate 49201455879 grün). Kommentar-Fixes grün und vorgespult
+  (`pr/fb-heap-gmc-stock-reserve-v2` → `28a8cca8`, `pr/gmc-console-mem-size-v2` → `352f3e3f`). Erwartung `nvd25`:
+  Heap 0x5e6010000 = Stock (PASS); offen: Regionsende (`FB_GET_FB_REGION_INFO` CPU-seitig beantworten).
 - **`nvd25` unter nvdriver:** Regionsanfang = Stock (Zero-FB-Fix wirkt), Heap +0x30000 (CPU-RM-Reserve offen),
   Regionsende +0x5e80000 (Stock nimmt reservierten Heap und Reserve heraus). `pr/modeset-bridge-615-v2` gegen master
   #1513 gemergt (`58247aa7`, Review-Gate 49194392827). `pr/uvm-hmm-h1`..`h4` haben denselben Makefile-Konflikt mit
