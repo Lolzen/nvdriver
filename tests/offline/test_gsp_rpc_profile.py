@@ -1,5 +1,6 @@
-"""tools/gsp_rpc_profile.py on synthetic trees: explicit member alignment in the layouts, and a dispatch switch
-case the extractor cannot classify."""
+"""tools/gsp_rpc_profile.py on synthetic trees: explicit member alignment, C integer constants and array bounds in
+the layouts, handler bodies and structures read from the code (not from comments or literals), dispatch switch
+cases the extractor cannot classify, and the RATS record size fallback."""
 from pathlib import Path
 import importlib.util
 import tempfile
@@ -11,11 +12,12 @@ profile = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(profile)
 
 
-def tree(tmp: Path, structures: str = "", kernel_gsp: str = "") -> Path:
+def tree(tmp: Path, structures: str = "", kernel_gsp: str = "", headers: "dict | None" = None) -> Path:
     for relative, text in (("src/nvidia/generated/g_rpc-structures.h", structures),
                            ("src/nvidia/generated/g_sdk-structures.h", ""),
                            ("src/nvidia/inc/kernel/vgpu/rpc_headers.h", ""),
-                           ("src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c", kernel_gsp)):
+                           ("src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c", kernel_gsp),
+                           *(headers or {}).items()):
         path = tmp / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -43,6 +45,34 @@ class LayoutAlignment(unittest.TestCase):
                 "} rpc_z_v01_00;\n")))
             with self.assertRaises(KeyError):
                 layouts.layout("rpc_z_v01_00")
+
+
+class LayoutBounds(unittest.TestCase):
+    def test_an_octal_bound_is_read_as_c_reads_it(self):
+        # `NvU8 b[010]` has 8 elements, and so does a bound defined as 010
+        with tempfile.TemporaryDirectory() as tmp:
+            layouts = profile.Layouts(tree(Path(tmp), structures=(
+                "typedef struct rpc_o_v01_00 {\n    NvU8 b[010];\n    NvU8 c[N_OCT];\n    NvU8 d;\n} rpc_o_v01_00;\n"),
+                headers={"src/nvidia/inc/bounds.h": "#define N_OCT 010\n"}))
+            o = layouts.layout("rpc_o_v01_00")
+            self.assertEqual([(f["name"], f["offset"], f["count"]) for f in o["fields"]],
+                             [("b", 0, 8), ("c", 8, 8), ("d", 16, 1)])
+
+    def test_a_bound_defined_twice_with_different_values_is_refused(self):
+        # one of them may be in a branch the compiler skips (`#if 0`); the extractor does not evaluate #if
+        with tempfile.TemporaryDirectory() as tmp:
+            layouts = profile.Layouts(tree(Path(tmp), structures=(
+                "typedef struct rpc_b_v01_00 {\n    NvU32 v[N_BOUND];\n} rpc_b_v01_00;\n"),
+                headers={"src/nvidia/inc/bounds.h": "#if 0\n#define N_BOUND 16\n#else\n#define N_BOUND 32\n#endif\n"}))
+            with self.assertRaises(KeyError):
+                layouts.layout("rpc_b_v01_00")
+
+    def test_a_bound_defined_twice_with_the_same_value_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            layouts = profile.Layouts(tree(Path(tmp), structures=(
+                "typedef struct rpc_s_v01_00 {\n    NvU32 v[N_SAME];\n} rpc_s_v01_00;\n"),
+                headers={"src/nvidia/inc/a.h": "#define N_SAME 4\n", "src/nvidia/inc/b.h": "#define N_SAME 0x4\n"}))
+            self.assertEqual(layouts.layout("rpc_s_v01_00")["bytes"], 16)
 
 
 HANDLERS = """
@@ -82,6 +112,42 @@ class DispatchCases(unittest.TestCase):
                              [("POST_EVENT", "_kgspRpcPostEvent", "rpc_post_event_v17_00"),
                               ("GSP_INIT_DONE", None, None)])
 
+    def test_a_brace_in_a_literal_does_not_end_the_handler_body(self):
+        # the statement after the log call is part of the body, so a change to it changes the digest
+        handler = ('static void\n_kgspRpcX(OBJGPU *pGpu, OBJRPC *pRpc)\n{\n    NV_PRINTF(LEVEL_INFO, "}\\n");\n'
+                   '    rpc_post_event_v17_00 *rpc_params = 0;\n    %s;\n}\n')
+        one = profile.function_body("_kgspRpcX", handler % "a()")
+        self.assertTrue(one.endswith("a();\n}"))
+        self.assertNotEqual(profile.digest(one), profile.digest(profile.function_body("_kgspRpcX", handler % "b()")))
+
+    def test_the_structure_is_the_one_the_code_reads(self):
+        # an older version named in a comment does not win over the RPC_PARAMS the handler uses
+        with tempfile.TemporaryDirectory() as tmp:
+            out, _ = profile.dispatch(tree(Path(tmp), kernel_gsp=switch(
+                "        case NV_VGPU_MSG_EVENT_POST_EVENT:\n            _kgspRpcPostEvent2(pGpu, pRpc);\n"
+                "            break;\n").replace(HANDLERS, """
+static void
+_kgspRpcPostEvent2(OBJGPU *pGpu, OBJRPC *pRpc)
+{
+    // was: rpc_post_event_v17_00 *rpc_params
+    NvU32 n = RPC_PARAMS(post_event, _v18_00)->notifyIndex;
+}
+""")))
+            self.assertEqual(out[0]["structure"], "rpc_post_event_v18_00")
+
+    def test_a_comment_does_not_make_a_case_handlerless(self):
+        # the braced case is still unclassified with a comment after its label
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit):
+            profile.dispatch(tree(Path(tmp), kernel_gsp=switch(
+                "        case NV_VGPU_MSG_EVENT_POST_EVENT: // Post the notification\n        {\n"
+                "            _kgspRpcPostEvent(pGpu, pRpc);\n            break;\n        }\n")))
+
+    def test_a_label_falling_through_to_another_case_is_not_handlerless(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit):
+            profile.dispatch(tree(Path(tmp), kernel_gsp=switch(
+                "        case NV_VGPU_MSG_EVENT_RC_TRIGGERED:\n        case NV_VGPU_MSG_EVENT_POST_EVENT:\n"
+                "            _kgspRpcPostEvent(pGpu, pRpc);\n            break;\n")))
+
     def test_a_case_it_cannot_classify_stops_the_extraction(self):
         # A braced case would otherwise drop POST_EVENT from the profile without a word.
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,6 +155,29 @@ class DispatchCases(unittest.TestCase):
                 profile.dispatch(tree(Path(tmp), kernel_gsp=switch(
                     "        case NV_VGPU_MSG_EVENT_POST_EVENT:\n        {\n            _kgspRpcPostEvent(pGpu, pRpc);\n"
                     "            break;\n        }\n")))
+
+
+class RatsRecordSize(unittest.TestCase):
+    def rats(self, record: str) -> Path:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        return tree(tmp, headers={"src/common/sdk/nvidia/inc/class/cl90cdtrace.h": record})
+
+    def test_the_fallback_rounds_to_the_largest_member(self):
+        # natural alignment: one NvU32 is 4 bytes, not 8
+        t = self.rats("typedef struct REC_V9 {\n    NvU32 a;\n} REC_V9;\n#define REC REC_V9\n")
+        self.assertEqual(profile.rats_record_bytes(t, "REC"), 4)
+        t = self.rats("typedef struct REC_V9 {\n    NvU64 a;\n    NvU32 b;\n} REC_V9;\n")
+        self.assertEqual(profile.rats_record_bytes(t, "REC_V9"), 16)
+
+    def test_a_stated_size_wins(self):
+        t = self.rats("typedef struct REC_V9 {\n    NvU32 a;\n} REC_V9;\n#define NV_RATS_RECORD_SIZE_V9 24\n")
+        self.assertEqual(profile.rats_record_bytes(t, "REC_V9"), 24)
+
+    def test_a_declaration_it_cannot_read_is_refused(self):
+        t = self.rats("typedef struct REC_V9 {\n    NvU32 a, b;\n} REC_V9;\n")
+        with self.assertRaises(SystemExit):
+            profile.rats_record_bytes(t, "REC_V9")
 
 
 if __name__ == "__main__":

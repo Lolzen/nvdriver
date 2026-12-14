@@ -47,35 +47,69 @@ def die(msg):
     sys.exit(1)
 
 
+# C tokens a regular expression over the source must not look into: comments, and string and character literals
+# (taken in source order, so a `//` inside a string is part of the string and a quote inside a comment is comment)
+LITERAL = r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\''
+LEXEME = re.compile(r"//[^\n]*|/\*.*?\*/|" + LITERAL, re.DOTALL)
+
+
 def strip_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
+    """The source without its comments (a block comment becomes one space); string and character literals kept."""
+    return LEXEME.sub(lambda m: m.group(0) if m.group(0)[0] in "\"'" else " " if m.group(0)[1] == "*" else "", text)
+
+
+def mask(text: str) -> str:
+    """The source with comments and the contents of string and character literals blanked (line breaks and the
+    quotes kept): the same length, so a position found in it is the same position in the source."""
+    def blank(m):
+        s = m.group(0)
+        if s[0] in "\"'":
+            return s[0] + re.sub(r"[^\n]", " ", s[1:-1]) + s[-1]
+        return re.sub(r"[^\n]", " ", s)
+    return LEXEME.sub(blank, text)
+
+
+def c_int(text: str) -> int:
+    """A C integer constant (optionally parenthesized): hexadecimal, octal (a leading 0) or decimal, with any
+    `u`/`l` suffix."""
+    v = text.strip().strip("()").strip().rstrip("uUlL")
+    if re.fullmatch(r"0[xX][0-9a-fA-F]+", v):
+        return int(v, 16)
+    if re.fullmatch(r"0[0-7]*", v):
+        return int(v, 8)
+    if re.fullmatch(r"[1-9][0-9]*", v):
+        return int(v, 10)
+    raise ValueError(f"not a C integer constant: {text!r}")
 
 
 def function_body(name: str, text: str):
-    """The definition of C function `name` (signature through closing brace), or None."""
-    for m in re.finditer(r"(?m)^(?:[A-Za-z_][\w \t\*]*?\b)?" + re.escape(name) + r"\s*(?:\n\s*)?\(", text):
+    """The definition of C function `name` (signature through closing brace), or None. Parentheses and braces are
+    matched outside comments and literals."""
+    code = mask(text)
+    for m in re.finditer(r"(?m)^(?:[A-Za-z_][\w \t\*]*?\b)?" + re.escape(name) + r"\s*(?:\n\s*)?\(", code):
         i = m.end()
         depth = 1
-        while depth and i < len(text):
-            depth += {"(": 1, ")": -1}.get(text[i], 0)
+        while depth and i < len(code):
+            depth += {"(": 1, ")": -1}.get(code[i], 0)
             i += 1
         j = i
-        while j < len(text) and text[j] in " \t\r\n":
+        while j < len(code) and code[j] in " \t\r\n":
             j += 1
-        if j >= len(text) or text[j] != "{":
+        if j >= len(code) or code[j] != "{":
             continue
         depth = 0
-        for k in range(j, len(text)):
-            depth += {"{": 1, "}": -1}.get(text[k], 0)
+        for k in range(j, len(code)):
+            depth += {"{": 1, "}": -1}.get(code[k], 0)
             if depth == 0:
                 return text[m.start():k + 1]
     return None
 
 
 def digest(body: str) -> str:
-    norm = re.sub(r"\s+", " ", strip_comments(body)).strip()
-    return hashlib.sha256(norm.encode()).hexdigest()
+    """Of the code: comments dropped (a `//` inside a literal is not one), blank space collapsed. Blank space inside a
+    literal is collapsed too: it is log text, and the digests recorded so far (with the reviews closed against them)
+    stay what they are."""
+    return hashlib.sha256(re.sub(r"\s+", " ", strip_comments(body)).strip().encode()).hexdigest()
 
 
 def enums(tree: Path) -> "tuple[dict, dict]":
@@ -106,15 +140,25 @@ class Layouts:
     def define(self, name: str) -> int:
         if self.defs is None:
             self.defs = {}
+            # every definition the tree has, not the first: the scan does not evaluate `#if`, so a name defined to
+            # two values (one of them in a branch the compiler skips) cannot be resolved here and is refused
             for d in ("src/common/sdk/nvidia/inc", "src/nvidia/inc", "src/nvidia/generated", "src/common/inc"):
                 for h in sorted((self.tree / d).rglob("*.h")):
-                    for m in re.finditer(r"(?m)^\s*#\s*define\s+(\w+)\s+\(?\s*(0x[0-9a-fA-F]+|\d+)[uU]?[lL]*\s*\)?[ \t]*$",
+                    for m in re.finditer(r"(?m)^\s*#\s*define\s+(\w+)\s+"
+                                         r"(\(?\s*(?:0[xX][0-9a-fA-F]+|\d+)[uU]?[lL]*\s*\)?)[ \t]*$",
                                          strip_comments(h.read_text(errors="replace"))):
-                        v = m.group(2)
-                        self.defs.setdefault(m.group(1), int(v, 16) if v.lower().startswith("0x") else int(v, 10))
-        if name not in self.defs:
+                        try:
+                            v = c_int(m.group(2))
+                        except ValueError:
+                            v = None
+                        self.defs.setdefault(m.group(1), set()).add(v)
+        values = self.defs.get(name)
+        if not values:
             raise KeyError(f"array size {name}")
-        return self.defs[name]
+        if len(values) != 1 or None in values:
+            raise KeyError(f"array size {name}: defined as {sorted(map(str, values))} in the tree; the extractor "
+                           f"does not evaluate #if")
+        return next(iter(values))
 
     def names(self, prefix: str) -> list:
         return sorted(set(re.findall(r"typedef struct (" + re.escape(prefix) + r"_v[0-9A-Fa-f]+_[0-9A-Fa-f]+)\b",
@@ -132,7 +176,7 @@ class Layouts:
         for decl in m.group(2).split(";"):
             # NV_ALIGN_BYTES(n) is __attribute__((aligned(n))) on the member (nvtypes.h): it raises the member's
             # alignment, and with it the offset and the structure's alignment and size
-            explicit = [int(n, 0) for n in re.findall(r"NV_ALIGN_BYTES\(\s*(0x[0-9a-fA-F]+|\d+)\s*\)", decl)]
+            explicit = [c_int(n) for n in re.findall(r"NV_ALIGN_BYTES\(\s*(0x[0-9a-fA-F]+|\d+)\s*\)", decl)]
             decl = re.sub(r"NV_ALIGN_BYTES\(\s*(?:0x[0-9a-fA-F]+|\d+)\s*\)", "", decl).strip()
             if "NV_ALIGN_BYTES" in decl or "__attribute__" in decl or "aligned" in decl:
                 raise KeyError(f"{name}: alignment annotation the extractor cannot read: {decl!r}")
@@ -157,8 +201,7 @@ class Layouts:
                     flexible = True
                     count = 0
                 else:
-                    count *= (int(dim, 16) if dim.lower().startswith("0x") else int(dim, 10)) \
-                        if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", dim) else self.define(dim)
+                    count *= c_int(dim) if re.fullmatch(r"0[xX][0-9a-fA-F]+|\d+", dim) else self.define(dim)
             off = 0 if union else (off + a - 1) // a * a
             align = max(align, a)
             fields.append({"name": field, "offset": off, "size": size, "count": count, "type": ty,
@@ -189,23 +232,26 @@ def dispatch(tree: Path) -> "tuple[list, list]":
         body = function_body(handler, src)
         if body is None:
             die(f"_kgspProcessRpcEvent: handler {handler} of {event} not found")
-        st = re.search(r"\b(rpc_\w+_v[0-9A-Fa-f]+_[0-9A-Fa-f]+)\s*\*\s*rpc_params", body)
+        # the structure the code reads: comments and literals (an older version named there) do not count
+        live = mask(body)
+        st = re.search(r"\b(rpc_\w+_v[0-9A-Fa-f]+_[0-9A-Fa-f]+)\s*\*\s*rpc_params", live)
         if not st:
-            pm = re.search(r"RPC_PARAMS\(\s*(\w+)\s*,\s*(_v[0-9A-Fa-f]+_[0-9A-Fa-f]+)\s*\)", body)
+            pm = re.search(r"RPC_PARAMS\(\s*(\w+)\s*,\s*(_v[0-9A-Fa-f]+_[0-9A-Fa-f]+)\s*\)", live)
             st = pm and (f"rpc_{pm.group(1)}{pm.group(2)}",)
         out.append({"event": event, "handler": handler, "body_sha256": digest(body),
                     "structure": (st.group(1) if hasattr(st, "group") else st[0]) if st else None})
-    # events handled elsewhere: listed in the switch without a handler call (GSP_INIT_DONE: _kgspRpcRecvPoll)
-    # (the comment is what marks them, so this pass reads the source with comments, from the same switch)
-    for m in re.finditer(r"case\s+NV_VGPU_MSG_EVENT_(\w+)\s*:\s*//", sw[switch_at(sw):]):
+    # events handled elsewhere: a label on the switch's `default:` (log and ignore) or on a plain `break;`, as
+    # 580.178.04's GSP_INIT_DONE (`_kgspRpcRecvPoll`). A label followed by another case label is not one: it falls
+    # through to that case's handler, so it is left for the check below.
+    for m in re.finditer(r"case\s+NV_VGPU_MSG_EVENT_(\w+)\s*:\s*(?=default\s*:|break\s*;)", code[split:]):
         if not any(d["event"] == m.group(1) for d in out):
             out.append({"event": m.group(1), "handler": None, "body_sha256": None, "structure": None})
     # every case label of the switch must be one of the two forms above: a case whose handler call is wrapped
     # (a braced block, a cast, an intermediate statement) would otherwise drop the event without a word
     missed = sorted(set(re.findall(r"case\s+NV_VGPU_MSG_EVENT_(\w+)\s*:", code[split:])) - {d["event"] for d in out})
     if missed:
-        die(f"_kgspProcessRpcEvent: case {', '.join(missed)} is neither an immediate handler call nor a commented "
-            f"handlerless case; extend tools/gsp_rpc_profile.py dispatch()")
+        die(f"_kgspProcessRpcEvent: case {', '.join(missed)} is neither an immediate handler call nor a label on "
+            f"`default:` or `break;`; extend tools/gsp_rpc_profile.py dispatch()")
     return out, unlocked
 
 
@@ -236,7 +282,7 @@ def enum_values(tree: Path, typedef: str) -> list:
             continue
         name, _, val = (x.strip() for x in item.partition("="))
         if val:
-            nxt = int(val.rstrip("uUlL"), 16 if val.lower().startswith("0x") else 10)
+            nxt = c_int(val)
         out.append([name.removeprefix(typedef + "_"), nxt])
         nxt += 1
     return out
@@ -248,8 +294,7 @@ def _define(text: str, name: str):
 
 
 def _int(v: str) -> int:
-    v = v.strip("()").rstrip("uUlL")
-    return int(v, 16) if v.lower().startswith("0x") else int(v, 10)
+    return c_int(v)
 
 
 def rats_record_bytes(tree: Path, name: str) -> int:
@@ -272,11 +317,18 @@ def rats_record_bytes(tree: Path, name: str) -> int:
     m = re.search(r"typedef struct " + re.escape(name) + r"\s*\{([^{}]*)\}\s*" + re.escape(name) + r"\s*;", text)
     if not m:
         die(f"cl90cdtrace.h: no size for {name}")
-    off = 0
-    for t, _n in re.findall(r"(\w+)\s+(\w+)\s*;", m.group(1)):
-        sz = SCALARS.get(t) or die(f"cl90cdtrace.h: {name}: type {t}")
+    # natural alignment: each member at a multiple of its size, the record a multiple of its largest member
+    off, align = 0, 1
+    for decl in (d.strip() for d in m.group(1).split(";")):
+        if not decl:
+            continue
+        d = re.fullmatch(r"(\w+)\s+(\w+)", decl)
+        if not d:
+            die(f"cl90cdtrace.h: {name}: declaration {decl!r}")
+        sz = SCALARS.get(d.group(1)) or die(f"cl90cdtrace.h: {name}: type {d.group(1)}")
         off = (off + sz - 1) // sz * sz + sz
-    return (off + 7) // 8 * 8
+        align = max(align, sz)
+    return (off + align - 1) // align * align
 
 
 def boot(tree: Path) -> dict:

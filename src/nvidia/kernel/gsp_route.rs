@@ -2483,9 +2483,11 @@ pub(crate) fn pre(
     }
     let cache_key_before = g.rm_ctrl_cache.pre_key(m.class, cmd, params);
     let r = g.rm_control_with_copyback_staged(client, object, cmd, params);
+    // only a reply the caller gets as success (a short copyback is NOT_SUPPORTED below): the action CPU-RM records
+    // and the status the caller sees agree
     if cmd == 0x2080_0301
         && m.class == 0x2080
-        && matches!(r, Ok((0, _)))
+        && matches!(r, Ok((0, true)))
         && params.len() >= 8
         && rd(params, 4) <= 2
     {
