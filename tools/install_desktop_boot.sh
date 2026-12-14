@@ -114,9 +114,10 @@ if [ "${NV_RS_FORM}" = 615 ]; then
         echo "       rebuild the bridge: make modeset-bridge NV_RS_MODESET_RELEASE=${NV_RS_RELEASE}" >&2
         exit 1
     fi
-    # Stage 1 is the only 615 entry, and its hook reads the stock modules' dependencies from these files.
+    # Stage 1 is the only 615 entry, and its hook reads the stock modules' dependencies from these files and loads
+    # them for this kernel: each must be in its module tree (or built in) before the earlier entries are withdrawn.
     for module in "${STOCK_MODESET}" "${STOCK_DRM}"; do
-        nv_rs_stock_deps "${module}" > /dev/null || exit 1
+        nv_rs_stock_deps_installed "${KVER}" "${module}" || exit 1
     done
     # Stage 1 cannot boot the GPU without the release's GSP-RM firmware: checked before the entries are withdrawn
     # (1b), so the operator can install it and run again with the earlier desktop entry still offered.
@@ -129,9 +130,10 @@ if [ "${NV_RS_FORM}" = 615 ]; then
     STOCK_DESC="$(dirname "${STOCK_MODESET}")"
 else
     # 580 also installs Stage 2, which loads no stock module: without readable stock modules at their canonical
-    # paths the install goes on and only the Stage 1 entry refuses at boot, before it changes anything.
+    # paths, or with a dependency of theirs missing from this kernel's module tree, the install goes on and only the
+    # Stage 1 entry refuses at boot, before it changes anything.
     for module in nvidia-modeset nvidia-drm; do
-        if ! nv_rs_stock_deps "$(nv_rs_stock_580_ko "${KVER}" "${module}")" > /dev/null; then
+        if ! nv_rs_stock_deps_installed "${KVER}" "$(nv_rs_stock_580_ko "${KVER}" "${module}")" > /dev/null; then
             echo "note: the Stage 1 entry will refuse to load (${module}); Stage 2 does not need it" >&2
         fi
     done

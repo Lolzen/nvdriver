@@ -26,7 +26,7 @@ grub-set-default() { :; }
 modinfo() {
     case "$*" in
         *"-F version"*) echo 615.71.09 ;;
-        *"-F depends"*) echo ;;
+        *"-F depends"*) echo "${STOCK_DEPENDS:-}" ;;
         *nvidia-modeset*) echo /work/stock/nvidia-modeset.ko ;;
         *nvidia-drm*) echo /work/stock/nvidia-drm.ko ;;
         *) return 1 ;;
@@ -45,6 +45,8 @@ update-grub() {
     { echo "menuentry Ubuntu {}"; [ ! -f /etc/grub.d/42_nvidia_rs ] || tail -n +4 /etc/grub.d/42_nvidia_rs; } \
         > /boot/grub/grub.cfg
 }
+# what the target kernel's module tree resolves: everything but MISSING_DEP
+modprobe() { [ "${MISSING_DEP:-}" != "${@: -1}" ]; }
 mokutil() { echo "SecureBoot disabled"; }
 findmnt() {
     case "$*" in
@@ -79,7 +81,7 @@ HEADER = "#!/bin/sh\nexec tail -n +3 $0\n# Managed by tools/install_desktop_boot
 class DesktopInstallRetryTests(unittest.TestCase):
     def retry(self, fail_update_at=0, after_uninstall=False, source_left=False, grub_cmdline="",
               published_arguments="", allow_unsigned=False, firmware=True, ada_gpu=False, ada_ucode=False,
-              initramfs=True, custom_firmware=False):
+              initramfs=True, custom_firmware=False, stock_depends="", missing_dep=""):
         """Run the installer on the state an interrupted earlier run left, with /boot/grub/grub.cfg still offering
         Stage 2 (the menu was not regenerated). By default an interrupted install: /etc/grub.d/42_nvidia_rs already
         without Stage 2 (the filtered source was moved into place) and the earlier 615.71.09 hook installed. With
@@ -89,7 +91,9 @@ class DesktopInstallRetryTests(unittest.TestCase):
         kernel that loads unsigned modules (lockdown none, no Secure Boot, no sig_enforce). Without firmware, the
         release's GSP-RM firmware is missing. With ada_gpu, the target is an AD102 whose 580 cold-boot ucodes are
         installed only with ada_ucode. Without initramfs, /boot lacks the running kernel's initrd.img. With
-        custom_firmware the release firmware is only in /work/custom, the running kernel's firmware_class.path."""
+        custom_firmware the release firmware is only in /work/custom, the running kernel's firmware_class.path.
+        STOCK_DEPENDS is what modinfo gives as the stock modules' dependencies, MISSING_DEP one the target kernel's
+        module tree lacks."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             for directory in ("tools", "etc/default/grub.d", "etc/grub.d", "etc/udev/rules.d",
@@ -148,6 +152,7 @@ class DesktopInstallRetryTests(unittest.TestCase):
                  "--setenv", "NV_RS_FIRMWARE_DIR", "/work/firmware",
                  "--setenv", "NV_RS_PCI_SYSFS", "/work/pci",
                  "--setenv", "NV_RS_FW_PATH_PARAM", "/work/fw-path",
+                 "--setenv", "STOCK_DEPENDS", stock_depends, "--setenv", "MISSING_DEP", missing_dep,
                  "--setenv", "FAIL_UPDATE_AT", str(fail_update_at),
                  "--setenv", "BASH_ENV", "/work/hooks.sh",
                  "/bin/bash", "/work/tools/install_desktop_boot.sh"],
@@ -241,6 +246,16 @@ class DesktopInstallRetryTests(unittest.TestCase):
         self.assertEqual(ops, [], ops)
         self.assertIn("nv_rs_desktop=stage2", menu)
         result, ops, menu = self.retry(custom_firmware=True, grub_cmdline="quiet firmware_class.path=/work/custom")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_stock_dependency_missing_from_the_target_tree_stops_before_withdrawal(self):
+        # The Stage 1 hook loads the stock modules' dependencies at boot and stops before nvidia_rs without one.
+        result, ops, menu = self.retry(stock_depends="drm_kms_helper,drm", missing_dep="drm_kms_helper")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("drm_kms_helper, a dependency of", result.stderr)
+        self.assertEqual(ops, [], ops)
+        self.assertIn("nv_rs_desktop=stage2", menu)
+        result, ops, menu = self.retry(stock_depends="drm_kms_helper,drm")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_unsigned_opt_out_on_a_permissive_kernel_and_menu(self):

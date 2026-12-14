@@ -116,6 +116,21 @@ nv_rs_stock_deps() { # nv_rs_stock_deps PATH (the stock nvidia-modeset.ko or nvi
         esac
     done
 }
+# Whether every dependency of the stock module PATH (nv_rs_stock_deps) is in kernel KVER's module tree or built into
+# it, as modprobe resolves it for that kernel without loading anything: the Stage 1 hook loads them at boot
+# (nv_rs_load_stock_deps) and stops before nvidia_rs when one is missing. Prints which and fails otherwise.
+nv_rs_stock_deps_installed() { # nv_rs_stock_deps_installed KVER PATH
+    local deps dep
+    deps="$(nv_rs_stock_deps "$2")" || return 1
+    for dep in ${deps}; do
+        if ! modprobe --dry-run --set-version="$1" "${dep}" > /dev/null 2>&1; then
+            echo "error: ${dep}, a dependency of $2, is not in the module tree of $1" \
+                "(modprobe --dry-run --set-version=$1 ${dep}); Stage 1 would stop before loading nvidia_rs" >&2
+            return 1
+        fi
+    done
+}
+
 nv_rs_load_stock_deps() { # nv_rs_load_stock_deps PATH (as nv_rs_stock_deps)
     local deps dep
     deps="$(nv_rs_stock_deps "$1")" || return 1
@@ -170,6 +185,8 @@ fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH
     else
         custom="$(cat "${NV_RS_FW_PATH_PARAM:-/sys/module/firmware_class/parameters/path}" 2>/dev/null || true)"
     fi
+    # the kernel opens it from init's root, not from this script's working directory
+    case "${custom}" in "" | /*) ;; *) custom="/${custom}" ;; esac
     mapfile -t suffixes < <(nv_rs_fw_suffixes "$1")
     for dir in ${custom:+"${custom}"} "${root}/updates/$1" "${root}/updates" "${root}/$1" "${root}"; do
         for suffix in "" "${suffixes[@]}"; do
@@ -639,19 +656,26 @@ nv_rs_cmdline_enforces_signatures() { # nv_rs_cmdline_enforces_signatures TEXT
     nv_rs_kernel_cmdline_enforces_signatures "$(nv_rs_grub_loader_cmdline "${NV_RS_GRUB_WORDS[@]}")"
 }
 
-# Prints the firmware_class.path a boot of the GRUB `linux` command with the argument text TEXT sets (the last one on
-# its command line, as a later module parameter replaces an earlier one; empty when none), evaluated as
-# nv_rs_cmdline_enforces_signatures evaluates it. Fails (2) when the text cannot be evaluated without booting it.
+# Prints the firmware_class.path a boot of the GRUB `linux` command with the argument text TEXT sets (empty when none),
+# evaluated as nv_rs_cmdline_enforces_signatures evaluates it. A later value replaces an earlier one, but only one the
+# kernel accepts: the parameter is a 256-byte module_param_string (drivers/base/firmware_loader/main.c), whose
+# param_set_copystring refuses a value of 256 bytes or more and keeps the one before. A relative path is resolved
+# from the root, as the kernel opens firmware from init's root (kernel_read_file_from_path_initns). Fails (2) when the
+# text cannot be evaluated without booting it.
 nv_rs_cmdline_firmware_path() { # nv_rs_cmdline_firmware_path TEXT
     local -a NV_RS_GRUB_WORDS=() NV_RS_KERNEL_PARAM_NAMES=() NV_RS_KERNEL_PARAM_VALUES=() NV_RS_KERNEL_PARAM_HAS_VALUE=()
-    local NV_RS_GRUB_WHY="" k path=""
+    local NV_RS_GRUB_WHY="" k path="" value
     nv_rs_grub_words "$1" || return 2
     nv_rs_kernel_params "$(nv_rs_grub_loader_cmdline "${NV_RS_GRUB_WORDS[@]}")"
     for k in "${!NV_RS_KERNEL_PARAM_NAMES[@]}"; do
         if [ "${NV_RS_KERNEL_PARAM_NAMES[k]//-/_}" = firmware_class.path ] && [ "${NV_RS_KERNEL_PARAM_HAS_VALUE[k]}" = 1 ]; then
-            path="${NV_RS_KERNEL_PARAM_VALUES[k]}"
+            value="${NV_RS_KERNEL_PARAM_VALUES[k]}"
+            if [ "$(LC_ALL=C; printf '%s' "${#value}")" -lt 256 ]; then
+                path="${value}"
+            fi
         fi
     done
+    case "${path}" in "" | /*) ;; *) path="/${path}" ;; esac
     printf '%s' "${path}"
 }
 
