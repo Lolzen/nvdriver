@@ -32,8 +32,11 @@
 //! * the CPU-RM reserved memory (`memmgrPreInitReservedMemory_GM107`: display instance memory, BAR1/BAR2 instance
 //!   blocks, BAR2 page directories and tables, 64 KiB aligned), its own region at the top of the last usable region
 //!   (`CPU_RM_RESERVED`): 0x30000 [O];
-//! * GSP-RM's console region: stock sends the UEFI console size (`rm_get_uefi_console_size`, NVGMC_SI_CONSOLE_MEM_
-//!   SIZE), and GSP-RM's usable region then starts 0x3c0000 higher (stock 0x65a0000); this shrinks `usable`.
+//! * the start of GSP-RM's usable region: stock sends the UEFI console size (`rm_get_uefi_console_size`, NVGMC_SI_
+//!   CONSOLE_MEM_SIZE; 0x300000 for the RTX 4090's efifb console [O]) and `NVGMC_SI_PLATFORM_FLAGS_RESERVE_ZERO_FB_
+//!   ADDR_AS_REGION` (the AD10x HAL default), and GSP-RM's usable region then starts 0x3c0000 higher (stock
+//!   0x65a0000): under nvidia_rs the console size alone moved it to 0x64e0000, the flag the last 0xc0000 [HW];
+//!   this shrinks `usable`.
 //!
 //! With these the stock parts are reproduced exactly: PTEs 0x3256000 for stock's usable size, circular buffer,
 //! USERD, runlists, contexts, access map and UVM sum to 0x5e50000 after rounding, the stock reserved heap [O].

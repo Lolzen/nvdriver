@@ -28,7 +28,7 @@ fn rtx4090_reserved_heap_parts() {
     // to 64 KiB
     assert_eq!(reserved_heap(usable, 0), 0x5dd_0000);
     // stock's PAGE_PTE entry on this card [O] (`NV_FB_ALLOC_RM_INTERNAL_OWNER_PAGE_PTE`, FB_STATS_GET) for its usable
-    // size, 0x3c0000 (console region) smaller at the bottom
+    // size, 0x3c0000 smaller at the bottom (console size 0x300000 and the zero-FB-address flag 0xc0000)
     let stock_usable = 0x5_f243_0000 - 0x65a_0000;
     let pte = |u: u64| round_up(u / 0x1000 * 8, 0x1000) + round_up(u / BIG_PAGE * 8, 0x1000);
     assert_eq!(pte(stock_usable), 52_781_056);
