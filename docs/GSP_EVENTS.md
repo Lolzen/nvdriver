@@ -120,6 +120,9 @@ Step by step:
      deferred table, so no recipient loses it; the SINGLE action falls back only once the callbacks were handed off.
    - RC records wait in a queue of 128 for this pass. The event drains stop reading GSP-RM's message queue while it
      is full, so a record stays with GSP-RM until there is room.
+   - An RPC wait has to read past a record to its reply. When the queue is full there, the wait runs this pass on
+     the queued records itself, as stock handles the record inside `_kgspRpcRecvPoll`. A record is dropped (and
+     logged) only when the posted-event FIFO cannot take the queued records' notifications either.
 
 5. **Not done:**
    - `krcCheckBusError`;

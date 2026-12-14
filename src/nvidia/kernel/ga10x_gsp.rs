@@ -687,9 +687,15 @@ pub(crate) struct RcRecord {
 
 /// RC records waiting for the deferred pass (`ga10x_objects::rc_triggered`); stock handles each in its event loop.
 /// The event drains stop reading GSP-RM's queue while it is full ([`Ga10xGsp::rc_room`]), so a record they would
-/// take stays in the queue until the pass made room; only an RPC wait, which must read past it to its reply, can
-/// find it full.
+/// take stays in the queue until the pass made room. An RPC wait must read past it to its reply: there the GPU's RC
+/// pass runs inline ([`RcService`]), as stock handles the record inside `_kgspRpcRecvPoll`, and a record is dropped
+/// (logged) only when the posted-event FIFO cannot take the queued records' notifications either.
 const RC_RING: usize = 128;
+
+/// The GPU level's RC pass (`ga10x_objects::rc_service`) and the GPU it runs on: called by [`Ga10xGsp::rc_triggered`]
+/// when the RC queue is full, which only an RPC wait meets. It handles queued records into the posted-event FIFO,
+/// reaching this state only through the reference it is given.
+pub(crate) type RcService = (fn(*mut c_void, &mut Ga10xGsp), *mut c_void);
 
 /// One GA10x GPU's GSP-RM: boot state, system memory, queues.
 pub(crate) struct Ga10xGsp {
@@ -781,6 +787,8 @@ pub(crate) struct Ga10xGsp {
     rc_count: u8,
     /// `RC_TRIGGERED` records queued so far ([`RcRecord::seq`]; a channel takes the value at registration).
     rc_seq: u64,
+    /// The RC pass an RPC wait runs when the RC queue is full ([`RcService`]); set for the length of one RPC.
+    rc_service: Option<RcService>,
     /// `ECC_NOTIFIER_WRITE_ACK` is due (`_kgspRpcEccPossibleErrFastPath`; 580.178.04: `_kgspRpcRCTriggered` on
     /// `ROBUST_CHANNEL_FAST_PATH_ERROR`); sent by [`Self::flush_async`] once the message being read is done.
     ecc_ack_pending: bool,
@@ -2747,7 +2755,15 @@ impl Ga10xGsp {
             seq: self.rc_seq + 1,
             ..RcRecord::default()
         };
-        if usize::from(self.rc_count) < RC_RING {
+        // full inside an RPC wait: the RC pass handles the queued records now (`_kgspRpcRecvPoll` runs
+        // `_kgspRpcRCTriggered` before it reads on), oldest first, which makes room for this one
+        if !self.rc_room() {
+            if let Some((pass, gpu)) = self.rc_service.take() {
+                pass(gpu, self);
+                self.rc_service = Some((pass, gpu));
+            }
+        }
+        if self.rc_room() {
             let tail = (usize::from(self.rc_head) + usize::from(self.rc_count)) % RC_RING;
             self.rc_ring[tail] = rec;
             self.rc_seq = rec.seq;
@@ -2755,7 +2771,7 @@ impl Ga10xGsp {
             unsafe { nv_rs_rmapi_engine_events_later() };
         } else {
             self.error(
-                b"GSP-RM: RC queue full, record dropped (engine, chid, type)\0",
+                b"GSP-RM: RC queue and posted-event FIFO full, record dropped (engine, chid, type)\0",
                 u64::from(rc.nv2080_engine),
                 u64::from(rc.chid),
                 u64::from(rc.except_type),
@@ -2793,6 +2809,11 @@ impl Ga10xGsp {
     /// `RC_TRIGGERED` they take is never dropped.
     fn rc_room(&self) -> bool {
         usize::from(self.rc_count) < RC_RING
+    }
+
+    /// Installs (or with `None` removes) the RC pass an RPC wait runs when the RC queue is full.
+    pub(crate) fn set_rc_service(&mut self, service: Option<RcService>) {
+        self.rc_service = service;
     }
 
     /// The [`RcRecord::seq`] of the last record queued (0 before any).
