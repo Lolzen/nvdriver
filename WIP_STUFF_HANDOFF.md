@@ -414,7 +414,7 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   Konfiguration (HMM an setzt `CONFIG_DEVICE_PRIVATE` voraus) migriert Stock. `hmm_migrate_check` zählt jetzt die
   CPU-Faults beim Rücklesen (`wip-tools` `c1ed14b0`, hier gemergt): `nvd26` unter Stock wiederholen.
 - **Xid-31-Fix für GSP-GPUs** (`pr/uvm-hmm-h4` `efca9498`) auf Wunsch des Nutzers **vor** dem grünen Gate in
-  `wip-stuff2` gemergt (Gate auf `review/uvm-hmm-h4` `73eaae59` läuft). Erwartung auf der Karte (`nvt24`): `hmm_check`
+  `wip-stuff2` gemergt; Gate danach grün (Run 49406406315 auf `review/uvm-hmm-h4` `73eaae59`, 7 Jobs). Erwartung auf der Karte (`nvt24`): `hmm_check`
   PASS, read-only 700, in `xid.txt` genau eine Xid-31-Zeile (die „GSP-RM error log“-Zeile) statt 54; ohne jede Xid
   schickt GSP-RM unter nvdriver kein `OS_ERROR_LOG`.
 - **Fixups-PR (`pr/gsp-rpc-events-review-fixups`), CodeRabbit-Runde aus dem Erste-Profil-PR:** `fab168fc` (GMC-Fatal, Legacy-EIO, `Ok((0,true))`, Profil-Parser; Gate 49402230951 grün), `7f44efaf` (RC-Ring: Drains lesen nur bei Platz, Posts nur wenn alle Kernel-Callbacks passen, SINGLE-Reset erst nach Übergabe; Gate 49403496198 grün, PR-Branch vorgespult), `661f313e` (Gate 49406551620 grün, PR-Branch vorgespult; RPC-Wait mit vollem RC-Ring ruft den RC-Pass inline über `rc_service`, Hook nur in `Ga10xGpu::rpc_scratch_staged`; kein RPC unter `nv_rs_rmapi_alloc_lock`, also kein Selbst-Deadlock der Notifier-Writes) [OFF]. Abgelehnt mit Begründung: nicht-blockierender ECC-Ack, Whitespace in Literalen im Digest, Nested Layouts (Follow-up).
