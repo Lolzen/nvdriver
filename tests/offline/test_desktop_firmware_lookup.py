@@ -70,6 +70,38 @@ class FirmwareLookupTests(unittest.TestCase):
         self.assertTrue(found([NAME], config=""))
 
 
+class UnknownCompressionTests(unittest.TestCase):
+    def lookup(self, files, compression=None):
+        """(status, stderr) of fw_file_exists for NAME with FILES installed and no kernel configuration readable;
+        COMPRESSION is NV_RS_FW_COMPRESSION (None: unset)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for relative in files:
+                (work / "firmware" / relative).parent.mkdir(parents=True, exist_ok=True)
+                (work / "firmware" / relative).touch()
+            (work / "firmware").mkdir(exist_ok=True)
+            env = 'NV_RS_FIRMWARE_DIR="$2" NV_RS_FW_CLASS_PATH="" NV_RS_KERNEL_CONFIG="$3/none" '
+            if compression is not None:
+                env += f'NV_RS_FW_COMPRESSION="{compression}" '
+            result = subprocess.run(["bash", "-c", '. "$1"; ' + env + 'fw_file_exists "$4" "$5"', "x",
+                                     str(ROOT / "tools/desktop_release.sh"), str(work / "firmware"), tmp,
+                                     "0.0.0-no-such-kernel", NAME], capture_output=True, text=True, timeout=10)
+            return result.returncode, result.stderr
+
+    def test_unknown_support_is_not_reported_as_missing(self):
+        # only a compressed file and no configuration: refused, but said so (status 2), not "missing" (1)
+        rc, err = self.lookup([NAME + ".zst"])
+        self.assertEqual(rc, 2)
+        self.assertIn("NV_RS_FW_COMPRESSION=zst", err)
+        self.assertIn("CONFIG_FW_LOADER_COMPRESS_ZSTD", err)
+        self.assertEqual(self.lookup([])[0], 1)
+        # an uncompressed file needs no configuration
+        self.assertEqual(self.lookup([NAME])[0], 0)
+        # the operator's statement replaces the configuration
+        self.assertEqual(self.lookup([NAME + ".zst"], "zst")[0], 0)
+        self.assertEqual(self.lookup([NAME + ".zst"], "xz")[0], 1)
+
+
 class EntryFirmwarePathTests(unittest.TestCase):
     def path(self, text, override=None):
         """(printed path, status) of nv_rs_cmdline_firmware_path TEXT."""
