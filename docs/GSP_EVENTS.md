@@ -56,7 +56,7 @@ nvidia_rs matches that.
 | `GSP_LOCKDOWN_NOTICE` | all | `bInLockdown` | kept |
 | `GSP_POST_NOCAT_RECORD` | all | `rcdbNocatInsertNocatError` | logged, no NOCAT journal (PARTIAL) |
 | `ECC_POSSIBLE_ERR_FAST_PATH` | 615+ | `NV_RM_RPC_ECC_NOTIFIER_WRITE_ACK` (async) | ack sent once the message is handled |
-| `PMU_HALTED` | 615+ | `bFatalError = NV_TRUE` | `fatal`: every later RPC refused with ENODEV |
+| `PMU_HALTED` | 615+ | `bFatalError = NV_TRUE` | `fatal`: every later RPC and GMCAPI command refused with ENODEV (`_kgspRpcSanityCheck`); unload sends no `GSP_SUSPEND` and stops its wait after one drain |
 | `FORCED_DRIVER_SHUTDOWN` | 615+ | `gpuMarkDeviceForReset`, then `bFatalError` | `PBUS_SW_SCRATCH(30)` bit 0 on TU10x..GH100 (`gpuWritePBusScratch_TU102`), then `fatal`; GB10x+ use another register (not written) |
 | `TRIGGER_BUGCHECK` | 615+ | `os_bug_check`: `panic(OS_BUG_CHECK_BUGCODE_STR[code])` | the same panic, the release's text |
 | `RECOVERY_ACTION` | all (type values differ) | `gpuSetRecovery*` / `sysSetRecovery*` by type | flags kept by the release's type name; `gpuRefreshRecoveryAction` not ported (PARTIAL) |

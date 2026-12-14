@@ -2984,8 +2984,10 @@ impl Ga10xGsp {
         Some(ev)
     }
 
-    /// Non-blocking drain of unsolicited async events in GSP-RM's message queue
-    /// (called under `nv_rs_rmapi_lock` when the GSP stall interrupt fires).
+    /// Drain of unsolicited async events in GSP-RM's message queue (called under `nv_rs_rmapi_lock` when the GSP
+    /// stall interrupt fires). It does not wait for messages. An `ECC_NOTIFIER_WRITE_ACK` a record raised is sent
+    /// after it ([`Self::flush_async`]) and, as `_issueRpcAsync` from the event handler, waits for command-queue
+    /// room like any send (`GspMsgQueueSendCommand`: up to 1 s per element; 615.71.09 message_queue_cpu.c:555-576).
     /// Stops before `posted_events` fills so distinct completions are never dropped.
     /// Returns the number of events processed.
     #[inline(never)]
@@ -3366,16 +3368,16 @@ impl Ga10xGsp {
 
     /// A request whose reply is not waited for, on either framing (`_issueRpcAsync`; the reply is dropped).
     /// `Err((errno, published))` as [`Self::push_gmc_record`]: `published` is false when the request certainly did
-    /// not reach the queue. On the 580 framing [`Self::push`] fails before writing for `E2BIG` and `ETIMEDOUT`.
+    /// not reach the queue. On the 580 framing that is every failure: [`Self::push`] publishes the element with the
+    /// command queue's write pointer, its last step that can fail, so whatever it returns an error for (a frame too
+    /// large, a write pointer out of range, no room in time, a failed copy or pointer store) GSP-RM never sees.
     #[inline(never)]
     fn send_async(&mut self, function: u32, tx: &[u8]) -> Result<(), (i32, bool)> {
         if !self.running {
             return Err((ENODEV, false));
         }
         if !self.gmc {
-            return self
-                .send(function, tx)
-                .map_err(|e| (e, e != E2BIG && e != ETIMEDOUT));
+            return self.send(function, tx).map_err(|e| (e, false));
         }
         let max = (gsp_gmc::gmc::max_rpc_size() as usize).min(fw::MAX_ELEMENT_BYTES - ELEM_PAYLOAD);
         let seq = self.rpc_seq;
@@ -4964,6 +4966,12 @@ impl Ga10xGsp {
         size: u32,
         deadline: Option<u64>,
     ) -> Result<(), i32> {
+        // `kgspSendRpc` -> `_kgspRpcSanityCheck`: nothing is sent to a GSP-RM marked fatal (PMU_HALTED,
+        // FORCED_DRIVER_SHUTDOWN), GMCAPI commands included (`gpuSendGmcRpc_KERNEL`; 615.71.09 kernel_gsp.c:364-377,
+        // 488; gpu.c:7831-7871)
+        if self.fatal {
+            return Err(ENODEV);
+        }
         struct DeadlineRegs<'a> {
             inner: PciRegIo<'a>,
             deadline: Option<u64>,
@@ -5792,7 +5800,9 @@ impl Ga10xGsp {
     }
 
     /// `kgspUnloadRm_IMPL`, normal unload: GMCAPI `GSP_SUSPEND` (flags 0, fire-and-forget), then
-    /// `kgspWaitForProcessorSuspend(TRUE)`: GSP-RM's events are handled until `MAILBOX0 & 0x80000000`.
+    /// `kgspWaitForProcessorSuspend(TRUE)`: GSP-RM's events are handled until `MAILBOX0 & 0x80000000`. With GSP-RM
+    /// marked fatal the request is not sent ([`Self::send_gmc_until`]) and the wait ends after one drain
+    /// (`kgspRecvPoll`: `_kgspRpcDrainEvents`, then `_kgspRpcSanityCheck`; 615.71.09 kernel_gsp.c:3366-3402).
     #[inline(never)]
     fn suspend_gmc(&mut self) {
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
@@ -5807,7 +5817,9 @@ impl Ga10xGsp {
             0,
         ) {
             Ok(n) => {
-                if self
+                if self.fatal {
+                    self.note(b"gmc: GSP-RM fatal: GSP_SUSPEND not sent\0", 0, 0, 0, 0);
+                } else if self
                     .send_gmc(nv_rs_core::gpu::gsp_rpc::NVDM_TYPE_GMCAPI, n)
                     .is_err()
                 {
@@ -5848,6 +5860,17 @@ impl Ga10xGsp {
             if suspended && out.records == 0 && out.empty {
                 self.note(
                     b"gmc: GSP-RM suspended (mailbox0)\0",
+                    u64::from(self.frd(GSP, 0x040)),
+                    0,
+                    0,
+                    0,
+                );
+                break;
+            }
+            // GSP-RM marked fatal, before this pass or by a record it drained: no reply-dependent wait
+            if self.fatal {
+                self.note(
+                    b"gmc: GSP-RM fatal: suspend not waited for (mailbox0)\0",
                     u64::from(self.frd(GSP, 0x040)),
                     0,
                     0,
