@@ -12,8 +12,8 @@
 #   release is not 580.x, NV_RS_DRIVER_VERSION=580.178.04 installs the 580 stack (its Stage 2 entry needs no stock
 #   module; its Stage 1 entry needs the 580 stock modules)
 # - The modules must be signed with a MOK key (MOK_KEY/MOK_CERT or the usual locations, tools/sign_modules.sh). On a
-#   machine without Secure Boot, module.sig_enforce or lockdown, NV_RS_ALLOW_UNSIGNED=1 accepts unsigned modules; the
-#   published entries must then not enforce signatures either
+#   machine without Secure Boot, module.sig_enforce or lockdown, NV_RS_ALLOW_UNSIGNED=1 accepts unsigned modules,
+#   unless an entry this install publishes (GRUB_CMDLINE_LINUX*) or one the menu already offers enforces signatures
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -125,7 +125,11 @@ KERNEL_CMDLINE="$(
 
 echo "=== 1. MOK-signing ${#desktop_modules[@]} nvidia_rs modules ==="
 # Signing is required (a missing key stops here, before anything changes) unless NV_RS_ALLOW_UNSIGNED=1 on a kernel
-# that loads unsigned modules; then every entry that loads these modules must not enforce signatures either.
+# that loads unsigned modules, and no entry that loads these modules enforces signatures: neither the entries this
+# install publishes (their command line is KERNEL_CMDLINE) nor those the menu and its source offer now, which load
+# the replaced modules until the menu is regenerated.
+NV_RS_ENTRY_CMDLINES=("${KERNEL_CMDLINE}")
+mapfile -t -O 1 NV_RS_ENTRY_CMDLINES < <(nv_rs_published_cmdlines)
 if [ "${NV_RS_ALLOW_UNSIGNED:-0}" = 1 ]; then
     nv_rs_unsigned_allowed || exit 1
     echo "note: NV_RS_ALLOW_UNSIGNED=1: the entries load unsigned modules; an entry that enforces signatures" \
@@ -153,15 +157,22 @@ published_has() { # published_has PATTERN: the generated menu boots an entry mat
     [ -f "${NV_RS_GRUB_CFG}" ] && grep -q "$1" "${NV_RS_GRUB_CFG}"
 }
 # The hook is global and the 615 hook pins the stock modules of the kernel it was written for: a hook for another
-# kernel is replaced like one for another release.
+# kernel is replaced like one for another release. Without a hook (an interrupted uninstall removes it before the
+# menu source and regenerates the menu last) the entries still offered have no known owner: they may select another
+# kernel, which the hook installed below refuses, so they are withdrawn the same way.
 HOOK_KVER="$(nv_rs_hook_kernel)"
-if nv_rs_hook_differs "${NV_RS_FORM}" "${NV_RS_RELEASE}" \
-    || { [ -f "${NV_RS_BOOT_HOOK}" ] && [ "${HOOK_KVER}" != "${KVER}" ]; }; then
+if nv_rs_hook_differs "${NV_RS_FORM}" "${NV_RS_RELEASE}" || [ ! -f "${NV_RS_BOOT_HOOK}" ] \
+    || [ "${HOOK_KVER}" != "${KVER}" ]; then
+    if [ -f "${NV_RS_BOOT_HOOK}" ]; then
+        HOOK_DESC="the installed boot hook (${HOOK_FORM} ${HOOK_VER}, kernel ${HOOK_KVER:-?})"
+    else
+        HOOK_DESC="no installed boot hook"
+    fi
     if [ -f /etc/grub.d/42_nvidia_rs ]; then
-        echo "=== 1b. Withdrawing the entries of the installed boot hook (${HOOK_FORM} ${HOOK_VER}, kernel ${HOOK_KVER:-?}) ==="
+        echo "=== 1b. Withdrawing the nvidia_rs entries from the GRUB menu (${HOOK_DESC}) ==="
         withdraw_entries ".*"
     elif published_has "nv_rs_desktop="; then
-        echo "=== 1b. Regenerating the GRUB menu without the entries of the installed boot hook ==="
+        echo "=== 1b. Regenerating the GRUB menu without the nvidia_rs entries (${HOOK_DESC}) ==="
         nv_rs_grub_update
     fi
 elif [ "${NV_RS_FORM}" != 580 ]; then
