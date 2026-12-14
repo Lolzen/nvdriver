@@ -114,6 +114,9 @@ für `wip-stuff2`.
 - **[OFF] HMM H4b Teil 3a (Bindung des HMM-CE-Kanals), `pr/uvm-hmm-h4` `679620ff`:** Review-Gate Run 49191301376 auf
   `review/uvm-hmm-h4` `6b582306` grün (7 Jobs, `kchan::tests::hmm_ce_spec_is_a_ceutils_channel` im Log). Kein
   Verhalten geändert: der Kanal wird noch nicht gebaut, der Abbau gibt ihn nur frei, wenn er etwas hält.
+- **[OFF] HMM H4c Owner-Filter im Invalidierungs-Callback, `pr/uvm-hmm-h4` `2782f6e5`:** Review-Gate Run 49206054105
+  auf `review/uvm-hmm-h4` `553f3fdf` grün (7 Jobs, Kernel-Modul-Build kompiliert `hmm_adapter.c`). Kein Verhalten
+  geändert: ohne Migration trägt kein Bereich den Owner.
 
 - **[OFF] Gate `wip-stuff2` `7f553869`** (master `cb9e2f66`, modeset-bridge `b666d709`): Run 49183958068 grün.
   Die [HW]-Belege vom 2026-12-14 gelten für den Treiber-Code `f3b0c627`; neu hinzu kommt nur master #1503 (GV100-HBM)

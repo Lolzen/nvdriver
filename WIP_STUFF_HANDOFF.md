@@ -496,6 +496,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   `uvm_hmm_va_block_service_locked` (Vorab-Chunks, `migrate_vma_setup` mit Owner-Filter im Notifier, Kopie,
   `migrate_vma_pages`, Abbildung, `migrate_vma_finalize`). Offener Punkt: `copy_wait` braucht den RM-Node-Lock, der vor
   `mmap_lock` kommt (`rmapi_node.c:283-286`); Plan: Trylock wie H3b, bei Konflikt Migration abbrechen und Batch halten.
+  H4c vorgebaut, soweit ohne Allokator möglich: Owner-Filter im Invalidierungs-Callback (`2782f6e5`, Stock
+  `uvm_hmm.c:447-449`), Gate grün (Run 49206054105, `553f3fdf`). Der eigentliche Migrationsablauf wartet auf H4b
+  Teil 3b (Heap).
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
