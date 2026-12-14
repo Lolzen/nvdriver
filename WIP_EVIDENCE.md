@@ -55,6 +55,12 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[HW] nvdiag 26 unter Stock, zweiter Lauf (`nvd26`, `wip-stuff2` `4b11d493` mit CPU-Fault-Zählung):** PASS wie
+  zuvor, 1 Xid 31 (je Lauf eine; `dmesg.txt` enthält beide Läufe). **Stock migriert hier nicht:** `CPU faults while
+  reading back: 1 -> not migrated` (16 MiB GPU-geschriebene Seiten liegen beim Rücklesen im Systemspeicher), 0 MiB
+  Grafikspeicher, 3 ms. Damit entspricht nvdrivers Standard (`uvm_hmm_migration` aus) dem beobachteten Stock-Verhalten;
+  warum Stock trotz Policy (`block_select_processor_residency`) nicht migriert, ist offen. Quelle:
+  `nvrs-diag26-stock.tar.gz` (zweiter Upload).
 - **[HW] PR-Evidenz-Lauf 2 (Konsole), `wip-stuff2` `83b9dfe2`, srcversion `8A6537975B0F1543F286F3F`:**
   - nvdiag 24 (`nvt24`, `ga10x_replayable_faults=1`): `hmm_check` RESULT PASS, Schreiben auf read-only-Speicher →
     `cuCtxSynchronize` 700 wie Stock; danach `cuda_basic` rc 0. Kernel-Log: `GSP-RM: RC triggered (engine, chid,
