@@ -77,11 +77,13 @@ nv_conns() {
             "$(cat "$c/enabled" 2>/dev/null)" "$(wc -c < "$c/edid" 2>/dev/null)" "$(head -n 1 "$c/modes" 2>/dev/null)"
     done
 }
-# nv_mask DIR: GPU and device UUIDs out of every text file; EDID hex dumps are never written (see nv_xrandr).
+# nv_mask DIR: GPU UUIDs out of every text file (txt, log, json, strace, csv, ...; grep -I skips binary files), in
+# both forms: with dashes, and as 32 hex digits after "uuid" (CUDA's cuDeviceGetUuid, the parity JSON).
+# EDID hex dumps are never written (see nv_xrandr).
 nv_mask() {
-    find "$1" -type f \( -name '*.txt' -o -name '*.log' \) -exec sed -i -E \
+    find "$1" -type f -exec grep -lIZ '' {} + 2>/dev/null | xargs -0 -r sed -i -E \
         -e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' \
-        -e 's/([Uu][Uu][Ii][Dd][^0-9a-fA-F]{0,8})[0-9a-fA-F]{32}/\1<uuid>/g' {} +
+        -e 's/([Uu][Uu][Ii][Dd][^0-9a-fA-F]{0,8})[0-9a-fA-F]{32}/\1<uuid>/g'
 }
 # nv_xrandr: xrandr state without the EDID hex lines (they hold the monitors' serial numbers).
 nv_xrandr() {
@@ -230,6 +232,7 @@ case "$1" in
 10)
     # Stresstest fuer den Field Report: glmark2 (mit/ohne Vsync), vkcube, mpv/VDPAU, 10 X-Neustarts.
     D=/home/gee/nvrs-diag10; rm -rf $D; mkdir -p $D; chown gee: $D
+    nv_env $D
     log() { echo "[$(date +%T)] $*" | tee -a $D/steps.txt; }
     as_gee() { sudo -u gee env DISPLAY=:1 "$@"; }
     start_x() { Xorg :1 -logfile $D/xorg-$1.log & XPID=$!; sleep 8; }
@@ -246,11 +249,6 @@ case "$1" in
             sudo -u gee env LD_LIBRARY_PATH=$CU12 timeout 600 python3 "$(nv_helper nvrs-perf.py)" $R > $D/perf.json 2> $D/perf.err
             log "rc=$?"
         else log "kein torch, perf uebersprungen"; fi
-        log "parity suite parallel zu glmark2"
-        as_gee env __GL_SYNC_TO_VBLANK=0 timeout 900 glmark2 > $D/glmark2-parallel.txt 2>&1 &
-        GM=$!
-        sudo -u gee env LD_LIBRARY_PATH=$CU12 timeout 900 $P/cuda-parity-suite $P/native_hello.ptx 0000:0d:00.0 > $D/parity-parallel.json 2> $D/parity-parallel.err; log "parity rc=$?"
-        wait $GM; log "glmark2 rc=$?"
         cp $P/reference-parity.json $P/reference-perf.jsonl $P/reference-fb-stats.json $D/ 2>/dev/null
     else log "keine Trial-Vorbereitung in $P, CUDA uebersprungen"; fi
     stop_x() { kill $XPID 2>/dev/null; wait $XPID 2>/dev/null; sleep 2; }
@@ -259,6 +257,15 @@ case "$1" in
     SMI=$!
     start_x main
     log "glxinfo"; as_gee timeout 30 glxinfo -B > $D/glxinfo.txt 2>&1; log "rc=$?"
+    # CUDA and GL at the same time: needs the X server, so it runs after start_x (it ran before X until 2026-12-14,
+    # glmark2 then failed with "Could not initialize canvas" and only the parity suite ran)
+    if [ -x $P/cuda-parity-suite ]; then
+        log "parity suite parallel zu glmark2"
+        as_gee env __GL_SYNC_TO_VBLANK=0 timeout 900 glmark2 > $D/glmark2-parallel.txt 2>&1 &
+        GM=$!
+        sudo -u gee env LD_LIBRARY_PATH=$CU12 timeout 900 $P/cuda-parity-suite $P/native_hello.ptx 0000:0d:00.0 > $D/parity-parallel.json 2> $D/parity-parallel.err; log "parity rc=$?"
+        wait $GM; log "glmark2 rc=$?"
+    fi
     log "glmark2 vsync";    as_gee env __GL_SYNC_TO_VBLANK=1 timeout 900 glmark2 > $D/glmark2-vsync.txt 2>&1;   log "rc=$?"
     log "glmark2 no vsync"; as_gee env __GL_SYNC_TO_VBLANK=0 timeout 900 glmark2 > $D/glmark2-novsync.txt 2>&1; log "rc=$?"
     if command -v vkcube >/dev/null; then
@@ -270,7 +277,8 @@ case "$1" in
         log "Testvideo erzeugen"; as_gee ffmpeg -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=60 -t 30 -c:v libx264 -pix_fmt yuv420p $VIDEO
     fi
     if [ -f $VIDEO ]; then
-        log "mpv vdpau"; as_gee timeout 40 mpv --hwdec=vdpau --vo=gpu --msg-level=vd=v,vo=v --end=25 $VIDEO > $D/mpv-vdpau.txt 2>&1; log "rc=$?"
+        # vdpau-copy: the Void mpv has no VDPAU-GL interop (zero-copy --hwdec=vdpau falls back to software)
+        log "mpv vdpau-copy"; as_gee timeout 40 mpv --hwdec=vdpau-copy --vo=gpu --msg-level=vd=v,vo=v --end=25 $VIDEO > $D/mpv-vdpau.txt 2>&1; log "rc=$?"
     else log "kein Testvideo, mpv uebersprungen"; fi
     stop_x
     for i in 1 2 3 4 5 6 7 8 9 10; do
