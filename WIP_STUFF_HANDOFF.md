@@ -128,10 +128,10 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/uvm-hmm-h1` | `9872e06f` (+ master) | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
 | `pr/uvm-hmm-h2` | `d3f36752` (+ master) | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
 | `pr/gmc-vblank-v2` | `32b066d1` (Fixes `caddbd50`, `81b18c65`, master `0433e69f`, Testfix `32b066d1`; Review-Gate Run 49152209285 grün) | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup); danach `d1be14b7`: Free ohne Allokation, Vblank-Flanken je Registrierung; `fa826ce7`: Platz für interne Kinder vor dem Konstruktor, verbrauchte Flanken je Registrierung, Flanken-Eintrag bei der Registrierung; `3a2bee79`: interne Kinder ganz oder gar nicht |
-| `pr/gmc-console-mem-size-v2` | **gemergt** als Upstream #1409 (`8e67f3d0`, Squash) | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | Branch erledigt |
-| `pr/fb-heap-gmc-stock-reserve-v2` | **gemergt** als Upstream #1418 (`80df571f`, Squash) | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | Branch erledigt; Nachfolger `pr/fb-heap-cpu-rm-reserved-v2` |
-| `pr/fb-heap-cpu-rm-reserved-v2` | `4249c6b3` (von master `ea6208e6`: `48ecd482` = `728ce40d`, Fix `4249c6b3`; Review-Gate 49305546382) | CPU-RM-Reserve oben aus der letzten nutzbaren Region wie Stock | `pr/fb-heap-cpu-rm-reserved` `728ce40d` (gestapelt auf #1418, jetzt Konflikte) | Upstream-PR legt der Nutzer an |
-| `pr/gmc-zero-fb-region-v2` | `875bbccd` (von master `ea6208e6`; Konflikt nur Nachbarschaft zu #1409, beide Felder behalten; Review-Gate 49297839304) | `RESERVE_ZERO_FB_ADDR_AS_REGION` als HAL-Default (TU10x/TU11x/GA10x/AD10x) | `pr/gmc-zero-fb-region` `edba4c42` | noch kein Upstream-PR |
+| `pr/gmc-console-mem-size-v2` | **gemergt** als Upstream #1409 (`8e67f3d0`, Squash; Branch gelöscht, letzter Stand `352f3e3f`) | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | Branch erledigt |
+| `pr/fb-heap-gmc-stock-reserve-v2` | **gemergt** als Upstream #1418 (`80df571f`, Squash; Branch gelöscht, letzter Stand `28a8cca8`) | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | Branch erledigt; Nachfolger `pr/fb-heap-cpu-rm-reserved-v2` |
+| `pr/fb-heap-cpu-rm-reserved-v2` | `4249c6b3` (von master `ea6208e6`: `48ecd482` = `728ce40d`, Fix `4249c6b3`; Review-Gate 49305546382) | CPU-RM-Reserve oben aus der letzten nutzbaren Region wie Stock | `pr/fb-heap-cpu-rm-reserved` `728ce40d` (gestapelt auf #1418, jetzt Konflikte) | Upstream #1567 |
+| `pr/gmc-zero-fb-region-v2` | `875bbccd` (von master `ea6208e6`; Konflikt nur Nachbarschaft zu #1409, beide Felder behalten; Review-Gate 49297839304) | `RESERVE_ZERO_FB_ADDR_AS_REGION` als HAL-Default (TU10x/TU11x/GA10x/AD10x) | `pr/gmc-zero-fb-region` `edba4c42` | Upstream #1568 |
 | `pr/ga10x-gmcapi-boot-v2` | `64a6fc57` (auf master neu aufgesetzt, Force-Push mit OK; Fixes `81847695`, `64a6fc57`) | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
 | `pr/modeset-bridge-615-v2` | `03728262` (+ master `1f37320d`; Fixes `0aba6d48`, `68ff943e`, `2a8bd408`, `4ef7ac6d`, `03728262`) | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
 | `pr/desktop-boot-615-v2` | `5c2eb8f8` | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
@@ -407,6 +407,16 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **Branch-Aufräumen (Nutzer, 34 Branches gelöscht):** gemergte (#1409/#1418: `pr/gmc-console-mem-size-v2`
+  `352f3e3f`, `pr/fb-heap-gmc-stock-reserve-v2` `28a8cca8` und ihre Review-Branches), durch `-v2` ersetzte
+  (`pr/fb-heap-cpu-rm-reserved` `728ce40d`, `pr/gmc-zero-fb-region` `edba4c42` und Review), `fix/*`, die Ahnen ihrer
+  PR-Linie sind (`fix/modeset-bridge-bar1-revoke`, `fix/modeset-bridge-merge-master`, `fix/stage1-uvm-sysfs-compat`),
+  und alle älteren `review/*` der offenen PRs sowie `review/m-clean-prs`, `review/m-disp-event-actions`,
+  `review/m-gsp-rpc-events`, `review/m-rm-share-trace`. Run-IDs in diesem Log bleiben in Actions gültig; die
+  genannten Commits sind in `wip-stuff2` bzw. den PR-Branches enthalten. Je offenem PR bleibt der aktuelle
+  Review-Branch (`review/modeset-bridge-majors`, `review/gmc-vblank-v2-mm`, `review/ga10x-gmcapi-boot-v2-mm`,
+  `review/fb-heap-cpu-rm-reserved-v2`, `review/gmc-zero-fb-region-v2`). Offene Upstream-PRs: #1408, #1481, #1482,
+  #1567 (`pr/fb-heap-cpu-rm-reserved-v2`), #1568 (`pr/gmc-zero-fb-region-v2`). HMM-Branches unberührt.
 - **`wip-stuff2` auf master `ea6208e6` nachgezogen** (Merge `095e2d66` über `pr/gmc-vblank-v2` `eeeedae6`, danach
   `4e543dee`, `48ecd482`, `875bbccd` als reine Ahnen-Merges). Auflösung:
   - Heap/GMC (`fb_heap_gmc*`, `gsp_gmc*`): Ergebnis = alter `wip-stuff2`-Baum (master hat #1418/#1409 = unser Inhalt).
