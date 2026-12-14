@@ -268,13 +268,39 @@ bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
  * size (devmem_reuse_pagemap, uvm_devmem_deinit) and goes at module unload (uvm_devmem_exit, :562-573).
  * UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES() (uvm_linux.h:110-119) is false on arm64 without DIRECT_MAP_PHYSMEM_END.
  */
+#include <linux/bitmap.h>
 #include <linux/ioport.h>
 #include <linux/memremap.h>
+#include <linux/spinlock.h>
+
+#if !defined(NV_RS_HAVE_PAGE_PGMAP)
+/* uvm_linux.h:272-276 */
+static inline struct dev_pagemap *page_pgmap(const struct page *page)
+{
+    return page->pgmap;
+}
+#endif
+
+/* A 2 MiB root of video memory (UVM_CHUNK_SIZE_MAX) split into device pages: stock's PMM takes root chunks from the
+ * PMA and hands HMM PAGE_SIZE user chunks (fill_dst_pfn, uvm_hmm.c:2137). `handle` names the root's RM memory object
+ * for nv_rs_uvm_hmm_vram_root_free. */
+#define NV_RS_HMM_ROOT_BYTES (2ull << 20)
+#define NV_RS_HMM_ROOT_PAGES (NV_RS_HMM_ROOT_BYTES >> PAGE_SHIFT)
+struct nv_rs_hmm_root {
+    struct list_head link;
+    u64 offset;
+    u32 handle;
+    u32 used;
+    DECLARE_BITMAP(pages, NV_RS_HMM_ROOT_PAGES);
+};
 
 struct nv_rs_hmm_devmem {
     struct list_head link;
     struct dev_pagemap pagemap;
     u64 size;
+    /* the roots and their pages; page_free runs in any context, so a spinlock and no RM API lock */
+    spinlock_t lock;
+    struct list_head roots;
 };
 
 /* the pgmap owner, as stock's &g_uvm_global: migrate_vma's pgmap_owner and the MMU_NOTIFY_MIGRATE filter */
@@ -282,16 +308,24 @@ static char nv_rs_hmm_devmem_owner;
 static DEFINE_MUTEX(nv_rs_hmm_devmem_mutex);
 static LIST_HEAD(nv_rs_hmm_devmem_unused);
 
-/* No device page is handed out before H4b, so none is freed. */
+/* devmem_page_free: the page's video memory goes back to its root (the root itself only through
+ * nv_rs_hmm_devmem_take_empty_root, under the RM API lock). */
+static void nv_rs_hmm_devmem_free(struct page *page)
+{
+    struct nv_rs_hmm_devmem *devmem = container_of(page_pgmap(page), struct nv_rs_hmm_devmem, pagemap);
+
+    nv_rs_hmm_devmem_free_page(devmem, PFN_PHYS(page_to_pfn(page)) - devmem->pagemap.range.start);
+}
+
 #if defined(NV_RS_PAGEMAP_OPS_HAS_FOLIO_FREE)
 static void nv_rs_hmm_devmem_folio_free(struct folio *folio)
 {
-    WARN_ONCE(1, "nvidia_rs: HMM device page freed before migration exists\n");
+    nv_rs_hmm_devmem_free(&folio->page);
 }
 #else
 static void nv_rs_hmm_devmem_page_free(struct page *page)
 {
-    WARN_ONCE(1, "nvidia_rs: HMM device page freed before migration exists\n");
+    nv_rs_hmm_devmem_free(page);
 }
 #endif
 
@@ -340,6 +374,8 @@ int nv_rs_hmm_devmem_get(u64 size, struct nv_rs_hmm_devmem **out)
         return -ENOMEM;
     }
     INIT_LIST_HEAD(&devmem->link);
+    spin_lock_init(&devmem->lock);
+    INIT_LIST_HEAD(&devmem->roots);
     devmem->size = size;
     devmem->pagemap.type = MEMORY_DEVICE_PRIVATE;
     devmem->pagemap.range.start = res->start;
@@ -358,11 +394,12 @@ int nv_rs_hmm_devmem_get(u64 size, struct nv_rs_hmm_devmem **out)
     return 0;
 }
 
-/* uvm_devmem_deinit: the range is kept for reuse. */
+/* uvm_devmem_deinit: the range is kept for reuse. Every root has gone back first (nv_rs_hmm_devmem_take_empty_root). */
 void nv_rs_hmm_devmem_put(struct nv_rs_hmm_devmem *devmem)
 {
     if (!devmem)
         return;
+    WARN_ON(!list_empty(&devmem->roots));
     mutex_lock(&nv_rs_hmm_devmem_mutex);
     list_add_tail(&devmem->link, &nv_rs_hmm_devmem_unused);
     mutex_unlock(&nv_rs_hmm_devmem_mutex);
@@ -377,6 +414,90 @@ u64 nv_rs_hmm_devmem_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset)
 const void *nv_rs_hmm_devmem_owner_id(void)
 {
     return &nv_rs_hmm_devmem_owner;
+}
+
+/* A root from nv_rs_uvm_hmm_vram_root_alloc joins the device's pages. Sleeps (allocation). */
+int nv_rs_hmm_devmem_add_root(struct nv_rs_hmm_devmem *devmem, u64 offset, u32 handle)
+{
+    struct nv_rs_hmm_root *root;
+    unsigned long flags;
+
+    if (!devmem || !IS_ALIGNED(offset, NV_RS_HMM_ROOT_BYTES) || offset >= devmem->size ||
+        devmem->size - offset < NV_RS_HMM_ROOT_BYTES)
+        return -EINVAL;
+    root = kzalloc(sizeof(*root), GFP_KERNEL);
+    if (!root)
+        return -ENOMEM;
+    root->offset = offset;
+    root->handle = handle;
+    spin_lock_irqsave(&devmem->lock, flags);
+    list_add_tail(&root->link, &devmem->roots);
+    spin_unlock_irqrestore(&devmem->lock, flags);
+    return 0;
+}
+
+/* A free page of some root: its video memory offset. -ENOMEM when every root is full (add one, then retry). */
+int nv_rs_hmm_devmem_alloc_page(struct nv_rs_hmm_devmem *devmem, u64 *offset)
+{
+    struct nv_rs_hmm_root *root;
+    unsigned long flags, bit;
+    int ret = -ENOMEM;
+
+    spin_lock_irqsave(&devmem->lock, flags);
+    list_for_each_entry(root, &devmem->roots, link) {
+        bit = find_first_zero_bit(root->pages, NV_RS_HMM_ROOT_PAGES);
+        if (bit < NV_RS_HMM_ROOT_PAGES) {
+            __set_bit(bit, root->pages);
+            root->used++;
+            *offset = root->offset + ((u64)bit << PAGE_SHIFT);
+            ret = 0;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&devmem->lock, flags);
+    return ret;
+}
+
+/* The page at video memory offset `offset` is free again: from page_free, or a pre-allocated page that did not
+ * migrate (gpu_chunk_free_preallocated). An offset no root holds, or a free page, is ignored. */
+void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset)
+{
+    struct nv_rs_hmm_root *root;
+    unsigned long flags;
+
+    spin_lock_irqsave(&devmem->lock, flags);
+    list_for_each_entry(root, &devmem->roots, link) {
+        if (offset - root->offset < NV_RS_HMM_ROOT_BYTES && offset >= root->offset) {
+            if (__test_and_clear_bit((offset - root->offset) >> PAGE_SHIFT, root->pages))
+                root->used--;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&devmem->lock, flags);
+}
+
+/* A root without a used page leaves the device: its offset and handle for nv_rs_uvm_hmm_vram_root_free. False when
+ * every root has a page in use. */
+bool nv_rs_hmm_devmem_take_empty_root(struct nv_rs_hmm_devmem *devmem, u64 *offset, u32 *handle)
+{
+    struct nv_rs_hmm_root *root, *found = NULL;
+    unsigned long flags;
+
+    spin_lock_irqsave(&devmem->lock, flags);
+    list_for_each_entry(root, &devmem->roots, link) {
+        if (!root->used) {
+            list_del(&root->link);
+            found = root;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&devmem->lock, flags);
+    if (!found)
+        return false;
+    *offset = found->offset;
+    *handle = found->handle;
+    kfree(found);
+    return true;
 }
 
 /* uvm_devmem_exit, at module unload: every GPU has given its range back. */
@@ -411,6 +532,25 @@ u64 nv_rs_hmm_devmem_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset)
 const void *nv_rs_hmm_devmem_owner_id(void)
 {
     return NULL;
+}
+
+int nv_rs_hmm_devmem_add_root(struct nv_rs_hmm_devmem *devmem, u64 offset, u32 handle)
+{
+    return -EOPNOTSUPP;
+}
+
+int nv_rs_hmm_devmem_alloc_page(struct nv_rs_hmm_devmem *devmem, u64 *offset)
+{
+    return -EOPNOTSUPP;
+}
+
+void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset)
+{
+}
+
+bool nv_rs_hmm_devmem_take_empty_root(struct nv_rs_hmm_devmem *devmem, u64 *offset, u32 *handle)
+{
+    return false;
 }
 
 void nv_rs_hmm_devmem_exit(void)
