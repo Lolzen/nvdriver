@@ -469,3 +469,22 @@ only with HMM mirror, MMU notifiers and `CONFIG_DEVICE_PRIVATE`, and not on arm6
 (`UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES()`); `folio_free` (6.19) is probed like stock's conftest. The caller comes
 with H4c: the pagemap costs one `struct page` per 4 KiB of video memory, so it is made when migration is first needed
 for a GPU, outside every nvidia_rs lock (`memremap_pages` sleeps and allocates).
+
+### 12.5 H4b, what it takes (plan)
+
+nvdriver's kernel CE channel (`ga10x_kchan.rs`, built as `ceutilsConstruct_IMPL`) has no submission or completion path
+yet; the copy for H4 is RM's kernel-channel copy, not UVM's pushbuffer manager, since that is the channel nvdriver has.
+The stock sequence to derive, all [S] `src/kernel/gpu/mem_mgr/` 615.71.09:
+
+- `ceutilsMemcopy_IMPL` (`ce_utils.c:778`): split into chunks, `channelPushMemoryProperties` (`channel_utils.c:1020`:
+  the CE methods for source/destination aperture and physical addressing, line length, `LAUNCH_DMA`), a semaphore
+  release, then `_ceutilsSubmitPushBuffer` (`ce_utils.c:559`).
+- `channelFillGpFifo` (`channel_utils.c:451`): the GPFIFO entry, GP_PUT in USERD, the work-submit doorbell with the
+  channel's token.
+- `channelWaitForFinishPayload` (`channel_utils.c:341`): poll the semaphore payload.
+
+Pieces: (1) the push encoding (CE class methods for the GPU's copy class) as a pure function in `nv_rs_core` with
+vectors from the OGKM HAL/class headers; (2) submit + wait on `KernelCeChannel` under the RM API node lock; (3) video
+memory chunks for HMM from `ga10x_mem`'s client range, freed through the device page's `page_free`. Before (2) runs on
+the card, the channel build itself (`ga10x_kchan::build`) has never had a consumer: H4b is the first, so its first
+hardware run needs the usual one-GPU, health-checked procedure.
