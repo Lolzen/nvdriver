@@ -31,12 +31,12 @@ für `wip-stuff2`.
 | 615-1 Compute-Trial (GSP-RM 615 bootet, Parity-Digests = Stock, Leistung) | [HW] `run-20261209-135225` | `wip-stuff` `af04a89a` | **neu zu belegen** (Teilbeleg: `cuda_basic` im Desktop, nvdiag 12, s. u.; Parity-Suite und Leistung nicht) |
 | 615-H H0 Replayable Faults | [HW] nvdiag 24 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`ga10x_replayable_faults=Y`, ~4700 Fault-Batches bedient, GPU-Zugriffe auf Pageable-Speicher korrekt) |
 | 615-H H2 `va_space_mm` | [HW] nvdiag 12 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`uvm_mm_check` PASS 10/10) |
-| 615-H H3e HMM (CUDA auf `mmap()`-Speicher) | [HW] nvdiag 24 (`nvt24`, 2026-12-14 00:13, korrigierter Test) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`hmm_check` PASS: Zugriff auf CPU-beschriebenen und unberührten privaten Speicher, Invalidierung nach `MADV_DONTNEED`, 10 Runden, read-only → 700 wie Stock und Speicher unverändert). Offen: Stock-Vergleich der Xid-31-Zeilen beim read-only-Abbruch |
+| 615-H H3e HMM (CUDA auf `mmap()`-Speicher) | [HW] nvdiag 24 (`nvt24`, 2026-12-14 00:13, korrigierter Test) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`hmm_check` PASS: Zugriff auf CPU-beschriebenen und unberührten privaten Speicher, Invalidierung nach `MADV_DONTNEED`, 10 Runden, read-only → 700 wie Stock und Speicher unverändert). **Abweichung:** Stock schreibt beim read-only-Abbruch 1 Xid-31-Zeile (Text von GSP-RM über `OS_ERROR_LOG`), nvdriver 54 bzw. 106 eigene (s. Log, Stock-Lauf nvdiag 24) |
 | hwmon über RUSD | [HW] nvdiag 13 (Desktop, 2026-12-14 00:23) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (aus der Sitzung zugeordnet, s. Log) | belegt (Verhalten wie zuvor) |
 | CUDA im Desktop-Betrieb | [HW] nvdiag 12 (`nvd12` im Desktop, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (Laden von `nvt24`, srcversion aus derselben Sitzung, im Archiv nicht festgehalten) | belegt (an der Konsole und im Desktop) |
 | mpv-Vulkan (libplacebo) | [HW] nvdiag 11 (`nvtrest`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`gpu-next`/Vulkan, Vulkan-Gerät erstellt, Wiedergabe bis Dateiende) |
 | VDPAU, NVDEC-Dekodierung | [HW] nvdiag 17 mit ffmpeg (2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (im Archiv festgehalten) | NVDEC belegt (`-hwaccel cuda` und `h264_cuvid`: 300 Bilder bitgleich mit Software; Transcode NVDEC → hevc_nvenc 300 Bilder). VDPAU belegt (nvdiag 14/11 `nvtrest`: `vdpauinfo` NVIDIA VDPAU 615.71.09, `mpv --hwdec=vdpau-copy` auf der GPU) |
-| NVENC h264/hevc/av1 | [HW] nvdiag 17 mit ffmpeg (2026-12-14, zweiter Lauf) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (je 300 Bilder, PSNR nach Bildindex h264 51,58 / hevc 50,18 / av1 54,57 dB bei 20 Mbit/s, Schwelle 40). Stock-Vergleich offen |
+| NVENC h264/hevc/av1 | [HW] nvdiag 17 mit ffmpeg (2026-12-14, zweiter Lauf) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (je 300 Bilder, PSNR nach Bildindex h264 51,58 / hevc 50,18 / av1 54,57 dB bei 20 Mbit/s, Schwelle 40). Stock-Vergleich: PSNR und Ausgabegrößen byte-gleich (nvdiag 17 unter Stock, s. Log) |
 | Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (3 Monitore korrekt laut Nutzer; sddm-Login darüber) |
 | Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxgears` 144,31 / 143,86 FPS) |
 | OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). kein Flackern/Zucken (Nutzer, nachgereicht) |
@@ -52,6 +52,26 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[T] Stock-Vergleichsläufe nvdiag 25, 17, 24 im Stock-Desktop (615.71.09 Stock, nach dem Gate von `d208efda`):**
+  Quelle: `nvrs-diag25-stock.tar.gz`, `nvrs-diag17-stock.tar.gz`, `nvrs-diag24-stock.tar.gz` (UUIDs maskiert).
+  - **25 (Heap):** Region 0x65a0000..0x5ec5affff, Heap (CUDA `total_mem`) 0x5e6010000 = alte Referenz; `RESULT PASS`
+    gegen sich selbst, die Referenz ist also stabil. `fb_stats.cpu.reserved` = 196608 = **0x30000**: bestätigt die
+    CPU-RM-Reserve oben. efifb 1024x768x32, 3072k (0x300000) wie unter nvdriver; danach `nvidia-drmdrmfb` fb0.
+  - **17 (UUID, NVDEC/NVENC):** UUID MATCH; NVDEC und `h264_cuvid` 300 Bilder bitgleich mit Software; NVENC h264
+    51,577174 dB / 14663907 B, hevc 50,175839 dB / 12875187 B, av1 54,565216 dB / 14806421 B, Transcode 300 Bilder.
+    **Byte-gleich mit nvdriver** (`b81865c4`, gleiche Größen und PSNR). RESULT PASS.
+  - **24 (HMM):** `hmm_check` PASS (14 Prüfungen, read-only → 700), `cuda_basic` rc 0, Taint 12288 vorher/nachher.
+    **Genau 1** Xid-31-Zeile: `Xid (PCI:0000:0d:00): 31, pid=…, name=python3, intr 00000000. MMU Fault: ENGINE GRAPHICS
+    GPC2 GPCCLIENT_T1_0 faulted @ 0x…_96400000. Fault is of type FAULT_RO_VIOLATION ACCESS_TYPE_VIRT_WRITE`; keine nach
+    `cuda_basic`. nvdriver: 54× bzw. 106× (eigener Text aus `uvm_node.c` `nv_rs_uvm_fault_cancelled`, eine Zeile je
+    Fault-Batch mit Abbruch, auch nach Prozessende). (`xid.txt` zählt FaultVAs mit 0, weil Stock `0x…_…` schreibt.)
+  - [A] Herkunft der Stock-Zeile (OGKM 615.71.09): Text kommt von GSP-RM im Ereignis `OS_ERROR_LOG` (0x1006),
+    CPU-RM druckt ihn in `_kgspRpcOsErrorLog` (`kernel_gsp.c:849`) über `nvErrorLog2_va` → `krcPrintXid`
+    (`kernel_rc.c:391`, Format `pid=%s, name=%s, %s`). Stock-CPU-RM selbst schreibt also für den Abbruch keine Xid;
+    nvdriver erzeugt RC und Xid selbst. Wie GSP-RM nach dem Abbruch zu genau einer Meldung kommt (vermutlich RC des
+    Kanals nach dem Cancel), ist ohne REA nicht ableitbar; Stock-UVM-Abbruchpfad (`uvm_gpu_replayable_faults.c`) ist
+    der nächste Lesepunkt.
+
 
 - **[A]+[HW-Daten] 615-2 Heap-Lücke unten:** aus vorhandenen Daten (Fall 10 `nvrs-tty11-14-10`, `b81865c4`; Stock-
   Referenz `reference-fb-stats.json`): nvdriver Region 0x64e0000..0x5f242ffff, Heap 0x5e6100000; Stock Region

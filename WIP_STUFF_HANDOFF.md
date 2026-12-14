@@ -9,7 +9,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 | Zuletzt aktualisiert | 2026-12-13 (master `1f37320d` mit #1505 gemergt; PR-Stände der anderen Sitzung und modeset-bridge `4ef7ac6d` integriert) |
 | Basis | `master` `1f37320d` (Upstream, Stand 2026-12-13: #1181, #1422, #1445, #1505) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
-| Nächster Schritt | **Nutzer:** Stock-Vergleich `nvd24`/`nvd17` (unter Stock), dann nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (+0xF0000: CPU-RM-Reserved 0x30000 und 0xC0000 unerklärt), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
+| Nächster Schritt | **Nutzer:** `nvd25` unter nvdriver (Build `wip-stuff2` ab `d208efda`, Gate grün), dann nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (Zero-FB-Fix wartet auf `nvd25`; CPU-RM-Reserved 0x30000 umsetzen), Xid-31-Zahl beim HMM-Abbruch (Stock 1, wir 54–106), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -400,6 +400,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **Stock-Vergleich nvdiag 25/17/24 ausgewertet** (`WIP_EVIDENCE.md` Log): Heap-Referenz stabil, Stock-CPU-RM-Reserve
+  0x30000 bestätigt; NVENC/NVDEC byte-gleich mit nvdriver; HMM-Abbruch: Stock 1 Xid-31-Zeile (von GSP-RM über
+  `OS_ERROR_LOG`), nvdriver 54–106 eigene. Gate `wip-stuff2` `d208efda` (Run 49192841288) grün.
 
 - **615-2 Heap-Lücke eingegrenzt ([A] OGKM 615, Zahlen aus `nvrs-tty11-14-10` Fall 10 und der Stock-Referenz):**
   Oben ist alles erklärt: Stocks Regionsende 0x5ec5affff liegt genau Reserve-Heap 0x5e50000 + CPU-RM-Reserved 0x30000
