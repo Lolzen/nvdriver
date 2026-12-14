@@ -89,9 +89,12 @@ für `wip-stuff2`.
     `cuCtxSynchronize` 700 wie Stock; danach `cuda_basic` rc 0. Kernel-Log: `GSP-RM: RC triggered (engine, chid,
     type, fault address) 1 8 1f …` (GR, Typ 31 = MMU-Fehler), also RC_TRIGGERED → Notifier → CUDA 700 auf der Karte
     durchlaufen. Taint 12288 vorher/nachher, kein WARN/BUG/Oops, nichts verworfen. **Abweichung:** 0 Xid-Zeilen, Stock 1
-    (Xid 31 „MMU Fault … FAULT_RO_VIOLATION“). Ursache: GMCAPI-Event `0x40001` = `MMU_FAULT_QUEUED` (`gmcapi_table.h`,
-    Kategorie MEMORY_MGMT 0x04, fire-and-forget; Stock `gmcapiMmuFaultQueued` → `osQueueMMUFaultHandler`,
-    `kernel_gsp.c:1178`) wird von nvidia_rs nur geloggt („GMCAPI event not handled in boot-only mode“). [OGKM]
+    (Xid 31 „MMU Fault … FAULT_RO_VIOLATION“). Ursache offen. Kandidaten: GMCAPI-Event `0x40001` = `MMU_FAULT_QUEUED`
+    (`gmcapi_table.h`, Kategorie MEMORY_MGMT 0x04, fire-and-forget; Stock `gmcapiMmuFaultQueued` →
+    `osQueueMMUFaultHandler`, `kernel_gsp.c:1178`) wird von nvidia_rs nur geloggt („GMCAPI event not handled in
+    boot-only mode“); die andere Sitzung sieht die Stock-Zeile in `_kgspRpcOsErrorLog` (`kernel_gsp.c:849`), und
+    unter nvidia_rs kommt kein `OS_ERROR_LOG`. Das Format der Stock-Zeile („pid=…, name=…, intr 00000000. MMU Fault:
+    ENGINE GRAPHICS GPC7 …“) passt nicht zu `kgmmuPrintFaultInfo_GV100` (`kern_gmmu_gv100.c:559`). [OGKM]
   - nvdiag 26 (`nvt26`, `uvm_hmm_migration=1`, HMM H4, kein offener PR): FAIL. `hmm-ce`-Kanalbau scheitert in
     Schritt d mit Status 0x63, 47550 Wiederholungen (665700 Logzeilen); `hmm_check` danach überall 700,
     `hmm_migrate_check` Timeout. Taint unverändert, kein Oops.
