@@ -491,6 +491,11 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   Offen: H4b Teil 3b, Grafikspeicher-Blöcke für HMM aus dem RM-Video-Allokator (wie Stock UVM-PMM aus der PMA;
   in nvdriver `video_alloc_for_arch_with_engine`, wie `modeset_vram_alloc`). Wartet, bis die Heap-Arbeit der anderen
   Session in `rmapi_node.rs` steht (Absprache mit dem Nutzer 2026-12-14).
+  H4c-Plan (`055437e2`, `reports/hmm-rea` §12.6, nur Doku): Residenz wie Stock `block_select_processor_residency`
+  (ohne Policy: Migration auf die faultende GPU, außer `uvm_hmm_must_use_sysmem`), Ablauf
+  `uvm_hmm_va_block_service_locked` (Vorab-Chunks, `migrate_vma_setup` mit Owner-Filter im Notifier, Kopie,
+  `migrate_vma_pages`, Abbildung, `migrate_vma_finalize`). Offener Punkt: `copy_wait` braucht den RM-Node-Lock, der vor
+  `mmap_lock` kommt (`rmapi_node.c:283-286`); Plan: Trylock wie H3b, bei Konflikt Migration abbrechen und Batch halten.
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
