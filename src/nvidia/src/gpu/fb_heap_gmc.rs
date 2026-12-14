@@ -231,7 +231,11 @@ impl PmaRegions {
             return 0;
         }
         let carve = self.cpu_rm_carve(cpu_rm_reserved);
-        let usable = self.usable - round_up(carve, RM_PAGE);
+        // `carve` is at most `last`, but rounded up to a page it can pass `usable` when region ends are not page
+        // aligned (a table the RM does not build): nothing is left then, rather than an underflow in the kernel
+        let usable = self
+            .usable
+            .saturating_sub(carve.div_ceil(RM_PAGE).saturating_mul(RM_PAGE));
         let last = self.last - carve;
         let largest = if last > self.largest_other {
             last
@@ -240,7 +244,8 @@ impl PmaRegions {
         };
         let reserve = reserved_heap(usable, access_map);
         if largest >= reserve {
-            usable - reserve
+            // `largest` (`last - carve`) can be up to a page above `usable` (the carve comes off it page rounded)
+            usable.saturating_sub(reserve)
         } else {
             usable
         }
