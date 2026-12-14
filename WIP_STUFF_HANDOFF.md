@@ -6,7 +6,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-14 (master `ea6208e6` in `wip-stuff2` gemergt, `095e2d66`; Gate 49302183309 läuft; alle [HW]-Belege neu zu belegen) |
+| Zuletzt aktualisiert | 2026-12-14 (master `ea6208e6` in `wip-stuff2` gemergt, `095e2d66`; master danach `a7f991b7`, Gate `71777ac4` Run 49302482985 grün; alle [HW]-Belege neu zu belegen) |
 | Basis | `master` `ea6208e6` (Upstream, Stand 2026-12-14: u. a. #1355 BAR1-Rebind, #1217 FB-Flush, #1441 vGPU, #1526, eigene #1409/#1418) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
 | Nächster Schritt | **Nutzer:** nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (unten Zero-FB-Fix, oben CPU-RM-Reserve `728ce40d`; offen: Regionsende, Plan im Logbuch 2026-12-14), Xid-31-Zahl beim HMM-Abbruch (Stock 1, wir 54–106), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
@@ -417,7 +417,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
     200 ms). Die HMM-Session hat in `pr/uvm-hmm-h4` dieselbe Auflösung gewählt.
   - `kernel/gsp_route.rs`: wie `4e543dee`. `kernel/ga10x_gsp.rs`: CPU-RM-Reserve und Zero-FB-Flag behalten.
   - Dubletten-Prüfung (fn-Zahl je Datei gegen beide Eltern): nur das neue `invalidate`.
-  - Gate `e706c41d`: Run 49302183309. `WIP_EVIDENCE.md`: Bruch geloggt, [HW]-Belege neu zu belegen.
+  - Danach master `a7f991b7` (#1563, gv100) ohne Konflikt gemergt. Gate `71777ac4` Run 49302482985 grün (Run
+    49302183309 auf `e706c41d` abgebrochen). `WIP_EVIDENCE.md`: Bruch geloggt, [HW]-Belege neu zu belegen.
+  - Upstream-PR-Texte für `pr/fb-heap-cpu-rm-reserved-v2` und `pr/gmc-zero-fb-region-v2` beim Nutzer.
 - **Upstream-Sync `ea6208e6`** (108 Commits seit `6a82d2f0`, `origin/master` gleich): #1409 (`8e67f3d0`) und #1418
   (`80df571f`) gemergt. Folgen:
   - `pr/fb-heap-cpu-rm-reserved-v2` `48ecd482`: `728ce40d` auf master gepickt, sauber, Patch identisch. Review-Branch

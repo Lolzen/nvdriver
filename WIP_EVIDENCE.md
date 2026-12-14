@@ -30,7 +30,7 @@ für `wip-stuff2`.
 
 | Meilenstein | Letzter Beleg | Stand des Belegs | Status auf `wip-stuff2` |
 |---|---|---|---|
-| 615-0 Gate `wip-stuff2` | [OFF] Run 49183958068 grün | `7f553869` (2026-12-14, master `cb9e2f66` + modeset-bridge `b666d709`) | belegt |
+| 615-0 Gate `wip-stuff2` | [OFF] Run 49302482985 grün | `71777ac4` (2026-12-14, master `a7f991b7`) | belegt |
 | 615-1 Compute-Trial (GSP-RM 615 bootet, Parity-Digests = Stock, Leistung) | [HW] `run-20261209-135225` | `wip-stuff` `af04a89a` | **neu zu belegen** (Teilbeleg: `cuda_basic` im Desktop, nvdiag 12, s. u.; Parity-Suite und Leistung nicht) |
 | 615-H H0 Replayable Faults | [HW] nvdiag 24 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`ga10x_replayable_faults=Y`, ~4700 Fault-Batches bedient, GPU-Zugriffe auf Pageable-Speicher korrekt) |
 | 615-H H2 `va_space_mm` | [HW] nvdiag 12 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`uvm_mm_check` PASS 10/10) |
@@ -59,7 +59,7 @@ für `wip-stuff2`.
   `875bbccd` ohne Inhaltsänderung). Konflikte und Auflösung siehe Commit-Text und Handoff-Logbuch. Eigene Ergänzung beim
   Merge: `Bar1RootIo::invalidate` (Core, Default = bisherige Sequenz; Name und Text wie in `pr/uvm-hmm-h4` `4892c7b5`), `Ga10xMem` überschreibt sie mit der
   Variante unter dem Invalidate-Spinlock (HMM H3c). Alle [HW]-Belege auf `b81865c4` in Abschnitt 1 auf „neu zu
-  belegen“ gesetzt. Gate auf `wip-stuff2` `e706c41d`: Run 49302183309 (Ergebnis folgt).
+  belegen“ gesetzt. Gate auf `e706c41d` (Run 49302183309) abgebrochen, weil master inzwischen `a7f991b7` (#1563) hatte; nach dessen Merge **[OFF] Gate `71777ac4` Run 49302482985 grün**.
 - **[HW] nvdiag 25 unter nvdriver (Desktop), Zero-FB-Fix:** Build `wip-stuff2` ab `d208efda` (Repo HEAD `ba600767`),
   srcversion `2D6277874FD648B1D3A55AD`, geladene = Repo-srcversion. Quelle: `nvrs-diag25.tar.gz`.
   - Region (`FB_GET_FB_REGION_INFO`) 0x65a0000..0x5f242ffff: **Anfang = Stock** (vorher 0x64e0000, −0xC0000). Das
