@@ -127,17 +127,50 @@ nv_rs_load_stock_deps() { # nv_rs_load_stock_deps PATH (as nv_rs_stock_deps)
     done
 }
 
+# The compressed firmware suffixes kernel KVER's loader decompresses, one per line, as nv_rs_firmware_installed in
+# kernel-open/nvidia/ga10x_adapter.c decides at build time: .zst with CONFIG_FW_LOADER_COMPRESS_ZSTD, .xz with
+# CONFIG_FW_LOADER_COMPRESS_XZ (or CONFIG_FW_LOADER_COMPRESS before 5.19). Read from KVER's kernel configuration
+# (/boot/config-KVER, the build tree's .config, or /proc/config.gz for the running kernel); without one, none: only an
+# uncompressed file counts then. NV_RS_KERNEL_CONFIG names the configuration for the offline tests.
+nv_rs_fw_suffixes() { # nv_rs_fw_suffixes KVER
+    local config="" candidate text major minor
+    for candidate in "${NV_RS_KERNEL_CONFIG:-}" "/boot/config-$1" "/lib/modules/$1/build/.config" "/lib/modules/$1/config"; do
+        if [ -n "${candidate}" ] && [ -r "${candidate}" ]; then config="${candidate}"; break; fi
+    done
+    if [ -n "${config}" ]; then
+        text=$'\n'"$(cat "${config}" 2>/dev/null)" || return 0
+    elif [ "$1" = "$(uname -r)" ] && [ -r /proc/config.gz ]; then
+        text=$'\n'"$(gzip -dc /proc/config.gz 2>/dev/null)" || return 0
+    else
+        return 0
+    fi
+    [[ "${text}" == *$'\n'CONFIG_FW_LOADER_COMPRESS_ZSTD=y* ]] && echo .zst
+    if [[ "${text}" == *$'\n'CONFIG_FW_LOADER_COMPRESS_XZ=y* ]]; then
+        echo .xz
+    elif [[ "${text}" == *$'\n'CONFIG_FW_LOADER_COMPRESS=y* ]]; then
+        major="${1%%.*}" minor="${1#*.}" minor="${minor%%[!0-9]*}"
+        if [[ "${major}" =~ ^[0-9]+$ ]] && [[ "${minor}" =~ ^[0-9]+$ ]] &&
+           { [ "${major}" -lt 5 ] || { [ "${major}" = 5 ] && [ "${minor}" -lt 19 ]; }; }; then
+            echo .xz
+        fi
+    fi
+}
+
 # Whether request_firmware finds RELATIVE_PATH for kernel KVER: first in firmware_class.path when it is set, then in
-# the firmware root's updates/KVER, updates, KVER and the root itself (drivers/base/firmware_loader/main.c, fw_path).
+# the firmware root's updates/KVER, updates, KVER and the root itself (drivers/base/firmware_loader/main.c, fw_path),
+# each as the file itself or in a compressed form KVER's loader decompresses (nv_rs_fw_suffixes).
 # NV_RS_FIRMWARE_DIR overrides the root and NV_RS_FW_PATH_PARAM the parameter's file for the offline tests, whose
 # sandbox cannot write /lib/firmware.
 fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH
-    local dir custom="" root="${NV_RS_FIRMWARE_DIR:-/lib/firmware}"
+    local dir suffix custom="" root="${NV_RS_FIRMWARE_DIR:-/lib/firmware}" suffixes
     custom="$(cat "${NV_RS_FW_PATH_PARAM:-/sys/module/firmware_class/parameters/path}" 2>/dev/null || true)"
+    mapfile -t suffixes < <(nv_rs_fw_suffixes "$1")
     for dir in ${custom:+"${custom}"} "${root}/updates/$1" "${root}/updates" "${root}/$1" "${root}"; do
-        if [ -r "${dir}/$2" ] || [ -r "${dir}/$2.zst" ] || [ -r "${dir}/$2.xz" ]; then
-            return 0
-        fi
+        for suffix in "" "${suffixes[@]}"; do
+            if [ -r "${dir}/$2${suffix}" ]; then
+                return 0
+            fi
+        done
     done
     return 1
 }
