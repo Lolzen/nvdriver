@@ -253,3 +253,162 @@ bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
 }
 
 #endif
+
+#if IS_ENABLED(CONFIG_HMM_MIRROR) && IS_ENABLED(CONFIG_MMU_NOTIFIER) && IS_ENABLED(CONFIG_DEVICE_PRIVATE) && \
+    !(defined(CONFIG_ARM64) && !defined(DIRECT_MAP_PHYSMEM_END))
+/*
+ * HMM H4a: the device-private pages of a GPU's video memory (uvm_devmem.c:192-268, 615.71.09). One
+ * MEMORY_DEVICE_PRIVATE pagemap per GPU over its allocatable video memory; a GPU page's PFN is
+ * (range.start + video offset) >> PAGE_SHIFT. A range a GPU gave back is kept for the next GPU that needs the same
+ * size (devmem_reuse_pagemap, uvm_devmem_deinit) and goes at module unload (uvm_devmem_exit, :562-573).
+ * UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES() (uvm_linux.h:110-119) is false on arm64 without DIRECT_MAP_PHYSMEM_END.
+ */
+#include <linux/ioport.h>
+#include <linux/memremap.h>
+
+struct nv_rs_hmm_devmem {
+    struct list_head link;
+    struct dev_pagemap pagemap;
+    u64 size;
+};
+
+/* the pgmap owner, as stock's &g_uvm_global: migrate_vma's pgmap_owner and the MMU_NOTIFY_MIGRATE filter */
+static char nv_rs_hmm_devmem_owner;
+static DEFINE_MUTEX(nv_rs_hmm_devmem_mutex);
+static LIST_HEAD(nv_rs_hmm_devmem_unused);
+
+/* No device page is handed out before H4b, so none is freed. */
+#if defined(NV_RS_PAGEMAP_OPS_HAS_FOLIO_FREE)
+static void nv_rs_hmm_devmem_folio_free(struct folio *folio)
+{
+    WARN_ONCE(1, "nvidia_rs: HMM device page freed before migration exists\n");
+}
+#else
+static void nv_rs_hmm_devmem_page_free(struct page *page)
+{
+    WARN_ONCE(1, "nvidia_rs: HMM device page freed before migration exists\n");
+}
+#endif
+
+/* The CPU fault on a device page (stock devmem_fault -> uvm_va_space_cpu_fault_hmm) migrates it back from H4d on. */
+static vm_fault_t nv_rs_hmm_devmem_migrate_to_ram(struct vm_fault *vmf)
+{
+    return VM_FAULT_SIGBUS;
+}
+
+static const struct dev_pagemap_ops nv_rs_hmm_devmem_ops = {
+#if defined(NV_RS_PAGEMAP_OPS_HAS_FOLIO_FREE)
+    .folio_free = nv_rs_hmm_devmem_folio_free,
+#else
+    .page_free = nv_rs_hmm_devmem_page_free,
+#endif
+    .migrate_to_ram = nv_rs_hmm_devmem_migrate_to_ram,
+};
+
+/* devmem_reuse_pagemap / devmem_alloc_pagemap: a kept range of this size, else a new one. Sleeps; call it without
+ * nv_rs_hmm_lock or the UVM and RM API locks. */
+int nv_rs_hmm_devmem_get(u64 size, struct nv_rs_hmm_devmem **out)
+{
+    struct nv_rs_hmm_devmem *devmem;
+    struct resource *res;
+    void *ptr;
+
+    if (!out || !size || (size & ~PAGE_MASK))
+        return -EINVAL;
+    mutex_lock(&nv_rs_hmm_devmem_mutex);
+    list_for_each_entry(devmem, &nv_rs_hmm_devmem_unused, link) {
+        if (devmem->size == size) {
+            list_del_init(&devmem->link);
+            mutex_unlock(&nv_rs_hmm_devmem_mutex);
+            *out = devmem;
+            return 0;
+        }
+    }
+    mutex_unlock(&nv_rs_hmm_devmem_mutex);
+
+    res = request_free_mem_region(&iomem_resource, size, "nvidia-rs-hmm");
+    if (IS_ERR(res))
+        return PTR_ERR(res);
+    devmem = kzalloc(sizeof(*devmem), GFP_KERNEL);
+    if (!devmem) {
+        release_mem_region(res->start, resource_size(res));
+        return -ENOMEM;
+    }
+    INIT_LIST_HEAD(&devmem->link);
+    devmem->size = size;
+    devmem->pagemap.type = MEMORY_DEVICE_PRIVATE;
+    devmem->pagemap.range.start = res->start;
+    devmem->pagemap.range.end = res->end;
+    devmem->pagemap.nr_range = 1;
+    devmem->pagemap.ops = &nv_rs_hmm_devmem_ops;
+    devmem->pagemap.owner = &nv_rs_hmm_devmem_owner;
+    /* the NUMA node does not matter for device-private pages */
+    ptr = memremap_pages(&devmem->pagemap, NUMA_NO_NODE);
+    if (IS_ERR(ptr)) {
+        kfree(devmem);
+        release_mem_region(res->start, resource_size(res));
+        return PTR_ERR(ptr);
+    }
+    *out = devmem;
+    return 0;
+}
+
+/* uvm_devmem_deinit: the range is kept for reuse. */
+void nv_rs_hmm_devmem_put(struct nv_rs_hmm_devmem *devmem)
+{
+    if (!devmem)
+        return;
+    mutex_lock(&nv_rs_hmm_devmem_mutex);
+    list_add_tail(&devmem->link, &nv_rs_hmm_devmem_unused);
+    mutex_unlock(&nv_rs_hmm_devmem_mutex);
+}
+
+/* uvm_devmem_get_gpu_pfn */
+u64 nv_rs_hmm_devmem_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset)
+{
+    return (devmem->pagemap.range.start + offset) >> PAGE_SHIFT;
+}
+
+const void *nv_rs_hmm_devmem_owner_id(void)
+{
+    return &nv_rs_hmm_devmem_owner;
+}
+
+/* uvm_devmem_exit, at module unload: every GPU has given its range back. */
+void nv_rs_hmm_devmem_exit(void)
+{
+    struct nv_rs_hmm_devmem *devmem, *next;
+
+    mutex_lock(&nv_rs_hmm_devmem_mutex);
+    list_for_each_entry_safe(devmem, next, &nv_rs_hmm_devmem_unused, link) {
+        list_del(&devmem->link);
+        memunmap_pages(&devmem->pagemap);
+        release_mem_region(devmem->pagemap.range.start, range_len(&devmem->pagemap.range));
+        kfree(devmem);
+    }
+    mutex_unlock(&nv_rs_hmm_devmem_mutex);
+}
+#else /* no HMM, no device-private pages, or arm64 without DIRECT_MAP_PHYSMEM_END: H4 stays off */
+int nv_rs_hmm_devmem_get(u64 size, struct nv_rs_hmm_devmem **out)
+{
+    return -EOPNOTSUPP;
+}
+
+void nv_rs_hmm_devmem_put(struct nv_rs_hmm_devmem *devmem)
+{
+}
+
+u64 nv_rs_hmm_devmem_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset)
+{
+    return 0;
+}
+
+const void *nv_rs_hmm_devmem_owner_id(void)
+{
+    return NULL;
+}
+
+void nv_rs_hmm_devmem_exit(void)
+{
+}
+#endif

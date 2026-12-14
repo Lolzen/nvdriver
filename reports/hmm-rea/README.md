@@ -457,3 +457,15 @@ binaries were not inspected.
 | H4e | Invalidation of device pages, VA-space and GPU teardown (evict every device page to system memory first), then switch on; card test (`hmm_check` plus a GPU-first-touch case). |
 
 The abort path for fatal faults (Xid 31) stays as it is until the stock comparison (nvdiag 24) is in.
+
+### 12.4 H4a (code, no caller yet)
+
+`hmm_adapter.c`: `nv_rs_hmm_devmem_get(size)` returns a kept range of that size or makes a new MEMORY_DEVICE_PRIVATE
+pagemap (`request_free_mem_region`, `memremap_pages`, owner `nv_rs_hmm_devmem_owner_id()`); `nv_rs_hmm_devmem_put`
+keeps it for reuse; `nv_rs_hmm_devmem_pfn(devmem, offset)` is `uvm_devmem_get_gpu_pfn`; `nv_rs_hmm_devmem_exit` frees
+the kept ranges at module unload (`nv_rs_uvm_node_exit`), as `uvm_devmem_exit`. The ops are inert until their steps:
+`page_free`/`folio_free` warns (no device page is handed out before H4b), `migrate_to_ram` answers SIGBUS (H4d). Built
+only with HMM mirror, MMU notifiers and `CONFIG_DEVICE_PRIVATE`, and not on arm64 without `DIRECT_MAP_PHYSMEM_END`
+(`UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES()`); `folio_free` (6.19) is probed like stock's conftest. The caller comes
+with H4c: the pagemap costs one `struct page` per 4 KiB of video memory, so it is made when migration is first needed
+for a GPU, outside every nvidia_rs lock (`memremap_pages` sleeps and allocates).
