@@ -1,5 +1,6 @@
 """Exercise desktop GRUB entry generation without touching the host."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
@@ -53,6 +54,7 @@ class DesktopBootGrubTests(unittest.TestCase):
             (work / "tools/sign_modules.sh").write_text("exit 0\n")
             (work / "etc/default/grub").write_text(defaults)
             (work / "etc/default/grub.d/60-local.cfg").write_text(dropin)
+            (work / "boot" / f"initrd.img-{os.uname().release}").touch()
             (work / "boot/grub/grub.cfg").write_text("menuentry Ubuntu {}\n")
             (work / "hooks.sh").write_text(HOOKS)
             result = subprocess.run(

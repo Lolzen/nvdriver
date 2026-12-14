@@ -1,6 +1,7 @@
 """A 615 install over a GRUB menu that an interrupted run left with stale entries, and the unsigned opt-out against
 the command lines of the entries it publishes or the menu offers."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
@@ -77,7 +78,8 @@ HEADER = "#!/bin/sh\nexec tail -n +3 $0\n# Managed by tools/install_desktop_boot
 @unittest.skipUnless(sandbox_works(), "requires bubblewrap and a usable namespace")
 class DesktopInstallRetryTests(unittest.TestCase):
     def retry(self, fail_update_at=0, after_uninstall=False, source_left=False, grub_cmdline="",
-              published_arguments="", allow_unsigned=False, firmware=True, ada_gpu=False, ada_ucode=False):
+              published_arguments="", allow_unsigned=False, firmware=True, ada_gpu=False, ada_ucode=False,
+              initramfs=True):
         """Run the installer on the state an interrupted earlier run left, with /boot/grub/grub.cfg still offering
         Stage 2 (the menu was not regenerated). By default an interrupted install: /etc/grub.d/42_nvidia_rs already
         without Stage 2 (the filtered source was moved into place) and the earlier 615.71.09 hook installed. With
@@ -86,7 +88,7 @@ class DesktopInstallRetryTests(unittest.TestCase):
         are on the published Stage 1 entry's command line. With allow_unsigned, NV_RS_ALLOW_UNSIGNED=1 on a running
         kernel that loads unsigned modules (lockdown none, no Secure Boot, no sig_enforce). Without firmware, the
         release's GSP-RM firmware is missing. With ada_gpu, the target is an AD102 whose 580 cold-boot ucodes are
-        installed only with ada_ucode."""
+        installed only with ada_ucode. Without initramfs, /boot lacks the running kernel's initrd.img."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             for directory in ("tools", "etc/default/grub.d", "etc/grub.d", "etc/udev/rules.d",
@@ -117,6 +119,8 @@ class DesktopInstallRetryTests(unittest.TestCase):
             (work / "etc/default/grub").write_text(f'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="{grub_cmdline}"\n')
             if not after_uninstall or source_left:
                 (work / "etc/grub.d/42_nvidia_rs").write_text(HEADER + STAGE1 + "\n")
+            if initramfs:
+                (work / "boot" / f"initrd.img-{os.uname().release}").touch()
             (work / "boot/grub/grub.cfg").write_text(
                 "menuentry Ubuntu {}\n" + stage1(published_arguments) + "\n" + STAGE2)
             (work / "lockdown").write_text("[none] integrity confidentiality\n")
@@ -213,6 +217,15 @@ class DesktopInstallRetryTests(unittest.TestCase):
         self.assertIn("nv_rs_desktop=stage2", menu)
         result, ops, menu = self.retry(ada_gpu=True, ada_ucode=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_missing_initramfs_stops_before_the_entries_are_withdrawn(self):
+        # The Debian/Ubuntu entries name initrd.img-KVER: without it the earlier entries stay offered.
+        result, ops, menu = self.retry(initramfs=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no initramfs for", result.stderr)
+        self.assertEqual(ops, [], ops)
+        self.assertIn("nv_rs_desktop=stage1", menu)
+        self.assertIn("nv_rs_desktop=stage2", menu)
 
     def test_unsigned_opt_out_on_a_permissive_kernel_and_menu(self):
         result, ops, menu = self.retry(allow_unsigned=True)

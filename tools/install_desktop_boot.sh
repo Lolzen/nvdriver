@@ -121,21 +121,23 @@ else
 fi
 
 # What a Stage 1 boot needs besides the release files, checked before any entry is withdrawn (1b) so that the earlier
-# desktop entry stays offered while the operator fixes it: the chip's cold-boot ucodes, and on the generic GRUB path
-# the target kernel's initramfs, which the entries name.
+# desktop entry stays offered while the operator fixes it: the chip's cold-boot ucodes, and the target kernel's
+# initramfs, which the entries name (Debian/Ubuntu: initrd.img-KVER; the generic path also takes initramfs-KVER.img).
 nv_rs_boot_ucode_ok "${KVER}" "${PCI_BDF}" "${NV_RS_RELEASE}" "${REPO_ROOT}" "withdrawing the desktop entries" || exit 1
 INITRD=""
+INITRD_CANDIDATES=("initrd.img-${KVER}")
 if [ "${GRUB_STYLE}" = generic ]; then
-    for candidate in "initramfs-${KVER}.img" "initrd.img-${KVER}"; do
-        if [ -f "/boot/${candidate}" ]; then
-            INITRD="${candidate}"
-            break
-        fi
-    done
-    if [ -z "${INITRD}" ]; then
-        echo "error: no initramfs for ${KVER} in /boot (initramfs-${KVER}.img or initrd.img-${KVER})" >&2
-        exit 1
+    INITRD_CANDIDATES=("initramfs-${KVER}.img" "initrd.img-${KVER}")
+fi
+for candidate in "${INITRD_CANDIDATES[@]}"; do
+    if [ -f "/boot/${candidate}" ]; then
+        INITRD="${candidate}"
+        break
     fi
+done
+if [ -z "${INITRD}" ]; then
+    echo "error: no initramfs for ${KVER} in /boot (${INITRD_CANDIDATES[*]})" >&2
+    exit 1
 fi
 
 # GRUB defaults are shell configuration. Evaluate local overrides in the same
@@ -495,7 +497,7 @@ menuentry 'Ubuntu — nvidia_rs Desktop (Stage $1)' --class ubuntu --class gnu-l
 	insmod ext2
 	search --no-floppy --fs-uuid --set=root ${BOOT_UUID}
 	linux	${BOOT_PREFIX}/vmlinuz-${KVER} root=UUID=${ROOT_UUID} ro ${KERNEL_CMDLINE} ${STAGE_CMDLINE} nv_rs_desktop=stage$1
-	initrd	${BOOT_PREFIX}/initrd.img-${KVER}
+	initrd	${BOOT_PREFIX}/${INITRD}
 }
 EOF
 }
