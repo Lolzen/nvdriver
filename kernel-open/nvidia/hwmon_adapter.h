@@ -22,11 +22,12 @@ struct pci_dev;
 /* Not a channel: the provider measures the limits at every poll, so a limit bit it
  * leaves out of a successful sample means there is no current value. */
 #define NV_RS_HWMON_VALID_LIMITS_LIVE (1u << 11)
-/* Not a channel: source_age_ms and source_ttl_ms date the sample's values from
- * their measurement (the RUSD provider); without it they are dated at the poll. */
+/* Not a channel: source_time_ns and source_deadline_ns date the sample's values
+ * from their measurement (the RUSD provider); without it they are dated at the
+ * poll. */
 #define NV_RS_HWMON_VALID_SOURCE_AGE (1u << 12)
 
-/* Layout-identical to Rust `nv_rs_core::gpu::hwmon_telemetry::HwmonSample` (64 bytes). */
+/* Layout-identical to Rust `nv_rs_core::gpu::hwmon_telemetry::HwmonSample` (72 bytes). */
 struct nv_rs_hwmon_sample {
     u32 valid_mask;
     s32 temp_mc;
@@ -40,11 +41,12 @@ struct nv_rs_hwmon_sample {
     u32 gpu_util_pct;
     u32 mem_util_pct;
     u32 pstate;
-    /* With NV_RS_HWMON_VALID_SOURCE_AGE: how long before the poll returned the
-     * oldest value was measured, and how long after its measurement the source
-     * serves a value at all. */
-    u32 source_age_ms;
-    u32 source_ttl_ms;
+    /* With NV_RS_HWMON_VALID_SOURCE_AGE, on CLOCK_MONOTONIC (ktime_get_ns): when
+     * the oldest value was measured, and the time after which the source serves
+     * none of the values. Absolute, so a delay between the provider and the
+     * adapter does not extend their life. */
+    u64 source_time_ns;
+    u64 source_deadline_ns;
 };
 
 /* Optional on-demand telemetry poll callback for platform/non-GSP GPUs. */

@@ -239,12 +239,13 @@ pub struct Buffer {
     /// `lastPolledDataMask` and `pollingIntervalMs`: what GSP-RM last accepted.
     pub last_mask: u64,
     pub interval_ms: u32,
-    /// What nvdriver's kernel side itself needs polled (hwmon in GMCAPI mode, [`Table::request_kernel_poll`]),
+    /// What nvdriver's kernel side itself needs polled (hwmon in GMCAPI mode, [`Table::add_kernel_mask`]),
     /// joined to the objects' union as stock's `_handlePollMaskHelper` adds the permanent mask of
     /// `NV2080_CTRL_CMD_GPU_RUSD_SET_FEATURES` (`polledDataMask |= permanentPolledDataMask`). Stock has no such
-    /// kernel client, and its subscription is optional: only [`Table::link`] and the kernel side's own request ask
-    /// for bits GSP-RM has not confirmed; an update for the objects carries the confirmed ones only. Like the
-    /// permanent mask it outlives GSP-RM restarts ([`Table::link`]) and goes with the buffer.
+    /// kernel client, and its subscription is optional: only [`Table::link`] asks for bits GSP-RM has not
+    /// confirmed (no reader of the buffer sends a request, so none waits for GSP-RM); an update for the objects
+    /// carries the confirmed ones only. Like the permanent mask it outlives GSP-RM restarts ([`Table::link`]) and
+    /// goes with the buffer.
     pub kernel_mask: u64,
     /// An object went since the last [`Table::reconcile`].
     dirty: bool,
@@ -419,9 +420,9 @@ impl<A: RmAlloc> Table<A> {
             },
         );
         // the kernel side's subscription starts here: the whole kernel mask, not only bits GSP-RM confirmed
-        let st = self.update(gpu, send, true, true);
+        let st = self.update(gpu, send, true);
         // a refused update stays pending; an unconfirmed one is pending when it changed the objects' state
-        // (`send_rpc`), not when only the kernel side's subscription is in doubt (its own retry is throttled)
+        // (`send_rpc`), not when only the kernel side's subscription is in doubt (the next link asks again)
         if st != status::OK && st != UNCONFIRMED {
             if let Some(b) = self.buffer_mut(gpu) {
                 b.dirty = true;
@@ -718,33 +719,6 @@ impl<A: RmAlloc> Table<A> {
             .is_some_and(|b| !b.unconfirmed && b.last_mask & mask == mask)
     }
 
-    /// nvdriver's kernel side needs `mask` polled on `gpu` (hwmon in GMCAPI mode): added to [`Buffer::kernel_mask`]
-    /// and sent as the union like a permanent request of stock's (`_handlePollMaskHelper(pGpu, NV_TRUE, NV_FALSE)`:
-    /// the interval stays). Bits already recorded are sent again unless GSP-RM's confirmed state already is the union
-    /// (`send_rpc`), so an unconfirmed or failed earlier request is retried. A request GSP-RM refuses takes its new bits
-    /// out again; an unconfirmed one keeps them, and only this request sends them again (its caller throttles it): an
-    /// unconfirmed request that adds only kernel bits to the objects' confirmed state leaves no update pending for
-    /// [`Self::reconcile`], while one that also carries a change of the objects' state does.
-    pub fn request_kernel_poll(
-        &mut self,
-        gpu: u32,
-        mask: u64,
-        send: impl FnMut(u32, PollRequest) -> NvStatus,
-    ) -> NvStatus {
-        let Some(b) = self.buffer_mut(gpu) else {
-            return status::NOT_SUPPORTED;
-        };
-        let added = mask & !b.kernel_mask;
-        b.kernel_mask |= added;
-        let st = self.update(gpu, send, false, true);
-        if st != status::OK && st != UNCONFIRMED {
-            if let Some(b) = self.buffer_mut(gpu) {
-                b.kernel_mask &= !added;
-            }
-        }
-        st
-    }
-
     /// The shadow buffers some `0xde` object maps, which [`refresh_shadow`] keeps current.
     pub fn mapped_shadows(&self) -> impl Iterator<Item = Buffer> + '_ {
         self.buffers
@@ -763,24 +737,21 @@ impl<A: RmAlloc> Table<A> {
     /// default (`_gpushareddataGetPollDataUnion`), with the kernel side's own mask ([`Buffer::kernel_mask`]) where
     /// stock adds the permanent one. Stock's permanent mask is its own, which GSP-RM takes; the kernel side's is not
     /// stock's and is optional, so an update for the objects neither waits for it nor fails because of it: it carries
-    /// only the kernel bits GSP-RM has confirmed (new ones are asked for by [`Self::link`] and
-    /// [`Self::request_kernel_poll`]), so an unchanged object request sends nothing while the kernel side's
-    /// subscription is in doubt; and when GSP-RM refuses the union and the kernel side's bits add to the objects',
-    /// the objects' union is sent alone and, taken, the kernel side's mask is dropped (it asks again). With no
+    /// only the kernel bits GSP-RM has confirmed (new ones are asked for by [`Self::link`] alone), so an
+    /// unchanged object request sends nothing while the kernel side's subscription is in doubt; and when GSP-RM
+    /// refuses the union and the kernel side's bits add to the objects', the objects' union is sent alone and,
+    /// taken, the kernel side's mask is dropped (the next link records and asks for it again). With no
     /// object left (the last one freed) the objects' union is stock's empty mask, so a refused kernel mask cannot
     /// keep GSP-RM on freed objects' bits.
     fn helper(&mut self, gpu: u32, send: impl FnMut(u32, PollRequest) -> NvStatus) -> NvStatus {
-        self.update(gpu, send, true, false)
+        self.update(gpu, send, false)
     }
 
-    /// [`Self::helper`]. `for_objects` false for the kernel side's own request, which reports a refused union
-    /// instead of falling back to the objects' union; `all_kernel` sends the whole kernel mask (a link, the kernel
-    /// side's request) instead of the bits GSP-RM confirmed.
+    /// [`Self::helper`]. `all_kernel` sends the whole kernel mask (a link) instead of the bits GSP-RM confirmed.
     fn update(
         &mut self,
         gpu: u32,
         mut send: impl FnMut(u32, PollRequest) -> NvStatus,
-        for_objects: bool,
         all_kernel: bool,
     ) -> NvStatus {
         let Some(b) = self.buffer(gpu) else {
@@ -818,7 +789,7 @@ impl<A: RmAlloc> Table<A> {
         let kernel_only =
             union != for_objects_req && for_objects_req == confirmed && objects_confirmed;
         let mut st = self.send_rpc(gpu, union, &mut send, kernel_only);
-        if for_objects && st != status::OK && st != UNCONFIRMED && union.mask & !objects.mask != 0 {
+        if st != status::OK && st != UNCONFIRMED && union.mask & !objects.mask != 0 {
             st = self.send_rpc(gpu, objects, &mut send, false);
             if st == status::OK {
                 if let Some(b) = self.buffer_mut(gpu) {

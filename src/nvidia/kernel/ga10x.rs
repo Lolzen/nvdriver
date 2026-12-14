@@ -332,8 +332,6 @@ pub(crate) struct Ga10xGpu {
     /// When each RUSD section the hwmon sample reads last changed (`hwmon_telemetry::RusdFreshness`); reset whenever
     /// the buffer is linked to a GSP-RM.
     pub rusd_fresh: nv_rs_core::gpu::hwmon_telemetry::RusdFreshness,
-    /// `ga10x_gsp::now_ns` of the last hwmon retry of the RUSD poll request (0: none yet).
-    pub rusd_poll_retry_ns: u64,
     /// Cached `NV2080_CTRL_CMD_CE_GET_FAULT_METHOD_BUFFER_SIZE` (`0x2080_2a08`), constant per GPU.
     ce_mthd_buf_size: u32,
     /// Host-tracked compute-mode rules (`0..=3`) and reservation owner client (`subdevice_ctrl_gpu_kernel.c`).
