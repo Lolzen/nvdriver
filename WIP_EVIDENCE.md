@@ -19,9 +19,12 @@ Datei sagt, was bewiesen ist. Die Pflicht dazu steht in `WIP_STUFF_HANDOFF.md` �
 - Trial- und Diagnose-Tarballs enthalten die GPU-UUID: hier nur Dateinamen, nie Inhalte mit UUID.
 - Falsches wird korrigiert, nicht gelöscht: alter Eintrag bleibt, mit „ersetzt durch <Datum>“.
 
-## 1. Gültigkeit je Meilenstein (Stand 2026-12-13)
+## 1. Gültigkeit je Meilenstein (Stand 2026-12-14)
 
-Struktureller Bruch zuletzt: **Neuaufbau `wip-stuff` → `wip-stuff2` am 2026-12-12** (alle eigenen Änderungen als
+Struktureller Bruch zuletzt: **Merge von master `ea6208e6` am 2026-12-14** (`095e2d66`, 108 Upstream-Commits seit
+`6a82d2f0`, darunter BAR1-Rebind #1355, FB-Flush #1217, Blackwell-Retrigger, vGPU #1441, eigene #1409/#1418). Er berührt
+GA10x/AD10x-Pfade (BAR1-Root, `post_alloc`, Display-Interrupt); jeder [HW]-Beleg auf `b81865c4` ist daher neu zu belegen.
+Davor: **Neuaufbau `wip-stuff` → `wip-stuff2` am 2026-12-12** (alle eigenen Änderungen als
 `pr/*-v2` von `master` `6a82d2f0` neu geschnitten, danach integriert). Alles davor ist ein Beleg für `wip-stuff`, nicht
 für `wip-stuff2`.
 
@@ -29,20 +32,20 @@ für `wip-stuff2`.
 |---|---|---|---|
 | 615-0 Gate `wip-stuff2` | [OFF] Run 49183958068 grün | `7f553869` (2026-12-14, master `cb9e2f66` + modeset-bridge `b666d709`) | belegt |
 | 615-1 Compute-Trial (GSP-RM 615 bootet, Parity-Digests = Stock, Leistung) | [HW] `run-20261209-135225` | `wip-stuff` `af04a89a` | **neu zu belegen** (Teilbeleg: `cuda_basic` im Desktop, nvdiag 12, s. u.; Parity-Suite und Leistung nicht) |
-| 615-H H0 Replayable Faults | [HW] nvdiag 24 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`ga10x_replayable_faults=Y`, ~4700 Fault-Batches bedient, GPU-Zugriffe auf Pageable-Speicher korrekt) |
-| 615-H H2 `va_space_mm` | [HW] nvdiag 12 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`uvm_mm_check` PASS 10/10) |
-| 615-H H3e HMM (CUDA auf `mmap()`-Speicher) | [HW] nvdiag 24 (`nvt24`, 2026-12-14 00:13, korrigierter Test) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`hmm_check` PASS: Zugriff auf CPU-beschriebenen und unberührten privaten Speicher, Invalidierung nach `MADV_DONTNEED`, 10 Runden, read-only → 700 wie Stock und Speicher unverändert). **Abweichung:** Stock schreibt beim read-only-Abbruch 1 Xid-31-Zeile (Text von GSP-RM über `OS_ERROR_LOG`), nvdriver 54 bzw. 106 eigene (s. Log, Stock-Lauf nvdiag 24) |
-| hwmon über RUSD | [HW] nvdiag 13 (Desktop, 2026-12-14 00:23) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (aus der Sitzung zugeordnet, s. Log) | belegt (Verhalten wie zuvor) |
-| CUDA im Desktop-Betrieb | [HW] nvdiag 12 (`nvd12` im Desktop, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (Laden von `nvt24`, srcversion aus derselben Sitzung, im Archiv nicht festgehalten) | belegt (an der Konsole und im Desktop) |
-| mpv-Vulkan (libplacebo) | [HW] nvdiag 11 (`nvtrest`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`gpu-next`/Vulkan, Vulkan-Gerät erstellt, Wiedergabe bis Dateiende) |
+| 615-H H0 Replayable Faults | [HW] nvdiag 24 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`ga10x_replayable_faults=Y`, ~4700 Fault-Batches bedient, GPU-Zugriffe auf Pageable-Speicher korrekt) |
+| 615-H H2 `va_space_mm` | [HW] nvdiag 12 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`uvm_mm_check` PASS 10/10) |
+| 615-H H3e HMM (CUDA auf `mmap()`-Speicher) | [HW] nvdiag 24 (`nvt24`, 2026-12-14 00:13, korrigierter Test) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`hmm_check` PASS: Zugriff auf CPU-beschriebenen und unberührten privaten Speicher, Invalidierung nach `MADV_DONTNEED`, 10 Runden, read-only → 700 wie Stock und Speicher unverändert). **Abweichung:** Stock schreibt beim read-only-Abbruch 1 Xid-31-Zeile (Text von GSP-RM über `OS_ERROR_LOG`), nvdriver 54 bzw. 106 eigene (s. Log, Stock-Lauf nvdiag 24) |
+| hwmon über RUSD | [HW] nvdiag 13 (Desktop, 2026-12-14 00:23) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (aus der Sitzung zugeordnet, s. Log) | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (Verhalten wie zuvor) |
+| CUDA im Desktop-Betrieb | [HW] nvdiag 12 (`nvd12` im Desktop, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (Laden von `nvt24`, srcversion aus derselben Sitzung, im Archiv nicht festgehalten) | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (an der Konsole und im Desktop) |
+| mpv-Vulkan (libplacebo) | [HW] nvdiag 11 (`nvtrest`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`gpu-next`/Vulkan, Vulkan-Gerät erstellt, Wiedergabe bis Dateiende) |
 | VDPAU, NVDEC-Dekodierung | [HW] nvdiag 17 mit ffmpeg (2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (im Archiv festgehalten) | NVDEC belegt (`-hwaccel cuda` und `h264_cuvid`: 300 Bilder bitgleich mit Software; Transcode NVDEC → hevc_nvenc 300 Bilder). VDPAU belegt (nvdiag 14/11 `nvtrest`: `vdpauinfo` NVIDIA VDPAU 615.71.09, `mpv --hwdec=vdpau-copy` auf der GPU) |
-| NVENC h264/hevc/av1 | [HW] nvdiag 17 mit ffmpeg (2026-12-14, zweiter Lauf) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (je 300 Bilder, PSNR nach Bildindex h264 51,58 / hevc 50,18 / av1 54,57 dB bei 20 Mbit/s, Schwelle 40). Stock-Vergleich: PSNR und Ausgabegrößen byte-gleich (nvdiag 17 unter Stock, s. Log) |
-| Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (3 Monitore korrekt laut Nutzer; sddm-Login darüber) |
-| Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxgears` 144,31 / 143,86 FPS) |
-| OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). kein Flackern/Zucken (Nutzer, nachgereicht) |
-| Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 (`nvtrest`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (Parity-Suite = Stock außer `total_mem`/`pageable_memory_access`, glmark2 26078/26064, vkcube 20 s, 10 X-Neustarts). CUDA+glmark2 gleichzeitig nicht gelaufen (Skriptfehler, behoben) |
-| Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers (2026-12-14) | `wip-stuff2` `b81865c4` (Zuordnung über die Zeit: Desktop-Sitzung seit `nvt24`, kein Log) | belegt (zwei Sitzungen, ~15 und ~30 min, ohne gemeldeten Fehler) |
-| 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
+| NVENC h264/hevc/av1 | [HW] nvdiag 17 mit ffmpeg (2026-12-14, zweiter Lauf) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (je 300 Bilder, PSNR nach Bildindex h264 51,58 / hevc 50,18 / av1 54,57 dB bei 20 Mbit/s, Schwelle 40). Stock-Vergleich: PSNR und Ausgabegrößen byte-gleich (nvdiag 17 unter Stock, s. Log) |
+| Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (3 Monitore korrekt laut Nutzer; sddm-Login darüber) |
+| Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`glxgears` 144,31 / 143,86 FPS) |
+| OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`glxinfo`, `vulkaninfo` rc 0, `vkcube` 10 s, als gee). kein Flackern/Zucken (Nutzer, nachgereicht) |
+| Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 (`nvtrest`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (Parity-Suite = Stock außer `total_mem`/`pageable_memory_access`, glmark2 26078/26064, vkcube 20 s, 10 X-Neustarts). CUDA+glmark2 gleichzeitig nicht gelaufen (Skriptfehler, behoben) |
+| Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers (2026-12-14) | `wip-stuff2` `b81865c4` (Zuordnung über die Zeit: Desktop-Sitzung seit `nvt24`, kein Log) | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (zwei Sitzungen, ~15 und ~30 min, ohne gemeldeten Fehler) |
+| 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
 | 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
 | 615-4 Sauberes Entladen | — | — | offen → nvdiag 20 |
 | 615-4 Suspend ohne / mit Desktop | — | — | offen → nvdiag 21 / 22 (erwartet [ANN]: 22 scheitert, GSP-RM wird beim Resume kalt gebootet) |
@@ -52,6 +55,11 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **Struktureller Bruch: master `ea6208e6` in `wip-stuff2` gemergt** (`095e2d66`, dann `4e543dee`, `48ecd482`,
+  `875bbccd` ohne Inhaltsänderung). Konflikte und Auflösung siehe Commit-Text und Handoff-Logbuch. Eigene Ergänzung beim
+  Merge: `Bar1RootIo::issue_invalidate` (Core, Default = bisherige Sequenz), `Ga10xMem` überschreibt sie mit der
+  Variante unter dem Invalidate-Spinlock (HMM H3c). Alle [HW]-Belege auf `b81865c4` in Abschnitt 1 auf „neu zu
+  belegen“ gesetzt. Gate auf `wip-stuff2` `e706c41d`: Run 49302183309 (Ergebnis folgt).
 - **[HW] nvdiag 25 unter nvdriver (Desktop), Zero-FB-Fix:** Build `wip-stuff2` ab `d208efda` (Repo HEAD `ba600767`),
   srcversion `2D6277874FD648B1D3A55AD`, geladene = Repo-srcversion. Quelle: `nvrs-diag25.tar.gz`.
   - Region (`FB_GET_FB_REGION_INFO`) 0x65a0000..0x5f242ffff: **Anfang = Stock** (vorher 0x64e0000, −0xC0000). Das

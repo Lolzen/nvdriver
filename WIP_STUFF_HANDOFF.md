@@ -6,8 +6,8 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-14 (Upstream `ea6208e6`: #1409 und #1418 gemergt; Heap-Branches neu geschnitten, #1481/#1408 mit master gemergt; `wip-stuff2` selbst noch auf `1f37320d`) |
-| Basis | `master` `1f37320d` (Upstream, Stand 2026-12-13: #1181, #1422, #1445, #1505) |
+| Zuletzt aktualisiert | 2026-12-14 (master `ea6208e6` in `wip-stuff2` gemergt, `095e2d66`; Gate 49302183309 läuft; alle [HW]-Belege neu zu belegen) |
+| Basis | `master` `ea6208e6` (Upstream, Stand 2026-12-14: u. a. #1355 BAR1-Rebind, #1217 FB-Flush, #1441 vGPU, #1526, eigene #1409/#1418) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
 | Nächster Schritt | **Nutzer:** nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (unten Zero-FB-Fix, oben CPU-RM-Reserve `728ce40d`; offen: Regionsende, Plan im Logbuch 2026-12-14), Xid-31-Zahl beim HMM-Abbruch (Stock 1, wir 54–106), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
 
@@ -407,6 +407,17 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **`wip-stuff2` auf master `ea6208e6` nachgezogen** (Merge `095e2d66` über `pr/gmc-vblank-v2` `eeeedae6`, danach
+  `4e543dee`, `48ecd482`, `875bbccd` als reine Ahnen-Merges). Auflösung:
+  - Heap/GMC (`fb_heap_gmc*`, `gsp_gmc*`): Ergebnis = alter `wip-stuff2`-Baum (master hat #1418/#1409 = unser Inhalt).
+  - `gpu/ga10x_gsp.rs`: master-Block (FB-Flush #1217 = unser `6af28b5a`, dazu `Bar1Invalidate` #1355).
+  - `kernel/ga10x_mem.rs`: `update_bar1_root` entfällt (master: `fw::Bar1Invalidate::replace_bar1_root`). Für HMM H3c
+    hat `Bar1RootIo` jetzt `issue_invalidate` (Default: bisherige Sequenz), `Ga10xMem` überschreibt sie mit der
+    gelockten Variante. Der Lock umfasst nicht den ganzen Root-Tausch (raw Spinlock mit IRQs aus, Bind-Poll bis
+    200 ms). **Für die HMM-Session:** dieselbe Auflösung braucht `pr/uvm-hmm-h3`/`-h4` beim master-Merge.
+  - `kernel/gsp_route.rs`: wie `4e543dee`. `kernel/ga10x_gsp.rs`: CPU-RM-Reserve und Zero-FB-Flag behalten.
+  - Dubletten-Prüfung (fn-Zahl je Datei gegen beide Eltern): nur das neue `issue_invalidate`.
+  - Gate `e706c41d`: Run 49302183309. `WIP_EVIDENCE.md`: Bruch geloggt, [HW]-Belege neu zu belegen.
 - **Upstream-Sync `ea6208e6`** (108 Commits seit `6a82d2f0`, `origin/master` gleich): #1409 (`8e67f3d0`) und #1418
   (`80df571f`) gemergt. Folgen:
   - `pr/fb-heap-cpu-rm-reserved-v2` `48ecd482`: `728ce40d` auf master gepickt, sauber, Patch identisch. Review-Branch
