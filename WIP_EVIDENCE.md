@@ -55,6 +55,9 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[HW] nvdiag 26 unter Stock, Wiederholung mit CPU-Fault-Zähler (`nvd26`, Repo `4b11d493`, Stock 615.71.09, Kernel 7.3.1_1):** `hmm_migrate_check` und `hmm_check` RESULT PASS, Taint 12288 vorher/nachher, kein WARN/BUG. **Genau 1 Xid 31 je Lauf** (`FAULT_RO_VIOLATION ACCESS_TYPE_VIRT_WRITE`, GPC6; das Kernel-Log enthält auch den ersten Lauf mit seiner einen Xid). INFO: 0 MiB Grafikspeicher für 16 MiB GPU-geschriebene Seiten, Rücklesen 3 ms, **1 CPU-Fault beim Rücklesen** (Skript: „not migrated“), `nvidia-smi` 625 → 625 MiB.
+  **Noch kein Beweis gegen Migration:** Der Zähler liest nur `ru_minflt`. Ein Fault, den der Kernel als major zählt (`mm_account_fault`: `VM_FAULT_MAJOR` oder `FAULT_FLAG_TRIED`), fehlt darin. Laut [OGKM] 615 sind die Bedingungen für Migration erfüllt: `migrations_enabled` (`uvm_va_space.c:207-217`), der CDMM-Hack greift auf x86 nicht (`uvm_va_space.c:865-870`, `UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES()` = 1, `uvm_linux.h:115-119`), Erstzugriff der GPU ohne Residenz wählt die GPU (`uvm_va_block.c` `block_select_processor_residency`). Ausnahme: `vma_has_cow_sharing` (`uvm_hmm.c:3994-4010`), also nach einem `fork()`. Eindeutig wäre `/proc/self/pagemap` vor dem Rücklesen: eine Seite im Grafikspeicher ist ein Device-private-Eintrag (Bit 62 „swap“, nicht present), eine in Systemspeicher ist present (Bit 63).
+  Quelle: `nvrs-diag26-stock.tar.gz` (2. Archiv, 2026-12-14 23:21).
 - **Struktureller Bruch (klein):** `pr/uvm-hmm-h4` `efca9498` gemergt: auf GSP-GPUs kein eigenes RC und keine eigene
   Xid 31 mehr für abgebrochene Faults (Stock-Parität). Betrifft H3e/H4 (Xid-Zählung in nvdiag 24/26); vor dem grünen
   Gate gemergt, [OFF] Gate danach grün: Run 49406406315 auf `review/uvm-hmm-h4` `73eaae59`.
