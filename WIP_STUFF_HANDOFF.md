@@ -123,7 +123,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 
 | Neuer Branch | Kopf | Inhalt | Alt (Upstream-PR) | An `master` angepasst |
 |---|---|---|---|---|
-| `pr/gmc-hwmon-v2` | `79b652ff` (Upstream **#1570**; CodeRabbit-Runde 2, Review-Gate Run 49330647602 auf `8a0d3d32` läuft, PR-Branch auf Wunsch des Nutzers vorab vorgespult) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | Profile neu erzeugt |
+| `pr/gmc-hwmon-v2` | `75c556a2` (Upstream **#1570**; CodeRabbit-Runde 2, Review-Gate Run 49333238769 auf `8584a5d8` läuft, PR-Branch auf Wunsch des Nutzers vorab vorgespult) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | Profile neu erzeugt |
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
 | `pr/uvm-hmm-h1` | `9872e06f` (+ master) | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
 | `pr/uvm-hmm-h2` | `d3f36752` (+ master) | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
@@ -431,7 +431,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   löscht nur die Limit-Bits, `limits_live` bleibt, der Observer läuft weiter. `tests/hwmon-mock/fixture.c` lief
   vorher in keinem Gate (auch der Runde-1-Test nicht) — jetzt in `tools/test_pci_bridge.sh` mit `-Werror`, mit und
   ohne `CONFIG_HWMON`. Neue Fälle: verzögerte Übergabe, Deadline schon bei der Kopie vorbei, abgelaufene Limits
-  halten den Provider beobachtet. Gate 49330647602 (`8a0d3d32`) läuft; PR-Branch vorab vorgespult, in `wip-stuff2`.
+  halten den Provider beobachtet. Gate 49330647602 (`8a0d3d32`) rot nur in `test_pci_bridge`: gcc `-Werror`
+  unused `mock_jiffies` im `CONFIG_HWMON=0`-Build (Fixture selbst 204 PASS, ALL PASSED); Fix `75c556a2`
+  (`__attribute__((unused))`), Gate 49333238769 (`8584a5d8`) läuft; PR-Branch vorab vorgespult, in `wip-stuff2`.
 - **#1571 CodeRabbit-Runde 1 (`7c314013`):** `NV_RS_ALLOW_UNSIGNED=1` prüft jetzt auch die Kommandozeilen der
   Einträge, die die Module laden (`nv_rs_cmdline_enforces_signatures`: `module.sig_enforce` nackt/kstrtobool-wahr,
   bool_enable_only, `lockdown=integrity|confidentiality`; Installer: `GRUB_CMDLINE_LINUX*` + veröffentlichtes Menü +
