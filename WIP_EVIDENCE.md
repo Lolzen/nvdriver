@@ -53,6 +53,11 @@ für `wip-stuff2`.
 
 ### 2026-12-14
 
+- **[A] modeset-bridge statisches BAR1 (CodeRabbit-Fund), Fix `5287ae56`:** Quelle OGKM 615.71.09
+  `nvidia-drm-gem-nvkms-memory.c` (mmap über `drm_gem_mmap_obj`, PFN aus dem Fault mit `vmf->pgoff -
+  drm_vma_node_start`, `iounmap` nur in `__nv_drm_gem_nvkms_memory_free`). Keine REA (nicht verfügbar). Kein [HW]-Beleg:
+  der Pfad läuft nur beim Entfernen der GPU mit offenen BAR1-Abbildungen. [OFF] Gate Run 49186196605 läuft.
+
 - **[OFF] HMM-Host-Fixture und Altlasten-Fixes, `pr/uvm-hmm-h4`:** Review-Gate Run 49184600544 auf `review/uvm-hmm-h4`
   `989fff36` grün (7 Jobs; `offline python tests` mit `test_uvm_hmm_blocks`, Kernel-Unit-Tests, `test_pci_bridge`);
   mit master `cb9e2f66`: Run 49184939766 auf `9b98dfcd` grün. Kein [HW]-Beleg: nur Host-Code, der Treiber ändert sich

@@ -399,6 +399,15 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 
 ### 2026-12-14
 
+- **CodeRabbit-Fund `pr/modeset-bridge-615-v2` (statisches BAR1 beim Entfernen der GPU):** Fix `5287ae56` auf
+  `fix/modeset-bridge-bar1-revoke`. (1) Jedes BAR1-mmap bleibt am GEM-`vma_node` verankert und wird aus dem
+  Fault (`nv_rs_gem_bar1_vm_fault`, in einer SRCU-Sektion) befüllt, wie Stock 615
+  (`nvidia-drm-gem-nvkms-memory.c:113-147`); vorher schrieb statisches BAR1 `vm_pgoff` relativ um und füllte die PTEs
+  sofort, sodass der Zap beim Entfernen die VMA verfehlte. (2) Ein Kernel-vmap von statischem BAR1 (`ioremap_wc`)
+  wird beim Entfernen nicht mehr ausgehängt: der Speicher wird wie Systemseiten „disowned“, die Video-Allokation geht
+  sofort, die Kernel-Abbildung erst bei der letzten Freigabe des GEM-Objekts (Stock: `:39-47`). Review-Gate auf
+  `review/modeset-bridge-bar1-revoke` (`e54e8f21`) Run 49186196605 läuft; PR-Branch erst danach vorspulen.
+
 - **Agent (HMM, `pr/uvm-hmm-h4`, nicht in `wip-stuff2` gemergt):** Host-Fixture `tests/offline/test_uvm_hmm_blocks.py`
   (`a071929c`): Blocktabelle (Zuschnitt auf VMA/Nachbarn, je GPU, kein Block ohne Notifier/bei Insert-Fehler),
   Invalidierung (PTEs, ein TLB-Invalidate, dann DMA), Baum-Abbau, Sequenzprüfung im Durchlauf. Dabei gefundene
