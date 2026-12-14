@@ -713,7 +713,7 @@ impl Bar1Invalidate {
             Self::Ampere => VfTlbInvalidate::AmpereBar1(pdb),
             Self::AllPdbs => VfTlbInvalidate::AllPdbs,
         };
-        io.issue_invalidate(command)
+        io.invalidate(command)
     }
 
     /// Reject a saved Turing or GA10x root if either DWORD reads as all ones.
@@ -818,9 +818,9 @@ pub trait Bar1RootIo {
     fn write_root(&self, addr: u64, entry: u64);
     fn poll_bind(&self, done: impl FnMut() -> bool) -> bool;
     fn invalidate_wait(&self) -> Bar1Result;
-    /// Writes `command` to the VF invalidate registers and waits for it. A host that serialises every issuer of
-    /// that register sequence (the HMM invalidation callback issues one without the RM API lock) overrides this.
-    fn issue_invalidate(&self, command: VfTlbInvalidate) -> Bar1Result {
+    /// Writes `command` and waits for it; an implementation that shares the invalidate registers with other
+    /// issuers serializes it here.
+    fn invalidate(&self, command: VfTlbInvalidate) -> Bar1Result {
         command.issue(
             || self.invalidate_wait(),
             |reg, value| self.write_reg(reg, value),

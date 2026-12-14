@@ -412,11 +412,11 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   - Heap/GMC (`fb_heap_gmc*`, `gsp_gmc*`): Ergebnis = alter `wip-stuff2`-Baum (master hat #1418/#1409 = unser Inhalt).
   - `gpu/ga10x_gsp.rs`: master-Block (FB-Flush #1217 = unser `6af28b5a`, dazu `Bar1Invalidate` #1355).
   - `kernel/ga10x_mem.rs`: `update_bar1_root` entfällt (master: `fw::Bar1Invalidate::replace_bar1_root`). Für HMM H3c
-    hat `Bar1RootIo` jetzt `issue_invalidate` (Default: bisherige Sequenz), `Ga10xMem` überschreibt sie mit der
+    hat `Bar1RootIo` jetzt `invalidate` (Default: bisherige Sequenz; wortgleich mit der Auflösung in `pr/uvm-hmm-h4` `4892c7b5`), `Ga10xMem` überschreibt sie mit der
     gelockten Variante. Der Lock umfasst nicht den ganzen Root-Tausch (raw Spinlock mit IRQs aus, Bind-Poll bis
-    200 ms). **Für die HMM-Session:** dieselbe Auflösung braucht `pr/uvm-hmm-h3`/`-h4` beim master-Merge.
+    200 ms). Die HMM-Session hat in `pr/uvm-hmm-h4` dieselbe Auflösung gewählt.
   - `kernel/gsp_route.rs`: wie `4e543dee`. `kernel/ga10x_gsp.rs`: CPU-RM-Reserve und Zero-FB-Flag behalten.
-  - Dubletten-Prüfung (fn-Zahl je Datei gegen beide Eltern): nur das neue `issue_invalidate`.
+  - Dubletten-Prüfung (fn-Zahl je Datei gegen beide Eltern): nur das neue `invalidate`.
   - Gate `e706c41d`: Run 49302183309. `WIP_EVIDENCE.md`: Bruch geloggt, [HW]-Belege neu zu belegen.
 - **Upstream-Sync `ea6208e6`** (108 Commits seit `6a82d2f0`, `origin/master` gleich): #1409 (`8e67f3d0`) und #1418
   (`80df571f`) gemergt. Folgen:

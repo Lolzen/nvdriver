@@ -1804,8 +1804,8 @@ impl fw::Bar1RootIo for Ga10xMem {
         Ga10xMem::invalidate_wait(self)
     }
 
-    /// Under the invalidate lock, as every other issuer of the VF invalidate registers.
-    fn issue_invalidate(&self, command: VfTlbInvalidate) -> Result<(), i32> {
-        Ga10xMem::issue_invalidate(self, command)
+    /// The BAR1 invalidate holds the invalidate lock like every other issuer ([`Self::issue_invalidate`]).
+    fn invalidate(&self, command: VfTlbInvalidate) -> Result<(), i32> {
+        self.issue_invalidate(command)
     }
 }

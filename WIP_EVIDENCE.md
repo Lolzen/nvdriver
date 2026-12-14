@@ -57,7 +57,7 @@ für `wip-stuff2`.
 ### 2026-12-14
 - **Struktureller Bruch: master `ea6208e6` in `wip-stuff2` gemergt** (`095e2d66`, dann `4e543dee`, `48ecd482`,
   `875bbccd` ohne Inhaltsänderung). Konflikte und Auflösung siehe Commit-Text und Handoff-Logbuch. Eigene Ergänzung beim
-  Merge: `Bar1RootIo::issue_invalidate` (Core, Default = bisherige Sequenz), `Ga10xMem` überschreibt sie mit der
+  Merge: `Bar1RootIo::invalidate` (Core, Default = bisherige Sequenz; Name und Text wie in `pr/uvm-hmm-h4` `4892c7b5`), `Ga10xMem` überschreibt sie mit der
   Variante unter dem Invalidate-Spinlock (HMM H3c). Alle [HW]-Belege auf `b81865c4` in Abschnitt 1 auf „neu zu
   belegen“ gesetzt. Gate auf `wip-stuff2` `e706c41d`: Run 49302183309 (Ergebnis folgt).
 - **[HW] nvdiag 25 unter nvdriver (Desktop), Zero-FB-Fix:** Build `wip-stuff2` ab `d208efda` (Repo HEAD `ba600767`),
