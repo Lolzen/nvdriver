@@ -3288,7 +3288,7 @@ pub(crate) fn set_error_notifier(
         if !rc_reaches(g, c, &rc, i) {
             continue;
         }
-        if !rc_write_notifier(g, i, &rc, false) {
+        if !rc_write_notifier(g, i, &rc, None) {
             return ST_OBJECT_NOT_FOUND;
         }
         let ch = g.objs.chan[i];
