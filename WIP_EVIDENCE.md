@@ -55,6 +55,9 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **Struktureller Bruch:** `pr/uvm-hmm-h4` `89eb0123` gemergt (HMM 2b: Schattenpuffer für nicht wiederholbare Faults,
+  nur mit `ga10x_replayable_faults=1`). GSP-RM schreibt ab jetzt in einen Puffer, den nvdriver ausliest; [OFF] Gate grün
+  Run 49422345480. Kein [HW]-Beleg; Probe `nvt24`.
 - **[HW] Suspend nvdiag 21 / 22, `wip-stuff2` `83b9dfe2`, srcversion `8A6537975B0F1543F286F3F`** (Archiv
   `nvrs-diag21-22-partial.tar.gz`; ersetzt „Ausgang offen“ von Lauf 2):
   - **nvdiag 21** (ohne Desktop, eigener Boot, 23:48): Suspend sauber (`GSP-RM suspended`, fwsec-sb 0,

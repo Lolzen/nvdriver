@@ -5516,6 +5516,10 @@ impl Ga10xGsp {
                     }
                 }
             }
+            // `gmcapiMmuFaultQueued` (kernel_gsp.c:1172-1182): only queues UVM's non-replayable pass; the fault worker
+            // drains the shadow buffer on its next poll (`ga10x_faults::drain_shadow`)
+            Ok(gsp_gmc::GmcEvent::Kernel(e))
+                if e.id == nv_rs_core::gpu::gsp_rpc::gmcapi_cmd::MMU_FAULT_QUEUED => {}
             Ok(gsp_gmc::GmcEvent::Kernel(e)) => self.note(
                 b"gmc: GMCAPI event not handled in boot-only mode (command, size)\0",
                 u64::from(e.id),

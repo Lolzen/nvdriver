@@ -409,6 +409,13 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **HMM Schritt 2b-1/2b-2 gemergt** (`pr/uvm-hmm-h4` `89eb0123`, Gate grün Run 49422345480 auf `fc837b0f`): mit
+  `ga10x_replayable_faults=1` meldet nvdriver den Schattenpuffer für nicht wiederholbare Faults bei GSP-RM an
+  (`REGISTER_CLIENT_SHADOW_FAULT_BUFFER`), der Fault-Worker leert ihn und meldet jeden Fault mit
+  `REPORT_NON_REPLAYABLE_FAULT` zurück (Stock-Kill-Pfad); `MMU_FAULT_QUEUED` nicht mehr als unbehandelt geloggt. Plan
+  `reports/hmm-rea` §13. Kartentest `nvt24`: erwartet `shadow buffer registered`, beim read-only-Test
+  `non-replayable fault reported`, genau eine Xid 31, `hmm_check` PASS (700). 2b-3 (Fault im HMM-/Managed-Bereich erst
+  bedienen) offen.
 - **HMM, Stand nach `nvd26` (Stock, zweiter Lauf) und nvdiag 24 (nvdriver `83b9dfe2`, Auswertung im Log der anderen
   Sitzung):** Stock migriert GPU-zuerst-Seiten auf diesem System **nicht** (1 CPU-Fault beim Rücklesen). nvdriver
   nach dem Xid-Fix: `hmm_check` PASS, read-only 700, **0 Xid-Zeilen**; GSP-RM schickt genau ein `RC_TRIGGERED`
