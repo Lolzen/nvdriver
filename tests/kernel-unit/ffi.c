@@ -248,6 +248,10 @@ u64 nv_rs_rmapi_os_ctl_fd_owner(int) { return 0; }
 void nv_rs_rmapi_os_sleep_us(u32) {}
 bool nv_rs_rmapi_userd_block_available(u32, u32, u64) { return false; }
 void nv_rs_uvm_fault_poll_start(void) {}
+/* HMM H3: no HMM block exists on the host, and register-level TLB invalidates need no host lock */
+void nv_rs_uvm_hmm_tree_gone(u32, u64) {}
+unsigned long nv_rs_mmu_invalidate_lock(void) { return 0; }
+void nv_rs_mmu_invalidate_unlock(unsigned long) {}
 
 #define UNEXPECTED_KERNEL_CALL(result, name, ...) \
     result name(__VA_ARGS__) \
@@ -349,3 +353,4 @@ UNEXPECTED_KERNEL_CALL(int, nv_rs_rmapi_node_trylock, void)
 UNEXPECTED_KERNEL_CALL(int, nv_rs_runtime_request_hshub_update, void *, u32, u32, u32, u32)
 bool nv_rs_runtime_gr_reset_in_flight(void *pci) { (void)pci; return false; }
 UNEXPECTED_KERNEL_CALL(void, nv_rs_uvm_free_fault_ring, void *, void *, u64)
+UNEXPECTED_KERNEL_CALL(void, nv_rs_uvm_free_fault_buffer, void *, void *, u64, u32)
