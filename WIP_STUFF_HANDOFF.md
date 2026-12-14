@@ -619,7 +619,19 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   `nv_rs_uvm_hmm_vram_bytes`): Vorab-Seite vor `mmap_lock`, unter `mmap_lock` setup → Kopie → `migrate_vma_pages` →
   Video-PTE (+ TLB-Invalidate, wenn H3 die Systemseite abgebildet hatte) → `finalize`; RM-/UVM-Lock nur per Trylock.
   **Schalter `nv_rs_uvm_hmm_migration` ist aus** (sonst würde `nvt24` schon migrieren und CPU-Zugriffe bis H4d mit
-  SIGBUS enden). Offen vor H4e: Host-Test des Migrationspfads. Nächster Schritt: H4d (`migrate_to_ram`).
+  SIGBUS enden).
+  H4d (`2c153a4e`, Gate grün Run 49317707896 auf `2c4b5982`): `migrate_to_ram` wie Stock `hmm_block_cpu_fault_locked`
+  (setup mit `fault_page` → `alloc_page` → Kopie Video→System → `migrate_vma_pages` → GPU-PTE weg + TLB über den Block
+  in `zone_device_data` → `finalize`; RM-Lock per Trylock, belegt → `VM_FAULT_NOPAGE` wie Stock `NV_ERR_BUSY_RETRY`).
+  Mit behoben: H4c-Abbruch nach gesetztem Ziel gibt es jetzt vor `finalize` zurück (`nv_rs_hmm_migrate_drop_dst`),
+  sonst hätte `finalize` die unkopierte Gerätseite eingetragen. Schalter weiter aus. Nächster Schritt: H4e (Abbau,
+  Host-Test Migration/Rückmigration, Einschalten), danach ein Kartentest, der noch nicht in `WIP_EVIDENCE.md` steht.
+  H4e Teil 1 (`ce2e0e7c`): Gerätseiten beim Ende eines VA-Space zurückholen (`nv_rs_uvm_hmm_evict` vor `blocks_free`,
+  `nv_rs_hmm_devmem_evict` wie Stock `uvm_hmm_unregister_gpu`/`uvm_hmm_pmm_gpu_evict_pfn`, `migrate_device_range`,
+  Kopie, sonst Nullseite; wiederholt bis leer), leere Wurzelblöcke zurück, Gerätespeicher beim Entladen zurück;
+  Schalter jetzt **Modulparameter `uvm_hmm_migration`, Standard aus**. H4e Teil 2 (`1615fe44`): Host-Test
+  `test_hmm_migration` (11 Migrations-, 6 Vorab-Fälle, Reihenfolge und Sperren). Gate grün Run 49321743535 auf
+  `b37ba1cd`. Nächster Schritt: Kartentest mit `uvm_hmm_migration=1` (Beschreibung für `wip-tools` an den Nutzer).
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
