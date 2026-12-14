@@ -201,7 +201,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-0 | Build, Tests, Gate | A + N | ☑ auf `wip-stuff`; für `wip-stuff2` neu |
 | 615-1 | Compute-Trial 615 | N | ☑ [HW] |
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
-| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ◐ Plan (`pr/uvm-hmm-h3` `62e668ac`, `reports/hmm-rea` §11: H3a–H3e); H4–H5 offen |
+| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ☑ [HW] (`nvt24`, 2026-12-14) + Host-Fixture [OFF]; H4 ◐ (`pr/uvm-hmm-h4`, `reports/hmm-rea` §12: H4a Code ohne Aufrufer, H4b–H4e offen); H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] A1 Bild auf allen Ausgängen ☑ (nvdiag 18, `02504067`); **Befund: DP-2 bleibt nach Monitor-aus/DPMS dunkel; nvdiag 19 (Teil): Abziehen kommt bei NVKMS nicht an** (Hotplug-Zustellung, Trace fehlt); offen: Hotplug, Entladen, Suspend (nvdiag 19–22); A3 verschoben (Stage 2 nur 580, bis Stage 2 je Release) |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA, mpv-Vulkan, VDPAU, NVDEC ☑ (2026-12-13; NVDEC zero-copy fehlt nur dem Void-mpv-Build); offen: Spur-A2-Benchmarks |
@@ -398,6 +398,13 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+
+- **Agent (HMM, `pr/uvm-hmm-h4`, nicht in `wip-stuff2` gemergt):** Host-Fixture `tests/offline/test_uvm_hmm_blocks.py`
+  (`a071929c`): Blocktabelle (Zuschnitt auf VMA/Nachbarn, je GPU, kein Block ohne Notifier/bei Insert-Fehler),
+  Invalidierung (PTEs, ein TLB-Invalidate, dann DMA), Baum-Abbau, Sequenzprüfung im Durchlauf. Dabei gefundene
+  Altlasten von H0/H3 behoben: Kernel-Unit-Stubs (`tests/kernel-unit/ffi.c`), `DEFINE_RAW_SPINLOCK` in `pci_mock.h`
+  (`test_pci_bridge`). master `cb9e2f66` gemergt (`30f5e2ec`, nur `-u`-Liste). H4-Plan §12 (`5325e4c5`), H4a
+  Device-Private-Pagemap ohne Aufrufer (`6b612dd7`, Gate läuft). Nächster Schritt: H4b (Grafikspeicher-Blöcke, CE-Kopie).
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
