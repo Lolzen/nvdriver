@@ -47,6 +47,23 @@ if [ "${INIT_SYSTEM}" = runit ] && [ ! -d "$(dirname "${NV_RS_RUNIT_HOOK}")" ]; 
     exit 1
 fi
 
+# GRUB defaults are shell configuration. Evaluate local overrides in the same
+# order as grub-mkconfig, keeping their assignments inside this subshell.
+KERNEL_CMDLINE="$(
+    set +u
+    . /etc/default/grub >&2
+    for config in /etc/default/grub.d/*.cfg; do
+        if [ -f "$config" ]; then . "$config" >&2; fi
+    done
+    printf '%s %s' "${GRUB_CMDLINE_LINUX_DEFAULT:-}" "${GRUB_CMDLINE_LINUX:-}"
+)"
+# The replacement entries boot this command line, not the running kernel's: firmware is checked where their kernel
+# looks for it (firmware_class.path, if the line sets one, then the standard tree; nv_rs_cmdline_firmware_path).
+# A line whose words depend on GRUB's state counts as none: the standard tree only.
+if ! NV_RS_FW_CLASS_PATH="$(nv_rs_cmdline_firmware_path "/vmlinuz-${KVER} ro ${KERNEL_CMDLINE}")"; then
+    NV_RS_FW_CLASS_PATH=""
+fi
+
 KERNEL_OPEN="${REPO_ROOT}/kernel-open"
 BRIDGE_KO="${KERNEL_OPEN}/modeset_bridge/nvidia_rs_modeset_bridge.ko"
 # Stage 2 (own nvidia_rs_modeset.ko / nvidia_rs_drm.ko) speaks 580's nvkms-api.h: 580 only.
@@ -140,16 +157,6 @@ if [ -z "${INITRD}" ]; then
     exit 1
 fi
 
-# GRUB defaults are shell configuration. Evaluate local overrides in the same
-# order as grub-mkconfig, keeping their assignments inside this subshell.
-KERNEL_CMDLINE="$(
-    set +u
-    . /etc/default/grub >&2
-    for config in /etc/default/grub.d/*.cfg; do
-        if [ -f "$config" ]; then . "$config" >&2; fi
-    done
-    printf '%s %s' "${GRUB_CMDLINE_LINUX_DEFAULT:-}" "${GRUB_CMDLINE_LINUX:-}"
-)"
 
 echo "=== 1. MOK-signing ${#desktop_modules[@]} nvidia_rs modules ==="
 # Signing is required (a missing key stops here, before anything changes) unless NV_RS_ALLOW_UNSIGNED=1 on a kernel

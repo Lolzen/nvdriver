@@ -156,14 +156,20 @@ nv_rs_fw_suffixes() { # nv_rs_fw_suffixes KVER
     fi
 }
 
-# Whether request_firmware finds RELATIVE_PATH for kernel KVER: first in firmware_class.path when it is set, then in
+# Whether request_firmware finds RELATIVE_PATH for kernel KVER: first in firmware_class.path when it is set (the boot's
+# command line: NV_RS_FW_CLASS_PATH when the caller set it, else the running kernel's parameter), then in
 # the firmware root's updates/KVER, updates, KVER and the root itself (drivers/base/firmware_loader/main.c, fw_path),
 # each as the file itself or in a compressed form KVER's loader decompresses (nv_rs_fw_suffixes).
 # NV_RS_FIRMWARE_DIR overrides the root and NV_RS_FW_PATH_PARAM the parameter's file for the offline tests, whose
 # sandbox cannot write /lib/firmware.
 fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH
     local dir suffix custom="" root="${NV_RS_FIRMWARE_DIR:-/lib/firmware}" suffixes
-    custom="$(cat "${NV_RS_FW_PATH_PARAM:-/sys/module/firmware_class/parameters/path}" 2>/dev/null || true)"
+    # the installer sets NV_RS_FW_CLASS_PATH (empty: none) for the kernel it installs for; otherwise the running one's
+    if [ "${NV_RS_FW_CLASS_PATH+set}" = set ]; then
+        custom="${NV_RS_FW_CLASS_PATH}"
+    else
+        custom="$(cat "${NV_RS_FW_PATH_PARAM:-/sys/module/firmware_class/parameters/path}" 2>/dev/null || true)"
+    fi
     mapfile -t suffixes < <(nv_rs_fw_suffixes "$1")
     for dir in ${custom:+"${custom}"} "${root}/updates/$1" "${root}/updates" "${root}/$1" "${root}"; do
         for suffix in "" "${suffixes[@]}"; do
@@ -525,20 +531,20 @@ nv_rs_grub_loader_cmdline() { # nv_rs_grub_loader_cmdline WORD...
     printf '%s' "${out}"
 }
 
-# Prints the first parameter of the kernel command line CMDLINE that makes that boot load only signed modules, and
-# fails (1) when there is none. The arguments are split as the kernel splits them (next_arg, lib/cmdline.c: spaces as
-# isspace reads them, Latin-1 0xa0 included; double quotes group, one around the argument and one around the value are
-# dropped) up to the first bare --, after which they belong to init (parse_args, kernel/params.c). Names compare with
-# - and _ alike (parameq). Enforcing: module.sig_enforce, bare (true) or with a value kstrtobool reads as true; it is
-# bool_enable_only, so a later false does not clear it (kernel/module/signing.c, kernel/params.c); or
-# lockdown=integrity|confidentiality (security/lockdown/lockdown.c; module_sig_check refuses unsigned modules from
-# integrity up).
-nv_rs_kernel_cmdline_enforces_signatures() { # nv_rs_kernel_cmdline_enforces_signatures CMDLINE
+# The kernel's parameters on command line CMDLINE, in order, into NV_RS_KERNEL_PARAM_NAMES, NV_RS_KERNEL_PARAM_VALUES
+# and NV_RS_KERNEL_PARAM_HAS_VALUE (1 when the argument has an =). The arguments are split as the kernel splits them
+# (next_arg, lib/cmdline.c: spaces as isspace reads them, Latin-1 0xa0 included; double quotes group, one around the
+# argument and one around the value are dropped) up to the first bare --, after which they belong to init
+# (parse_args, kernel/params.c).
+nv_rs_kernel_params() { # nv_rs_kernel_params CMDLINE
     local LC_ALL=C s="$1" n p=0 i c start quoted inq equals arg cut vs param value has_value sp=$' \t\n\v\f\r\xa0'
+    NV_RS_KERNEL_PARAM_NAMES=()
+    NV_RS_KERNEL_PARAM_VALUES=()
+    NV_RS_KERNEL_PARAM_HAS_VALUE=()
     n=${#s}
     while :; do
         while [ "${p}" -lt "${n}" ] && [[ "${sp}" == *"${s:p:1}"* ]]; do p=$((p + 1)); done
-        [ "${p}" -lt "${n}" ] || return 1
+        [ "${p}" -lt "${n}" ] || return 0
         quoted=0
         inq=0
         if [ "${s:p:1}" = '"' ]; then
@@ -572,13 +578,33 @@ nv_rs_kernel_cmdline_enforces_signatures() { # nv_rs_kernel_cmdline_enforces_sig
         if [ "${quoted}" = 1 ] && [ "${i}" -gt 0 ] && [ "${arg:i-1:1}" = '"' ]; then cut=$((i - 1)); fi
         if [ "${has_value}" = 0 ]; then
             param="${arg:0:cut}"
-            [ "${param}" != "--" ] || return 1
+            [ "${param}" != "--" ] || return 0
             value=""
         else
             param="${arg:0:equals}"
             value=""
             if [ "${cut}" -gt "${vs}" ]; then value="${arg:vs:cut-vs}"; fi
         fi
+        NV_RS_KERNEL_PARAM_NAMES+=("${param}")
+        NV_RS_KERNEL_PARAM_VALUES+=("${value}")
+        NV_RS_KERNEL_PARAM_HAS_VALUE+=("${has_value}")
+    done
+}
+
+# Prints the first parameter of the kernel command line CMDLINE that makes that boot load only signed modules, and
+# fails (1) when there is none. The parameters are the kernel's (nv_rs_kernel_params). Names compare with - and _
+# alike (parameq). Enforcing: module.sig_enforce, bare (true) or with a value kstrtobool reads as true; it is
+# bool_enable_only, so a later false does not clear it (kernel/module/signing.c, kernel/params.c); or
+# lockdown=integrity|confidentiality (security/lockdown/lockdown.c; module_sig_check refuses unsigned modules from
+# integrity up).
+nv_rs_kernel_cmdline_enforces_signatures() { # nv_rs_kernel_cmdline_enforces_signatures CMDLINE
+    local k param value has_value
+    local -a NV_RS_KERNEL_PARAM_NAMES=() NV_RS_KERNEL_PARAM_VALUES=() NV_RS_KERNEL_PARAM_HAS_VALUE=()
+    nv_rs_kernel_params "$1"
+    for k in "${!NV_RS_KERNEL_PARAM_NAMES[@]}"; do
+        param="${NV_RS_KERNEL_PARAM_NAMES[k]}"
+        value="${NV_RS_KERNEL_PARAM_VALUES[k]}"
+        has_value="${NV_RS_KERNEL_PARAM_HAS_VALUE[k]}"
         case "${param//-/_}" in
             module.sig_enforce)
                 if [ "${has_value}" = 1 ]; then
@@ -594,6 +620,7 @@ nv_rs_kernel_cmdline_enforces_signatures() { # nv_rs_kernel_cmdline_enforces_sig
         if [ "${has_value}" = 1 ]; then printf '%s=%s\n' "${param}" "${value}"; else printf '%s\n' "${param}"; fi
         return 0
     done
+    return 1
 }
 
 # Prints the first kernel parameter that makes a boot of the GRUB `linux` command with the argument text TEXT (the
@@ -610,6 +637,22 @@ nv_rs_cmdline_enforces_signatures() { # nv_rs_cmdline_enforces_signatures TEXT
         return 2
     fi
     nv_rs_kernel_cmdline_enforces_signatures "$(nv_rs_grub_loader_cmdline "${NV_RS_GRUB_WORDS[@]}")"
+}
+
+# Prints the firmware_class.path a boot of the GRUB `linux` command with the argument text TEXT sets (the last one on
+# its command line, as a later module parameter replaces an earlier one; empty when none), evaluated as
+# nv_rs_cmdline_enforces_signatures evaluates it. Fails (2) when the text cannot be evaluated without booting it.
+nv_rs_cmdline_firmware_path() { # nv_rs_cmdline_firmware_path TEXT
+    local -a NV_RS_GRUB_WORDS=() NV_RS_KERNEL_PARAM_NAMES=() NV_RS_KERNEL_PARAM_VALUES=() NV_RS_KERNEL_PARAM_HAS_VALUE=()
+    local NV_RS_GRUB_WHY="" k path=""
+    nv_rs_grub_words "$1" || return 2
+    nv_rs_kernel_params "$(nv_rs_grub_loader_cmdline "${NV_RS_GRUB_WORDS[@]}")"
+    for k in "${!NV_RS_KERNEL_PARAM_NAMES[@]}"; do
+        if [ "${NV_RS_KERNEL_PARAM_NAMES[k]//-/_}" = firmware_class.path ] && [ "${NV_RS_KERNEL_PARAM_HAS_VALUE[k]}" = 1 ]; then
+            path="${NV_RS_KERNEL_PARAM_VALUES[k]}"
+        fi
+    done
+    printf '%s' "${path}"
 }
 
 # Adds to NV_RS_ENTRY_CMDLINES the argument text of the linux command (the image first, as GRUB reads it:
