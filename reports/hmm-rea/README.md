@@ -535,3 +535,45 @@ the retries but needs USERD out of the BAR0 window (system-memory USERD) and is 
 
 **Not in H4c:** CPU faults on device pages (H4d), eviction and teardown of device pages (H4e). The H3 abort path for
 fatal faults (Xid 31) stays untouched until the stock comparison (nvdiag 24) is in.
+
+## 13. Step 2b: non-replayable faults on a GSP-RM GPU (`MMU_FAULT_QUEUED`), plan
+
+### 13.1 Finding (card, nvdiag 24 on `83b9dfe2`, and stock nvdiag 24/26)
+
+After the Xid-31 fix (`efca9498`: no own RC/Xid for a cancelled fault on a GSP-RM GPU), nvdriver's read-only write
+still gives CUDA 700 and GSP-RM sends exactly one `RC_TRIGGERED` (type 0x1f, as stock), but no Xid line appears;
+stock prints one. Right before the RC the kernel log has `gmc: GMCAPI event not handled in boot-only mode (command,
+size) 40001 0`: GMCAPI `0x40001` is `MMU_FAULT_QUEUED` ([S] `src/nvidia/interface/gmcapi/gmcapi_table.h:266-276`,
+kernel-side, fire and forget).
+
+### 13.2 What stock does ([S] OGKM 615.71.09)
+
+- GSP-RM copies a non-replayable fault it does not service itself (a CE or PBDMA fault with REPLAYABLE_FAULT_EN) into
+  the client shadow buffer UVM registered (`_kgmmuFaultEntryRmServiceable_GV100`, `kern_gmmu_gv100.c:622`,
+  `kgmmuCopyFaultPacketToClientShadowBuffer_GV100`, `:1247`) and sends `MMU_FAULT_QUEUED`; everything else it services
+  (RC) itself.
+- CPU-RM: `gmcapiMmuFaultQueued` (`kernel_gsp.c:1172-1182`) queues UVM's non-replayable ISR
+  (`osQueueMMUFaultHandler`).
+- The buffer: `_kgmmuClientShadowFaultBufferQueueAllocate` (`kern_gmmu.c:1494`), `..._PagesAllocate` (`:1597`),
+  `kgmmuClientShadowFaultBufferRegister_IMPL` (`:1715`: `NV2080_CTRL_CMD_INTERNAL_GMMU_REGISTER_CLIENT_SHADOW_FAULT_BUFFER`
+  `0x20800a9d` on GSP-RM's internal client/subdevice), `kgmmuClientShadowFaultBufferUnregister_IMPL` (`:1860`,
+  `0x20800a9e`). The parameter layout is the same in 615.71.09 and 620 (`ctrl2080internal.h:1861-1868` vs
+  `:1886-1893`), so `nv_rs_core::uvm::r620_nonreplay` (#1231: register parameters, queue arithmetic, decode, the
+  service of one fault) applies to 615 unchanged.
+- UVM: `nvGpuOpsHasPendingNonReplayableFaults` / `nvGpuOpsGetNonReplayableFaults` (`nv_gpu_ops.c:9856`, `:9899`) pop
+  the queue; `uvm_parent_gpu_service_non_replayable_fault_buffer` (`uvm_gpu_non_replayable_faults.c:835`) and
+  `service_fault_once` (`:683`) service a managed/HMM fault in its block and clear the faulted channel; a fatal one,
+  or one outside any block, kills the channel (`schedule_kill_channel`, `:548`): `NV2080_CTRL_CMD_GPU_REPORT_NON_REPLAYABLE_FAULT`
+  (`0x20800177`, ROUTE_TO_PHYSICAL) with the packet, on which GSP-RM RCs the channel and logs the Xid 31 line that
+  CPU-RM prints from `OS_ERROR_LOG`.
+
+### 13.3 Steps (each its own gate; behind `ga10x_replayable_faults=1`, as H0)
+
+| Step | Content |
+|---|---|
+| 2b-1 | Allocate the queue and the shadow pages (CPU-cached system memory, as stock) and register them with GSP-RM next to the replayable buffer (`ga10x_faults`), unregister and free at teardown; `r620_nonreplay` register parameters. Host test for the parameter block. |
+| 2b-2 | `MMU_FAULT_QUEUED` wakes the fault worker; it pops the queue (`r620_nonreplay` queue pop) and reports every popped fault to GSP-RM (`REPORT_NON_REPLAYABLE_FAULT`), stock's kill path. Card test: nvdiag 24 shows one Xid 31 like stock. |
+| 2b-3 | Service a non-replayable fault inside an HMM/managed range in its block before reporting, and clear the faulted channel (`r620_nonreplay` service, CHRAM clear); report only what stock reports. |
+
+Until 2b-1, GSP-RM finds no shadow buffer, so it should service such faults itself; why it still sent
+`MMU_FAULT_QUEUED` and no `OS_ERROR_LOG` is not derivable without the closed GSP-RM build (REA not available).
