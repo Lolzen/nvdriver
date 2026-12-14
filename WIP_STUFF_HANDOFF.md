@@ -123,7 +123,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 
 | Neuer Branch | Kopf | Inhalt | Alt (Upstream-PR) | An `master` angepasst |
 |---|---|---|---|---|
-| `pr/gmc-hwmon-v2` | `48a8a38e` (Upstream **#1570**; Review-Gate gegen master `d801036d` Run 49309746952 grün) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | Profile neu erzeugt |
+| `pr/gmc-hwmon-v2` | `9f69cf38` (Upstream **#1570**; CodeRabbit-Fix, Review-Gate gegen master `d801036d` Run 49322436890 grün) | hwmon aus dem RUSD-Puffer im GMCAPI-Modus | `pr/gmc-hwmon` `748e9a00` (#1244) | Profile neu erzeugt |
 | `pr/uvm-hmm-v2` | `6c1ed2da` | HMM-Architektur (`reports/hmm-rea/`), H0 Replayable Faults auf AD10x | `pr/uvm-hmm` `2871a630` | nutzt `r620_faults` (#1231) und `ga10x_gsp::VF_MMU_INVALIDATE` statt eigener Kopien |
 | `pr/uvm-hmm-h1` | `9872e06f` (+ master) | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
 | `pr/uvm-hmm-h2` | `d3f36752` (+ master) | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
@@ -407,6 +407,22 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **#1571 CodeRabbit-Runde 2 (`753a2c34`, Gate läuft):** GRUB-Quoting. `nv_rs_cmdline_enforces_signatures` nimmt
+  jetzt den Argumenttext der `linux`-Zeile (Image zuerst) und bildet ihn exakt nach: GRUB-Wortauswertung
+  (`script/yylex.l`, `execute.c`), Loader-Kommandozeile (`lib/cmdline.c` `grub_create_loader_cmdline`, BOOT_IMAGE=,
+  `\ ' "` escaped, Wort mit Leerzeichen in `"`), Kernel-Split (`next_arg`, `parse_args` bis `--`, isspace inkl.
+  0xa0). Quellen gelesen (rhboot/grub2 fedora-40, torvalds/linux master). Nicht statisch auswertbar (Variable,
+  offenes Quote, `|&;<>{}`, Zeilenumbruch, Pfad-Wildcard) → Opt-out verweigert. `nv_rs_published_cmdlines` baut die
+  Zeile nicht mehr per awk-Feldern um. Finding 4: `nv_rs_entries_withdrawn` — anderer Kernel zieht nur bei 615
+  zurück (580-Hook lädt aus dem gebooteten Kernel). Neuer reiner Test `test_desktop_entry_withdrawal.py` und
+  `GrubCommandLineTests` (laufen auf dem Runner); Sandbox-Tests um Quoting-Fälle erweitert (dort übersprungen).
+- **#1570 CodeRabbit-Runde 1 (`9f69cf38`):** Probenalter nach der blockierenden 0xde-Anfrage gemessen
+  (`sampled_ns`); `send_rpc(kernel_only)`: verlorene Antwort einer reinen Kernel-Anfrage setzt weder
+  `unconfirmed` noch `dirty` (auch Link-Abo), Objekt-Anfragen tragen nur bestätigte Kernel-Bits, bei Ablehnung
+  Rückfall auf die Objektmaske; Sample-ABI 64 B mit `VALID_SOURCE_AGE`/`source_age_ms`/`source_ttl_ms`, Adapter
+  datiert Live- und Live-Limit-Stempel auf die Messung zurück und begrenzt sie zusätzlich mit der Quell-TTL.
+  Gate 49322436890 grün auf `review/gmc-hwmon-v2` (`dd5d95c1`); PR-Branch auf `9f69cf38` vorgespult, in
+  `wip-stuff2` gemergt.
 - **#1571 CodeRabbit-Runde 1 (`7c314013`):** `NV_RS_ALLOW_UNSIGNED=1` prüft jetzt auch die Kommandozeilen der
   Einträge, die die Module laden (`nv_rs_cmdline_enforces_signatures`: `module.sig_enforce` nackt/kstrtobool-wahr,
   bool_enable_only, `lockdown=integrity|confidentiality`; Installer: `GRUB_CMDLINE_LINUX*` + veröffentlichtes Menü +
