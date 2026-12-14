@@ -57,6 +57,14 @@ void nv_rs_hmm_devmem_put(struct nv_rs_hmm_devmem *devmem);
 u64 nv_rs_hmm_devmem_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset);
 const void *nv_rs_hmm_devmem_owner_id(void);
 void nv_rs_hmm_devmem_exit(void);
+/* HMM H4b: the device's video memory in 2 MiB roots, handed out a page at a time */
+int nv_rs_hmm_devmem_add_root(struct nv_rs_hmm_devmem *devmem, u64 offset, u32 handle);
+int nv_rs_hmm_devmem_alloc_page(struct nv_rs_hmm_devmem *devmem, u64 *offset);
+void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset);
+bool nv_rs_hmm_devmem_take_empty_root(struct nv_rs_hmm_devmem *devmem, u64 *offset, u32 *handle);
+/* Rust (uvm_node.rs): a 2 MiB root out of the RM video allocator, and its release; caller holds the RM API node lock */
+int nv_rs_uvm_hmm_vram_root_alloc(u32 gpu_id, u64 *offset, u32 *handle);
+void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle);
 /* uvm_node.c: the GPU side of an invalidation of [start, end) in the block `cookie` names, called with
  * nv_rs_hmm_lock held (uvm_hmm.c:416 hmm_invalidate) */
 void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end);

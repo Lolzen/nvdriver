@@ -5148,10 +5148,19 @@ pub(crate) unsafe fn query_gpu_hw_facts(
 const MODESET_VRAM_CLIENT: u32 = 0xc1d0_f000;
 #[cfg(not(nv_rs_edu_guest))]
 static MODESET_VRAM_NEXT_HANDLE: AtomicU32 = AtomicU32::new(1);
-/// 128-byte `NV_MEMORY_ALLOCATION_PARAMS` scratch in `.bss` (guarded by `nv_rs_rmapi_lock`)
-/// to keep `modeset_vram_alloc` stack frames small and avoid `memset`.
+/// Dedicated internal RM client ID owning the 2 MiB video memory roots HMM migration splits into device pages
+/// (stock UVM's PMM takes its root chunks from the same PMA as every RM client, `uvm_pmm_gpu.c`).
 #[cfg(not(nv_rs_edu_guest))]
-static mut MODESET_VRAM_BLOCK: [u8; nv_rs_core::rmapi::memory::PARAMS] =
+const HMM_VRAM_CLIENT: u32 = 0xc1d0_f001;
+#[cfg(not(nv_rs_edu_guest))]
+static HMM_VRAM_NEXT_HANDLE: AtomicU32 = AtomicU32::new(1);
+/// `UVM_CHUNK_SIZE_MAX`: the size and alignment of one HMM root.
+#[cfg(not(nv_rs_edu_guest))]
+const HMM_VRAM_ROOT_BYTES: u64 = 2 << 20;
+/// 128-byte `NV_MEMORY_ALLOCATION_PARAMS` scratch in `.bss` (guarded by `nv_rs_rmapi_lock`)
+/// to keep [`kernel_vram_alloc`] stack frames small and avoid `memset`.
+#[cfg(not(nv_rs_edu_guest))]
+static mut KERNEL_VRAM_BLOCK: [u8; nv_rs_core::rmapi::memory::PARAMS] =
     [0; nv_rs_core::rmapi::memory::PARAMS];
 
 #[cfg(not(nv_rs_edu_guest))]
@@ -5272,61 +5281,6 @@ pub(crate) unsafe fn modeset_vram_alloc(
             base: heap_base,
             last: region_last,
         };
-        let block = &mut *ptr::addr_of_mut!(MODESET_VRAM_BLOCK);
-        let mut i = 0usize;
-        while i < block.len() {
-            ptr::write_volatile(&mut block[i], 0);
-            i += 1;
-        }
-        let wr32 = |buf: &mut [u8], off: usize, v: u32| {
-            let b = v.to_le_bytes();
-            buf[off] = b[0];
-            buf[off + 1] = b[1];
-            buf[off + 2] = b[2];
-            buf[off + 3] = b[3];
-        };
-        let wr64 = |buf: &mut [u8], off: usize, v: u64| {
-            wr32(buf, off, v as u32);
-            wr32(buf, off + 4, (v >> 32) as u32);
-        };
-        let eff_align = align.max(nv_rs_core::rmapi::memory::FRAME);
-        // NV_MEMORY_ALLOCATION_PARAMS: owner (+0), flags (+8), attr (+24), size (+64), alignment (+72).
-        wr32(block, 0, MODESET_VRAM_CLIENT);
-        wr32(block, 8, nv_rs_core::rmapi::memory::FLAG_ALIGNMENT_FORCE);
-        // PHYSICALITY_CONTIGUOUS (2 << 27) | LOCATION_VIDMEM (0 << 25) | PAGE_SIZE_BIG/64K (2 << 23).
-        wr32(block, 24, (2u32 << 27) | (2u32 << 23));
-        wr64(block, 64, size);
-        wr64(block, 72, eff_align);
-
-        let granted = match node.classes.memory.video_alloc_for_arch_with_engine(
-            &mut *ptr::addr_of_mut!(LIVE_ENGINES),
-            gpu_id,
-            block,
-            &region,
-            false,
-        ) {
-            Ok(v) => v,
-            Err(st) if st == nv_rs_core::rmapi::status::INVALID_ARGUMENT => return EINVAL,
-            Err(_) => return -12, // -ENOMEM
-        };
-
-        let mut handle = 0u32;
-        for _ in 0..64 {
-            let cand = MODESET_VRAM_NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-            if cand != 0
-                && node
-                    .classes
-                    .memory
-                    .find(MODESET_VRAM_CLIENT, cand)
-                    .is_none()
-            {
-                handle = cand;
-                break;
-            }
-        }
-        if handle == 0 {
-            return -12; // -ENOMEM
-        }
         let pte_kind = if (flags & 2) != 0 {
             if is_turing_plus {
                 0x06
@@ -5336,11 +5290,104 @@ pub(crate) unsafe fn modeset_vram_alloc(
         } else {
             0x00
         };
+        let (granted, granted_handle) = match kernel_vram_alloc(
+            node,
+            gpu_id,
+            MODESET_VRAM_CLIENT,
+            &MODESET_VRAM_NEXT_HANDLE,
+            size,
+            align,
+            region,
+            pte_kind,
+        ) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let (is_bar1, out_bar1_phys) = if dyn_bar1 {
+            (false, 0)
+        } else {
+            static_bar1_mappable(bar1_phys_base, bar1_mapped, granted.offset, granted.size)
+        };
+        *out = crate::modeset_ffi::NvRsModesetVramAlloc {
+            vram_offset: granted.offset,
+            bar1_phys: out_bar1_phys,
+            size: granted.size,
+            token: (u64::from(MODESET_VRAM_CLIENT) << 32) | u64::from(granted_handle),
+            pte_kind,
+            bar1_mappable: u8::from(is_bar1),
+            pad: [0; 6],
+        };
+        0
+    }
+}
+
+/// Allocates `size` contiguous bytes of video memory aligned to `align` in `region` for the kernel-internal RM
+/// client `client` out of `ControlNode.classes.memory`, the allocator every client shares (so `FB_GET_INFO_V2`
+/// counts it), and records it as memory object `client:handle` with `pte_kind`. Returns the grant and the handle,
+/// or a negative errno: `-EINVAL` for a request the allocator refuses as invalid, else `-ENOMEM`.
+///
+/// # Safety
+/// Caller holds `nv_rs_rmapi_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn kernel_vram_alloc(
+    node: &mut Node,
+    gpu_id: u32,
+    client: u32,
+    next_handle: &AtomicU32,
+    size: u64,
+    align: u64,
+    region: nv_rs_core::rmapi::memory::VideoRegion,
+    pte_kind: u8,
+) -> Result<(nv_rs_core::rmapi::memory::Video, u32), i32> {
+    unsafe {
+        use nv_rs_core::le::idx;
+        let block = &mut *ptr::addr_of_mut!(KERNEL_VRAM_BLOCK);
+        idx::zero(block);
+        let eff_align = align.max(nv_rs_core::rmapi::memory::FRAME);
+        // NV_MEMORY_ALLOCATION_PARAMS: owner (+0), flags (+8), attr (+24), size (+64), alignment (+72).
+        idx::put_u32(block, 0, client);
+        idx::put_u32(block, 8, nv_rs_core::rmapi::memory::FLAG_ALIGNMENT_FORCE);
+        // PHYSICALITY_CONTIGUOUS (2 << 27) | LOCATION_VIDMEM (0 << 25) | PAGE_SIZE_BIG/64K (2 << 23).
+        idx::put_u32(block, 24, (2u32 << 27) | (2u32 << 23));
+        idx::put_u64(block, 64, size);
+        idx::put_u64(block, 72, eff_align);
+
+        let granted = match node.classes.memory.video_alloc_for_arch_with_engine(
+            &mut *ptr::addr_of_mut!(LIVE_ENGINES),
+            gpu_id,
+            block,
+            &region,
+            false,
+        ) {
+            Ok(v) => v,
+            Err(st) if st == nv_rs_core::rmapi::status::INVALID_ARGUMENT => return Err(EINVAL),
+            Err(_) => return Err(-12), // -ENOMEM
+        };
+
+        let mut handle = 0u32;
+        for _ in 0..64 {
+            let cand = next_handle.fetch_add(1, Ordering::Relaxed);
+            if cand != 0
+                && node
+                    .classes
+                    .memory
+                    .find(client, cand)
+                    .is_none()
+            {
+                handle = cand;
+                break;
+            }
+        }
+        if handle == 0 {
+            return Err(-12); // -ENOMEM
+        }
         if node
             .classes
             .memory
             .insert(nv_rs_core::rmapi::memory::Object {
-                client: MODESET_VRAM_CLIENT,
+                client,
                 handle,
                 gpu: gpu_id,
                 size: granted.size,
@@ -5356,24 +5403,9 @@ pub(crate) unsafe fn modeset_vram_alloc(
             })
             .is_err()
         {
-            return -12; // -ENOMEM
+            return Err(-12); // -ENOMEM
         }
-
-        let (is_bar1, out_bar1_phys) = if dyn_bar1 {
-            (false, 0)
-        } else {
-            static_bar1_mappable(bar1_phys_base, bar1_mapped, granted.offset, granted.size)
-        };
-        *out = crate::modeset_ffi::NvRsModesetVramAlloc {
-            vram_offset: granted.offset,
-            bar1_phys: out_bar1_phys,
-            size: granted.size,
-            token: (u64::from(MODESET_VRAM_CLIENT) << 32) | u64::from(handle),
-            pte_kind,
-            bar1_mappable: u8::from(is_bar1),
-            pad: [0; 6],
-        };
-        0
+        Ok((granted, handle))
     }
 }
 
@@ -5397,21 +5429,78 @@ pub(crate) unsafe fn modeset_vram_free(gpu_id: u32, token: u64) {
         if !valid(node_ptr) {
             return;
         }
+        kernel_vram_free(&mut *node_ptr, MODESET_VRAM_CLIENT, gpu_id, handle);
+    }
+}
+
+/// Frees the kernel-internal video memory object `client:handle` of [`kernel_vram_alloc`] with its mappings;
+/// `gpu_id == 0` matches any GPU.
+///
+/// # Safety
+/// Caller holds `nv_rs_rmapi_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+#[inline(never)]
+unsafe fn kernel_vram_free(node: &mut Node, client: u32, gpu_id: u32, handle: u32) {
+    if let Some(obj) = node.classes.memory.find(client, handle) {
+        let obj_gpu = obj.gpu;
+        if gpu_id == 0 || obj_gpu == gpu_id {
+            node.classes.memory.drop_mappings(client, handle, |mapping| {
+                nv_rs_core::rmapi::memory::release_video_mapping(&mut KernelOs, obj_gpu, mapping);
+            });
+            let _ = node.classes.memory.remove(client, handle);
+        }
+    }
+}
+
+/// One 2 MiB root of video memory for HMM device pages on `gpu_id`, anywhere in the GPU's client heap: its offset
+/// and the handle [`hmm_vram_root_free`] takes, or a negative errno (`-ENODEV` without an RM API node or GPU).
+///
+/// # Safety
+/// Caller holds `nv_rs_rmapi_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+#[inline(never)]
+pub(crate) unsafe fn hmm_vram_root_alloc(gpu_id: u32) -> Result<(u64, u32), i32> {
+    unsafe {
+        let node_ptr = RMAPI_NODE_PTR;
+        if !valid(node_ptr) {
+            return Err(-19); // -ENODEV
+        }
         let node = &mut *node_ptr;
-        if let Some(obj) = node.classes.memory.find(MODESET_VRAM_CLIENT, handle) {
-            let obj_gpu = obj.gpu;
-            if gpu_id == 0 || obj_gpu == gpu_id {
-                node.classes
-                    .memory
-                    .drop_mappings(MODESET_VRAM_CLIENT, handle, |mapping| {
-                        nv_rs_core::rmapi::memory::release_video_mapping(
-                            &mut KernelOs,
-                            obj_gpu,
-                            mapping,
-                        );
-                    });
-                let _ = node.classes.memory.remove(MODESET_VRAM_CLIENT, handle);
-            }
+        let Some((heap_base, client_last, ..)) = modeset_vram_window(node, gpu_id) else {
+            return Err(-19); // -ENODEV
+        };
+        if heap_base > client_last {
+            return Err(-12); // -ENOMEM
+        }
+        let region = nv_rs_core::rmapi::memory::VideoRegion {
+            base: heap_base,
+            last: client_last,
+        };
+        let (granted, handle) = kernel_vram_alloc(
+            node,
+            gpu_id,
+            HMM_VRAM_CLIENT,
+            &HMM_VRAM_NEXT_HANDLE,
+            HMM_VRAM_ROOT_BYTES,
+            HMM_VRAM_ROOT_BYTES,
+            region,
+            0,
+        )?;
+        Ok((granted.offset, handle))
+    }
+}
+
+/// Gives a root of [`hmm_vram_root_alloc`] back.
+///
+/// # Safety
+/// Caller holds `nv_rs_rmapi_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+#[inline(never)]
+pub(crate) unsafe fn hmm_vram_root_free(gpu_id: u32, handle: u32) {
+    unsafe {
+        let node_ptr = RMAPI_NODE_PTR;
+        if handle != 0 && valid(node_ptr) {
+            kernel_vram_free(&mut *node_ptr, HMM_VRAM_CLIENT, gpu_id, handle);
         }
     }
 }
