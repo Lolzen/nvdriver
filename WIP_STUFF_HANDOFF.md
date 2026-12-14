@@ -409,6 +409,7 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **PR-Evidenz-Build `wip-stuff2` `89dc1ddc`:** alle offenen PR-Köpfe gemergt (#1408 `4e543dee`, #1570 `d4265d9f`, #1571 `232ac044`, #1482 `dd25e196`, #1481 `6606208c`, #1589 `0072fd34`, #1596 `661f313e`, #1597 `9876f889`). Konflikte: `-u`-Liste (Vereinigung, `ga10x_hwmon_session`), `uvm_node.rs`-Importe (master-Stand plus HMM), `deliver_gsp_posts` (Fixups-Struktur plus Hotplug-Traces und `single_shot_done`), `rc_write_notifier`/`rc_target` (RcSink plus Feldzugriffe statt Kopie aus `00f596b6`), beide `rc_target`-Tests behalten. Gate 49411323386 angestoßen, nicht verfolgt (Nutzer). Testplan für die PR-Belege: `nvd18`, `nvd13`, `nvd17`, `nvd12`, `nvd20`, `nvt21`/`nvd22`, `nvt24`, `nvtrest`.
 - **nvdiag 26 unter Stock wiederholt (mit Fault-Zähler):** PASS, 1 Xid 31 je Lauf, 1 CPU-Fault beim Rücklesen. Das Skript sagt „not migrated“, zählt aber nur `ru_minflt`; als Beweis reicht das noch nicht (Evidenz-Eintrag). Vorschlag: `hmm_migrate_check` liest vor dem Rücklesen `/proc/self/pagemap` (Device-private = Bit 62, nicht present) und zählt `ru_majflt` mit.
 - **Upstream-PR-Nummern:** Fixups = #1596 (Draft), First-Profile = #1597 (gestapelt auf #1589).
 - **nvdiag 26 unter Stock ausgewertet:** alle Werte PASS, 1× Xid 31. Ob Stock migriert hat, ist aus den INFO-Werten
