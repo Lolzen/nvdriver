@@ -401,8 +401,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 
 - **`pr/modeset-bridge-615-v2` Merge-Konflikt mit master `cb9e2f66` (#1503):** nur Exportlisten
   (`src/nvidia/Makefile`, `tools/vm/build_guest_test.sh`); beide Seiten behalten, `rmapi_hbm_slot_reclaim` an
-  master-Position. Merge-Commit `b666d709` (auf `fix/modeset-bridge-merge-master`); Review-Gate auf
-  `review/modeset-bridge-merge-master` angestoßen. PR-Branch erst nach grünem Gate vorspulen.
+  master-Position. Merge-Commit `b666d709`; Review-Gate Run 49182825108 auf `review/modeset-bridge-merge-master`
+  grün, `pr/modeset-bridge-615-v2` auf `b666d709` vorgespult und in `wip-stuff2` gemergt (bringt master `cb9e2f66`
+  mit; Exportliste vereinigt). Gate für `wip-stuff2` angestoßen.
 
 - **`nvtrest` ausgewertet:** mpv-Vulkan, VDPAU (`vdpau-copy`), Stress (Parity = Stock, glmark2, vkcube, 10
   X-Neustarts) belegt. Befunde: `total_mem` +0xF0000 über Stock (erwartet +0x30000, Rest unerklärt, §5 Heap-Lücke);

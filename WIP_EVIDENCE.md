@@ -53,6 +53,9 @@ für `wip-stuff2`.
 
 ### 2026-12-14
 
+- **[OFF] Review-Gate modeset-bridge Merge mit master `b666d709`:** Run 49182825108 auf
+  `review/modeset-bridge-merge-master` (`cb73b98b`) grün, 7 Jobs.
+
 - **[HW] `nvtrest` (Fälle 11, 14, 10 an der Konsole, ein Laden ohne Replayable Faults), 00:45–01:01:** Build `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D`
   (srcversion im Konsolen-Log), Repo HEAD `6e97d24a`. Alle Fälle rc 0. Taint 12288 vor und nach Fall 10. Kernel-Log:
   keine Xid, kein Oops; RM-Fehlerantworten nur bekannte (`0x12a`, `0x2080014b`, `0x20801357`, `0x20808546`, `0x3d0e`,
