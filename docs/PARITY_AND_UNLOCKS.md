@@ -183,3 +183,19 @@ Measured live on an 8× Tesla V100-SXM2-32GB (256 GiB total HBM2) server running
 - **Remaining 8/48 NVLink endpoints on `geodd03`:** 40/48 links train cleanly to `ACTIVE (3)` with zero CRC drops; the remaining 8 endpoints (`1a:L0, 1b:L0, 3e:L1, 89:L0/L1/L4, b2:L0/L4`) pass `RXCAL = 0x1f` (`5` in `HWCFG 0x59040001` with `intr=0`, `3` in `INIT 0x49000000` with `intr=0x10010000`).
 - **Multi-architecture GSP-RM offline verification:** `oracle_gsp_620.py` passes **19/19** `620.70.06` GSP-RM struct/ABI parity checks (`diffs: []`), alongside **869/869** workspace unit/oracle tests and `10/10` kernel ABI hygiene checks (`largest_stack: 1000`).
 
+
+## Deliberate Divergences from Stock (native `nvidia_rs_modeset` + `nvidia_rs_drm`)
+
+These apply to the native modeset/DRM stack only, not to stock `nvidia-modeset.ko`/`nvidia-drm.ko` loaded through the bridge.
+
+- **No kernel mapping of video memory for PRIME importers.**
+  - A DMA-BUF exported from a video memory GEM object refuses `dma_buf_vmap()` with `-EOPNOTSUPP`, before any removal and on every retry (`nv_rs_prime_dmabuf_vmap`).
+  - Such an export already gave importers no scatterlist (`nv_rs_gem_get_sg_table`). An importer that needs a CPU kernel mapping of it therefore cannot use it at all. Examples are DRM drivers that import without mapping a scatterlist and read the buffer through `vmap`, such as USB display drivers.
+  - Stock nvidia-drm hands such an importer its write-combined BAR1 mapping (615.71.09 `nvidia-drm-gem-nvkms-memory.c:289-339`).
+  - Why: dma-buf has no way to withdraw a kernel mapping an importer holds (`move_notify` covers attachments, not `vmap`). An importer's BAR1 address could then outlive the GPU's removal for as long as the importer's userspace keeps the buffer. Alternatively the removal would have to wait for that userspace.
+  - The native stack instead frees video memory only after every kernel BAR1 mapping of it has been given back (`nv_rs_drm_detach_kms`). It allows such mappings only to this device's own DRM clients, which hold them for a single access.
+  - Exports of system memory, and this device's own kernel mappings (fbdev), are unaffected.
+  - Restoring the capability needs a revocation contract with the importer that the dma-buf API does not provide.
+- **A GPU's removal frees the devices that open `/dev/nvidia-modeset` files hold.**
+  - Stock NVKMS leaves its clients to userspace, and stock `nv_pci_remove` waits for them (615.71.09 `nvidia-modeset-linux.c:889-896`).
+  - The native stack refuses new device references to a GPU being removed. It frees each file's device on that GPU as `FREE_DEVICE` would, so the removal finishes without userspace closing anything. The file's device handle afterwards behaves like any unknown handle.
