@@ -138,6 +138,9 @@ für `wip-stuff2`.
   Run 49309570831 (`ea77a064`) und Run 49311770312 (`2372b7c1`) grün (je 7 Jobs). Migration hinter dem Schalter
   `nv_rs_uvm_hmm_migration` (aus); die Host-Fixture prüft nur, dass der Durchlauf sie dann nicht erreicht. Der
   Migrationspfad selbst ist weder per Host-Test noch [HW] geprüft.
+- **[OFF] HMM H4d (`migrate_to_ram`) + H4c-Abbruch-Fix, `pr/uvm-hmm-h4` `2c153a4e`:** Review-Gate Run 49317707896 auf
+  `review/uvm-hmm-h4` `2c4b5982` grün (7 Jobs; Kernel-Modul-Build gegen 6.8). Hinter dem ausgeschalteten Schalter;
+  weder Host-Test noch [HW].
 
 - **[OFF] Gate `wip-stuff2` `7f553869`** (master `cb9e2f66`, modeset-bridge `b666d709`): Run 49183958068 grün.
   Die [HW]-Belege vom 2026-12-14 gelten für den Treiber-Code `f3b0c627`; neu hinzu kommt nur master #1503 (GV100-HBM)
