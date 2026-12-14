@@ -28,7 +28,7 @@ typedef unsigned short umode_t;
 #define IS_ENABLED(config) (config)
 
 #define HZ 1000
-static unsigned long mock_jiffies;
+static unsigned long mock_jiffies __attribute__((unused)); /* unused without CONFIG_HWMON */
 #define jiffies mock_jiffies
 #define msecs_to_jiffies(ms) ((unsigned long)(ms) * HZ / 1000)
 #define NSEC_PER_MSEC 1000000ULL
