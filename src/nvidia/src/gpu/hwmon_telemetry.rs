@@ -85,6 +85,10 @@ pub const VALID_PSTATE: u32 = 1 << 10;
 /// Not a channel: the provider measures the limits (`TEMP_MAX`, `TEMP_CRIT`, `POWER_CAP`) at every poll, so a limit
 /// bit it leaves out means there is no current value (the adapter then stops serving it) rather than "unchanged".
 pub const VALID_LIMITS_LIVE: u32 = 1 << 11;
+/// Not a channel: the sample's values were measured [`HwmonSample::source_age_ms`] before the poll returned and the
+/// source serves them for at most [`HwmonSample::source_ttl_ms`] after their measurement; the adapter dates them from
+/// their measurement, not from its copy, and stops serving them at the earlier of its own age bound and the source's.
+pub const VALID_SOURCE_AGE: u32 = 1 << 12;
 
 /// C-ABI telemetry snapshot shared between Rust GSP-RM polling and `hwmon_adapter.c`.
 /// Must stay layout-identical to `struct nv_rs_hwmon_sample` in `hwmon_adapter.h`.
@@ -103,6 +107,11 @@ pub struct HwmonSample {
     pub gpu_util_pct: u32,
     pub mem_util_pct: u32,
     pub pstate: u32,
+    /// With [`VALID_SOURCE_AGE`]: how long before the poll returned the oldest of the sample's values was measured
+    /// (rounded up to a millisecond).
+    pub source_age_ms: u32,
+    /// With [`VALID_SOURCE_AGE`]: how long after its measurement the source serves a value at all (rounded down).
+    pub source_ttl_ms: u32,
 }
 
 impl HwmonSample {
@@ -496,9 +505,9 @@ impl RusdFreshness {
         }
     }
 
-    /// Records section `i`'s valid timestamp `seq` read at `now_ns`; whether its last change is at most `max_age_ns`
-    /// old, counting the change from the previous read of the section.
-    fn fresh(&mut self, i: usize, seq: u64, now_ns: u64, max_age_ns: u64) -> bool {
+    /// Records section `i`'s valid timestamp `seq` read at `now_ns`; the age of its last change when that is at most
+    /// `max_age_ns`, counting the change from the previous read of the section.
+    fn fresh(&mut self, i: usize, seq: u64, now_ns: u64, max_age_ns: u64) -> Option<u64> {
         match self.seq[i] {
             Some(last) if last == seq => {}
             Some(_) => {
@@ -508,16 +517,19 @@ impl RusdFreshness {
             None => self.seq[i] = Some(seq),
         }
         self.read_ns[i] = now_ns;
-        self.changed_ns[i].is_some_and(|t| now_ns.saturating_sub(t) <= max_age_ns)
+        self.changed_ns[i]
+            .map(|t| now_ns.saturating_sub(t))
+            .filter(|&age| age <= max_age_ns)
     }
 }
 
-/// When a section's fields are read: the freshness state, the section's index in it, the time of the read and the
-/// allowed age of the section's last change.
+/// When a section's fields are read: the freshness state, the section's index in it, the time of the read, the
+/// allowed age of the section's last change, and the age of the oldest section served so far.
 struct RusdClock<'a> {
     fresh: &'a mut RusdFreshness,
     now_ns: u64,
     max_age_ns: u64,
+    oldest_ns: Option<u64>,
 }
 
 /// Reads the RUSD section `(offset, bytes)` into `buf` and returns the u32 fields at the absolute buffer offsets
@@ -544,12 +556,13 @@ fn rusd_fields<const N: usize>(
         return out;
     }
     let seq = crate::le::idx::u64(data, 0);
-    if !clock
+    let Some(age) = clock
         .fresh
         .fresh(index, seq, clock.now_ns, clock.max_age_ns)
-    {
+    else {
         return out;
-    }
+    };
+    clock.oldest_ns = Some(clock.oldest_ns.map_or(age, |o| o.max(age)));
     for (slot, off) in out.iter_mut().zip(at) {
         *slot = off
             .checked_sub(section)
@@ -568,7 +581,8 @@ fn rusd_fields<const N: usize>(
 /// same way (`subdevice_ctrl_gpu_kernel.c`, `THERMAL_SYSTEM_EXECUTE_V2`). A section without data (not polled yet)
 /// leaves its fields invalid, and so does a section that has not changed within `max_age_ns` of `now_ns`
 /// ([`RusdFreshness`]); the plausibility filters are the 580 decoders'. The power limit is measured like the other
-/// fields ([`VALID_LIMITS_LIVE`]).
+/// fields ([`VALID_LIMITS_LIVE`]). The sample carries the age of the oldest section it serves and `max_age_ns`
+/// ([`VALID_SOURCE_AGE`]), so the adapter serves no value past the source's deadline whenever it copied it.
 ///
 /// Not read: the utilisation (`perfDevUtil.gpuPercentBusy` / `memoryPercentBusy`: GSP-RM writes them and their unit
 /// is not stated in the open sources), the voltage and the temperature limits (no RUSD section).
@@ -585,6 +599,7 @@ pub fn sample_from_rusd(
         fresh,
         now_ns,
         max_age_ns,
+        oldest_ns: None,
     };
     let mut s = HwmonSample {
         valid_mask: VALID_LIMITS_LIVE,
@@ -658,6 +673,11 @@ pub fn sample_from_rusd(
     if let Some(ps) = pstate.and_then(pstate_index) {
         s.pstate = ps;
         s.valid_mask |= VALID_PSTATE;
+    }
+    if let Some(age) = clock.oldest_ns {
+        s.valid_mask |= VALID_SOURCE_AGE;
+        s.source_age_ms = u32::try_from(age.div_ceil(1_000_000)).unwrap_or(u32::MAX);
+        s.source_ttl_ms = u32::try_from(max_age_ns / 1_000_000).unwrap_or(u32::MAX);
     }
     s
 }
@@ -1296,6 +1316,8 @@ mod tests {
 
     const ALL_RUSD: u32 =
         VALID_TEMP | VALID_POWER | VALID_POWER_CAP | VALID_GPC_CLK | VALID_MEM_CLK | VALID_PSTATE;
+    /// Every section served: the fields, the live limits and the source age.
+    const SERVED: u32 = ALL_RUSD | VALID_LIMITS_LIVE | VALID_SOURCE_AGE;
 
     #[test]
     fn rusd_sample_reads_the_polled_sections_of_the_profile() {
@@ -1321,7 +1343,7 @@ mod tests {
         assert_eq!(s.power_cap_uw, 250_000_000);
         assert_eq!((s.gpc_mhz, s.mem_mhz), (1500, 9501));
         assert_eq!(s.pstate, 8);
-        assert_eq!(s.valid_mask, ALL_RUSD | VALID_LIMITS_LIVE);
+        assert_eq!(s.valid_mask, SERVED);
         // a section still being written (an odd sequence number throughout) stays invalid
         b.put64(t.temp_gpu, crate::rmapi::rusd::SEQ_START | 1);
         assert_eq!(
@@ -1339,13 +1361,13 @@ mod tests {
         stamp_all(&mut b, 0x200);
         assert_eq!(
             sample_from_rusd(&mut b, &mut fresh, 500 * MS, MAX_AGE).valid_mask,
-            ALL_RUSD | VALID_LIMITS_LIVE
+            SERVED
         );
         // still valid but unchanged: the change is dated at the read before the one that saw it (0), so it is served
         // up to the allowed age from then, then not
         assert_eq!(
             sample_from_rusd(&mut b, &mut fresh, 2000 * MS, MAX_AGE).valid_mask,
-            ALL_RUSD | VALID_LIMITS_LIVE
+            SERVED
         );
         assert_eq!(
             sample_from_rusd(&mut b, &mut fresh, 2001 * MS, MAX_AGE).valid_mask,
@@ -1355,7 +1377,7 @@ mod tests {
         stamp_all(&mut b, 0x300);
         assert_eq!(
             sample_from_rusd(&mut b, &mut fresh, 3000 * MS, MAX_AGE).valid_mask,
-            ALL_RUSD | VALID_LIMITS_LIVE
+            SERVED
         );
         // a new link starts from a baseline: the unchanged values are not served
         let mut relinked = RusdFreshness::new();
@@ -1381,8 +1403,32 @@ mod tests {
         stamp_all(&mut b, 0x300);
         assert_eq!(
             sample_from_rusd(&mut b, &mut fresh, 3000 * MS, MAX_AGE).valid_mask,
-            ALL_RUSD | VALID_LIMITS_LIVE
+            SERVED
         );
+    }
+
+    #[test]
+    fn a_rusd_sample_carries_the_age_of_its_oldest_section() {
+        let t = &crate::profile::current().rusd.telemetry;
+        let mut b = filled_rusd();
+        let mut fresh = RusdFreshness::new();
+        stamp_all(&mut b, 0x100);
+        let _ = sample_from_rusd(&mut b, &mut fresh, 0, MAX_AGE);
+        // every section changed after the read at 0: dated at 0, so 500 ms old at the read at 500 ms
+        stamp_all(&mut b, 0x200);
+        let s = sample_from_rusd(&mut b, &mut fresh, 500 * MS, MAX_AGE);
+        assert_eq!(s.valid_mask, SERVED);
+        assert_eq!((s.source_age_ms, s.source_ttl_ms), (500, 2000));
+        // only the temperature changes again: the other sections are still dated at 0, the oldest counts
+        b.put64(t.temp_gpu, 0x300);
+        let s = sample_from_rusd(&mut b, &mut fresh, 1200 * MS + 1, MAX_AGE);
+        assert_eq!(s.valid_mask, SERVED);
+        assert_eq!(s.source_age_ms, 1201);
+        // nothing served: no age either
+        let mut relinked = RusdFreshness::new();
+        let s = sample_from_rusd(&mut b, &mut relinked, 1300 * MS, MAX_AGE);
+        assert_eq!(s.valid_mask, VALID_LIMITS_LIVE);
+        assert_eq!((s.source_age_ms, s.source_ttl_ms), (0, 0));
     }
 
     #[test]

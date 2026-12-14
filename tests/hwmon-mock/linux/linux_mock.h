@@ -135,6 +135,7 @@ static inline int pci_domain_nr(struct pci_bus *bus) { (void)bus; return 0; }
 #define PCI_SLOT(devfn) (((devfn) >> 3) & 0x1f)
 
 #define min_t(type, a, b) ((type)(a) < (type)(b) ? (type)(a) : (type)(b))
+#define max_t(type, a, b) ((type)(a) > (type)(b) ? (type)(a) : (type)(b))
 
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
 

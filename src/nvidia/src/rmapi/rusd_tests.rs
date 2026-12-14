@@ -632,11 +632,13 @@ fn a_refused_kernel_poll_is_asked_again_and_an_unconfirmed_one_kept() {
     gsp.reply = UNCONFIRMED;
     assert_eq!(t.request_kernel_poll(GPU, 0x1b, gsp.send()), UNCONFIRMED);
     assert_eq!(t.buffer(GPU).unwrap().kernel_mask, 0x1b);
+    // no object needs an update: the retry is the kernel side's own
+    assert!(!t.needs_reconcile());
     assert_eq!(gsp.sent, [(GPU, req(0x1b, 500)), (GPU, req(0x1b, 500))]);
 }
 
 #[test]
-fn an_object_request_is_not_refused_because_of_the_kernel_mask() {
+fn an_object_request_carries_only_kernel_bits_gsp_rm_confirmed() {
     let mut t = table();
     let mut sent = Vec::new();
     // this GSP-RM refuses any request with the kernel side's bits
@@ -649,23 +651,53 @@ fn an_object_request_is_not_refused_because_of_the_kernel_mask() {
         }
     };
     assert_eq!(t.request_kernel_poll(GPU, 0x18, &mut send), REFUSED);
+    // recorded as a link records it, never confirmed
     t.add_kernel_mask(GPU, 0x18);
-    // the object's union is sent alone once the union with the kernel mask is refused
+    // the object's request does not ask for the unconfirmed kernel bits, so it is not refused because of them
     assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
     assert_eq!(t.alloc_poll(1, 0x10, 0x4, &mut send), status::OK);
-    assert_eq!(t.buffer(GPU).unwrap().kernel_mask, 0);
     assert!(t.kernel_subscribed(GPU, 0x4) && !t.kernel_subscribed(GPU, 0x18));
     // the kernel side's own request still reports the refusal and leaves the objects' state alone
     assert_eq!(t.request_kernel_poll(GPU, 0x18, &mut send), REFUSED);
-    assert_eq!(t.buffer(GPU).unwrap().kernel_mask, 0);
     assert!(t.kernel_subscribed(GPU, 0x4));
+    assert!(!t.needs_reconcile());
     assert_eq!(
         sent,
         [
             (GPU, req(0x18, 500)),
-            (GPU, req(0x1c, 500)),
             (GPU, req(0x4, 500)),
             (GPU, req(0x1c, 500))
+        ]
+    );
+}
+
+#[test]
+fn a_link_falls_back_to_the_objects_union_when_the_kernel_mask_is_refused() {
+    let mut t = table();
+    let mut sent = Vec::new();
+    // a restarted GSP-RM that refuses the kernel side's bits
+    let mut send = |gpu, r: PollRequest| {
+        sent.push((gpu, r));
+        if r.mask & 0x18 != 0 {
+            REFUSED
+        } else {
+            status::OK
+        }
+    };
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x4, &mut send), status::OK);
+    t.add_kernel_mask(GPU, 0x18);
+    assert_eq!(t.link(GPU, &mut send), status::OK);
+    assert_eq!(t.buffer(GPU).unwrap().kernel_mask, 0);
+    assert!(t.kernel_subscribed(GPU, 0x4));
+    assert!(!t.needs_reconcile());
+    assert_eq!(
+        sent,
+        [
+            (GPU, req(0x4, 500)),
+            (GPU, req(0, 500)),
+            (GPU, req(0x1c, 500)),
+            (GPU, req(0x4, 500))
         ]
     );
 }
@@ -674,7 +706,7 @@ fn an_object_request_is_not_refused_because_of_the_kernel_mask() {
 fn freeing_the_last_object_falls_back_to_the_empty_mask_when_the_kernel_mask_is_refused() {
     let mut t = table();
     let mut sent = Vec::new();
-    // this GSP-RM takes the object's bits but refuses the kernel side's alone
+    // this GSP-RM takes the kernel side's bits with an object's but refuses them alone
     let mut send = |gpu, r: PollRequest| {
         sent.push((gpu, r));
         if r.mask == 0x18 {
@@ -686,6 +718,9 @@ fn freeing_the_last_object_falls_back_to_the_empty_mask_when_the_kernel_mask_is_
     t.add_kernel_mask(GPU, 0x18);
     assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
     assert_eq!(t.alloc_poll(1, 0x10, 0x4, &mut send), status::OK);
+    // the link subscribes the kernel side: confirmed, so the objects' updates carry it from now on
+    assert_eq!(t.link(GPU, &mut send), status::OK);
+    assert!(t.kernel_subscribed(GPU, 0x18));
     t.remove_object(1, 0x10);
     t.reconcile(&mut send);
     // GSP-RM no longer polls the freed object's bit; the kernel side asks again later
@@ -695,11 +730,94 @@ fn freeing_the_last_object_falls_back_to_the_empty_mask_when_the_kernel_mask_is_
     assert_eq!(
         sent,
         [
+            (GPU, req(0x4, 500)),
+            (GPU, req(0, 500)),
             (GPU, req(0x1c, 500)),
             (GPU, req(0x18, 500)),
             (GPU, req(0, 500))
         ]
     );
+}
+
+#[test]
+fn an_unconfirmed_kernel_poll_leaves_the_objects_agreement_alone() {
+    let mut t = table();
+    let mut gsp = Gsp::new();
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x4, gsp.send()), status::OK);
+    gsp.reply = UNCONFIRMED;
+    assert_eq!(t.request_kernel_poll(GPU, 0x18, gsp.send()), UNCONFIRMED);
+    // no reconcile retry: only the kernel side's own (throttled) request sends the kernel bits again
+    assert!(!t.needs_reconcile());
+    assert!(!t.kernel_subscribed(GPU, 0x18) && t.kernel_subscribed(GPU, 0x4));
+    // an unchanged object request is a local success, as without the kernel side
+    assert_eq!(t.request_data_poll(1, 0x10, 0x4, gsp.send()), status::OK);
+    // a changed one asks for the objects' union alone and settles GSP-RM's state
+    gsp.reply = status::OK;
+    assert_eq!(t.add_object(GPU, 2, 0x20), status::OK);
+    assert_eq!(t.alloc_poll(2, 0x20, 0x40, gsp.send()), status::OK);
+    assert!(!t.kernel_subscribed(GPU, 0x18));
+    // the kernel side's next request subscribes it
+    assert_eq!(t.request_kernel_poll(GPU, 0x18, gsp.send()), status::OK);
+    assert!(t.kernel_subscribed(GPU, 0x5c));
+    assert_eq!(
+        gsp.sent,
+        [
+            (GPU, req(0x4, 500)),
+            (GPU, req(0x1c, 500)),
+            (GPU, req(0x44, 500)),
+            (GPU, req(0x5c, 500))
+        ]
+    );
+}
+
+#[test]
+fn an_unconfirmed_link_subscription_leaves_no_reconcile_retry() {
+    let mut t = table();
+    let mut gsp = Gsp::new();
+    t.add_kernel_mask(GPU, 0x18);
+    let mut n = 0;
+    // the link's empty request is taken, the kernel side's subscription is not answered
+    let st = t.link(GPU, |gpu, r| {
+        gsp.sent.push((gpu, r));
+        n += 1;
+        if n == 1 {
+            status::OK
+        } else {
+            UNCONFIRMED
+        }
+    });
+    assert_eq!(st, UNCONFIRMED);
+    assert!(!t.needs_reconcile());
+    assert!(!t.kernel_subscribed(GPU, 0x18));
+    assert_eq!(gsp.sent, [(GPU, req(0, 500)), (GPU, req(0x18, 500))]);
+}
+
+#[test]
+fn an_unconfirmed_kernel_poll_over_unsettled_objects_is_reconciled() {
+    let mut t = table();
+    assert_eq!(t.add_object(GPU, 1, 0x10), status::OK);
+    assert_eq!(t.alloc_poll(1, 0x10, 0x4, |_, _| status::OK), status::OK);
+    // the object is freed and every cleanup fails: GSP-RM may still poll its bit, no retry is left
+    t.remove_object(1, 0x10);
+    while t.needs_reconcile() {
+        t.reconcile(|_, _| UNCONFIRMED);
+    }
+    // the kernel side's request also changes the objects' state (their bit goes): unconfirmed, the objects' update
+    // is pending again
+    assert_eq!(
+        t.request_kernel_poll(GPU, 0x18, |_, _| UNCONFIRMED),
+        UNCONFIRMED
+    );
+    assert!(t.needs_reconcile());
+    let mut sent = Vec::new();
+    t.reconcile(|_, r| {
+        sent.push(r.mask);
+        status::OK
+    });
+    // the objects' empty union, without the kernel bits GSP-RM has not confirmed
+    assert_eq!(sent, [0]);
+    assert!(!t.needs_reconcile());
 }
 
 #[test]

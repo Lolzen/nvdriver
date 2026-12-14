@@ -8998,12 +8998,14 @@ pub(crate) fn rusd_link(
 /// The hwmon sample of a GPU run by a GMCAPI-release GSP-RM, read from its RUSD buffer
 /// (`hwmon_telemetry::sample_from_rusd`) through the buffer's kernel mapping, as the stock 615 kernel-side RM reads
 /// it (`pGpu->userSharedData.pMapBuffer`). The sections are requested when the buffer is linked ([`rusd_link`]), so a
-/// read normally sends nothing. Only while GSP-RM has not confirmed that request (refused, unconfirmed, retries of
-/// [`rusd::Table::reconcile`] used up) does a read send it again, at most once per [`RUSD_POLL_RETRY_NS`], to bound
-/// how often a sysfs read waits for GSP-RM under the node lock. A section that has not changed within twice the poll
-/// interval plus a second is not served (`hwmon_telemetry::RusdFreshness`). Until GSP-RM has written the sections,
-/// and on a GPU without a linked buffer, the sample stays empty. The caller holds the RM API node's lock, under which
-/// the buffer is released.
+/// read normally sends nothing. Only while GSP-RM has not confirmed that request (refused or unconfirmed) does a read
+/// send it again, at most once per [`RUSD_POLL_RETRY_NS`], to bound how often a sysfs read waits for GSP-RM under the
+/// node lock; it is the only retry of the kernel side's subscription ([`rusd::Table::reconcile`] and the `0xde`
+/// controls carry only the bits GSP-RM confirmed). A section that has not changed within twice the poll interval
+/// plus a second, at the time it is read (after that request), is not served (`hwmon_telemetry::RusdFreshness`);
+/// the sample carries the age of its oldest served section, from which the adapter dates the values. Until GSP-RM
+/// has written the sections, and on a GPU without a linked buffer, the sample stays empty. The caller holds the RM
+/// API node's lock, under which the buffer is released.
 #[inline(never)]
 pub(crate) fn rusd_hwmon_sample(
     node: &mut Node,
@@ -9015,8 +9017,10 @@ pub(crate) fn rusd_hwmon_sample(
         return ht::HwmonSample::default();
     }
     let gpu = g.gpu_id;
+    // the retry throttle counts from the start of the request; the sections are dated when they are read, after it
     let now = crate::ga10x_gsp::now_ns();
     let mask = rusd::hwmon_poll_mask();
+    let mut sampled_ns = now;
     if !node.classes.rusd.kernel_subscribed(gpu, mask)
         && (g.rusd_poll_retry_ns == 0 || now.saturating_sub(g.rusd_poll_retry_ns) >= RUSD_POLL_RETRY_NS)
     {
@@ -9029,6 +9033,8 @@ pub(crate) fn rusd_hwmon_sample(
         if st != nv_rs_abi::NvStatus(0) {
             trace(b"RUSD hwmon poll request not confirmed (status)\0", st.0, 0, 0, 0);
         }
+        // the request can wait seconds for GSP-RM's answer: a section's age is measured when it is read
+        sampled_ns = crate::ga10x_gsp::now_ns();
     }
     let Some(b) = node.classes.rusd.buffer(gpu) else {
         return ht::HwmonSample::default();
@@ -9041,7 +9047,7 @@ pub(crate) fn rusd_hwmon_sample(
         base,
         len: rusd::shared_data_bytes(),
     };
-    ht::sample_from_rusd(&mut access, &mut g.rusd_fresh, now, max_age_ns)
+    ht::sample_from_rusd(&mut access, &mut g.rusd_fresh, sampled_ns, max_age_ns)
 }
 
 /// How often an hwmon read may send the RUSD poll request again while GSP-RM has not confirmed it.

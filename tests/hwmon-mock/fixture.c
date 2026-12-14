@@ -506,6 +506,46 @@ static void sample_live_limits(void)
                              NV_RS_HWMON_VALID_LIMITS_LIVE;
 }
 
+/* A provider that dates its values (RUSD): served until the earlier of 2 s
+ * and the source's own bound after their measurement, not after the copy,
+ * so an old measurement copied late does not live longer. */
+static void test_source_dated_values_expire_from_their_measurement(void)
+{
+    reset_slot();
+    mock_jiffies = 10000;
+    sample_live_limits();
+    mock_sample.valid_mask |= NV_RS_HWMON_VALID_SOURCE_AGE;
+    mock_sample.source_age_ms = 1500;
+    mock_sample.source_ttl_ms = 3000;
+    CHECK(nv_rs_hwmon_register_dev(&mock_dev, 40) == 0, "register");
+    CHECK(read_temp() == 40000, "a value measured 1.5 s before the poll is served");
+    mock_set_hwmon_poll_ms(0); /* passive: no further poll renews it */
+    mock_jiffies += 499;
+    CHECK(read_temp() == 40000, "served up to 2 s after its measurement");
+    CHECK(read_power_cap() == 500000000, "live limit dated the same way");
+    mock_jiffies += 1;
+    CHECK(read_temp() == -ENODATA, "expires 2 s after its measurement, 0.5 s after the copy");
+    CHECK(read_power_cap() == -ENODATA, "live limit expires with it");
+    nv_rs_hwmon_unregister_dev(&mock_dev);
+
+    /* the source's bound below the adapter's */
+    reset_slot();
+    mock_jiffies = 10000;
+    sample_live_limits();
+    mock_sample.valid_mask |= NV_RS_HWMON_VALID_SOURCE_AGE;
+    mock_sample.source_age_ms = 200;
+    mock_sample.source_ttl_ms = 1200;
+    CHECK(nv_rs_hwmon_register_dev(&mock_dev, 41) == 0, "register");
+    CHECK(read_temp() == 40000, "served");
+    mock_set_hwmon_poll_ms(0);
+    mock_jiffies += 999;
+    CHECK(read_temp() == 40000, "served within the source's bound");
+    mock_jiffies += 1;
+    CHECK(read_temp() == -ENODATA, "expires with the source's bound (1.2 s after its measurement)");
+    nv_rs_hwmon_unregister_dev(&mock_dev);
+    mock_set_hwmon_poll_ms(500);
+}
+
 static struct nv_rs_hwmon_slot *slot_of(struct device *dev)
 {
     return (struct nv_rs_hwmon_slot *)dev_get_drvdata(dev);
@@ -947,6 +987,7 @@ int main(void)
     test_stale_and_dormant_channels_never_serve_beyond_the_bound();
     test_live_limits_expire_and_are_dropped_without_a_provider();
     test_live_limits_provider_is_observed_between_reads();
+    test_source_dated_values_expire_from_their_measurement();
     test_unregister_drain_skips_poll_and_keeps_gpu_id();
     test_removal_during_failing_poll_returns_enodata();
     test_custom_poll_callback_live_gpc_clock();
