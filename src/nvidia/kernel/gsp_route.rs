@@ -2494,7 +2494,7 @@ pub(crate) fn pre(
         // except for a DISABLE that needs no entry, which updates an existing one only
         let (ev_idx, action) = (rd(params, 0), rd(params, 4));
         // stock, after forwarding: "must be in disabled state to transition to an active state"
-        // (subdevice_ctrl_event_kernel.c:117-128, 615.71.09): SINGLE or REPEAT over an active action is
+        // (subdevice_ctrl_event_kernel.c:121-134, 615.71.09): SINGLE or REPEAT over an active action is
         // NV_ERR_INVALID_STATE and CPU-RM keeps the action it had
         if action != 0 && subdevice_action(g.gpu_id, client, object, ev_idx, 0) != 0 {
             trace(
