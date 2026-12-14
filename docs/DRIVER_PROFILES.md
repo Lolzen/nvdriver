@@ -62,8 +62,10 @@ GSP-RM without a profile, or the profile's release with one, and speaks that rel
 profile, whatever `gsp_abi` says (`rmapi_node.rs`, `auto_default_version_for_abi`). Without a profile it depends on
 the path (`rmapi::client::default_auto_driver_version`):
 
-- On the `ga10x_gsp=1` path (the default), it starts as 580.178.04 whatever `gsp_abi` says, and is replaced by the
-  version of the GSP-RM that booted (e.g. 580.196.07).
+- On the `ga10x_gsp=1` path (the default), `gsp_abi` is not read. At module load it is 580.178.04, or 580.196.07
+  when only 580.196.07's `gsp_ga10x.bin` / `gsp_tu10x.bin` is installed (under `nvidia/` or `nvdriver/`;
+  `rmapi_node.rs`, `auto_default_version_for_abi`). Once a GPU has booted, it becomes the version of the GSP-RM that
+  booted, unless a client has already negotiated one (`rmapi::client::sync_auto_booted_driver_version`).
 - With `ga10x_gsp=0`, it follows `gsp_abi`: 620.73.04 for 620, 580.178.04 for 580.
 
 So setting `gsp_abi` has no effect on a profile run.

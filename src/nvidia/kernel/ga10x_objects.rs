@@ -2917,6 +2917,12 @@ fn chan_runlist(g: &mut Ga10xGpu, c: usize) -> Option<u8> {
     (e < g.runlist.len() && g.runlist_valid[e]).then(|| g.runlist[e])
 }
 
+/// Whether channel `ch` existed when `rc` was queued: stock handles the record when it arrives, so a channel
+/// registered later (one reusing the chid or instance block of a channel already gone) is not one it can find.
+fn known_to(ch: &Chan, rc: &ga10x_gsp::RcRecord) -> bool {
+    ch.handle != 0 && ch.rc_seq < rc.seq
+}
+
 /// Whether an RC on channel `c` reaches channel `i` (`krcErrorSetNotifier` / `krcErrorSendEventNotificationsCtxDma`):
 /// with `RC_NOTIFIER_SCOPE_TSG` (subcontexts are supported on every GSP chip) every channel of its TSG, else `c`
 /// alone. Walked over the channel table, so a TSG of any size is reached whole. Stock walks the TSG's channel list
@@ -2927,7 +2933,7 @@ fn rc_reaches(g: &Ga10xGpu, c: usize, rc: &ga10x_gsp::RcRecord, i: usize) -> boo
         return i == c;
     }
     let o = g.objs.chan[i];
-    o.handle != 0 && o.client == ch.client && o.tsg == ch.tsg && o.rc_seq < rc.seq
+    known_to(&o, rc) && o.client == ch.client && o.tsg == ch.tsg
 }
 
 /// What an RC record names (`_kgspRpcRCTriggered` up to the channel lookup).
@@ -2953,6 +2959,8 @@ enum RcTarget {
 ///   so the comparison reduces to a `VIDEO_MEMORY` aperture and `ch.inst == instblkAddr`; another aperture matches
 ///   no channel.
 /// - A VF channel: 580.178.04 notifies the subdevices without a channel; 615.71.09+ return before any notification.
+///
+/// Only channels that existed when the record was queued ([`known_to`]) are looked at.
 fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
     // its channels went before delivery (`rc_forget_channel`): the subdevices are all it still notifies
     if rc.subdevices_only {
@@ -2980,11 +2988,11 @@ fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
         };
         (0..g.objs.chan.len()).find(|&c| {
             let ch = g.objs.chan[c];
-            ch.handle != 0 && ch.chid == rc.chid && chan_runlist(g, c) == Some(rl)
+            known_to(&ch, rc) && ch.chid == rc.chid && chan_runlist(g, c) == Some(rl)
         })
     } else {
         g.objs.chan.iter().position(|ch| {
-            ch.handle != 0
+            known_to(ch, rc)
                 && rc.instblk_aperture == INST_BLOCK_APERTURE_VIDEO_MEMORY
                 && ch.inst == rc.instblk
         })
@@ -3390,6 +3398,35 @@ mod tests {
         );
         assert_eq!(res, Ok(0));
         assert!(entry_cleared);
+    }
+
+    #[test]
+    fn rc_target_skips_a_channel_registered_after_the_record() {
+        // a record for a chid whose channel went before it was queued: stock handles it on arrival and finds no
+        // channel; a channel that reuses the chid before the deferred pass is not it
+        let gpu_id = 0x0007_0007u32;
+        let (later, earlier) = crate::ga10x_gsp::with_test_enodev_transport(false, |gsp| {
+            crate::ga10x::with_test_control_gpu(gpu_id, gsp, || {
+                let g = crate::ga10x::get(gpu_id).unwrap();
+                g.runlist[0x01] = 0;
+                g.runlist_valid[0x01] = true;
+                g.objs.chan[0].client = 0xc1e0_0007;
+                g.objs.chan[0].handle = 0xc56f_0007;
+                g.objs.chan[0].chid = 5;
+                g.objs.chan[0].rc_seq = 3;
+                let rc = ga10x_gsp::RcRecord {
+                    nv2080_engine: 0x01, // GR0 -> RM_ENGINE_TYPE_GR0
+                    chid: 5,
+                    seq: 3,
+                    ..ga10x_gsp::RcRecord::default()
+                };
+                let later = rc_target(g, &rc);
+                let earlier = rc_target(g, &ga10x_gsp::RcRecord { seq: 4, ..rc });
+                (later, earlier)
+            })
+        });
+        assert!(later == RcTarget::NoChannel);
+        assert!(earlier == RcTarget::Channel(0));
     }
 
     #[test]

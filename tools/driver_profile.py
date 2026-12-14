@@ -1513,9 +1513,11 @@ def rpc_items(version: str, base: str) -> list:
                           evidence={"base": [base, a], "release": b}))
     for name, fields in sorted(required.items()):
         d = nd.get(name)
-        if not d or not d["structure"]:
+        if not d:
             continue
-        lay = new["layouts"].get(d["structure"], {"fields": []})
+        # an event still dispatched whose structure the extraction did not find has none of the fields (as
+        # gsp_event::missing_field, which then rejects the release)
+        lay = new["layouts"].get(d["structure"], {"fields": []}) if d["structure"] else {"fields": []}
         have = {f["name"]: f for f in lay["fields"]}
         # as gsp_event::missing_field: a field present must have its element size and shape (one element is not an
         # array; a byte array may have any count, 0 when flexible), an absent one is lost unless optional
@@ -1523,7 +1525,7 @@ def rpc_items(version: str, base: str) -> list:
                 if (have[f]["size"] != size or (shape == "One" and have[f].get("count", 1) != 1)
                     if f in have else not opt)]
         if lost:
-            items.append(item("rpc", f"rpc:layout:{name}", f"`{d['structure']}` lacks or resized "
+            items.append(item("rpc", f"rpc:layout:{name}", f"`{d['structure'] or name + ' (no structure found)'}` lacks or resized "
                               f"{', '.join(lost)}, which gsp_event::decode reads (size or shape)", True,
                               evidence={"release": lay}))
     # the requests nvidia_rs sends (SENT): its senders encode the base layout, so a field added or moved is ported

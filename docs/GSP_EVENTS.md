@@ -24,12 +24,12 @@ nvidia_rs matches that.
 
    It writes `analysis/gsp-rpc/580.178.04.json` and `analysis/driver-profiles/<release>/rpc.json`.
 
-2. **Generated tables.** `tools/driver_profile.py` renders `profile/v*/rpc.rs`, and `--base` renders
-   `gpu/gsp_event_base.rs`. Each is a `gsp_event::RpcAbi`.
+2. **Generated tables.** `tools/driver_profile.py` renders `profile/v*/rpc.rs`, and `tools/gsp_rpc_profile.py --base`
+   renders `gpu/gsp_event_base.rs`. Each is a `gsp_event::RpcAbi`.
 
 3. **Decoding by name.** The kernel decodes every message with `gsp_event::decode(active(), function, payload)`. It
    looks up the event by name and reads fields by name at the release's offsets. The numbering is per release:
-   - 580.178.04 has `NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE` at `0x1022`; 615.71.09 has `RECOVERY_ACTION` there.
+   - 580.178.04 has `NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE` at `0x1023`; 615.71.09 has `TRIGGER_BUGCHECK` there.
    - The `GPU_RECOVERY_EVENT_TYPE` members are numbered differently: 580.178.04 `SYS_REBOOT = 2`, 615.71.09+
      `SYS_OS_REBOOT = 2`.
 
@@ -59,7 +59,7 @@ nvidia_rs matches that.
 | `PMU_HALTED` | 615+ | `bFatalError = NV_TRUE` | `fatal`: every later RPC refused with ENODEV |
 | `FORCED_DRIVER_SHUTDOWN` | 615+ | `gpuMarkDeviceForReset`, then `bFatalError` | `PBUS_SW_SCRATCH(30)` bit 0 on TU10x..GH100 (`gpuWritePBusScratch_TU102`), then `fatal`; GB10x+ use another register (not written) |
 | `TRIGGER_BUGCHECK` | 615+ | `os_bug_check`: `panic(OS_BUG_CHECK_BUGCODE_STR[code])` | the same panic, the release's text |
-| `RECOVERY_ACTION` | all (number differs) | `gpuSetRecovery*` / `sysSetRecovery*` by type | flags kept by the release's type name; `gpuRefreshRecoveryAction` not ported (PARTIAL) |
+| `RECOVERY_ACTION` | all (type values differ) | `gpuSetRecovery*` / `sysSetRecovery*` by type | flags kept by the release's type name; `gpuRefreshRecoveryAction` not ported (PARTIAL) |
 | `FECS_ERROR` | all | `fecsHandleFecsLoggingError` resets the FECS trace buffer | no FECS trace buffer is bound (PARTIAL) |
 | `UPDATE_GSP_TRACE` | all | records to the bound GSP trace buffer (RATS) | none bound (PARTIAL) |
 | `SIM_READ`, `SIM_WRITE` | all | only under `IS_SIMULATION` | excluded |
