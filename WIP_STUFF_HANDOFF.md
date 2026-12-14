@@ -6,7 +6,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-13 (master `1f37320d` mit #1505 gemergt; PR-Stände der anderen Sitzung und modeset-bridge `4ef7ac6d` integriert) |
+| Zuletzt aktualisiert | 2026-12-14 (Upstream `ea6208e6`: #1409 und #1418 gemergt; Heap-Branches neu geschnitten, #1481/#1408 mit master gemergt; `wip-stuff2` selbst noch auf `1f37320d`) |
 | Basis | `master` `1f37320d` (Upstream, Stand 2026-12-13: #1181, #1422, #1445, #1505) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
 | Nächster Schritt | **Nutzer:** nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (unten Zero-FB-Fix, oben CPU-RM-Reserve `728ce40d`; offen: Regionsende, Plan im Logbuch 2026-12-14), Xid-31-Zahl beim HMM-Abbruch (Stock 1, wir 54–106), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
@@ -92,9 +92,11 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   einen Merge von `review/general` obendrauf, dann den Gate. Bei Grün wird der PR-Branch nur auf den letzten
   Fix-Commit vorgespult (nicht auf den Merge), damit weder die Workflow-Änderung noch die Tests im PR landen. Neue
   allgemeine Tests kommen auf `review/general`. Den master-Testfix `32b066d1` (close wiederholt `free_client`)
-  nur auf Review-Branches picken, deren Basis das Wiederholen schon hat (master ab `0433e69f`); auf Basis `6a82d2f0`
-  macht er `rmapi_close_invalidates_fast_nonstall_snapshot_before_gsp_route_teardown` rot (1 statt 2, danach
-  PoisonError in drei Folgetests; Runs 49195362721/49195364702).
+  nur picken, wenn die Basis #1181 (`d5e42949`) enthält, aber noch nicht #1526 (`f3d99249`, master-eigener Fix
+  derselben Assertion, `before >= 1`, `after == before`). Ab master `ea6208e6` ist er überflüssig und kollidiert
+  (Konflikt in `rmapi_node.rs`): nicht picken. Auf Basis `6a82d2f0` macht er
+  `rmapi_close_invalidates_fast_nonstall_snapshot_before_gsp_route_teardown` rot (1 statt 2, danach PoisonError in
+  drei Folgetests; Runs 49195362721/49195364702).
 - **Hardware:** keine Aktion durch den Agenten (kein Neustart, kein GPU-Reset, kein mmiotrace). Alle Läufe macht der
   Nutzer.
 - **Treiberlogik nie raten:** ohne REA MCP ist der Stock-OGKM-Quellcode (615: `kernel-open/`, `src/nvidia/`) der Beleg,
@@ -126,8 +128,10 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/uvm-hmm-h1` | `9872e06f` (+ master) | HMM H1: `Environment` aus Profil, Kernel-Config und Stock-Parametern, auf `HmmSupport::NONE` begrenzt (inert) | neu, gestapelt auf `pr/uvm-hmm-v2` | — |
 | `pr/uvm-hmm-h2` | `d3f36752` (+ master) | HMM H2: VA-Space hält sein mm (`mmgrab`/`mmget`/`fget`), Shutdown beim Schließen des mm-Files; `UVM_MM_INITIALIZE` → `NV_OK` wie Stock | neu, gestapelt auf `pr/uvm-hmm-h1` | — (Gate grün 2026-12-13; hier gemergt `07723036`) |
 | `pr/gmc-vblank-v2` | `32b066d1` (Fixes `caddbd50`, `81b18c65`, master `0433e69f`, Testfix `32b066d1`; Review-Gate Run 49152209285 grün) | NV9010_VBLANK_CALLBACK CPU-seitig als RM-Objekt (Reservierung im Namespace, Teardown mit dem Parent, Drain je Registrierung), nicht kopierbar; ohne Provider `NOT_SUPPORTED` | `pr/gmc-vblank-trace` `5e7aebc6` (Upstream #1481) | `EventsTopBus` aus #1310 behalten, nur `disp_masked` ergänzt; CodeRabbit Runde 1–4 (hier gemergt; Runde 4 `2a45a987`: Handle-Kollision über gsp_bringup); danach `d1be14b7`: Free ohne Allokation, Vblank-Flanken je Registrierung; `fa826ce7`: Platz für interne Kinder vor dem Konstruktor, verbrauchte Flanken je Registrierung, Flanken-Eintrag bei der Registrierung; `3a2bee79`: interne Kinder ganz oder gar nicht |
-| `pr/gmc-console-mem-size-v2` | `bcd3f248` | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | `nv_rs_pci_bar_index` aus #1104 |
-| `pr/fb-heap-gmc-stock-reserve-v2` | `9b2a2898` | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | #1188-Block behalten, `pma_total()` |
+| `pr/gmc-console-mem-size-v2` | **gemergt** als Upstream #1409 (`8e67f3d0`, Squash) | Konsolengröße an GSP-RM wie Stock | `pr/gmc-console-mem-size` `d9fb1c99` | Branch erledigt |
+| `pr/fb-heap-gmc-stock-reserve-v2` | **gemergt** als Upstream #1418 (`80df571f`, Squash) | Reserve-Heap: 64-KiB-Big-Pages, Access-Map | `pr/fb-heap-gmc-stock-reserve` `a5d711a3` | Branch erledigt; Nachfolger `pr/fb-heap-cpu-rm-reserved-v2` |
+| `pr/fb-heap-cpu-rm-reserved-v2` | `48ecd482` (von master `ea6208e6`, Patch identisch zu `728ce40d`; Review-Gate 49297129179) | CPU-RM-Reserve oben aus der letzten nutzbaren Region wie Stock | `pr/fb-heap-cpu-rm-reserved` `728ce40d` (gestapelt auf #1418, jetzt Konflikte) | Upstream-PR legt der Nutzer an |
+| `pr/gmc-zero-fb-region-v2` | `875bbccd` (von master `ea6208e6`; Konflikt nur Nachbarschaft zu #1409, beide Felder behalten; Review-Gate 49297839304) | `RESERVE_ZERO_FB_ADDR_AS_REGION` als HAL-Default (TU10x/TU11x/GA10x/AD10x) | `pr/gmc-zero-fb-region` `edba4c42` | noch kein Upstream-PR |
 | `pr/ga10x-gmcapi-boot-v2` | `64a6fc57` (auf master neu aufgesetzt, Force-Push mit OK; Fixes `81847695`, `64a6fc57`) | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
 | `pr/modeset-bridge-615-v2` | `03728262` (+ master `1f37320d`; Fixes `0aba6d48`, `68ff943e`, `2a8bd408`, `4ef7ac6d`, `03728262`) | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
 | `pr/desktop-boot-615-v2` | `5c2eb8f8` | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
@@ -403,6 +407,23 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **Upstream-Sync `ea6208e6`** (108 Commits seit `6a82d2f0`, `origin/master` gleich): #1409 (`8e67f3d0`) und #1418
+  (`80df571f`) gemergt. Folgen:
+  - `pr/fb-heap-cpu-rm-reserved-v2` `48ecd482`: `728ce40d` auf master gepickt, sauber, Patch identisch. Review-Branch
+    `review/fb-heap-cpu-rm-reserved-v2` = PR + `review/general`, **ohne** `32b066d1` (master hat #1526), Gate 49297129179.
+  - `pr/gmc-zero-fb-region-v2` `875bbccd`: Konflikte in `ga10x_gsp.rs`/`gsp_gmc.rs`/`gsp_gmc_tests.rs` nur
+    Nachbarschaft zu `console_mem_size`/`reserved_console_size` (#1409); beides behalten. Gate 49297839304.
+  - #1481 `pr/gmc-vblank-v2`: Merge `eeeedae6` (upstream master). `ga10x_events.rs`: master-Retrigger für Blackwell
+    (`masked_storm`, `should_retrigger_disp`, `vblank_intr_en_reg`) und unser `disp_masked` beide; Doku zusammengeführt.
+    `rmapi_node.rs`: master-Assertion aus #1526 übernommen (ersetzt `32b066d1`). Review `review/gmc-vblank-v2-mm`,
+    Gate 49297374533.
+  - #1408 `pr/ga10x-gmcapi-boot-v2`: Merge `4e543dee`. `gsp_route.rs` `post_alloc`: 0xa080 (KEPLER_DEVICE_VGPU, #1441)
+    in den Binary-API-Arm mit unserem `find_parent`; der Core legt 0xa080 als `Kind::BinaryApi`-Kind auf der GPU des
+    Parents an (`gpu.rs` `child()`), der echte Pfad ändert sich nicht. master-Test
+    `post_alloc_routes_kepler_device_vgpu_a080_to_gsp` legt dafür den `node.classes`-Eintrag an. Fehlender Parent
+    verweigert weiter nur 0x2081/0x2082. Review `review/ga10x-gmcapi-boot-v2-mm`, Gate 49297658687.
+  - PR-Branches werden erst nach grünem Gate auf die Merge-Commits vorgespult. HMM h1–h4 (Konflikte Makefile,
+    `ga10x_mem.rs`) bleiben bei der anderen Session.
 - **Modeset-PR, drei Major-Findings (Review, inline + Architektur):** Branch `review/modeset-bridge-majors` (Basis
   `pr/modeset-bridge-615-v2` `58247aa7`, kein `32b066d1`, Basis ohne `0433e69f`), Gate 49207312175.
   `b8a26f39` Ops-Tabelle versioniert: Export `nv_rs_kms_get_ops_v2(ops, size, version)`, `NV_RS_KMS_OPS_VERSION` 2,
