@@ -791,26 +791,53 @@ nv_rs_unsigned_allowed() {
 }
 
 # Selects how the GRUB menu is regenerated, before anything is changed: update-grub where the distribution has it
-# (Debian/Ubuntu; Void ships one too), else grub-mkconfig (or grub2-mkconfig) writing the configuration file GRUB
-# reads. Sets NV_RS_GRUB_CFG and NV_RS_GRUB_MKCONFIG (empty for update-grub); fails when there is neither.
+# (Debian/Ubuntu; Void ships one too; it writes /boot/grub/grub.cfg, which that GRUB reads), else grub-mkconfig (or
+# grub2-mkconfig) writing the configuration file GRUB reads. That file must be unambiguous: with both
+# /boot/grub/grub.cfg and /boot/grub2/grub.cfg present, writing the one GRUB does not read would let an uninstall remove
+# the hook while the active menu still offers its entries, so the operator names it (NV_RS_GRUB_MENU). Sets
+# NV_RS_GRUB_CFG and NV_RS_GRUB_MKCONFIG (empty for update-grub); fails when there is neither tool, no menu, or two.
 nv_rs_grub_select() {
     local mk cfg
+    local -a menus=()
     NV_RS_GRUB_MKCONFIG=""
     if command -v update-grub >/dev/null 2>&1; then
         NV_RS_GRUB_CFG=/boot/grub/grub.cfg
         return 0
     fi
     for mk in grub-mkconfig grub2-mkconfig; do
-        command -v "${mk}" >/dev/null 2>&1 || continue
-        for cfg in /boot/grub/grub.cfg /boot/grub2/grub.cfg; do
-            if [ -f "${cfg}" ]; then
-                NV_RS_GRUB_MKCONFIG="${mk}"
+        if command -v "${mk}" >/dev/null 2>&1; then
+            NV_RS_GRUB_MKCONFIG="${mk}"
+            break
+        fi
+    done
+    if [ -z "${NV_RS_GRUB_MKCONFIG}" ]; then
+        echo "error: no update-grub, and no grub-mkconfig/grub2-mkconfig" >&2
+        return 1
+    fi
+    for cfg in /boot/grub/grub.cfg /boot/grub2/grub.cfg; do
+        if [ -f "${cfg}" ]; then menus+=("${cfg}"); fi
+    done
+    if [ -n "${NV_RS_GRUB_MENU:-}" ]; then
+        for cfg in "${menus[@]}"; do
+            if [ "${cfg}" = "${NV_RS_GRUB_MENU}" ]; then
                 NV_RS_GRUB_CFG="${cfg}"
                 return 0
             fi
         done
-    done
-    echo "error: no update-grub, and no grub-mkconfig/grub2-mkconfig with /boot/grub/grub.cfg or /boot/grub2/grub.cfg" >&2
+        echo "error: NV_RS_GRUB_MENU=${NV_RS_GRUB_MENU} is not an existing /boot/grub/grub.cfg or /boot/grub2/grub.cfg" >&2
+        return 1
+    fi
+    case "${#menus[@]}" in
+        1)
+            NV_RS_GRUB_CFG="${menus[0]}"
+            return 0
+            ;;
+        0) echo "error: ${NV_RS_GRUB_MKCONFIG} found, but no /boot/grub/grub.cfg or /boot/grub2/grub.cfg" >&2 ;;
+        *)
+            echo "error: both /boot/grub/grub.cfg and /boot/grub2/grub.cfg exist; set NV_RS_GRUB_MENU to the one GRUB" \
+                "boots from (its prefix: grub-editenv list, or the 'prefix' GRUB shows), nothing was changed" >&2
+            ;;
+    esac
     return 1
 }
 
