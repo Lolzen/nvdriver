@@ -157,6 +157,7 @@ void nv_rs_uvm_write32(void *cpu_ptr, u32 offset, u32 val);
 int nv_rs_uvm_insert_page(void *vma_ptr, u64 addr, void *cpu_ptr);
 void *nv_rs_uvm_kvzalloc(size_t size);
 void nv_rs_uvm_kvfree(void *ptr);
+void nv_rs_uvm_cond_resched(void);
 
 /* The RC recovery and Xid 31 of the channel of a cancelled fault; the caller holds the RM API node lock. */
 static void nv_rs_uvm_fault_cancelled(u32 gpu_id, u64 inst_ptr, u64 va)
@@ -537,6 +538,11 @@ void *nv_rs_uvm_kvzalloc(size_t size)
 void nv_rs_uvm_kvfree(void *ptr)
 {
     kvfree(ptr);
+}
+
+void nv_rs_uvm_cond_resched(void)
+{
+    cond_resched();
 }
 
 int nv_rs_uvm_alloc_pt_page(u64 *phys_out, void **cpu_out)

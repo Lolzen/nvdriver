@@ -34,6 +34,10 @@ static int mock_rmapi_lock_depth;
 void nv_rs_rmapi_node_lock(void) { mock_rmapi_lock_calls++; mock_rmapi_lock_depth++; }
 void nv_rs_rmapi_node_unlock(void) { assert(mock_rmapi_lock_depth > 0); mock_rmapi_lock_depth--; }
 
+/* the built-in provider's RUSD session: a test changes it to model a relink */
+static u32 mock_session;
+u32 nv_rs_ga10x_hwmon_session(u32 gpu_id) { (void)gpu_id; return mock_session; }
+
 int nv_rs_ga10x_hwmon_poll(u32 gpu_id, struct nv_rs_hwmon_sample *out)
 {
     mock_poll_calls++;
@@ -561,6 +565,30 @@ static void test_source_dated_values_expire_from_their_measurement(void)
     CHECK(read_power_cap() == -ENODATA, "live limit expires at the source's deadline");
     nv_rs_hwmon_unregister_dev(&mock_dev);
     mock_set_hwmon_poll_ms(500);
+}
+
+/* A relink of the GPU's RUSD buffer (or a GSP-RM teardown) starts another
+ * session: a dated value read in an earlier one is not served, however
+ * fresh, by a passive or rate-limited read either. */
+static void test_source_dated_values_of_an_earlier_session_are_dropped(void)
+{
+    reset_slot();
+    mock_jiffies = 10000;
+    mock_session = 1;
+    sample_live_limits();
+    sample_source_dated(9900, 3000);
+    CHECK(nv_rs_hwmon_register_dev(&mock_dev, 43) == 0, "register");
+    CHECK(read_temp() == 40000, "served in the session it was read in");
+    CHECK(read_power_cap() == 500000000, "live limit served in its session");
+    mock_set_hwmon_poll_ms(0); /* passive: nothing is read again */
+    mock_session = 2;
+    CHECK(read_temp() == -ENODATA, "a new session drops the value before its deadline");
+    CHECK(read_power_cap() == -ENODATA, "and the live limits");
+    mock_session = 1;
+    CHECK(read_temp() == -ENODATA, "a dropped value stays dropped");
+    nv_rs_hwmon_unregister_dev(&mock_dev);
+    mock_set_hwmon_poll_ms(500);
+    mock_session = 0;
 }
 
 /* The adapter copies the sample 1 s after the provider took it: the
@@ -1103,6 +1131,7 @@ int main(void)
     test_live_limits_expire_and_are_dropped_without_a_provider();
     test_live_limits_provider_is_observed_between_reads();
     test_source_dated_values_expire_from_their_measurement();
+    test_source_dated_values_of_an_earlier_session_are_dropped();
     test_source_dated_values_expire_despite_a_delayed_handoff();
     test_expired_live_limits_keep_the_provider_observed();
     test_unregister_drain_skips_poll_and_keeps_gpu_id();

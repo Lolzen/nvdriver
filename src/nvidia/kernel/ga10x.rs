@@ -85,6 +85,9 @@ struct Slot {
     dsn: AtomicU64,
     dma_leaked: AtomicBool,
     pending_hbm_baseline: AtomicU32,
+    /// The GPU's RUSD session ([`rusd_session_begin`]): 0 without a linked buffer. Read without the RM API lock by
+    /// the hwmon adapter, so it lives in the slot, which is never freed.
+    rusd_session: AtomicU32,
 }
 
 #[allow(clippy::declare_interior_mutable_const)]
@@ -96,8 +99,11 @@ const EMPTY: Slot = Slot {
     dsn: AtomicU64::new(0),
     dma_leaked: AtomicBool::new(false),
     pending_hbm_baseline: AtomicU32::new(0),
+    rusd_session: AtomicU32::new(0),
 };
 static SLOTS: [Slot; MAX_GPUS] = [EMPTY; MAX_GPUS];
+/// The last RUSD session handed out: unique across links and GPUs, so a value read in one never matches another.
+static RUSD_SESSIONS: AtomicU32 = AtomicU32::new(0);
 impl Slot {
     fn same_device(&self, pci: usize, dsn: u64) -> bool {
         let token = self.pci_token.load(Ordering::Relaxed);
@@ -2414,6 +2420,7 @@ impl Ga10xGpu {
             let _ =
                 self.internal_control(nv_rs_core::rmapi::rusd::cmd_init_user_shared_data(), &mut p);
             self.rusd_linked = false;
+            rusd_session_end(self.gpu_id);
         }
         // `kgmmuFaultBufferReplayableDestroy`: GSP-RM lets go of the replayable fault buffer before it unloads
         crate::ga10x_faults::unlink(self);
@@ -2508,6 +2515,39 @@ pub(crate) fn get(gpu_id: u32) -> Option<&'static mut Ga10xGpu> {
         }
     }
     None
+}
+
+/// A new RUSD session for `gpu_id`: its buffer was just linked to a GSP-RM, whose values replace any earlier ones.
+/// Called under the RM API node's lock, as the hwmon poll that reads the buffer.
+pub(crate) fn rusd_session_begin(gpu_id: u32) {
+    let session = loop {
+        let n = RUSD_SESSIONS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if n != 0 {
+            break n;
+        }
+    };
+    set_rusd_session(gpu_id, session);
+}
+
+/// `gpu_id`'s buffer is no longer linked: no session.
+pub(crate) fn rusd_session_end(gpu_id: u32) {
+    set_rusd_session(gpu_id, 0);
+}
+
+fn set_rusd_session(gpu_id: u32, session: u32) {
+    for s in SLOTS.iter() {
+        if s.state.load(Ordering::Acquire) != FREE && s.gpu_id.load(Ordering::Relaxed) == gpu_id {
+            s.rusd_session.store(session, Ordering::Release);
+        }
+    }
+}
+
+/// `gpu_id`'s RUSD session, 0 when it has none or is not published. Needs no lock (the hwmon adapter's reads).
+pub(crate) fn rusd_session(gpu_id: u32) -> u32 {
+    SLOTS
+        .iter()
+        .find(|s| s.state.load(Ordering::Acquire) == ACTIVE && s.gpu_id.load(Ordering::Relaxed) == gpu_id)
+        .map_or(0, |s| s.rusd_session.load(Ordering::Acquire))
 }
 
 /// `f` on every published GA10x GPU. The caller holds the RM API node's lock (a GPU is freed only under it).

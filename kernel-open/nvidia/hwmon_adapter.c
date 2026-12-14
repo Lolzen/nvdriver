@@ -98,6 +98,8 @@ MODULE_PARM_DESC(hwmon_poll_ms,
 extern void nv_rs_rmapi_node_lock(void);
 extern void nv_rs_rmapi_node_unlock(void);
 extern int nv_rs_ga10x_hwmon_poll(u32 gpu_id, struct nv_rs_hwmon_sample *out);
+/* The GPU's RUSD session (0: none); needs no lock. */
+extern u32 nv_rs_ga10x_hwmon_session(u32 gpu_id);
 
 struct nv_rs_hwmon_slot {
     bool in_use;
@@ -121,6 +123,9 @@ struct nv_rs_hwmon_slot {
      * (ktime_get_ns; NV_RS_HWMON_VALID_SOURCE_AGE; 0: none, the stamp is
      * the copy). */
     u64 live_src_deadline_ns[NV_RS_HWMON_LIVE_COUNT];
+    /* The provider's session (nv_rs_hwmon_session) a dated value was read
+     * in: a value of an earlier one is not served, however fresh. */
+    u32 live_session[NV_RS_HWMON_LIVE_COUNT];
     u64 pub_seq[NV_RS_HWMON_LIVE_COUNT];
     atomic_t valid_mask;
     atomic_t temp_mc;
@@ -141,6 +146,7 @@ struct nv_rs_hwmon_slot {
     bool limits_live;
     unsigned long limits_stamp;
     u64 limits_src_deadline_ns;
+    u32 limits_session;
     /* Periodic poll of a live-limits provider (nv_rs_hwmon_observe_fn),
      * armed under poll_lock while observing is set. */
     bool observing;
@@ -242,6 +248,16 @@ static unsigned long nv_rs_hwmon_live_ttl_jiffies(unsigned int poll_ms)
  * difference is wrap-safe over the full counter width; on every
  * supported target (x86_64, arm64) that is 64 bits of jiffies, so an
  * ancient stamp can never compare young. */
+/* The session of the slot's source: the GPU's RUSD link for the built-in
+ * GSP-RM provider (a relink or a GSP-RM teardown starts another, or none),
+ * 0 for a provider of its own. A dated value (src_deadline_ns not 0) read
+ * in another session than the current one came from a firmware that no
+ * longer writes the buffer and is not served. Needs no lock. */
+static u32 nv_rs_hwmon_session(const struct nv_rs_hwmon_slot *slot)
+{
+    return slot->poll_fn ? 0 : nv_rs_ga10x_hwmon_session(slot->gpu_id);
+}
+
 static bool nv_rs_hwmon_age_fresh(unsigned long stamp, u64 src_deadline_ns)
 {
     unsigned long ttl = nv_rs_hwmon_live_ttl_jiffies(READ_ONCE(hwmon_poll_ms));
@@ -317,6 +333,7 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
     unsigned long stamp;
     u64 src_deadline_ns;
     u64 seq_before[NV_RS_HWMON_LIVE_COUNT];
+    u32 session;
     nv_rs_hwmon_poll_fn poll_fn;
     void *poll_cookie;
     u32 gpu_id;
@@ -362,6 +379,9 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
     spin_unlock_irqrestore(&slot->sample_lock, flags);
     rc = poll_fn ? poll_fn(poll_cookie, &sample)
                  : nv_rs_ga10x_hwmon_poll(gpu_id, &sample);
+    /* the built-in provider's session cannot change while the RM API lock is
+     * held, so it is the one the sample was read in */
+    session = poll_fn ? 0 : nv_rs_ga10x_hwmon_session(gpu_id);
     if (READ_ONCE(slot->removing)) {
         if (rc != 0 && rc != -ENODEV) {
             spin_lock_irqsave(&slot->sample_lock, flags);
@@ -423,6 +443,7 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
             nv_rs_hwmon_apply_sample(slot, &s);
             slot->live_stamps[i] = stamp;
             slot->live_src_deadline_ns[i] = src_deadline_ns;
+            slot->live_session[i] = session;
         } else {
             atomic_andnot(bit, &slot->valid_mask);
         }
@@ -447,6 +468,7 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
         if (slot->limits_live) {
             slot->limits_stamp = stamp;
             slot->limits_src_deadline_ns = src_deadline_ns;
+            slot->limits_session = session;
         }
     } else {
         /* A failed poll gives no current measurement of live limits. */
@@ -535,13 +557,16 @@ static int nv_rs_hwmon_read_live(struct nv_rs_hwmon_slot *slot, int idx,
     unsigned long stamp;
     u64 src_deadline_ns;
     unsigned long flags;
-    u32 mask;
+    u32 mask, session;
     long value = 0;
 
     nv_rs_hwmon_maybe_refresh(slot);
     if (READ_ONCE(slot->removing))
         return -ENODATA;
     spin_lock_irqsave(&slot->sample_lock, flags);
+    /* Read under sample_lock: a publication tagged with a newer session
+     * cannot land between this lookup and the compare below. */
+    session = nv_rs_hwmon_session(slot);
     if (READ_ONCE(slot->removing)) {
         spin_unlock_irqrestore(&slot->sample_lock, flags);
         return -ENODATA;
@@ -575,7 +600,8 @@ static int nv_rs_hwmon_read_live(struct nv_rs_hwmon_slot *slot, int idx,
         value = atomic_read(&slot->pstate);
         break;
     }
-    if (!(mask & bit) || !nv_rs_hwmon_age_fresh(stamp, src_deadline_ns)) {
+    if (!(mask & bit) || !nv_rs_hwmon_age_fresh(stamp, src_deadline_ns) ||
+        (src_deadline_ns && slot->live_session[idx] != session)) {
         /* A stale channel stays invalid: clear its valid bit so a
          * jiffies wraparound cannot revive an ancient reading. The
          * clear happens inside the same critical section that
@@ -605,13 +631,16 @@ static int nv_rs_hwmon_read_limit(struct nv_rs_hwmon_slot *slot, u32 bit,
 {
     unsigned long flags;
     long value;
+    u32 session;
 
     nv_rs_hwmon_maybe_refresh(slot);
     if (READ_ONCE(slot->removing))
         return -ENODATA;
     spin_lock_irqsave(&slot->sample_lock, flags);
+    session = nv_rs_hwmon_session(slot); /* under sample_lock, as above */
     if (slot->limits_live &&
-        !nv_rs_hwmon_age_fresh(slot->limits_stamp, slot->limits_src_deadline_ns))
+        (!nv_rs_hwmon_age_fresh(slot->limits_stamp, slot->limits_src_deadline_ns) ||
+         (slot->limits_src_deadline_ns && slot->limits_session != session)))
         atomic_andnot(NV_RS_HWMON_LIMIT_BITS, &slot->valid_mask);
     if (!((u32)atomic_read(&slot->valid_mask) & bit)) {
         spin_unlock_irqrestore(&slot->sample_lock, flags);
@@ -839,6 +868,7 @@ int nv_rs_hwmon_register_dev_poll(struct device *dev, u32 gpu_id,
     slot->last_poll_jiffies = 0;
     memset(slot->live_stamps, 0, sizeof(slot->live_stamps));
     memset(slot->live_src_deadline_ns, 0, sizeof(slot->live_src_deadline_ns));
+    memset(slot->live_session, 0, sizeof(slot->live_session));
     memset(slot->pub_seq, 0, sizeof(slot->pub_seq));
     atomic_set(&slot->valid_mask, 0);
     atomic_set(&slot->temp_mc, 0);
@@ -855,6 +885,7 @@ int nv_rs_hwmon_register_dev_poll(struct device *dev, u32 gpu_id,
     slot->limits_live = false;
     slot->limits_stamp = 0;
     slot->limits_src_deadline_ns = 0;
+    slot->limits_session = 0;
     slot->observing = false;
     INIT_DELAYED_WORK(&slot->observe_work, nv_rs_hwmon_observe_fn);
 
