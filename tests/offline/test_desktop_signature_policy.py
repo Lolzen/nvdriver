@@ -68,7 +68,7 @@ class CommandLinePolicyTests(unittest.TestCase):
             with self.subTest(cmdline=cmdline):
                 self.assertIsNotNone(enforcing_argument(cmdline))
         for cmdline in ("ro quiet", "module.sig_enforce=0", "module.sig_enforce=n", "module.sig_enforce=off",
-                        "module.sig_enforce=", "xmodule.sig_enforce=1", "*"):
+                        "module.sig_enforce=", "xmodule.sig_enforce=1", "'*'"):
             with self.subTest(cmdline=cmdline):
                 self.assertIsNone(enforcing_argument(cmdline))
 
