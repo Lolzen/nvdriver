@@ -13,9 +13,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(sandbox_works(), "requires bubblewrap and a usable namespace")
 class DesktopInstallModules(unittest.TestCase):
-    def exercise(self, missing=None):
+    def exercise(self, missing=None, initramfs=True):
+        """No /etc/os-release: the generic GRUB path, whose entries name the kernel's initramfs in /boot."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
+            (work / "boot").mkdir()
+            if initramfs:
+                (work / "boot/initramfs-test-kernel.img").touch()
             installed = work / "modules/test-kernel/updates/nvidia-rs"
             installed.mkdir(parents=True)
             signed = work / "signed"
@@ -44,6 +48,7 @@ class DesktopInstallModules(unittest.TestCase):
                  "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                  "--symlink", "usr/lib64", "/lib64", "--dev", "/dev",
                  "--bind", tmp, "/work", "--bind", str(work / "modules"), "/usr/lib/modules",
+                 "--bind", str(work / "boot"), "/boot",
                  # systemd (tools/desktop_release.sh, nv_rs_init_system); /run also holds the install lock
                  "--dir", "/run/systemd/system",
                  "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
@@ -64,6 +69,14 @@ class DesktopInstallModules(unittest.TestCase):
         result, contents, signed = self.exercise(missing)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(missing, result.stderr)
+        self.assertEqual(contents, {r: "previous " + r for r in DESKTOP_MODULES})
+        self.assertIsNone(signed)
+
+    def test_missing_initramfs_stops_before_anything_is_signed_or_replaced(self):
+        # The entries name the initramfs: without it the install stops while the earlier entries are still offered.
+        result, contents, signed = self.exercise(initramfs=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no initramfs for test-kernel", result.stderr)
         self.assertEqual(contents, {r: "previous " + r for r in DESKTOP_MODULES})
         self.assertIsNone(signed)
 
