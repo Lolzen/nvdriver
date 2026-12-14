@@ -140,6 +140,19 @@ fn cpu_rm_reserved_goes_off_the_last_unprotected_region_64k_aligned() {
         p.total(0, 0x3_0000),
         (p.usable - 0x3_9000) - reserved_heap(p.usable - 0x3_9000, 0)
     );
+    // the whole usable memory within a page above the carve: the page-rounded carve passes `usable`, and the total is
+    // 0 instead of an underflow
+    let tight = [region(0, 0x3_0000, 0, 0)];
+    let p = PmaRegions::of(&tight).unwrap();
+    assert_eq!((p.usable, p.cpu_rm_carve(0x3_0000)), (0x3_0001, 0x3_0001));
+    assert_eq!(p.total(0, 0x3_0000), 0);
+    // what is left of the last region, `last - carve`, a page above `usable` and as large as the reserved heap
+    // sized for `usable`: the heap fits the region but not `usable`, and the total is 0 instead of an underflow
+    let above = [region(0, 0x4_0000, 0, 0)];
+    let p = PmaRegions::of(&above).unwrap();
+    assert_eq!(p.cpu_rm_carve(0x3_0000), 0x3_0001);
+    assert_eq!(reserved_heap(0xf001, 0), 0x1_0000);
+    assert_eq!(p.total(0, 0x3_0000), 0);
     // a region too small for it: nothing is taken
     let small = [region(0, 0xffff, 0, 0)];
     assert_eq!(PmaRegions::of(&small).unwrap().cpu_rm_carve(0x3_0000), 0);
