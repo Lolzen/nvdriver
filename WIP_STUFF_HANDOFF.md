@@ -9,7 +9,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 | Zuletzt aktualisiert | 2026-12-13 (master `1f37320d` mit #1505 gemergt; PR-Stände der anderen Sitzung und modeset-bridge `4ef7ac6d` integriert) |
 | Basis | `master` `1f37320d` (Upstream, Stand 2026-12-13: #1181, #1422, #1445, #1505) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
-| Nächster Schritt | **Nutzer:** `nvd25` unter nvdriver (Build `wip-stuff2` ab `d208efda`, Gate grün), dann nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (Zero-FB-Fix wartet auf `nvd25`; CPU-RM-Reserved 0x30000 umsetzen), Xid-31-Zahl beim HMM-Abbruch (Stock 1, wir 54–106), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
+| Nächster Schritt | **Nutzer:** nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (unten durch Zero-FB-Fix geschlossen, `nvd25`; offen: CPU-RM-Reserve 0x30000 und Regionsende ohne Reserve/internen Heap), Xid-31-Zahl beim HMM-Abbruch (Stock 1, wir 54–106), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -400,6 +400,10 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **`nvd25` unter nvdriver:** Regionsanfang = Stock (Zero-FB-Fix wirkt), Heap +0x30000 (CPU-RM-Reserve offen),
+  Regionsende +0x5e80000 (Stock nimmt reservierten Heap und Reserve heraus). `pr/modeset-bridge-615-v2` gegen master
+  #1513 gemergt (`58247aa7`, Review-Gate 49194392827). `pr/uvm-hmm-h1`..`h4` haben denselben Makefile-Konflikt mit
+  #1513 (nicht angefasst).
 - **Stock-Vergleich nvdiag 25/17/24 ausgewertet** (`WIP_EVIDENCE.md` Log): Heap-Referenz stabil, Stock-CPU-RM-Reserve
   0x30000 bestätigt; NVENC/NVDEC byte-gleich mit nvdriver; HMM-Abbruch: Stock 1 Xid-31-Zeile (von GSP-RM über
   `OS_ERROR_LOG`), nvdriver 54–106 eigene. Gate `wip-stuff2` `d208efda` (Run 49192841288) grün.

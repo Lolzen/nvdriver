@@ -52,6 +52,18 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[HW] nvdiag 25 unter nvdriver (Desktop), Zero-FB-Fix:** Build `wip-stuff2` ab `d208efda` (Repo HEAD `ba600767`),
+  srcversion `2D6277874FD648B1D3A55AD`, geladene = Repo-srcversion. Quelle: `nvrs-diag25.tar.gz`.
+  - Region (`FB_GET_FB_REGION_INFO`) 0x65a0000..0x5f242ffff: **Anfang = Stock** (vorher 0x64e0000, −0xC0000). Das
+    Flag `RESERVE_ZERO_FB_ADDR_AS_REGION` erklärt die untere Lücke also vollständig.
+  - Heap (CUDA `total_mem`, `FB_INFO` 0x9) 0x5e6040000 = Stock **+0x30000** (vorher +0xF0000): Rest = Stock-CPU-RM-
+    Reserve 0x30000 (Stock `fb_stats.cpu.reserved` = 196608), noch nicht umgesetzt. `RESULT DIFF` erwartet.
+  - Regionsende weicht weiter ab: nvdriver 0x5f242ffff, Stock 0x5ec5affff, Differenz 0x5e80000 = reservierter Heap
+    0x5e50000 + 0x30000. Stock nimmt Reserve und internen Heap aus der Region heraus (`mem_mgr_ctrl.c:642`).
+  - `FB_STATS` (Stock: `fb_stats`) liefert unter nvdriver Status 0xffff (nicht umgesetzt), daher `probe_fb_stats`
+    rc 2; Region und `FB_INFO` gültig. Zweiter Stock-Lauf (`nvrs-diag25-stock`, HEAD `43ac2d60`) = erster.
+  - Konsole: efifb 3072k wie Stock, danach `nvidia-drmdrmfb` fb0.
+
 - **[T] Stock-Vergleichsläufe nvdiag 25, 17, 24 im Stock-Desktop (615.71.09 Stock, nach dem Gate von `d208efda`):**
   Quelle: `nvrs-diag25-stock.tar.gz`, `nvrs-diag17-stock.tar.gz`, `nvrs-diag24-stock.tar.gz` (UUIDs maskiert).
   - **25 (Heap):** Region 0x65a0000..0x5ec5affff, Heap (CUDA `total_mem`) 0x5e6010000 = alte Referenz; `RESULT PASS`
