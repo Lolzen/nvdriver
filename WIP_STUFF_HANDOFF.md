@@ -134,7 +134,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/gmc-zero-fb-region-v2` | `875bbccd` (von master `ea6208e6`; Konflikt nur Nachbarschaft zu #1409, beide Felder behalten; Review-Gate 49297839304) | `RESERVE_ZERO_FB_ADDR_AS_REGION` als HAL-Default (TU10x/TU11x/GA10x/AD10x) | `pr/gmc-zero-fb-region` `edba4c42` | Upstream #1568 |
 | `pr/ga10x-gmcapi-boot-v2` | `64a6fc57` (auf master neu aufgesetzt, Force-Push mit OK; Fixes `81847695`, `64a6fc57`) | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
 | `pr/modeset-bridge-615-v2` | `03728262` (+ master `1f37320d`; Fixes `0aba6d48`, `68ff943e`, `2a8bd408`, `4ef7ac6d`, `03728262`) | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
-| `pr/desktop-boot-615-v2` | `a4daa9e6` (Upstream **#1571**, ohne `fix/stage1-extra-args`; Review-Gate gegen master `d801036d` Run 49309770555 grün) | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
+| `pr/desktop-boot-615-v2` | `7c314013` (Upstream **#1571**, ohne `fix/stage1-extra-args`; CodeRabbit-Fix, Review-Gate gegen master `d801036d` Run 49317220006 grün) | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
 | `pr/gsp-rpc-events-per-release-v2` | `c0466c07` (+ master) | GSP-RPC-Events je Release | `pr/gsp-rpc-events-per-release` `42d3dfc3` (#964) | siehe unten |
 | `pr/disp-event-actions-v2` | `547055ef` (+ master) | NvDispApi `0xc3700901` CPU-seitig | `pr/disp-event-actions` `1f775cdf` | gestapelt auf `pr/gsp-rpc-events-per-release-v2`, unverändert |
 | `pr/uvm-map-confirmed-v2` | `1ae9c85c` | nur noch: MMU-v1-PTE-Adressgrenze (`pte_addr_fits`), Maxwell | `pr/uvm-map-confirmed` `12ab5610` (#980) | Rest steckt anders in #811 (Window, bestätigte Clears, Retirement) |
@@ -407,6 +407,17 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **#1571 CodeRabbit-Runde 1 (`7c314013`):** `NV_RS_ALLOW_UNSIGNED=1` prüft jetzt auch die Kommandozeilen der
+  Einträge, die die Module laden (`nv_rs_cmdline_enforces_signatures`: `module.sig_enforce` nackt/kstrtobool-wahr,
+  bool_enable_only, `lockdown=integrity|confidentiality`; Installer: `GRUB_CMDLINE_LINUX*` + veröffentlichtes Menü +
+  `42_nvidia_rs`; Reload: veröffentlichte Einträge) und bricht vor jeder Änderung ab. Einträge ohne Boot-Hook
+  (abgebrochenes Uninstall) werden wie fremde zurückgezogen. Bridge-`MODULE_VERSION` aus `NV_RS_MODESET_RELEASE`
+  steckt in #1482 (`d3f95f79`): Abhängigkeit, kein Code in #1571. Gate 49317220006 grün auf
+  `review/desktop-boot-615-v2` (`5f3a6969`). **Achtung:** die bwrap-Sandbox-Tests (Desktop-Installer/-Reload,
+  alt wie neu) werden auf dem GitHub-Runner übersprungen (kein nutzbarer User-Namespace); gelaufen sind nur die
+  Parser-Tests. In `wip-stuff2` gemergt (Konflikt nur im Kopfkommentar von `reload_stage1.sh`, `NV_RS_EXTRA_ARGS`
+  behalten). Verwaister Remote-Branch `fix-tmp-desktop-boot` (= `7c314013`, versehentlich gepusht) — Löschen über
+  den Proxy nicht erlaubt, Nutzer löscht ihn.
 - **Zwei neue Upstream-PRs (Nutzer):** #1570 `pr/gmc-hwmon-v2` (`48a8a38e`) und #1571 `pr/desktop-boot-615-v2`
   (`a4daa9e6`). Review-Branches `review/gmc-hwmon-v2`, `review/desktop-boot-615-v2` = PR + master `d801036d` +
   `review/general` (kein `32b066d1`, master hat #1526), Gates 49309746952 / 49309770555 grün. Offene Upstream-PRs
