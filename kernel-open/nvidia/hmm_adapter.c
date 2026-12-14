@@ -54,6 +54,11 @@ static bool nv_rs_hmm_invalidate(struct mmu_interval_notifier *mni, const struct
 {
     if (range->event == MMU_NOTIFY_SOFT_DIRTY || range->event == MMU_NOTIFY_RELEASE)
         return true;
+    /* The driver's own migrations do not invalidate its mappings (stock hmm_invalidate, uvm_hmm.c:447-449, 615.71.09):
+     * the migration updates them itself. NULL owner (no device-private support) never matches a range's owner. */
+    if ((range->event == MMU_NOTIFY_MIGRATE || range->event == MMU_NOTIFY_EXCLUSIVE) &&
+        nv_rs_hmm_devmem_owner_id() && range->owner == nv_rs_hmm_devmem_owner_id())
+        return true;
     if (!mmu_notifier_range_blockable(range))
         return false;
     mutex_lock(&nv_rs_hmm_mutex);
