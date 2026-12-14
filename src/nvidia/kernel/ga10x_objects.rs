@@ -3416,6 +3416,8 @@ mod tests {
                     instblk: inst,
                     instblk_aperture: INST_BLOCK_APERTURE_VIDEO_MEMORY,
                     cpu_writes_notifier: true,
+                    // queued after the channel registered (its `rc_seq` is 0)
+                    seq: 1,
                     ..ga10x_gsp::RcRecord::default()
                 };
                 let without = rc_target(g, &rc);
