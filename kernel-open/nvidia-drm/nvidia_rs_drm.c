@@ -894,10 +894,12 @@ static vm_fault_t nv_rs_gem_bar1_vm_fault(struct vm_fault *vmf)
 	if (page_offset >= (mem->size >> PAGE_SHIFT))
 		goto out;
 
-	/* Sleepable lock shared with revocation: vmf_insert_pfn() can allocate PTEs with
-	 * GFP_KERNEL, and holding bar1_lock across both the revoked check and PFN insertion
-	 * ensures kms_zap_mem_bar1_revokers() cannot complete unmap_mapping_range() before
-	 * an in-flight insertion finishes. */
+	/* The PTE is installed inside the section, so the GPU's removal, which zaps the mappings only after it
+	 * waited for every section, leaves no PTE to a static BAR1 page behind. For a dynamic BAR1 mapping the
+	 * sleepable lock is shared with its revocation as well: vmf_insert_pfn() can allocate PTEs with
+	 * GFP_KERNEL, and holding bar1_lock across both the revoked check and PFN insertion ensures
+	 * kms_zap_mem_bar1_revokers() cannot complete unmap_mapping_range() before an in-flight insertion
+	 * finishes. */
 	mutex_lock(&mem->bar1_lock);
 	if (!mem->bar1_revoked && mem->bar1_phys)
 		ret = vmf_insert_pfn(vma, vmf->address,
@@ -1023,17 +1025,13 @@ static int nv_rs_gem_mmap_nvkms(struct drm_gem_object *obj, struct nv_rs_gem_obj
 			vma->vm_flags |= VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP;
 #endif
 			vma->vm_page_prot = pgprot_writecombine(vm_get_page_prot(vma->vm_flags));
-			if (nv_gem->kms_mem->bar1_cookie) {
-				/* Keep `vma->vm_pgoff` rooted at `obj->vma_node` so
-				 * `unmap_mapping_range` zaps every VMA on BAR1 revocation. */
-				vma->vm_ops = &nv_rs_gem_bar1_vm_ops;
-				return 0;
-			}
-			vma->vm_pgoff = rel_pgoff;
-			return io_remap_pfn_range(vma, vma->vm_start,
-						  (nv_gem->kms_mem->bar1_phys >> PAGE_SHIFT) +
-						  rel_pgoff,
-						  size, vma->vm_page_prot);
+			/* Static and dynamic BAR1 alike, as stock (615.71.09
+			 * nvidia-drm-gem-nvkms-memory.c:113-147): the BAR1 page goes in by its PFN from the
+			 * fault (nv_rs_gem_bar1_vm_fault), and `vma->vm_pgoff` stays rooted at `obj->vma_node`,
+			 * so unmap_mapping_range() reaches every VMA, both on a dynamic BAR1 revocation and on
+			 * the GPU's removal (nv_rs_drm_detach_kms), before the video memory goes. */
+			vma->vm_ops = &nv_rs_gem_bar1_vm_ops;
+			return 0;
 		}
 		if (!nv_gem->kms_mem->pages)
 			return -EINVAL;
@@ -3938,9 +3936,14 @@ static void nv_rs_drm_detach_kms(struct nv_rs_drm_device *nv_dev)
 		 * finds no device and gets SIGBUS */
 		if (nv_gem->kms_mem)
 			nv_rs_gem_zap_mappings(&nv_gem->base);
-		if (nv_gem->kms_mem && !nv_gem->kms_mem->is_vidmem && nv_gem->kms_mem->pages) {
-			/* an exported DMA-BUF's importer or a kernel vmap may still use these pages: they stay with
-			 * the object until its final release, the device-bound parts go now */
+		if (nv_gem->kms_mem &&
+		    (nv_gem->kms_mem->is_vidmem ?
+		     nv_gem->kms_mem->kmap_addr && !nv_gem->kms_mem->bar1_cookie :
+		     nv_gem->kms_mem->pages != NULL)) {
+			/* an exported DMA-BUF's importer or a kernel vmap may still use these pages, or the kernel's
+			 * write-combined BAR1 mapping of video memory (nv_rs_gem_vmap_locked): they stay with the
+			 * object until its final release, as stock iounmaps that mapping only there (615.71.09
+			 * nvidia-drm-gem-nvkms-memory.c:39-47); the device-bound parts go now */
 			nv_kms.disown_memory(kms, nv_gem->kms_mem);
 			nv_gem->kms_disowned = true;
 		} else {
