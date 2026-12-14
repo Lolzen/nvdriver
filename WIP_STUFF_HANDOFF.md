@@ -201,7 +201,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-0 | Build, Tests, Gate | A + N | ☑ auf `wip-stuff`; für `wip-stuff2` neu |
 | 615-1 | Compute-Trial 615 | N | ☑ [HW] |
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), **CPU-RM-Reserved 0x30000 offen**; `cuInit` 999 im Desktop |
-| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ☑ [HW] (`nvt24`, 2026-12-14) + Host-Fixture [OFF]; H4 ◐ (`pr/uvm-hmm-h4`, `reports/hmm-rea` §12: H4a und H4b Teil 1 Code ohne Aufrufer, Gate grün; H4b Teil 2/3, H4c–H4e offen); H5 offen |
+| 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ☑ [HW] (`nvt24`, 2026-12-14) + Host-Fixture [OFF]; H4 ◐ (`pr/uvm-hmm-h4`, `reports/hmm-rea` §12: H4a, H4b Teil 1+2 Code ohne Aufrufer, Gate grün; H4b Teil 3, H4c–H4e offen); H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
 | 615-4 | Desktop Spur A | A, dann N | ◐ [HW] A1 Bild auf allen Ausgängen ☑ (nvdiag 18, `02504067`); **Befund: DP-2 bleibt nach Monitor-aus/DPMS dunkel; nvdiag 19 (Teil): Abziehen kommt bei NVKMS nicht an** (Hotplug-Zustellung, Trace fehlt); offen: Hotplug, Entladen, Suspend (nvdiag 19–22); A3 verschoben (Stage 2 nur 580, bis Stage 2 je Release) |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA, mpv-Vulkan, VDPAU, NVDEC ☑ (2026-12-13; NVDEC zero-copy fehlt nur dem Void-mpv-Build); offen: Spur-A2-Benchmarks |
@@ -427,8 +427,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   CeUtils-Layout wie Stock CPU-RM (`_ceutilsSubmitPushBuffer`, `channelFillCePb`, `channelFillGpFifo`,
   `channelWaitForFinishPayload`): 0x64-Byte-Block je GPFIFO-Eintrag, GP_PUT in USERD, Work-Submit-Token an
   `NOTIFY_CHANNEL_PENDING` (BAR0 0xB80090, Turing bis Ada; Hopper+ abgelehnt), Warten auf die Finish-Payload (4 s).
-  Noch ohne Aufrufer und ohne gebundene `KchanConfig`, der Kanal wird also weiter nie gebaut. Gate läuft
-  (`review/uvm-hmm-h4` `451181c4`). Danach H4b Teil 3: Grafikspeicher-Blöcke für HMM und die `KchanConfig`.
+  Noch ohne Aufrufer und ohne gebundene `KchanConfig`, der Kanal wird also weiter nie gebaut. Gate grün
+  (Run 49189716466, `451181c4`, mit den `ce_copy`-Tests). Nächster Schritt: H4b Teil 3, Grafikspeicher-Blöcke für
+  HMM und die `KchanConfig` des HMM-Kanals.
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
