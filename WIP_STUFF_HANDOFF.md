@@ -403,6 +403,19 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **Modeset-PR, drei Major-Findings (Review, inline + Architektur):** Branch `review/modeset-bridge-majors` (Basis
+  `pr/modeset-bridge-615-v2` `58247aa7`, kein `32b066d1`, Basis ohne `0433e69f`), Gate 49207312175.
+  `b8a26f39` Ops-Tabelle versioniert: Export `nv_rs_kms_get_ops_v2(ops, size, version)`, `NV_RS_KMS_OPS_VERSION` 2,
+  Aufrufer-Makro `nv_rs_kms_get_ops(&ops)`; gemischte Builds laden nicht (Symbolname) bzw. werden vor jedem Schreiben
+  abgewiesen. `6059f7fa` Removal entzieht Datei-Referenzen: GPU-Markierung „removing" (Remove-Callback, Probe löscht
+  sie), `kms_open_device` (Fast- und Slow-Path) und `kms_dev_get` verweigern, nach dem DRM-Remove wird jedes
+  Modeset-Datei-Gerät der GPU wie FREE_DEVICE freigegeben (`nv_rs_modeset_files_mutex`, Reihenfolge files_mutex ->
+  owner_lock -> f->lock -> kms_lock); ALLOC_DEVICE prüft die Markierung unter f->lock vor dem Veröffentlichen.
+  Abweichung von Stock bewusst (Stock-NVKMS lässt Clients offen, nv-pci wartet). `b9d81efb` BAR1-Kernel-vmaps
+  gezählt (pro DRM-Gerät, vmap/vunmap), Removal wartet nach SRCU auf 0, Videospeicher wird nie disowned
+  (`kms_disown_memory` gibt ihn frei), `prefer_shadow = 1` wie Stock (drv.c:360), DMA-BUF-Export von Videospeicher
+  ohne Importer-vmap (kopierte dma_buf_ops, eigener `gem_prime_import` erkennt sie für Self-Import).
+  Nach grünem Gate: `pr/modeset-bridge-615-v2` auf `b9d81efb` vorspulen.
 - **Kommentar-Fixes Konsole 0x300000:** `review/fb-heap-gmc-stock-reserve-v2-console` (Fix `28a8cca8`) und
   `review/gmc-console-mem-size-v2` (Fix `352f3e3f`). Erste Gates rot durch den fälschlich gepickten `32b066d1`
   (Basis `6a82d2f0`), revertiert; neue Gates 49200147152/49200153124. Gate `wip-stuff2` `97c9a3ba` (master #1513
