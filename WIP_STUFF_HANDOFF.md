@@ -91,7 +91,10 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   GMCAPI-Bootversuchs (`src/nvidia/kernel/ga10x_boot_tests.rs`). Jeder `review/<pr-branch>` bekommt nach den Fix-Commits
   einen Merge von `review/general` obendrauf, dann den Gate. Bei Grün wird der PR-Branch nur auf den letzten
   Fix-Commit vorgespult (nicht auf den Merge), damit weder die Workflow-Änderung noch die Tests im PR landen. Neue
-  allgemeine Tests kommen auf `review/general`.
+  allgemeine Tests kommen auf `review/general`. Den master-Testfix `32b066d1` (close wiederholt `free_client`)
+  nur auf Review-Branches picken, deren Basis das Wiederholen schon hat (master ab `0433e69f`); auf Basis `6a82d2f0`
+  macht er `rmapi_close_invalidates_fast_nonstall_snapshot_before_gsp_route_teardown` rot (1 statt 2, danach
+  PoisonError in drei Folgetests; Runs 49195362721/49195364702).
 - **Hardware:** keine Aktion durch den Agenten (kein Neustart, kein GPU-Reset, kein mmiotrace). Alle Läufe macht der
   Nutzer.
 - **Treiberlogik nie raten:** ohne REA MCP ist der Stock-OGKM-Quellcode (615: `kernel-open/`, `src/nvidia/`) der Beleg,
@@ -400,6 +403,19 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **Kommentar-Fixes Konsole 0x300000:** `review/fb-heap-gmc-stock-reserve-v2-console` (Fix `28a8cca8`) und
+  `review/gmc-console-mem-size-v2` (Fix `352f3e3f`). Erste Gates rot durch den fälschlich gepickten `32b066d1`
+  (Basis `6a82d2f0`), revertiert; neue Gates 49200147152/49200153124. Gate `wip-stuff2` `97c9a3ba` (master #1513
+  über modeset-bridge) grün (49195270420); `pr/modeset-bridge-615-v2` auf `58247aa7` vorgespult.
+- **CPU-RM-Reserve abgeleitet (OGKM 615):** `memmgrPreInitReservedMemory_GM107`: Display-Instmem 0x10000 (GSP-Client
+  mit KernelDisplay), BAR1/BAR2-Instanzblock je 0x1000, BAR2-PDs (FWCLIENT: nur CPU-sichtbar, 32 MiB,
+  `BUS_BAR2_APERTURE_MB`; GMMU v2: 4 Verzeichnisebenen je 4 KiB, v3: 5) 0x4000, BAR2-PTs 16 x 4 KiB = 0x10000;
+  Summe 0x26000, `memmgrInitReservedMemory_GM107` rundet auf 64 KiB = **0x30000** = Stock [O]. Platz: oben im letzten
+  nicht reservierten, nicht geschützten Bereich, dann `fbUsableMemSize -= 0x30000`; der reservierte Heap wird danach
+  aus `fbUsableMemSize` berechnet (gleiches Ergebnis 0x5e50000) und oben aus dem schnellsten passenden Bereich
+  geschnitten (`memmgrRegionSetupCommon`). `FB_GET_FB_REGION_INFO` beantwortet die Stock-CPU-RM selbst und lässt
+  reservierte und interne Heap-Bereiche weg (`mem_mgr_ctrl.c:642`); nvdriver reicht die Abfrage an GSP-RM weiter.
+  Umsetzung auf `pr/fb-heap-cpu-rm-reserved` (von `28a8cca8`) begonnen.
 - **`nvd25` unter nvdriver:** Regionsanfang = Stock (Zero-FB-Fix wirkt), Heap +0x30000 (CPU-RM-Reserve offen),
   Regionsende +0x5e80000 (Stock nimmt reservierten Heap und Reserve heraus). `pr/modeset-bridge-615-v2` gegen master
   #1513 gemergt (`58247aa7`, Review-Gate 49194392827). `pr/uvm-hmm-h1`..`h4` haben denselben Makefile-Konflikt mit
