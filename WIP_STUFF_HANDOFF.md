@@ -413,7 +413,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   Invalidierung (PTEs, ein TLB-Invalidate, dann DMA), Baum-Abbau, Sequenzprüfung im Durchlauf. Dabei gefundene
   Altlasten von H0/H3 behoben: Kernel-Unit-Stubs (`tests/kernel-unit/ffi.c`), `DEFINE_RAW_SPINLOCK` in `pci_mock.h`
   (`test_pci_bridge`). master `cb9e2f66` gemergt (`30f5e2ec`, nur `-u`-Liste). H4-Plan §12 (`5325e4c5`), H4a
-  Device-Private-Pagemap ohne Aufrufer (`6b612dd7`, Gate läuft). Nächster Schritt: H4b (Grafikspeicher-Blöcke, CE-Kopie).
+  Device-Private-Pagemap ohne Aufrufer (`6b612dd7`, Gate grün). H4b-Plan §12.5 (`6ba19751`). Nächster Schritt: H4b
+  Teil 1, CE-Kopier-Kodierung für `AMPERE_DMA_COPY_B` aus der Stock-UVM-HAL (`uvm_turing_ce.c:248-309`,
+  `uvm_ampere_ce.c:60-116`), danach Absetzen/Warten auf dem Kernel-CE-Kanal (erster Nutzer von `ga10x_kchan::build`).
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad

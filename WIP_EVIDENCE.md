@@ -62,6 +62,8 @@ für `wip-stuff2`.
   `989fff36` grün (7 Jobs; `offline python tests` mit `test_uvm_hmm_blocks`, Kernel-Unit-Tests, `test_pci_bridge`);
   mit master `cb9e2f66`: Run 49184939766 auf `9b98dfcd` grün. Kein [HW]-Beleg: nur Host-Code, der Treiber ändert sich
   nicht.
+- **[OFF] HMM H4a (Device-Private-Pagemap, ohne Aufrufer), `pr/uvm-hmm-h4` `6b612dd7`:** Review-Gate Run 49185794383
+  auf `review/uvm-hmm-h4` `2acfb4f7` grün. Kein Verhalten geändert (kein Aufrufer).
 
 - **[OFF] Gate `wip-stuff2` `7f553869`** (master `cb9e2f66`, modeset-bridge `b666d709`): Run 49183958068 grün.
   Die [HW]-Belege vom 2026-12-14 gelten für den Treiber-Code `f3b0c627`; neu hinzu kommt nur master #1503 (GV100-HBM)
