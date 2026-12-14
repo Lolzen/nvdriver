@@ -194,8 +194,9 @@ These apply to the native modeset/DRM stack only, not to stock `nvidia-modeset.k
   - Stock nvidia-drm hands such an importer its write-combined BAR1 mapping (615.71.09 `nvidia-drm-gem-nvkms-memory.c:289-339`).
   - Why: dma-buf has no way to withdraw a kernel mapping an importer holds (`move_notify` covers attachments, not `vmap`). An importer's BAR1 address could then outlive the GPU's removal for as long as the importer's userspace keeps the buffer. Alternatively the removal would have to wait for that userspace.
   - The native stack instead frees video memory only after every kernel BAR1 mapping of it has been given back (`nv_rs_drm_detach_kms`). It allows such mappings only to this device's own DRM clients, which hold them for a single access.
-  - Exports of system memory, and this device's own kernel mappings (fbdev), are unaffected.
+  - Exports of system memory are unaffected. This device's own kernel mappings (fbdev) are unaffected for video memory with a static BAR1 mapping.
   - Restoring the capability needs a revocation contract with the importer that the dma-buf API does not provide.
+  - Video memory that only got a revocable dynamic BAR1 window (`bar1_cookie` set, when neither RM nor the static BAR1 range covers it, e.g. a small BAR1 without resizable BAR) has no kernel mapping at all: `nv_rs_gem_vmap_locked()` returns `-EOPNOTSUPP`, for this device's own clients (fbdev) as well. Stock maps such memory for the kernel too (615.71.09 `__nv_drm_gem_nvkms_map`, `nvidia-drm-gem-nvkms-memory.c:175`). This refusal predates the PRIME change.
 - **A GPU's removal frees the devices that open `/dev/nvidia-modeset` files hold.**
   - Stock NVKMS leaves its clients to userspace, and stock `nv_pci_remove` waits for them (615.71.09 `nvidia-modeset-linux.c:889-896`).
   - The native stack refuses new device references to a GPU being removed. It frees each file's device on that GPU as `FREE_DEVICE` would, so the removal finishes without userspace closing anything. The file's device handle afterwards behaves like any unknown handle.
