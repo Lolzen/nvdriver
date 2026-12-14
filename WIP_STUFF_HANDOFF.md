@@ -424,6 +424,12 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
     verweigert weiter nur 0x2081/0x2082. Review `review/ga10x-gmcapi-boot-v2-mm`, Gate 49297658687.
   - PR-Branches werden erst nach grünem Gate auf die Merge-Commits vorgespult. HMM h1–h4 (Konflikte Makefile,
     `ga10x_mem.rs`) bleiben bei der anderen Session.
+  - Gates grün: 49297129179 (CPU-RM-v2), 49297839304 (zero-fb-v2), 49297374533 (vblank) -> `pr/gmc-vblank-v2`
+    auf `eeeedae6` vorgespult, 49297658687 (gmcapi-boot) -> `pr/ga10x-gmcapi-boot-v2` auf `4e543dee` vorgespult.
+- **Modeset #1482, CodeRabbit-Minor (fbdev-Aussage in `docs/PARITY_AND_UNLOCKS.md`):** `nv_rs_gem_vmap_locked()`
+  verweigert Videospeicher mit nur dynamischem BAR1-Fenster (`bar1_cookie`) jede Kernel-Abbildung, auch fbdev; Stock
+  bildet ihn ab (`__nv_drm_gem_nvkms_map`, 615.71.09 `nvidia-drm-gem-nvkms-memory.c:175`); Verweigerung seit
+  `5dc9e3fc`. Fix `dd25e196` (nur Doku), Gate 49299221564 grün, PR auf `dd25e196` vorgespult. Antworttexte beim Nutzer.
 - **Modeset-PR, drei Major-Findings (Review, inline + Architektur):** Branch `review/modeset-bridge-majors` (Basis
   `pr/modeset-bridge-615-v2` `58247aa7`, kein `32b066d1`, Basis ohne `0433e69f`), Gate 49207312175.
   `b8a26f39` Ops-Tabelle versioniert: Export `nv_rs_kms_get_ops_v2(ops, size, version)`, `NV_RS_KMS_OPS_VERSION` 2,
