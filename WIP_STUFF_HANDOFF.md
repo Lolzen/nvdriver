@@ -134,7 +134,7 @@ pushen). Der Nutzer öffnet die PRs; Offline-Checks macht jetzt die GitHub-Actio
 | `pr/gmc-zero-fb-region-v2` | `875bbccd` (von master `ea6208e6`; Konflikt nur Nachbarschaft zu #1409, beide Felder behalten; Review-Gate 49297839304) | `RESERVE_ZERO_FB_ADDR_AS_REGION` als HAL-Default (TU10x/TU11x/GA10x/AD10x) | `pr/gmc-zero-fb-region` `edba4c42` | Upstream #1568 |
 | `pr/ga10x-gmcapi-boot-v2` | `64a6fc57` (auf master neu aufgesetzt, Force-Push mit OK; Fixes `81847695`, `64a6fc57`) | NV2082-Allokation, Core-Resume-Deadline, `userspace_init_fs` | `pr/ga10x-gmcapi-boot-review-fixes` `c7c0345a` (#863) | `ce_classes`/`ensure_device_info` aus `master` behalten |
 | `pr/modeset-bridge-615-v2` | `03728262` (+ master `1f37320d`; Fixes `0aba6d48`, `68ff943e`, `2a8bd408`, `4ef7ac6d`, `03728262`) | Bridge zur Stock-`nvidia-modeset.ko` 615; Entfernen wartet wie Stock auf offene Opens/Closes (`nv_rs_modeset_retire_gpu`); 615 als Modeset-Ziel-ABI aus den Profilen | `pr/modeset-bridge-615` `88e8d626` (#1199) | `NV_RS_MODESET_RELEASE` neben `TARGET_STOCK_ABI` (#1360), Konsistenzprüfung; CodeRabbit-Fixes, von CodeRabbit bestätigt (hier gemergt) |
-| `pr/desktop-boot-615-v2` | `7c314013` (Upstream **#1571**, ohne `fix/stage1-extra-args`; CodeRabbit-Fix, Review-Gate gegen master `d801036d` Run 49317220006 grün) | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
+| `pr/desktop-boot-615-v2` | `58f0d613` (Upstream **#1571**, ohne `fix/stage1-extra-args`; CodeRabbit-Runde 2, Review-Gate gegen master `d801036d` Run 49325433299 grün) | Stage-1-Skripte je Release, runit/Void | `pr/desktop-boot-615` `a4818504` (#1200) | `SAVED_MODESET_ARGS` aus `master` + `\|\| return 1` |
 | `pr/gsp-rpc-events-per-release-v2` | `c0466c07` (+ master) | GSP-RPC-Events je Release | `pr/gsp-rpc-events-per-release` `42d3dfc3` (#964) | siehe unten |
 | `pr/disp-event-actions-v2` | `547055ef` (+ master) | NvDispApi `0xc3700901` CPU-seitig | `pr/disp-event-actions` `1f775cdf` | gestapelt auf `pr/gsp-rpc-events-per-release-v2`, unverändert |
 | `pr/uvm-map-confirmed-v2` | `1ae9c85c` | nur noch: MMU-v1-PTE-Adressgrenze (`pte_addr_fits`), Maxwell | `pr/uvm-map-confirmed` `12ab5610` (#980) | Rest steckt anders in #811 (Window, bestätigte Clears, Retirement) |
@@ -407,7 +407,7 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
-- **#1571 CodeRabbit-Runde 2 (`753a2c34`, Gate läuft):** GRUB-Quoting. `nv_rs_cmdline_enforces_signatures` nimmt
+- **#1571 CodeRabbit-Runde 2 (`753a2c34` + Testfix `58f0d613`; Gate 49325433299 grün auf `12ff7de2`, PR-Branch vorgespult, in `wip-stuff2` gemergt):** GRUB-Quoting. `nv_rs_cmdline_enforces_signatures` nimmt
   jetzt den Argumenttext der `linux`-Zeile (Image zuerst) und bildet ihn exakt nach: GRUB-Wortauswertung
   (`script/yylex.l`, `execute.c`), Loader-Kommandozeile (`lib/cmdline.c` `grub_create_loader_cmdline`, BOOT_IMAGE=,
   `\ ' "` escaped, Wort mit Leerzeichen in `"`), Kernel-Split (`next_arg`, `parse_args` bis `--`, isspace inkl.
@@ -416,6 +416,7 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   Zeile nicht mehr per awk-Feldern um. Finding 4: `nv_rs_entries_withdrawn` — anderer Kernel zieht nur bei 615
   zurück (580-Hook lädt aus dem gebooteten Kernel). Neuer reiner Test `test_desktop_entry_withdrawal.py` und
   `GrubCommandLineTests` (laufen auf dem Runner); Sandbox-Tests um Quoting-Fälle erweitert (dort übersprungen).
+  Erster Lauf 49324552405 rot: alter Testfall `*` (jetzt korrekt Pfad-Muster → Status 2) → auf `'*'` geändert.
 - **#1570 CodeRabbit-Runde 1 (`9f69cf38`):** Probenalter nach der blockierenden 0xde-Anfrage gemessen
   (`sampled_ns`); `send_rpc(kernel_only)`: verlorene Antwort einer reinen Kernel-Anfrage setzt weder
   `unconfirmed` noch `dirty` (auch Link-Abo), Objekt-Anfragen tragen nur bestätigte Kernel-Bits, bei Ablehnung
