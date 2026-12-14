@@ -409,6 +409,10 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **615-Reload belegt (nachgetragen):** Das Kernel-Log von nvdiag 17 (2026-12-13) zeigt Teardown (Booter-Unload,
+  WPR2 frei) und neuen Attach mit GSP_INIT im selben Boot, danach Desktop und CUDA. Evidenz-Eintrag 2026-12-14;
+  Zeile „615-4 Sauberes Entladen“ jetzt teilweise belegt, nvdiag 20 bleibt der gezielte Lauf. Antwort an
+  CodeRabbit (#1571, Reload-Finding) verweist darauf.
 - **`pr/uvm-hmm-h4` (`1615fe44`) in `wip-stuff2` gemergt** (Nutzer): HMM H4a–H4e, Modulparameter
   `uvm_hmm_migration` (Standard aus). Konflikt nur in der `-u`-Liste (`src/nvidia/Makefile`), als Vereinigung
   gelöst. Damit läuft nvdiag 26 (`nvt26`/`nvt26n`) auf dem nächsten Build; Gate für `wip-stuff2` angestoßen.

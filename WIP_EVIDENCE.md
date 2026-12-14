@@ -47,7 +47,7 @@ für `wip-stuff2`.
 | Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers (2026-12-14) | `wip-stuff2` `b81865c4` (Zuordnung über die Zeit: Desktop-Sitzung seit `nvt24`, kein Log) | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (zwei Sitzungen, ~15 und ~30 min, ohne gemeldeten Fehler) |
 | 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 (2026-12-14 00:04) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (master-Merge `095e2d66`); vorher belegt für die 3 angeschlossenen DP-Ausgänge; HDMI nicht angeschlossen, nicht geprüft. Rest von A1: Hotplug (19), Entladen (20) |
 | 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
-| 615-4 Sauberes Entladen | — | — | offen → nvdiag 20 |
+| 615-4 Sauberes Entladen | [HW] Kernel-Log von nvdiag 17 (2026-12-13): 615-Teardown und neuer Attach im selben Boot, Desktop danach | Build im Archiv nicht festgehalten (nvdiag ohne `env.txt`) | teilweise belegt (ein Reload, siehe Log 2026-12-13); gezielter Lauf nvdiag 20 offen |
 | 615-4 Suspend ohne / mit Desktop | — | — | offen → nvdiag 21 / 22 (erwartet [ANN]: 22 scheitert, GSP-RM wird beim Resume kalt gebootet) |
 | 615-4 A3 (Stage 2) | — | — | verschoben (Stage 2 nur 580) |
 | 615-5 Spur-A2-Benchmarks | — | — | offen |
@@ -55,6 +55,15 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[HW] 615-Reload im selben Boot (nachgetragen aus dem Archiv `nvrs-diag17.tar.gz` vom 2026-12-13):** Das
+  Kernel-Log zeigt vor dem Fall einen vollständigen Teardown des laufenden Stage-1-Stapels und einen neuen Attach:
+  122,95 s `nvidia-modeset: Unloading`, Bridge entladen, Events gestoppt; 123,12 s `GSP-RM suspended`; 123,15 s
+  `fwsec-sb` Ergebnis 0, `booter-unload: result, WPR2 lo, hi 0 1ffffe00 0` (WPR2-Ende 0, also frei); 123,16 s
+  „GSP-RM stopped cleanly; the next open boots it again“. Dann 123,25 s Profil 615.71.09, 123,82 s `booter-load`,
+  124,41 s `GSP_INIT answered` (NV_STATUS 0), „NVIDIA GeForce RTX 4090“, Heap, BAR1-Prüfung, Runlists; 132,75 s
+  sddm-Sitzung. Im selben Boot lief danach nvdiag 17 (808–822 s: `uuid_check`, mpv NVDEC GL/Vulkan, alle rc 0).
+  Kein Oops, kein BUG, keine Xid. Belegt einen Reload auf der RTX 4090, nicht jede Lage (gezielter Lauf: nvdiag 20).
+  Build nicht festgehalten. Quelle: `nvrs-diag17.tar.gz` (Upload 2026-12-13), `dmesg.txt` Z. 5080–5160.
 - **Struktureller Bruch: master `ea6208e6` in `wip-stuff2` gemergt** (`095e2d66`, dann `4e543dee`, `48ecd482`,
   `875bbccd` ohne Inhaltsänderung). Konflikte und Auflösung siehe Commit-Text und Handoff-Logbuch. Eigene Ergänzung beim
   Merge: `Bar1RootIo::invalidate` (Core, Default = bisherige Sequenz; Name und Text wie in `pr/uvm-hmm-h4` `4892c7b5`), `Ga10xMem` überschreibt sie mit der
