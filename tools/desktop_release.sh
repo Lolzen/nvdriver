@@ -285,18 +285,72 @@ nv_rs_signature_required() {
     [ "${sb}" = 1 ]
 }
 
+# Prints the first argument of the kernel command line CMDLINE that makes that boot load only signed modules, and
+# fails when there is none: module.sig_enforce set anywhere on it (bare is true, a value as kstrtobool reads it; the
+# parameter is bool_enable_only, so a later false does not clear it: kernel/module/signing.c, kernel/params.c, names
+# compared with - and _ alike) or lockdown=integrity|confidentiality (security/lockdown/lockdown.c; module_sig_check
+# refuses unsigned modules from integrity up). Secure Boot and CONFIG_MODULE_SIG_FORCE are not on the command line:
+# nv_rs_signature_required reads them from the running kernel, the one the entries boot.
+nv_rs_cmdline_enforces_signatures() { # nv_rs_cmdline_enforces_signatures CMDLINE
+    local - tok name value
+    set -f
+    for tok in $1; do
+        tok="${tok//\"/}"
+        name="${tok%%=*}"
+        value=""
+        case "${tok}" in *=*) value="${tok#*=}" ;; esac
+        case "${name//-/_}" in
+            module.sig_enforce)
+                case "${tok}" in
+                    *=*) case "${value}" in [eEyYtT1]* | [oO][nN]*) ;; *) continue ;; esac ;;
+                esac
+                ;;
+            lockdown)
+                case "${value}" in integrity | confidentiality) ;; *) continue ;; esac
+                ;;
+            *) continue ;;
+        esac
+        printf '%s\n' "${tok}"
+        return 0
+    done
+    return 1
+}
+
+# Prints the kernel arguments of each nvidia_rs desktop entry (nv_rs_desktop=) of the menu GRUB boots and of the
+# managed source its next regeneration publishes, one entry per line: the entries that load the installed modules.
+nv_rs_published_cmdlines() {
+    local file
+    for file in "${NV_RS_GRUB_CFG:-}" /boot/grub/grub.cfg /boot/grub2/grub.cfg /etc/grub.d/42_nvidia_rs; do
+        if [ -z "${file}" ] || [ ! -f "${file}" ]; then continue; fi
+        awk '$1 ~ /^linux(16|efi)?$/ && /nv_rs_desktop=/ { $1 = ""; $2 = ""; print }' "${file}"
+    done
+}
+
+# The kernel command lines of the boot entries that load the modules the caller installs: the ones it publishes and
+# nv_rs_published_cmdlines. Set by the caller before nv_rs_unsigned_allowed.
+NV_RS_ENTRY_CMDLINES=()
+
 # Signing is required. NV_RS_ALLOW_UNSIGNED=1 is the operator's explicit statement that the modules may stay
-# unsigned: it is honored only on a running kernel that loads unsigned modules (nv_rs_signature_required), and it also
-# covers every boot entry that loads these modules, which then must not enforce signatures either. Prints why and
-# fails when unsigned modules are not allowed. Whether a future boot enforces signatures is not guessed from GRUB
-# configuration.
+# unsigned: it is honored only on a running kernel that loads unsigned modules (nv_rs_signature_required), and only
+# when no boot entry that loads these modules (NV_RS_ENTRY_CMDLINES) enforces signatures on its command line
+# (nv_rs_cmdline_enforces_signatures). Prints why and fails when unsigned modules are not allowed; the callers stop
+# then, before anything is replaced.
 nv_rs_unsigned_allowed() {
+    local cmdline enforcing
     [ "${NV_RS_ALLOW_UNSIGNED:-0}" = 1 ] || return 1
     if nv_rs_signature_required; then
         echo "error: NV_RS_ALLOW_UNSIGNED=1, but the running kernel loads only signed modules" \
             "(module.sig_enforce, lockdown or Secure Boot)" >&2
         return 1
     fi
+    for cmdline in "${NV_RS_ENTRY_CMDLINES[@]}"; do
+        if enforcing="$(nv_rs_cmdline_enforces_signatures "${cmdline}")"; then
+            echo "error: NV_RS_ALLOW_UNSIGNED=1, but a boot entry that loads these modules enforces signatures" \
+                "(${enforcing} on its command line): sign the modules (MOK_KEY/MOK_CERT) and run without" \
+                "NV_RS_ALLOW_UNSIGNED, or remove ${enforcing} from GRUB_CMDLINE_LINUX* and regenerate the menu" >&2
+            return 1
+        fi
+    done
 }
 
 # Selects how the GRUB menu is regenerated, before anything is changed: update-grub where the distribution has it
