@@ -53,6 +53,11 @@ für `wip-stuff2`.
 
 ### 2026-12-14
 
+- **[A]+[HW-Daten] 615-2 Heap-Lücke unten:** aus vorhandenen Daten (Fall 10 `nvrs-tty11-14-10`, `b81865c4`; Stock-
+  Referenz `reference-fb-stats.json`): nvdriver Region 0x64e0000..0x5f242ffff, Heap 0x5e6100000; Stock Region
+  0x65a0000..0x5ec5affff, Heap 0x5e6010000. efifb in allen Boot-Logs „1024x768x32, using 3072k, total 3072k“. Ursache
+  [A] OGKM 615 (siehe Handoff); Fix `edba4c42` ohne [HW]-Beleg, Probe `nvd25`. Keine REA (nicht verfügbar).
+
 - **[A] modeset-bridge statisches BAR1 (CodeRabbit-Fund), Fix `5287ae56`:** Quelle OGKM 615.71.09
   `nvidia-drm-gem-nvkms-memory.c` (mmap über `drm_gem_mmap_obj`, PFN aus dem Fault mit `vmf->pgoff -
   drm_vma_node_start`, `iounmap` nur in `__nv_drm_gem_nvkms_memory_free`). Keine REA (nicht verfügbar). Kein [HW]-Beleg:

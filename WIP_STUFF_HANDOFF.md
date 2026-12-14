@@ -212,7 +212,9 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
   Big-Page-PTEs 0x180000 ☑ und User-Register-Access-Map 0x80000 ☑ (`pr/fb-heap-gmc-stock-reserve`, Reserve-Heap
   0x5e50000 = Stock); Konsolenregion 0x3c0000 ☑ (`pr/gmc-console-mem-size`, `RmSetConsolePreservationParams`
   osinit.c:1084 [OGKM]; beim Merge mit #1104 gilt Stock: nur das erste BAR-Kind, 615 nv.c:6620ff).
-  **Stand 2026-12-14 ([HW] nvdiag 10 auf `b81865c4`): +0xF0000 statt der erwarteten +0x30000; 0xC0000 unerklärt.**
+  **Stand 2026-12-14 ([HW] nvdiag 10 auf `b81865c4`): +0xF0000 statt der erwarteten +0x30000.** Die 0xC0000 liegen
+  unten (Regionsanfang 0x64e0000 statt 0x65a0000); Ursache vermutlich das fehlende Zero-FB-Flag an GSP-RM
+  (`pr/gmc-zero-fb-region`, Logbuch 2026-12-14), Beleg mit `nvd25`.
   **☐ CPU-RM-Reserved 0x30000** (`memmgrPreInitReservedMemory_GM107`: Display-Instmem 0x10000, BAR1/BAR2-Instanzblöcke,
   BAR2-PD/PT, 64-KiB-aligned): offen ist, wie die CPU-RM als GSP-Client `bar2.cpuVisibleLimit`/`cpuInvisibleLimit`
   setzt und welche HAL die PD-Größe liefert. Im nächsten Trial erwartet: Heap nur noch 0x30000 über Stock, `dmesg`
@@ -398,6 +400,20 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+
+- **615-2 Heap-Lücke eingegrenzt ([A] OGKM 615, Zahlen aus `nvrs-tty11-14-10` Fall 10 und der Stock-Referenz):**
+  Oben ist alles erklärt: Stocks Regionsende 0x5ec5affff liegt genau Reserve-Heap 0x5e50000 + CPU-RM-Reserved 0x30000
+  unter GSP-RMs Ende 0x5f242ffff. **Die übrigen 0xC0000 liegen unten:** Stocks Region beginnt bei 0x65a0000, unsere bei
+  0x64e0000. Die Konsole ist es nicht: efifb 1024x768, 0x300000 auf beiden Seiten (die frühere Annahme „Konsole
+  0x3c0000“ war falsch; 0x3c0000 war nur der Abstand zu unserer Region ohne Konsole). Die CPU-RM schneidet unter GSP-RM
+  unten nichts ab (`memmgrReserveZeroFbAddressAsRegion` nur ohne GSP-RM, mem_mgr.c:699; `memmgrReserveConsoleRegion`
+  auf AD102 leer; `bReservedMemAtBottom` nie gesetzt), also legt GSP-RM die Region. Einziger gefundener abweichender
+  Eingang: `NVGMC_SI_PLATFORM_FLAGS_RESERVE_ZERO_FB_ADDR_AS_REGION` (kernel_gsp.c:5165), auf AD10x per HAL 1
+  (g_mem_mgr_nvoc.c:248-257), nvdriver schickte 0. **Fix `edba4c42` auf `pr/gmc-zero-fb-region`** (von master);
+  Review-Gate Run 49191885106 läuft. Ob GSP-RM damit genau 0xC0000 mehr reserviert, ist nicht herleitbar
+  (GSP-RM geschlossen): Probe `nvd25` (neu, `wip-tools` `35c1f58d`) zeigt Regionsanfang und Heap gegen Stock. Die
+  CPU-RM-Reserved 0x30000 oben bleiben danach als Rest (geplant). Nebenbefund für später: Stock schickt auch
+  `FEATURE_FLAGS_UNIX_HDMI_FRL_COMPLIANCE` 1 (g_gpu_nvoc.c:451) und die zwei KernelDisplay-Flags, nvdriver nicht.
 
 - **CodeRabbit-Fund `pr/modeset-bridge-615-v2` (statisches BAR1 beim Entfernen der GPU):** Fix `5287ae56` auf
   `fix/modeset-bridge-bar1-revoke`. (1) Jedes BAR1-mmap bleibt am GEM-`vma_node` verankert und wird aus dem
