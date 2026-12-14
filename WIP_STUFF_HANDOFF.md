@@ -399,6 +399,11 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 
 ### 2026-12-14
 
+- **`pr/modeset-bridge-615-v2` Merge-Konflikt mit master `cb9e2f66` (#1503):** nur Exportlisten
+  (`src/nvidia/Makefile`, `tools/vm/build_guest_test.sh`); beide Seiten behalten, `rmapi_hbm_slot_reclaim` an
+  master-Position. Merge-Commit `b666d709` (auf `fix/modeset-bridge-merge-master`); Review-Gate auf
+  `review/modeset-bridge-merge-master` angestoßen. PR-Branch erst nach grünem Gate vorspulen.
+
 - **`nvtrest` ausgewertet:** mpv-Vulkan, VDPAU (`vdpau-copy`), Stress (Parity = Stock, glmark2, vkcube, 10
   X-Neustarts) belegt. Befunde: `total_mem` +0xF0000 über Stock (erwartet +0x30000, Rest unerklärt, §5 Heap-Lücke);
   glmark2 mit Vsync unbegrenzt (offen); CUDA+GL parallel lief wegen Skriptfehler nicht (behoben). `nv_mask` übersah
