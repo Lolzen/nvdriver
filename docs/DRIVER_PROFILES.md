@@ -126,8 +126,16 @@ The report lists, per section, what changed:
 7. **Reference functions** nvdriver cites (`kgsp*_IMPL`, `_kgsp*`, ...) whose body changed (`body_sha256` in
    `references.json`: comments removed and whitespace collapsed outside string and character literals, which stay
    as written; a release extracted before that field compares its older digest).
+8. **GSP-RM RPC interface** (`rpc.json`, `tools/gsp_rpc_profile.py`): RPC functions nvidia_rs sends with a fixed
+   number that were renumbered or removed, event handlers of `_kgspProcessRpcEvent` that are new or whose body
+   changed, event structures `gsp_event::decode` reads, request layouts nvidia_rs encodes, and what `kgspInitRm`
+   sends once GSP-RM answers.
 
-Every item of sections 2 to 7 is ported REA-first (AGENTS.md section 1) or found not to matter, then closed by
+The first profile (615.71.09) has no earlier profile, so it has no report: its open items are the invariants and
+section 8 against the 580.178.04 RPC interface built into nvdriver (`analysis/gsp-rpc/580.178.04.json`), closed in
+its own `reviewed.json`. Every later profile inherits them through `open_items`.
+
+Every item of sections 2 to 8 is ported REA-first (AGENTS.md section 1) or found not to matter, then closed by
 adding its id to `analysis/driver-profiles/<release>/reviewed.json`
 (`{"<id>": {"evidence": "<digest from the report>", "note": "what was done, commit"}}`) and running
 `python3 tools/driver_profile.py generate`. The digest covers the data the item was raised on: when a re-extraction

@@ -944,7 +944,7 @@ def invariant_items(facts: dict) -> list:
 def open_items(version: str) -> list:
     """The blocking report items not yet reviewed, recomputed from the current inputs against the report's base
     (a saved report can be older than the data or nvdriver's code); without a report (the first profile) the
-    fixed invariants.
+    fixed invariants and the GSP-RM RPC interface against the one built into nvdriver (`RPC_BASE`).
 
     A report compares a release with its base only, so what is still open in the base (and, through its report, in
     the base's base) is open in the release too: those items are added, each id once. A review closes an item only
@@ -962,7 +962,9 @@ def open_items(version: str) -> list:
         if base:
             die(f"{version}: no report against {base}; run `python3 tools/driver_profile.py report {version} "
                 f"--base {base}`")
-        items = invariant_items(load(version, "facts.json"))
+        # the first profile's RPC interface is compared with the 580.178.04 one nvdriver is written for, which has
+        # no profile; the other sections have nothing to compare with
+        items = invariant_items(load(version, "facts.json")) + rpc_items(version, RPC_BASE)
     own = [i for i in items if i["blocking"] and not review_closes(version, i)]
     if base is None:
         return own
@@ -1472,9 +1474,21 @@ def fixed_functions() -> set:
     return used
 
 
+# The release whose GSP-RM RPC interface is built into nvdriver (`gsp_rpc_profile.BASE_JSON`, `gsp_rpc::func`): the
+# RPC base of the first profile, which has no earlier profile to compare with.
+RPC_BASE = "580.178.04"
+
+
+def load_rpc(version: str) -> dict:
+    """`rpc.json` of a profile, or for `RPC_BASE` the built-in interface (`analysis/gsp-rpc/580.178.04.json`)."""
+    if version == RPC_BASE:
+        return json.loads(gsp_rpc_profile.BASE_JSON.read_text())
+    return load(version, "rpc.json")
+
+
 def rpc_items(version: str, base: str) -> list:
     items = []
-    new, old = load(version, "rpc.json"), load(base, "rpc.json")
+    new, old = load_rpc(version), load_rpc(base)
     lists = gsp_event_lists()
     handled, required = lists if lists else (None, {})
     fixed = fixed_functions()
