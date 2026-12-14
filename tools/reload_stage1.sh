@@ -6,8 +6,8 @@
 # Run from an SSH session (stopping the display manager ends any active graphical session): gdm3 under systemd,
 # the enabled display manager service under runit (tools/desktop_release.sh, nv_rs_dm_service).
 # The replacements must be signed with a MOK key (MOK_KEY/MOK_CERT or the usual locations, tools/sign_modules.sh).
-# On a machine without Secure Boot, module.sig_enforce or lockdown, NV_RS_ALLOW_UNSIGNED=1 accepts unsigned modules;
-# every boot entry that loads them must then not enforce signatures either.
+# On a machine without Secure Boot, module.sig_enforce or lockdown, NV_RS_ALLOW_UNSIGNED=1 accepts unsigned modules,
+# unless a published boot entry that loads the installed modules enforces signatures on its command line.
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -258,7 +258,10 @@ fi
 
 # Signing is required unless NV_RS_ALLOW_UNSIGNED=1 on a kernel that loads unsigned modules (nv_rs_unsigned_allowed):
 # the replacements are signed and verified against the selected certificate before they are installed, so a missing
-# key or a bad signature stops here, before anything is replaced or torn down.
+# key or a bad signature stops here, before anything is replaced or torn down. The installed files are what the
+# published Stage 1 (and 580 Stage 2) entries load at their next boot: unsigned replacements are refused as well when
+# one of them enforces signatures on its command line.
+mapfile -t NV_RS_ENTRY_CMDLINES < <(nv_rs_published_cmdlines)
 VERIFY_SIGNATURES=1
 if [ "${NV_RS_ALLOW_UNSIGNED:-0}" = 1 ]; then
     nv_rs_unsigned_allowed || exit 1

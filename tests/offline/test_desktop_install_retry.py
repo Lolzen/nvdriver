@@ -1,4 +1,5 @@
-"""A 615 install over a GRUB menu that an interrupted run left with a stale Stage 2 entry."""
+"""A 615 install over a GRUB menu that an interrupted run left with stale entries, and the unsigned opt-out against
+the command lines of the entries it publishes or the menu offers."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,6 +44,7 @@ update-grub() {
     { echo "menuentry Ubuntu {}"; [ ! -f /etc/grub.d/42_nvidia_rs ] || tail -n +4 /etc/grub.d/42_nvidia_rs; } \
         > /boot/grub/grub.cfg
 }
+mokutil() { echo "SecureBoot disabled"; }
 findmnt() {
     case "$*" in
         '-no UUID /') echo root-uuid ;;
@@ -53,11 +55,17 @@ findmnt() {
 }
 '''
 
-STAGE1 = (
-    "menuentry 'Ubuntu — nvidia_rs Desktop (Stage 1)' --class ubuntu --class gnu-linux --class gnu --class os {\n"
-    "\tlinux\t/vmlinuz root=UUID=root-uuid ro modprobe.blacklist=nvidia nv_rs_desktop=stage1\n"
-    "}\n"
-)
+
+
+def stage1(arguments=""):
+    return (
+        "menuentry 'Ubuntu — nvidia_rs Desktop (Stage 1)' --class ubuntu --class gnu-linux --class gnu --class os {\n"
+        f"\tlinux\t/vmlinuz root=UUID=root-uuid ro {arguments}modprobe.blacklist=nvidia nv_rs_desktop=stage1\n"
+        "}\n"
+    )
+
+
+STAGE1 = stage1()
 STAGE2 = (
     "menuentry 'Ubuntu — nvidia_rs Desktop (Stage 2)' --class ubuntu --class gnu-linux --class gnu --class os {\n"
     "\tlinux\t/vmlinuz root=UUID=root-uuid ro modprobe.blacklist=nvidia nv_rs_desktop=stage2\n"
@@ -68,11 +76,15 @@ HEADER = "#!/bin/sh\nexec tail -n +3 $0\n# Managed by tools/install_desktop_boot
 
 @unittest.skipUnless(sandbox_works(), "requires bubblewrap and a usable namespace")
 class DesktopInstallRetryTests(unittest.TestCase):
-    def retry(self, fail_update_at=0, after_uninstall=False):
+    def retry(self, fail_update_at=0, after_uninstall=False, source_left=False, grub_cmdline="",
+              published_arguments="", allow_unsigned=False):
         """Run the installer on the state an interrupted earlier run left, with /boot/grub/grub.cfg still offering
         Stage 2 (the menu was not regenerated). By default an interrupted install: /etc/grub.d/42_nvidia_rs already
         without Stage 2 (the filtered source was moved into place) and the earlier 615.71.09 hook installed. With
-        after_uninstall, an interrupted uninstall: the source and the hook are both gone."""
+        after_uninstall, an interrupted uninstall: the hook is gone, and the source too unless source_left (the
+        uninstall removes the hook first). GRUB_CMDLINE is /etc/default/grub's GRUB_CMDLINE_LINUX, PUBLISHED_ARGUMENTS
+        are on the published Stage 1 entry's command line. With allow_unsigned, NV_RS_ALLOW_UNSIGNED=1 on a running
+        kernel that loads unsigned modules (lockdown none, no Secure Boot, no sig_enforce)."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             for directory in ("tools", "etc/default/grub.d", "etc/grub.d", "etc/udev/rules.d",
@@ -88,10 +100,12 @@ class DesktopInstallRetryTests(unittest.TestCase):
                 shutil.copyfile(ROOT / "tools" / script, work / "tools" / script)
             (work / "tools/sign_modules.sh").write_text("exit 0\n")
             (work / "etc/os-release").write_text("ID=ubuntu\nID_LIKE=debian\n")
-            (work / "etc/default/grub").write_text("GRUB_TIMEOUT=5\n")
-            if not after_uninstall:
+            (work / "etc/default/grub").write_text(f'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="{grub_cmdline}"\n')
+            if not after_uninstall or source_left:
                 (work / "etc/grub.d/42_nvidia_rs").write_text(HEADER + STAGE1 + "\n")
-            (work / "boot/grub/grub.cfg").write_text("menuentry Ubuntu {}\n" + STAGE1 + "\n" + STAGE2)
+            (work / "boot/grub/grub.cfg").write_text(
+                "menuentry Ubuntu {}\n" + stage1(published_arguments) + "\n" + STAGE2)
+            (work / "lockdown").write_text("[none] integrity confidentiality\n")
             if not after_uninstall:
                 (work / "sbin/nvidia-rs-boot.sh").write_text(
                     f"#!/usr/bin/env bash\n# EARLIER_HOOK\nFORM=615\nDRIVER_VER={RELEASE}\n")
@@ -105,7 +119,9 @@ class DesktopInstallRetryTests(unittest.TestCase):
                  "--bind", tmp, "/work", "--bind", str(work / "etc"), "/etc",
                  "--bind", str(work / "sbin"), "/usr/local/sbin",
                  "--bind", str(work / "boot"), "/boot", "--dir", "/run/systemd/system",
+                 "--ro-bind", str(work / "lockdown"), "/sys/kernel/security/lockdown",
                  "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
+                 "--setenv", "NV_RS_ALLOW_UNSIGNED", "1" if allow_unsigned else "0",
                  "--setenv", "NV_RS_DRIVER_VERSION", RELEASE,
                  "--setenv", "FAIL_UPDATE_AT", str(fail_update_at),
                  "--setenv", "BASH_ENV", "/work/hooks.sh",
@@ -145,6 +161,39 @@ class DesktopInstallRetryTests(unittest.TestCase):
                 self.assertIn("update-grub 1 hook=missing", ops, ops)
                 self.assertLess(ops.index("update-grub 1 hook=missing"), self.first_module_replacement(ops), ops)
                 self.assertNotIn("nv_rs_desktop=stage2", menu)
+
+    def test_entries_without_their_hook_after_an_interrupted_uninstall(self):
+        # The uninstall removed the hook but neither the source nor the menu: the Stage 1 entry they offer has no known
+        # owner (it may select another kernel, which the new hook refuses). It is withdrawn before any replacement,
+        # so a failing final publisher leaves no nvidia_rs entry behind.
+        for fail_update_at in (0, 2):
+            with self.subTest(fail_update_at=fail_update_at):
+                result, ops, menu = self.retry(fail_update_at, after_uninstall=True, source_left=True)
+                self.assertEqual(result.returncode == 0, fail_update_at == 0, result.stdout + result.stderr)
+                self.assertIn("update-grub 1 hook=missing", ops, ops)
+                self.assertLess(ops.index("update-grub 1 hook=missing"), self.first_module_replacement(ops), ops)
+                if fail_update_at:
+                    self.assertNotIn("nv_rs_desktop=", menu)
+                else:
+                    self.assertIn("nv_rs_desktop=stage1", menu)
+                    self.assertNotIn("nv_rs_desktop=stage2", menu)
+
+    def test_unsigned_opt_out_on_a_permissive_kernel_and_menu(self):
+        result, ops, menu = self.retry(allow_unsigned=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertLess(self.first_module_replacement(ops), len(ops), ops)
+
+    def test_unsigned_opt_out_refused_when_an_entry_enforces_signatures(self):
+        # The running kernel loads unsigned modules, but the entry this install publishes (GRUB_CMDLINE_LINUX) or the
+        # one the menu already offers would refuse them: nothing is withdrawn, replaced or regenerated.
+        for grub_cmdline, published in (("quiet module.sig_enforce=1", ""), ("quiet", "lockdown=integrity ")):
+            with self.subTest(grub_cmdline=grub_cmdline, published=published):
+                result, ops, menu = self.retry(grub_cmdline=grub_cmdline, published_arguments=published,
+                                               allow_unsigned=True)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("enforces signatures", result.stderr)
+                self.assertEqual(ops, [], ops)
+                self.assertIn("nv_rs_desktop=stage2", menu)
 
     def test_failed_early_regeneration_replaces_nothing(self):
         result, ops, menu = self.retry(fail_update_at=1)
