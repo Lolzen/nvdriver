@@ -47,6 +47,23 @@ if [ "${INIT_SYSTEM}" = runit ] && [ ! -d "$(dirname "${NV_RS_RUNIT_HOOK}")" ]; 
     exit 1
 fi
 
+# GRUB defaults are shell configuration. Evaluate local overrides in the same
+# order as grub-mkconfig, keeping their assignments inside this subshell.
+KERNEL_CMDLINE="$(
+    set +u
+    . /etc/default/grub >&2
+    for config in /etc/default/grub.d/*.cfg; do
+        if [ -f "$config" ]; then . "$config" >&2; fi
+    done
+    printf '%s %s' "${GRUB_CMDLINE_LINUX_DEFAULT:-}" "${GRUB_CMDLINE_LINUX:-}"
+)"
+# The replacement entries boot this command line, not the running kernel's: firmware is checked where their kernel
+# looks for it (firmware_class.path, if the line sets one, then the standard tree; nv_rs_cmdline_firmware_path).
+# A line whose words depend on GRUB's state counts as none: the standard tree only.
+if ! NV_RS_FW_CLASS_PATH="$(nv_rs_cmdline_firmware_path "/vmlinuz-${KVER} ro ${KERNEL_CMDLINE}")"; then
+    NV_RS_FW_CLASS_PATH=""
+fi
+
 KERNEL_OPEN="${REPO_ROOT}/kernel-open"
 BRIDGE_KO="${KERNEL_OPEN}/modeset_bridge/nvidia_rs_modeset_bridge.ko"
 # Stage 2 (own nvidia_rs_modeset.ko / nvidia_rs_drm.ko) speaks 580's nvkms-api.h: 580 only.
@@ -97,31 +114,56 @@ if [ "${NV_RS_FORM}" = 615 ]; then
         echo "       rebuild the bridge: make modeset-bridge NV_RS_MODESET_RELEASE=${NV_RS_RELEASE}" >&2
         exit 1
     fi
-    # Stage 1 is the only 615 entry, and its hook reads the stock modules' dependencies from these files.
+    # Stage 1 is the only 615 entry, and its hook reads the stock modules' dependencies from these files and loads
+    # them for this kernel: each must be in its module tree (or built in) before the earlier entries are withdrawn.
     for module in "${STOCK_MODESET}" "${STOCK_DRM}"; do
-        nv_rs_stock_deps "${module}" > /dev/null || exit 1
+        nv_rs_stock_deps_installed "${KVER}" "${module}" || exit 1
     done
+    # Stage 1 cannot boot the GPU without the release's GSP-RM firmware: checked before the entries are withdrawn
+    # (1b), so the operator can install it and run again with the earlier desktop entry still offered.
+    MISSING_RELEASE_FW="$(nv_rs_release_fw_missing "${KVER}" "${NV_RS_FORM}" "${NV_RS_RELEASE}")"
+    if [ -n "${MISSING_RELEASE_FW}" ]; then
+        echo "error: GSP-RM ${NV_RS_RELEASE} firmware not usable under /lib/firmware:${MISSING_RELEASE_FW}" \
+            "(installed by the ${NV_RS_RELEASE} driver itself); Stage 1 cannot boot the GPU without it" >&2
+        exit 1
+    fi
     STOCK_DESC="$(dirname "${STOCK_MODESET}")"
 else
     # 580 also installs Stage 2, which loads no stock module: without readable stock modules at their canonical
-    # paths the install goes on and only the Stage 1 entry refuses at boot, before it changes anything.
+    # paths, or with a dependency of theirs missing from this kernel's module tree, the install goes on and only the
+    # Stage 1 entry refuses at boot, before it changes anything.
     for module in nvidia-modeset nvidia-drm; do
-        if ! nv_rs_stock_deps "$(nv_rs_stock_580_ko "${KVER}" "${module}")" > /dev/null; then
+        if ! nv_rs_stock_deps_installed "${KVER}" "$(nv_rs_stock_580_ko "${KVER}" "${module}")" > /dev/null; then
             echo "note: the Stage 1 entry will refuse to load (${module}); Stage 2 does not need it" >&2
         fi
     done
 fi
 
-# GRUB defaults are shell configuration. Evaluate local overrides in the same
-# order as grub-mkconfig, keeping their assignments inside this subshell.
-KERNEL_CMDLINE="$(
-    set +u
-    . /etc/default/grub >&2
-    for config in /etc/default/grub.d/*.cfg; do
-        if [ -f "$config" ]; then . "$config" >&2; fi
-    done
-    printf '%s %s' "${GRUB_CMDLINE_LINUX_DEFAULT:-}" "${GRUB_CMDLINE_LINUX:-}"
-)"
+# What a Stage 1 boot needs besides the release files, checked before any entry is withdrawn (1b) so that the earlier
+# desktop entry stays offered while the operator fixes it: the chip's cold-boot ucodes, and the target kernel's image
+# and initramfs, which the entries name (Debian/Ubuntu: initrd.img-KVER; the generic path also takes initramfs-KVER.img).
+nv_rs_boot_ucode_ok "${KVER}" "${PCI_BDF}" "${NV_RS_RELEASE}" "${REPO_ROOT}" "withdrawing the desktop entries" || exit 1
+# the kernel image the entries name (linux ${BOOT_PREFIX}/vmlinuz-KVER)
+if [ ! -f "/boot/vmlinuz-${KVER}" ]; then
+    echo "error: no kernel image /boot/vmlinuz-${KVER}, which the entries boot" >&2
+    exit 1
+fi
+INITRD=""
+INITRD_CANDIDATES=("initrd.img-${KVER}")
+if [ "${GRUB_STYLE}" = generic ]; then
+    INITRD_CANDIDATES=("initramfs-${KVER}.img" "initrd.img-${KVER}")
+fi
+for candidate in "${INITRD_CANDIDATES[@]}"; do
+    if [ -f "/boot/${candidate}" ]; then
+        INITRD="${candidate}"
+        break
+    fi
+done
+if [ -z "${INITRD}" ]; then
+    echo "error: no initramfs for ${KVER} in /boot (${INITRD_CANDIDATES[*]})" >&2
+    exit 1
+fi
+
 
 echo "=== 1. MOK-signing ${#desktop_modules[@]} nvidia_rs modules ==="
 # Signing is required (a missing key stops here, before anything changes) unless NV_RS_ALLOW_UNSIGNED=1 on a kernel
@@ -130,7 +172,7 @@ echo "=== 1. MOK-signing ${#desktop_modules[@]} nvidia_rs modules ==="
 # which have no quotes) nor those the menu and its source offer now, which load the replaced modules until the menu
 # is regenerated.
 NV_RS_ENTRY_CMDLINES=("/vmlinuz-${KVER} ro ${KERNEL_CMDLINE}")
-mapfile -t -O 1 NV_RS_ENTRY_CMDLINES < <(nv_rs_published_cmdlines)
+nv_rs_add_published_cmdlines || exit 1
 if [ "${NV_RS_ALLOW_UNSIGNED:-0}" = 1 ]; then
     nv_rs_unsigned_allowed || exit 1
     echo "note: NV_RS_ALLOW_UNSIGNED=1: the entries load unsigned modules; an entry that enforces signatures" \
@@ -162,10 +204,10 @@ published_has() { # published_has PATTERN: the generated menu boots an entry mat
 # install for a newer kernel leaves the older kernel's entries published). Without a hook (an interrupted uninstall
 # removes it before the menu source and regenerates the menu last) the entries still offered have no known owner:
 # they may select another kernel, which the hook installed below refuses, so they are withdrawn the same way
-# (nv_rs_entries_withdrawn).
-if nv_rs_entries_withdrawn "${NV_RS_FORM}" "${NV_RS_RELEASE}" "${KVER}"; then
+# (nv_rs_entries_withdrawn). A hook that binds another GPU than this install's is withdrawn as well.
+if nv_rs_entries_withdrawn "${NV_RS_FORM}" "${NV_RS_RELEASE}" "${KVER}" "${PCI_BDF}"; then
     if [ -f "${NV_RS_BOOT_HOOK}" ]; then
-        HOOK_DESC="the installed boot hook (${HOOK_FORM} ${HOOK_VER}, kernel ${HOOK_KVER:-?})"
+        HOOK_DESC="the installed boot hook (${HOOK_FORM} ${HOOK_VER}, kernel ${HOOK_KVER:-?}, GPU ${HOOK_TARGET:-?})"
     else
         HOOK_DESC="no installed boot hook"
     fi
@@ -326,7 +368,10 @@ else
         fi
     }
     check_nvidia_rs_param compat_chardev_major __BOOL_TRUE__
-    check_nvidia_rs_param uvm_sysfs_compat __BOOL_TRUE__
+    # Stage 1's CUDA needs it (stock libcuda with the built-in UVM); Stage 2 runs without it, as before this check
+    if [ "$STAGE" = "stage1" ]; then
+        check_nvidia_rs_param uvm_sysfs_compat __BOOL_TRUE__
+    fi
     check_nvidia_rs_param pci_target "${PCI_BDF}"
     check_nvidia_rs_param runtime_engines __BOOL_TRUE__
     for arg in "${RELEASE_ARGS[@]}"; do
@@ -440,17 +485,6 @@ if [ "${GRUB_STYLE}" = generic ]; then
 "
     done
     GRUB_INSMODS="${GRUB_INSMODS}	insmod $(grub-probe --target=fs /boot)"
-    INITRD=""
-    for candidate in "initramfs-${KVER}.img" "initrd.img-${KVER}"; do
-        if [ -f "/boot/${candidate}" ]; then
-            INITRD="${candidate}"
-            break
-        fi
-    done
-    if [ -z "${INITRD}" ]; then
-        echo "error: no initramfs for ${KVER} in /boot (initramfs-${KVER}.img or initrd.img-${KVER})" >&2
-        exit 1
-    fi
 fi
 STAGE_CMDLINE="modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm"
 
@@ -480,7 +514,7 @@ menuentry 'Ubuntu — nvidia_rs Desktop (Stage $1)' --class ubuntu --class gnu-l
 	insmod ext2
 	search --no-floppy --fs-uuid --set=root ${BOOT_UUID}
 	linux	${BOOT_PREFIX}/vmlinuz-${KVER} root=UUID=${ROOT_UUID} ro ${KERNEL_CMDLINE} ${STAGE_CMDLINE} nv_rs_desktop=stage$1
-	initrd	${BOOT_PREFIX}/initrd.img-${KVER}
+	initrd	${BOOT_PREFIX}/${INITRD}
 }
 EOF
 }
@@ -513,58 +547,6 @@ fi
 
 echo "=== 6. Verifying GRUB menu entries (entry 0 must remain stock ${GRUB_DIST}) ==="
 grep -E "^menuentry " "${NV_RS_GRUB_CFG}" | nl -v 0
-if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
-    PCI_DEV_HEX="$(cat "/sys/bus/pci/devices/${PCI_BDF}/device" 2>/dev/null || echo 0)"
-    PCI_DEV_NUM=$((PCI_DEV_HEX))
-    if [ "${PCI_DEV_NUM}" -ge $((0x2680)) ] && [ "${PCI_DEV_NUM}" -le $((0x28ff)) ]; then
-        MISSING_ADA_FW=""
-        for fw in bootloader-580.bin booter_load-580.bin booter_unload-580.bin; do
-            if ! fw_file_exists "${KVER}" "nvidia/ad102/gsp/${fw}"; then
-                MISSING_ADA_FW="${MISSING_ADA_FW} ${fw}"
-            fi
-        done
-        if ! fw_file_exists "${KVER}" "nvidia/ad102/gsp/scrubber-580.bin" && \
-           ! fw_file_exists "${KVER}" "nvidia/ad102/sec2/scrubber-580.bin"; then
-            MISSING_ADA_FW="${MISSING_ADA_FW} scrubber-580.bin"
-        fi
-        if [ -n "${MISSING_ADA_FW}" ]; then
-            RM_OBJ_HINT="$(find /usr/src -maxdepth 3 -path '/usr/src/nvidia-580*/nvidia/nv-kernel.o_binary' 2>/dev/null | head -n 1 || true)"
-            [ -n "${RM_OBJ_HINT}" ] || RM_OBJ_HINT="/usr/src/nvidia-580.178.04/nvidia/nv-kernel.o_binary"
-            echo ""
-            echo "WARNING: Ada Lovelace (RTX 40 series, PCI ${PCI_BDF} dev=${PCI_DEV_HEX}) detected, but"
-            echo "         /lib/firmware/nvidia/ad102/gsp/ is missing:${MISSING_ADA_FW}"
-            echo "         Extract 580 Ada GSP boot/scrubber ucode before booting:"
-            echo "           sudo python3 ${REPO_ROOT}/tools/extract_gsp_boot_ucode.py \\"
-            echo "               --rm-object \"${RM_OBJ_HINT}\" \\"
-            echo "               --chip ad102 --out-dir /lib/firmware/nvidia"
-        fi
-    elif { [ "${PCI_DEV_NUM}" -ge $((0x2b80)) ] && [ "${PCI_DEV_NUM}" -le $((0x2dff)) ]; } || \
-         { [ "${PCI_DEV_NUM}" -ge $((0x2f00)) ] && [ "${PCI_DEV_NUM}" -le $((0x2fff)) ]; }; then
-        MISSING_BW_FW=""
-        for fw in bootloader-580.bin fmc-580.bin; do
-            if ! fw_file_exists "${KVER}" "nvidia/gb202/gsp/${fw}"; then
-                MISSING_BW_FW="${MISSING_BW_FW} ${fw}"
-            fi
-        done
-        if [ -n "${MISSING_BW_FW}" ]; then
-            RM_OBJ_HINT="$(find /usr/src -maxdepth 3 -path '/usr/src/nvidia-580*/nvidia/nv-kernel.o_binary' 2>/dev/null | head -n 1 || true)"
-            [ -n "${RM_OBJ_HINT}" ] || RM_OBJ_HINT="/usr/src/nvidia-580.178.04/nvidia/nv-kernel.o_binary"
-            echo ""
-            echo "WARNING: Blackwell (RTX 50 series, PCI ${PCI_BDF} dev=${PCI_DEV_HEX}) detected, but"
-            echo "         /lib/firmware/nvidia/gb202/gsp/ is missing:${MISSING_BW_FW}"
-            echo "         Extract 580 Blackwell GSP-FMC ucode before booting:"
-            echo "           sudo python3 ${REPO_ROOT}/tools/extract_gsp_boot_ucode.py \\"
-            echo "               --rm-object \"${RM_OBJ_HINT}\" \\"
-            echo "               --chip gb202 --out-dir /lib/firmware/nvidia"
-        fi
-    fi
-fi
-MISSING_RELEASE_FW="$(nv_rs_release_fw_missing "${KVER}" "${NV_RS_FORM}" "${NV_RS_RELEASE}")"
-if [ -n "${MISSING_RELEASE_FW}" ]; then
-    echo ""
-    echo "WARNING: GSP-RM ${NV_RS_RELEASE} firmware missing under /lib/firmware:${MISSING_RELEASE_FW}"
-    echo "         (installed by the ${NV_RS_RELEASE} driver itself); Stage 1 cannot boot the GPU without it."
-fi
 echo ""
 echo "Installed cleanly for driver ${NV_RS_RELEASE}. Permanent default remains entry 0 (stock ${GRUB_DIST} + stock nvidia)."
 if [ "${GRUB_STYLE}" = generic ]; then

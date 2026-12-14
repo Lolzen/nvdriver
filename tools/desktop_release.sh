@@ -116,6 +116,38 @@ nv_rs_stock_deps() { # nv_rs_stock_deps PATH (the stock nvidia-modeset.ko or nvi
         esac
     done
 }
+# Whether every dependency of the stock module PATH (nv_rs_stock_deps) can be loaded on kernel KVER: modprobe resolves
+# it for that kernel without loading anything (--show-depends), and each module file it would insert is readable (its
+# index can still name a file that was deleted since the last depmod) or it is built in. The Stage 1 hook loads them at
+# boot (nv_rs_load_stock_deps) and stops before nvidia_rs when one is missing. Prints which and fails otherwise.
+nv_rs_stock_deps_installed() { # nv_rs_stock_deps_installed KVER PATH
+    local deps dep plan line found ko
+    deps="$(nv_rs_stock_deps "$2")" || return 1
+    for dep in ${deps}; do
+        found=0
+        if plan="$(modprobe --dry-run --show-depends --set-version="$1" "${dep}" 2> /dev/null)"; then
+            found=1
+            while IFS= read -r line; do
+                case "${line}" in
+                    "insmod "*)
+                        ko="${line#insmod }"
+                        ko="${ko%% *}"
+                        [ -r "${ko}" ] || found=0
+                        ;;
+                    "builtin "*) ;;
+                esac
+            done <<< "${plan}"
+            [ -n "${plan}" ] || found=0
+        fi
+        if [ "${found}" = 0 ]; then
+            echo "error: ${dep}, a dependency of $2, cannot be loaded on $1 (modprobe --show-depends" \
+                "--set-version=$1 ${dep}: not found, or a module file it names is missing); Stage 1 would stop" \
+                "before loading nvidia_rs" >&2
+            return 1
+        fi
+    done
+}
+
 nv_rs_load_stock_deps() { # nv_rs_load_stock_deps PATH (as nv_rs_stock_deps)
     local deps dep
     deps="$(nv_rs_stock_deps "$1")" || return 1
@@ -127,13 +159,85 @@ nv_rs_load_stock_deps() { # nv_rs_load_stock_deps PATH (as nv_rs_stock_deps)
     done
 }
 
-fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH (the request_firmware search path)
-    local dir
-    for dir in "/lib/firmware/updates/$1" "/lib/firmware/updates" "/lib/firmware/$1" "/lib/firmware"; do
-        if [ -r "${dir}/$2" ] || [ -r "${dir}/$2.zst" ] || [ -r "${dir}/$2.xz" ]; then
-            return 0
-        fi
+# The compressed firmware suffixes kernel KVER's loader decompresses, one per line, as nv_rs_firmware_installed in
+# kernel-open/nvidia/ga10x_adapter.c decides at build time: .zst with CONFIG_FW_LOADER_COMPRESS_ZSTD, .xz with
+# CONFIG_FW_LOADER_COMPRESS_XZ (or CONFIG_FW_LOADER_COMPRESS before 5.19). Read from KVER's kernel configuration
+# (/boot/config-KVER, the build tree's .config, or /proc/config.gz for the running kernel). Fails (1), printing nothing,
+# when no configuration can be read: whether the kernel decompresses is then unknown, which is not the same as "no".
+# NV_RS_FW_COMPRESSION (e.g. "zst xz", or empty) is the operator's statement instead of a configuration;
+# NV_RS_KERNEL_CONFIG names the configuration for the offline tests.
+nv_rs_fw_suffixes() { # nv_rs_fw_suffixes KVER
+    local config="" candidate text major minor word
+    if [ "${NV_RS_FW_COMPRESSION+set}" = set ]; then
+        for word in ${NV_RS_FW_COMPRESSION}; do
+            case "${word#.}" in zst | xz) printf '.%s\n' "${word#.}" ;; esac
+        done
+        return 0
+    fi
+    for candidate in "${NV_RS_KERNEL_CONFIG:-}" "/boot/config-$1" "/lib/modules/$1/build/.config" "/lib/modules/$1/config"; do
+        if [ -n "${candidate}" ] && [ -r "${candidate}" ]; then config="${candidate}"; break; fi
     done
+    if [ -n "${config}" ]; then
+        text=$'\n'"$(cat "${config}" 2>/dev/null)" || return 1
+    elif [ "$1" = "$(uname -r)" ] && [ -r /proc/config.gz ]; then
+        text=$'\n'"$(gzip -dc /proc/config.gz 2>/dev/null)" || return 1
+    else
+        return 1
+    fi
+    [[ "${text}" == *$'\n'CONFIG_FW_LOADER_COMPRESS_ZSTD=y* ]] && echo .zst
+    if [[ "${text}" == *$'\n'CONFIG_FW_LOADER_COMPRESS_XZ=y* ]]; then
+        echo .xz
+    elif [[ "${text}" == *$'\n'CONFIG_FW_LOADER_COMPRESS=y* ]]; then
+        major="${1%%.*}" minor="${1#*.}" minor="${minor%%[!0-9]*}"
+        if [[ "${major}" =~ ^[0-9]+$ ]] && [[ "${minor}" =~ ^[0-9]+$ ]] &&
+           { [ "${major}" -lt 5 ] || { [ "${major}" = 5 ] && [ "${minor}" -lt 19 ]; }; }; then
+            echo .xz
+        fi
+    fi
+}
+
+# Whether request_firmware finds RELATIVE_PATH for kernel KVER: first in firmware_class.path when it is set (the boot's
+# command line: NV_RS_FW_CLASS_PATH when the caller set it, else the running kernel's parameter), then in
+# the firmware root's updates/KVER, updates, KVER and the root itself (drivers/base/firmware_loader/main.c, fw_path),
+# each as the file itself or in a compressed form KVER's loader decompresses (nv_rs_fw_suffixes).
+# NV_RS_FIRMWARE_DIR overrides the root and NV_RS_FW_PATH_PARAM the parameter's file for the offline tests, whose
+# sandbox cannot write /lib/firmware.
+fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH
+    local dir suffix custom="" root="${NV_RS_FIRMWARE_DIR:-/lib/firmware}" suffixes
+    # the installer sets NV_RS_FW_CLASS_PATH (empty: none) for the kernel it installs for; otherwise the running one's
+    if [ "${NV_RS_FW_CLASS_PATH+set}" = set ]; then
+        custom="${NV_RS_FW_CLASS_PATH}"
+    else
+        custom="$(cat "${NV_RS_FW_PATH_PARAM:-/sys/module/firmware_class/parameters/path}" 2>/dev/null || true)"
+    fi
+    # the kernel opens it from init's root, not from this script's working directory
+    case "${custom}" in "" | /*) ;; *) custom="/${custom}" ;; esac
+    local text known=1
+    text="$(nv_rs_fw_suffixes "$1")" || known=0
+    mapfile -t suffixes <<< "${text}"
+    for dir in ${custom:+"${custom}"} "${root}/updates/$1" "${root}/updates" "${root}/$1" "${root}"; do
+        for suffix in "" "${suffixes[@]}"; do
+            if [ -r "${dir}/$2${suffix}" ]; then
+                return 0
+            fi
+        done
+    done
+    # Only a compressed file, and whether KVER decompresses it is unknown: not "missing". Said so, and refused (2),
+    # so the operator checks the kernel instead of the firmware.
+    if [ "${known}" = 0 ]; then
+        for dir in ${custom:+"${custom}"} "${root}/updates/$1" "${root}/updates" "${root}/$1" "${root}"; do
+            for suffix in .zst .xz; do
+                if [ -r "${dir}/$2${suffix}" ]; then
+                    local option=XZ
+                    [ "${suffix}" = .zst ] && option=ZSTD
+                    echo "note: ${dir}/$2${suffix} is compressed, and whether kernel $1 decompresses ${suffix#.}" \
+                        "firmware is unknown (no /boot/config-$1); install that configuration, or state it with" \
+                        "NV_RS_FW_COMPRESSION=${suffix#.} if the kernel has CONFIG_FW_LOADER_COMPRESS_${option}=y" >&2
+                    return 2
+                fi
+            done
+        done
+    fi
     return 1
 }
 
@@ -144,8 +248,69 @@ nv_rs_release_fw_missing() { # nv_rs_release_fw_missing KVER FORM RELEASE
     local fw
     [ "$2" = 615 ] || return 0
     for fw in gsp_ga10x.bin ucodes_ga10x.bin; do
-        fw_file_exists "$1" "nvidia/$3/${fw}" || printf ' %s' "nvidia/$3/${fw}"
+        nv_rs_fw_problem "$1" "nvidia/$3/${fw}" "nvidia/$3/${fw}"
     done
+}
+
+# Prints LABEL (with a leading space) when firmware RELATIVE is not usable on kernel KVER: missing, or present only
+# compressed while whether KVER decompresses it is unknown (fw_file_exists status 2), which is said as such. Prints
+# nothing when it is usable. Several RELATIVE paths are alternatives: usable when one is.
+nv_rs_fw_problem() { # nv_rs_fw_problem KVER RELATIVE... LABEL
+    local kver="$1" label="${*: -1}" rel rc unknown=0
+    shift
+    for rel in "${@:1:$#-1}"; do
+        rc=0
+        fw_file_exists "${kver}" "${rel}" || rc=$?
+        case "${rc}" in
+            0) return 0 ;;
+            2) unknown=1 ;;
+        esac
+    done
+    if [ "${unknown}" = 1 ]; then
+        printf ' %s (only compressed; whether %s decompresses it is unknown)' "${label}" "${kver}"
+    else
+        printf ' %s (missing)' "${label}"
+    fi
+}
+
+# Checks the 580 boot ucodes a cold boot of PCI_BDF's chip needs, whatever the release (the AD10x SEC2 scrubber with
+# the GSP bootloader and booters, the Blackwell GSP-FMC; src/nvidia/kernel/ga10x_gsp.rs). Prints what is missing and
+# how to extract it and fails, unless NV_RS_ALLOW_MISSING_FW=1. WHAT says what the caller would do next.
+# NV_RS_PCI_SYSFS overrides the PCI device directory (the offline tests).
+nv_rs_boot_ucode_ok() { # nv_rs_boot_ucode_ok KVER PCI_BDF DRIVER_VER REPO_ROOT WHAT
+    local dev_file="${NV_RS_PCI_SYSFS:-/sys/bus/pci/devices}/$2/device" dev_hex dev chip kind what missing="" fw hint
+    [ -r "${dev_file}" ] || return 0
+    dev_hex="$(cat "${dev_file}" 2>/dev/null || echo 0)"
+    dev=$((dev_hex))
+    if [ "${dev}" -ge $((0x2680)) ] && [ "${dev}" -le $((0x28ff)) ]; then
+        chip=ad102 kind="Ada Lovelace" what="GSP boot/scrubber"
+        for fw in bootloader-580.bin booter_load-580.bin booter_unload-580.bin; do
+            missing+="$(nv_rs_fw_problem "$1" "nvidia/ad102/gsp/${fw}" "${fw}")"
+        done
+        missing+="$(nv_rs_fw_problem "$1" nvidia/ad102/gsp/scrubber-580.bin nvidia/ad102/sec2/scrubber-580.bin \
+            scrubber-580.bin)"
+    elif { [ "${dev}" -ge $((0x2b80)) ] && [ "${dev}" -le $((0x2dff)) ]; } ||
+         { [ "${dev}" -ge $((0x2f00)) ] && [ "${dev}" -le $((0x2fff)) ]; }; then
+        chip=gb202 kind="Blackwell" what="GSP-FMC"
+        for fw in bootloader-580.bin fmc-580.bin; do
+            missing+="$(nv_rs_fw_problem "$1" "nvidia/gb202/gsp/${fw}" "${fw}")"
+        done
+    fi
+    [ -n "${missing}" ] || return 0
+    hint="/usr/src/nvidia-$3/nvidia/nv-kernel.o_binary"
+    if [ "${3#580}" = "$3" ] || [ ! -r "${hint}" ]; then
+        hint="$(find /usr/src -maxdepth 3 -path '/usr/src/nvidia-580*/nvidia/nv-kernel.o_binary' 2>/dev/null | head -n 1 || true)"
+        [ -n "${hint}" ] || hint="/usr/src/nvidia-580.178.04/nvidia/nv-kernel.o_binary"
+    fi
+    echo "error: ${kind} GPU ($2, dev=${dev_hex}) cannot use its cold-boot ucode in /lib/firmware/nvidia/${chip}/:${missing}" >&2
+    echo "       Extract the 580 ${kind} ${what} ucode before $5:" >&2
+    echo "         sudo python3 $4/tools/extract_gsp_boot_ucode.py --rm-object \"${hint}\" --chip ${chip} --out-dir /lib/firmware/nvidia" >&2
+    if [ "${NV_RS_ALLOW_MISSING_FW:-0}" = 1 ]; then
+        echo "       NV_RS_ALLOW_MISSING_FW=1: going on without it" >&2
+        return 0
+    fi
+    echo "       Stage 1 cannot cold-boot the GPU without it (set NV_RS_ALLOW_MISSING_FW=1 to override)." >&2
+    return 1
 }
 
 # --- The machine around the desktop: init system, display manager, module signatures ---
@@ -191,6 +356,12 @@ nv_rs_hook_kernel() {
     sed -n 's/^INSTALL_KVER=\(.*\)$/\1/p' "${NV_RS_BOOT_HOOK}" | head -n 1
 }
 
+# Prints the GPU the installed boot hook binds (its PCI_BDF=), nothing without one.
+nv_rs_hook_target() {
+    [ -f "${NV_RS_BOOT_HOOK}" ] || return 0
+    sed -n 's/^PCI_BDF=\(.*\)$/\1/p' "${NV_RS_BOOT_HOOK}" | head -n 1
+}
+
 # 0 when an installed boot hook loads another form than FORM, or for 615 another release than RELEASE: it would
 # refuse a bridge of FORM/RELEASE. Sets HOOK_FORM and HOOK_VER (empty without a hook).
 nv_rs_hook_differs() { # nv_rs_hook_differs FORM RELEASE
@@ -205,13 +376,20 @@ nv_rs_hook_differs() { # nv_rs_hook_differs FORM RELEASE
 # new hook refuses), or both are 615 and the hook was written for another kernel (a 615 hook loads nothing in a kernel
 # other than its INSTALL_KVER, whose stock modules it pins). A 580 hook loads from the booted kernel's module tree
 # whatever kernel it was written for, so the entries of another kernel keep working with the hook a 580 install
-# writes and stay published until its final regeneration. Sets HOOK_FORM, HOOK_VER and HOOK_KVER.
-nv_rs_entries_withdrawn() { # nv_rs_entries_withdrawn FORM RELEASE KVER
+# writes and stay published until its final regeneration, as long as that hook binds the same GPU (PCI_BDF): with
+# another target an entry of another kernel would run a hook that may not bind there, so they are withdrawn. Sets
+# HOOK_FORM, HOOK_VER, HOOK_KVER and HOOK_TARGET.
+nv_rs_entries_withdrawn() { # nv_rs_entries_withdrawn FORM RELEASE KVER PCI_BDF
     HOOK_KVER="$(nv_rs_hook_kernel)"
+    HOOK_TARGET="$(nv_rs_hook_target)"
     if nv_rs_hook_differs "$1" "$2" || [ ! -f "${NV_RS_BOOT_HOOK}" ]; then
         return 0
     fi
-    [ "$1" != 580 ] && [ "${HOOK_KVER}" != "$3" ]
+    if [ "$1" = 580 ]; then
+        [ "${HOOK_TARGET}" != "$4" ]
+    else
+        [ "${HOOK_KVER}" != "$3" ] || [ "${HOOK_TARGET}" != "$4" ]
+    fi
 }
 
 nv_rs_init_system() { # prints systemd or runit
@@ -432,20 +610,20 @@ nv_rs_grub_loader_cmdline() { # nv_rs_grub_loader_cmdline WORD...
     printf '%s' "${out}"
 }
 
-# Prints the first parameter of the kernel command line CMDLINE that makes that boot load only signed modules, and
-# fails (1) when there is none. The arguments are split as the kernel splits them (next_arg, lib/cmdline.c: spaces as
-# isspace reads them, Latin-1 0xa0 included; double quotes group, one around the argument and one around the value are
-# dropped) up to the first bare --, after which they belong to init (parse_args, kernel/params.c). Names compare with
-# - and _ alike (parameq). Enforcing: module.sig_enforce, bare (true) or with a value kstrtobool reads as true; it is
-# bool_enable_only, so a later false does not clear it (kernel/module/signing.c, kernel/params.c); or
-# lockdown=integrity|confidentiality (security/lockdown/lockdown.c; module_sig_check refuses unsigned modules from
-# integrity up).
-nv_rs_kernel_cmdline_enforces_signatures() { # nv_rs_kernel_cmdline_enforces_signatures CMDLINE
+# The kernel's parameters on command line CMDLINE, in order, into NV_RS_KERNEL_PARAM_NAMES, NV_RS_KERNEL_PARAM_VALUES
+# and NV_RS_KERNEL_PARAM_HAS_VALUE (1 when the argument has an =). The arguments are split as the kernel splits them
+# (next_arg, lib/cmdline.c: spaces as isspace reads them, Latin-1 0xa0 included; double quotes group, one around the
+# argument and one around the value are dropped) up to the first bare --, after which they belong to init
+# (parse_args, kernel/params.c).
+nv_rs_kernel_params() { # nv_rs_kernel_params CMDLINE
     local LC_ALL=C s="$1" n p=0 i c start quoted inq equals arg cut vs param value has_value sp=$' \t\n\v\f\r\xa0'
+    NV_RS_KERNEL_PARAM_NAMES=()
+    NV_RS_KERNEL_PARAM_VALUES=()
+    NV_RS_KERNEL_PARAM_HAS_VALUE=()
     n=${#s}
     while :; do
         while [ "${p}" -lt "${n}" ] && [[ "${sp}" == *"${s:p:1}"* ]]; do p=$((p + 1)); done
-        [ "${p}" -lt "${n}" ] || return 1
+        [ "${p}" -lt "${n}" ] || return 0
         quoted=0
         inq=0
         if [ "${s:p:1}" = '"' ]; then
@@ -479,13 +657,33 @@ nv_rs_kernel_cmdline_enforces_signatures() { # nv_rs_kernel_cmdline_enforces_sig
         if [ "${quoted}" = 1 ] && [ "${i}" -gt 0 ] && [ "${arg:i-1:1}" = '"' ]; then cut=$((i - 1)); fi
         if [ "${has_value}" = 0 ]; then
             param="${arg:0:cut}"
-            [ "${param}" != "--" ] || return 1
+            [ "${param}" != "--" ] || return 0
             value=""
         else
             param="${arg:0:equals}"
             value=""
             if [ "${cut}" -gt "${vs}" ]; then value="${arg:vs:cut-vs}"; fi
         fi
+        NV_RS_KERNEL_PARAM_NAMES+=("${param}")
+        NV_RS_KERNEL_PARAM_VALUES+=("${value}")
+        NV_RS_KERNEL_PARAM_HAS_VALUE+=("${has_value}")
+    done
+}
+
+# Prints the first parameter of the kernel command line CMDLINE that makes that boot load only signed modules, and
+# fails (1) when there is none. The parameters are the kernel's (nv_rs_kernel_params). Names compare with - and _
+# alike (parameq). Enforcing: module.sig_enforce, bare (true) or with a value kstrtobool reads as true; it is
+# bool_enable_only, so a later false does not clear it (kernel/module/signing.c, kernel/params.c); or
+# lockdown=integrity|confidentiality (security/lockdown/lockdown.c; module_sig_check refuses unsigned modules from
+# integrity up).
+nv_rs_kernel_cmdline_enforces_signatures() { # nv_rs_kernel_cmdline_enforces_signatures CMDLINE
+    local k param value has_value
+    local -a NV_RS_KERNEL_PARAM_NAMES=() NV_RS_KERNEL_PARAM_VALUES=() NV_RS_KERNEL_PARAM_HAS_VALUE=()
+    nv_rs_kernel_params "$1"
+    for k in "${!NV_RS_KERNEL_PARAM_NAMES[@]}"; do
+        param="${NV_RS_KERNEL_PARAM_NAMES[k]}"
+        value="${NV_RS_KERNEL_PARAM_VALUES[k]}"
+        has_value="${NV_RS_KERNEL_PARAM_HAS_VALUE[k]}"
         case "${param//-/_}" in
             module.sig_enforce)
                 if [ "${has_value}" = 1 ]; then
@@ -501,6 +699,7 @@ nv_rs_kernel_cmdline_enforces_signatures() { # nv_rs_kernel_cmdline_enforces_sig
         if [ "${has_value}" = 1 ]; then printf '%s=%s\n' "${param}" "${value}"; else printf '%s\n' "${param}"; fi
         return 0
     done
+    return 1
 }
 
 # Prints the first kernel parameter that makes a boot of the GRUB `linux` command with the argument text TEXT (the
@@ -519,20 +718,91 @@ nv_rs_cmdline_enforces_signatures() { # nv_rs_cmdline_enforces_signatures TEXT
     nv_rs_kernel_cmdline_enforces_signatures "$(nv_rs_grub_loader_cmdline "${NV_RS_GRUB_WORDS[@]}")"
 }
 
-# Prints the argument text of the linux command (the image first, as GRUB reads it: nv_rs_cmdline_enforces_signatures)
-# of each nvidia_rs desktop entry (nv_rs_desktop=) of the menu GRUB boots and of the managed source its next
-# regeneration publishes, one entry per line: the entries that load the installed modules. The text is printed as
-# written, without the command word: quoting and blanks are GRUB's to evaluate.
-nv_rs_published_cmdlines() {
+# Prints the firmware_class.path a boot of the GRUB `linux` command with the argument text TEXT sets (empty when none),
+# evaluated as nv_rs_cmdline_enforces_signatures evaluates it. A later value replaces an earlier one, but only one the
+# kernel accepts: the parameter is a 256-byte module_param_string (drivers/base/firmware_loader/main.c), whose
+# param_set_copystring refuses a value of 256 bytes or more and keeps the one before. A relative path is resolved
+# from the root, as the kernel opens firmware from init's root (kernel_read_file_from_path_initns). Fails (2) when the
+# text cannot be evaluated without booting it.
+nv_rs_cmdline_firmware_path() { # nv_rs_cmdline_firmware_path TEXT
+    local -a NV_RS_GRUB_WORDS=() NV_RS_KERNEL_PARAM_NAMES=() NV_RS_KERNEL_PARAM_VALUES=() NV_RS_KERNEL_PARAM_HAS_VALUE=()
+    local NV_RS_GRUB_WHY="" k path="" value
+    nv_rs_grub_words "$1" || return 2
+    nv_rs_kernel_params "$(nv_rs_grub_loader_cmdline "${NV_RS_GRUB_WORDS[@]}")"
+    for k in "${!NV_RS_KERNEL_PARAM_NAMES[@]}"; do
+        if [ "${NV_RS_KERNEL_PARAM_NAMES[k]//-/_}" = firmware_class.path ] && [ "${NV_RS_KERNEL_PARAM_HAS_VALUE[k]}" = 1 ]; then
+            value="${NV_RS_KERNEL_PARAM_VALUES[k]}"
+            if [ "$(LC_ALL=C; printf '%s' "${#value}")" -lt 256 ]; then
+                path="${value}"
+            fi
+        fi
+    done
+    case "${path}" in "" | /*) ;; *) path="/${path}" ;; esac
+    printf '%s' "${path}"
+}
+
+# Adds to NV_RS_ENTRY_CMDLINES the argument text of the linux command (the image first, as GRUB reads it:
+# nv_rs_cmdline_enforces_signatures) of each nvidia_rs desktop entry (nv_rs_desktop=) of the menu GRUB boots and of
+# the managed source its next regeneration publishes: the entries that load the installed modules. The text is kept
+# as written, without the command word: quoting and blanks are GRUB's to evaluate. GRUB reads a command on as long as
+# a line ends in an unescaped backslash (an odd number of them), so the lines of such a command are taken together,
+# with their backslash and line break, which nv_rs_cmdline_enforces_signatures evaluates as GRUB does or refuses. A
+# comment line (its first word begins with #) ends at its line break whatever it ends in, as GRUB's does.
+# Fails with a message when a menu file exists but cannot be read: a scan that missed its entries would let the
+# unsigned opt-out pass an entry that enforces signatures. A scan without managed entries adds nothing and succeeds.
+nv_rs_add_published_cmdlines() {
     local file
     for file in "${NV_RS_GRUB_CFG:-}" /boot/grub/grub.cfg /boot/grub2/grub.cfg /etc/grub.d/42_nvidia_rs; do
         if [ -z "${file}" ] || [ ! -f "${file}" ]; then continue; fi
-        awk '$1 ~ /^linux(16|efi)?$/ && /nv_rs_desktop=/ { sub(/^[ \t]*[^ \t]+[ \t]*/, ""); print }' "${file}"
+        if ! nv_rs_add_published_from "${file}" 2>/dev/null; then
+            echo "error: cannot read ${file}, whose boot entries may load these modules" >&2
+            return 1
+        fi
     done
 }
 
+# nv_rs_add_published_cmdlines for one menu file; fails when FILE cannot be opened.
+nv_rs_add_published_from() { # nv_rs_add_published_from FILE
+    local line cmd="" more=0 trail
+    {
+        while IFS= read -r line || [ -n "${line}" ]; do
+            if [ "${more}" = 1 ]; then
+                cmd+=$'\n'"${line}"
+            else
+                cmd="${line}"
+                if [[ "${line}" =~ ^[[:blank:]]*# ]]; then
+                    continue
+                fi
+            fi
+            trail="${line##*[!\\]}"
+            if [ $((${#trail} % 2)) = 1 ]; then
+                more=1
+                continue
+            fi
+            more=0
+            nv_rs_add_published_command "${cmd}"
+        done
+        # a command whose last line ends in a backslash still counts
+        if [ "${more}" = 1 ]; then nv_rs_add_published_command "${cmd}"; fi
+    } < "${file}"
+}
+
+# Adds the argument text of the GRUB command CMD (its lines joined) when it is a linux command of an nvidia_rs entry.
+nv_rs_add_published_command() { # nv_rs_add_published_command CMD
+    local rest="${1#"${1%%[![:blank:]]*}"}" word
+    word="${rest%%[[:space:]]*}"
+    case "${word}" in
+        linux | linux16 | linuxefi) ;;
+        *) return 0 ;;
+    esac
+    [[ "$1" == *nv_rs_desktop=* ]] || return 0
+    rest="${rest#"${word}"}"
+    NV_RS_ENTRY_CMDLINES+=("${rest#"${rest%%[![:blank:]]*}"}")
+}
+
 # The linux-command argument text (nv_rs_cmdline_enforces_signatures) of the boot entries that load the modules the
-# caller installs: the ones it publishes and nv_rs_published_cmdlines. Set by the caller before nv_rs_unsigned_allowed.
+# caller installs: the ones it publishes and nv_rs_add_published_cmdlines. Set by the caller before
+# nv_rs_unsigned_allowed.
 NV_RS_ENTRY_CMDLINES=()
 
 # Signing is required. NV_RS_ALLOW_UNSIGNED=1 is the operator's explicit statement that the modules may stay
@@ -566,26 +836,53 @@ nv_rs_unsigned_allowed() {
 }
 
 # Selects how the GRUB menu is regenerated, before anything is changed: update-grub where the distribution has it
-# (Debian/Ubuntu; Void ships one too), else grub-mkconfig (or grub2-mkconfig) writing the configuration file GRUB
-# reads. Sets NV_RS_GRUB_CFG and NV_RS_GRUB_MKCONFIG (empty for update-grub); fails when there is neither.
+# (Debian/Ubuntu; Void ships one too; it writes /boot/grub/grub.cfg, which that GRUB reads), else grub-mkconfig (or
+# grub2-mkconfig) writing the configuration file GRUB reads. That file must be unambiguous: with both
+# /boot/grub/grub.cfg and /boot/grub2/grub.cfg present, writing the one GRUB does not read would let an uninstall remove
+# the hook while the active menu still offers its entries, so the operator names it (NV_RS_GRUB_MENU). Sets
+# NV_RS_GRUB_CFG and NV_RS_GRUB_MKCONFIG (empty for update-grub); fails when there is neither tool, no menu, or two.
 nv_rs_grub_select() {
     local mk cfg
+    local -a menus=()
     NV_RS_GRUB_MKCONFIG=""
     if command -v update-grub >/dev/null 2>&1; then
         NV_RS_GRUB_CFG=/boot/grub/grub.cfg
         return 0
     fi
     for mk in grub-mkconfig grub2-mkconfig; do
-        command -v "${mk}" >/dev/null 2>&1 || continue
-        for cfg in /boot/grub/grub.cfg /boot/grub2/grub.cfg; do
-            if [ -f "${cfg}" ]; then
-                NV_RS_GRUB_MKCONFIG="${mk}"
+        if command -v "${mk}" >/dev/null 2>&1; then
+            NV_RS_GRUB_MKCONFIG="${mk}"
+            break
+        fi
+    done
+    if [ -z "${NV_RS_GRUB_MKCONFIG}" ]; then
+        echo "error: no update-grub, and no grub-mkconfig/grub2-mkconfig" >&2
+        return 1
+    fi
+    for cfg in /boot/grub/grub.cfg /boot/grub2/grub.cfg; do
+        if [ -f "${cfg}" ]; then menus+=("${cfg}"); fi
+    done
+    if [ -n "${NV_RS_GRUB_MENU:-}" ]; then
+        for cfg in "${menus[@]}"; do
+            if [ "${cfg}" = "${NV_RS_GRUB_MENU}" ]; then
                 NV_RS_GRUB_CFG="${cfg}"
                 return 0
             fi
         done
-    done
-    echo "error: no update-grub, and no grub-mkconfig/grub2-mkconfig with /boot/grub/grub.cfg or /boot/grub2/grub.cfg" >&2
+        echo "error: NV_RS_GRUB_MENU=${NV_RS_GRUB_MENU} is not an existing /boot/grub/grub.cfg or /boot/grub2/grub.cfg" >&2
+        return 1
+    fi
+    case "${#menus[@]}" in
+        1)
+            NV_RS_GRUB_CFG="${menus[0]}"
+            return 0
+            ;;
+        0) echo "error: ${NV_RS_GRUB_MKCONFIG} found, but no /boot/grub/grub.cfg or /boot/grub2/grub.cfg" >&2 ;;
+        *)
+            echo "error: both /boot/grub/grub.cfg and /boot/grub2/grub.cfg exist; set NV_RS_GRUB_MENU to the one GRUB" \
+                "boots from (its prefix: grub-editenv list, or the 'prefix' GRUB shows), nothing was changed" >&2
+            ;;
+    esac
     return 1
 }
 
