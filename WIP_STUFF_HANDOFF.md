@@ -416,6 +416,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   (`kms_disown_memory` gibt ihn frei), `prefer_shadow = 1` wie Stock (drv.c:360), DMA-BUF-Export von Videospeicher
   ohne Importer-vmap (kopierte dma_buf_ops, eigener `gem_prime_import` erkennt sie für Self-Import).
   Nach grünem Gate: `pr/modeset-bridge-615-v2` auf `b9d81efb` vorspulen.
+  Erstes Gate 49207312175 rot (close-Hooks 1 vs 2): Basis enthält #1181 (`d5e42949`, free_client-Retry), daher
+  `32b066d1` doch nötig (gepickt, neues Gate 49207751295). **Regel präzisiert:** `32b066d1` picken, wenn die Basis
+  `d5e42949` (#1181) enthält, nicht nach `0433e69f` fragen.
 - **Kommentar-Fixes Konsole 0x300000:** `review/fb-heap-gmc-stock-reserve-v2-console` (Fix `28a8cca8`) und
   `review/gmc-console-mem-size-v2` (Fix `352f3e3f`). Erste Gates rot durch den fälschlich gepickten `32b066d1`
   (Basis `6a82d2f0`), revertiert; neue Gates 49200147152/49200153124. Gate `wip-stuff2` `97c9a3ba` (master #1513
