@@ -488,3 +488,50 @@ vectors from the OGKM HAL/class headers; (2) submit + wait on `KernelCeChannel` 
 memory chunks for HMM from `ga10x_mem`'s client range, freed through the device page's `page_free`. Before (2) runs on
 the card, the channel build itself (`ga10x_kchan::build`) has never had a consumer: H4b is the first, so its first
 hardware run needs the usual one-GPU, health-checked procedure.
+
+### 12.6 H4c, GPU fault -> migrate (plan; [S] OGKM 615.71.09 `kernel-open/nvidia-uvm/`)
+
+**Where stock decides to migrate.** `block_select_processor_residency` (`uvm_va_block.c:11283-11440`): a GPU fault on
+an HMM page goes to the CPU (remote map, H3's path) when `uvm_hmm_must_use_sysmem` holds (`uvm_hmm.c:4015-4040`:
+migrations disabled, CoW-shared VMA, not anonymous, `VM_SPECIAL`, DAX, hugetlb) or the page is not migratable;
+otherwise, with no policy set (no preferred location, no `accessed_by`, no read duplication, no thrashing pin,
+`uvm_perf_map_remote_on_native_atomics_fault = 0`, `uvm_perf_thrashing.c:330`), it becomes resident on the faulting
+GPU. `pageable.migrations_enabled` is true whenever pageable access is, unless `uvm_disable_sam_migration` or
+`UVM_INIT_FLAGS_DISABLE_PAGEABLE_MIGRATIONS` (`uvm_va_space.c:205-217`).
+
+**The stock order** (`uvm_hmm_va_block_service_locked`, `uvm_hmm.c:3050-3200`), all under `mmap_lock`, the VA space
+lock, the block's `migrate_lock` and the block lock:
+
+1. Pre-allocate the destination GPU chunks (`uvm_va_block_populate_pages_gpu`), before any source page is locked.
+2. `migrate_vma_setup` with `SELECT_SYSTEM | SELECT_DEVICE_PRIVATE | SELECT_DEVICE_COHERENT` and `pgmap_owner` the
+   driver's owner, wrapped so the block's own invalidation is ignored (`migrate_vma_setup_locked`, `:557-570`). The
+   invalidation callback also skips `MMU_NOTIFY_MIGRATE`/`MMU_NOTIFY_EXCLUSIVE` ranges carrying the driver's owner
+   (`:447-449`).
+3. `dmamap_src_sysmem_and_fill_dst` (`:2840-2944`): per page with `MIGRATE_PFN_MIGRATE`: a system page becomes the
+   copy source (DMA-mapped, CPU mapping already replaced by a migration PTE); no source page (empty anonymous) is
+   fine, the GPU page starts zeroed; a swap-cache page aborts with `NV_WARN_MISMATCHED_TARGET`. `fill_dst_pfn`
+   (`:2121-2176`) turns the chunk into its device page (`zone_device_page_init`, chunk as page data) and sets
+   `dst_pfns[i] = migrate_pfn(pfn)`; a page already on this GPU is only remapped. Chunks of pages that do not migrate
+   are freed.
+4. The copy (`uvm_va_block_service_copy`). Nothing migrating: `migrate_vma_finalize` and fall back to
+   `hmm_make_resident_cpu` (H3).
+5. `migrate_vma_pages`, then `uvm_hmm_gpu_fault_finalize_and_map` (`:2995-3048`): drop pages the kernel did not
+   migrate, map the rest on the GPU, `sync_page_and_chunk_state` (`:1927`) waits for the copy before
+   `migrate_vma_finalize` releases the source pages.
+
+**In nvdriver.** H3b's deferred pass already runs `hmm_range_fault` outside nvdriver's locks under `mmap_read_lock`;
+H4c adds the residency choice above and, for a migrating page, steps 1-5 in that same phase: chunk from H4b part 3b,
+the H4a device page and PFN, the copy with `ga10x_kchan::copy_wait` on `HMM_CE` (sys->vid; zero fill for an empty
+page), the video PTE in the tree, finalize. The H3 notifier gains stock's owner filter for `MMU_NOTIFY_MIGRATE`.
+
+**Lock order, the open design point.** `copy_wait` (like everything in `ga10x_kchan`) runs under the RM API node lock,
+and that lock is held across `pin_user_pages`, i.e. it is taken before `mmap_lock` (`rmapi_node.c:283-286`). Step 4
+runs with `mmap_lock` held and the source pages locked by `migrate_vma_setup`, so blocking on the node lock there is
+the reverse order (a pending `mmap_lock` writer turns two readers into a deadlock). Stock has no such lock on its
+copy path (UVM pushes on its own channels). Plan: take the node lock with `nv_rs_rmapi_node_trylock` in step 4, as
+H3b does for its map step; on contention abandon the migration (`migrate_vma_finalize` with nothing committed, free
+the chunks) and keep the batch held for the next worker pass. A channel submit path with its own lock would avoid
+the retries but needs USERD out of the BAR0 window (system-memory USERD) and is left for later.
+
+**Not in H4c:** CPU faults on device pages (H4d), eviction and teardown of device pages (H4e). The H3 abort path for
+fatal faults (Xid 31) stays untouched until the stock comparison (nvdiag 24) is in.
