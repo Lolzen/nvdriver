@@ -847,7 +847,7 @@ static struct nv_rs_hmm_devmem *nv_rs_uvm_devmem_get(u32 gpu_id)
         goto out;
     bytes = nv_rs_uvm_hmm_vram_bytes(gpu_id);
     nv_rs_rmapi_node_unlock();
-    if (!bytes || nv_rs_hmm_devmem_get(bytes, &devmem)) {
+    if (!bytes || nv_rs_hmm_devmem_get(gpu_id, bytes, &devmem)) {
         devmem = NULL;
         goto out;
     }
@@ -977,19 +977,24 @@ static void nv_rs_uvm_deferred_migrate(u32 index, struct nv_rs_uvm_deferred *d, 
         d->vid_held = false;
         src = nv_rs_hmm_migrate_src_dma(d->mig, d->gpu_id, &dev);
         if (!src)
-            goto finalize;
+            goto drop;
     }
     if (!nv_rs_rmapi_node_trylock()) {
         d->err = -EBUSY;
-        goto finalize;
+        goto drop;
     }
     if (!mutex_trylock(&nv_rs_uvm_lock)) {
         nv_rs_rmapi_node_unlock();
         d->err = -EBUSY;
-        goto finalize;
+        goto drop;
     }
-    if (what == NV_RS_HMM_MIGRATE_COPY &&
-        (nv_rs_uvm_hmm_copy(d->gpu_id, vid, true, src, false, PAGE_SIZE) || !nv_rs_hmm_migrate_commit(d->mig))) {
+    if (what == NV_RS_HMM_MIGRATE_COPY && nv_rs_uvm_hmm_copy(d->gpu_id, vid, true, src, false, PAGE_SIZE)) {
+        mutex_unlock(&nv_rs_uvm_lock);
+        nv_rs_rmapi_node_unlock();
+        goto drop;
+    }
+    /* a page the kernel did not move stays where it is: H3's remote mapping (the destination goes in finalize) */
+    if (what == NV_RS_HMM_MIGRATE_COPY && !nv_rs_hmm_migrate_commit(d->mig)) {
         mutex_unlock(&nv_rs_uvm_lock);
         nv_rs_rmapi_node_unlock();
         goto finalize;
@@ -997,6 +1002,7 @@ static void nv_rs_uvm_deferred_migrate(u32 index, struct nv_rs_uvm_deferred *d, 
     nv_rs_uvm_fault_deferred_prepare(index);
     nv_rs_hmm_lock();
     if (nv_rs_uvm_fault_deferred_map_video(index, vid, writable, &slot)) {
+        nv_rs_hmm_devmem_set_block(d->devmem, vid, block);
         stale_dma = block->dma[page];
         block->root_phys = slot.root_phys;
         block->pte[page] = slot;
@@ -1009,6 +1015,10 @@ static void nv_rs_uvm_deferred_migrate(u32 index, struct nv_rs_uvm_deferred *d, 
     mutex_unlock(&nv_rs_uvm_lock);
     nv_rs_rmapi_node_unlock();
     d->migrated = true;
+    goto finalize;
+drop:
+    /* nothing copied: the destination goes back before finalize could install it */
+    nv_rs_hmm_migrate_drop_dst(d->mig);
 finalize:
     nv_rs_hmm_migrate_finalize(d->mig);
     if (src)
