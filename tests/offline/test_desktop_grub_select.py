@@ -24,12 +24,14 @@ class GrubSelectTests(unittest.TestCase):
                 path.write_text("menuentry Linux {}\n")
             (work / "boot").mkdir(exist_ok=True)
             (work / "hooks.sh").write_text("grub-mkconfig() { :; }\n")
+            # a private, empty PATH: the host's update-grub (if any) must not be found; grub-mkconfig is the function
+            (work / "bin").mkdir()
             shutil.copyfile(ROOT / "tools/desktop_release.sh", work / "desktop_release.sh")
             result = subprocess.run(
                 [shutil.which("bwrap"), "--unshare-all", "--die-with-parent", "--ro-bind", "/usr", "/usr",
                  "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                  "--dev", "/dev", "--bind", tmp, "/work", "--ro-bind", str(work / "boot"), "/boot",
-                 "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "NV_RS_GRUB_MENU", chosen,
+                 "--clearenv", "--setenv", "PATH", "/work/bin", "--setenv", "NV_RS_GRUB_MENU", chosen,
                  "--setenv", "BASH_ENV", "/work/hooks.sh",
                  "/bin/bash", "-c", '. /work/desktop_release.sh; nv_rs_grub_select; rc=$?; '
                  'printf "%s %s" "$rc" "${NV_RS_GRUB_CFG:-}"'],

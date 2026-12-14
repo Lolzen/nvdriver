@@ -162,19 +162,27 @@ nv_rs_load_stock_deps() { # nv_rs_load_stock_deps PATH (as nv_rs_stock_deps)
 # The compressed firmware suffixes kernel KVER's loader decompresses, one per line, as nv_rs_firmware_installed in
 # kernel-open/nvidia/ga10x_adapter.c decides at build time: .zst with CONFIG_FW_LOADER_COMPRESS_ZSTD, .xz with
 # CONFIG_FW_LOADER_COMPRESS_XZ (or CONFIG_FW_LOADER_COMPRESS before 5.19). Read from KVER's kernel configuration
-# (/boot/config-KVER, the build tree's .config, or /proc/config.gz for the running kernel); without one, none: only an
-# uncompressed file counts then. NV_RS_KERNEL_CONFIG names the configuration for the offline tests.
+# (/boot/config-KVER, the build tree's .config, or /proc/config.gz for the running kernel). Fails (1), printing nothing,
+# when no configuration can be read: whether the kernel decompresses is then unknown, which is not the same as "no".
+# NV_RS_FW_COMPRESSION (e.g. "zst xz", or empty) is the operator's statement instead of a configuration;
+# NV_RS_KERNEL_CONFIG names the configuration for the offline tests.
 nv_rs_fw_suffixes() { # nv_rs_fw_suffixes KVER
-    local config="" candidate text major minor
+    local config="" candidate text major minor word
+    if [ "${NV_RS_FW_COMPRESSION+set}" = set ]; then
+        for word in ${NV_RS_FW_COMPRESSION}; do
+            case "${word#.}" in zst | xz) printf '.%s\n' "${word#.}" ;; esac
+        done
+        return 0
+    fi
     for candidate in "${NV_RS_KERNEL_CONFIG:-}" "/boot/config-$1" "/lib/modules/$1/build/.config" "/lib/modules/$1/config"; do
         if [ -n "${candidate}" ] && [ -r "${candidate}" ]; then config="${candidate}"; break; fi
     done
     if [ -n "${config}" ]; then
-        text=$'\n'"$(cat "${config}" 2>/dev/null)" || return 0
+        text=$'\n'"$(cat "${config}" 2>/dev/null)" || return 1
     elif [ "$1" = "$(uname -r)" ] && [ -r /proc/config.gz ]; then
-        text=$'\n'"$(gzip -dc /proc/config.gz 2>/dev/null)" || return 0
+        text=$'\n'"$(gzip -dc /proc/config.gz 2>/dev/null)" || return 1
     else
-        return 0
+        return 1
     fi
     [[ "${text}" == *$'\n'CONFIG_FW_LOADER_COMPRESS_ZSTD=y* ]] && echo .zst
     if [[ "${text}" == *$'\n'CONFIG_FW_LOADER_COMPRESS_XZ=y* ]]; then
@@ -204,7 +212,9 @@ fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH
     fi
     # the kernel opens it from init's root, not from this script's working directory
     case "${custom}" in "" | /*) ;; *) custom="/${custom}" ;; esac
-    mapfile -t suffixes < <(nv_rs_fw_suffixes "$1")
+    local text known=1
+    text="$(nv_rs_fw_suffixes "$1")" || known=0
+    mapfile -t suffixes <<< "${text}"
     for dir in ${custom:+"${custom}"} "${root}/updates/$1" "${root}/updates" "${root}/$1" "${root}"; do
         for suffix in "" "${suffixes[@]}"; do
             if [ -r "${dir}/$2${suffix}" ]; then
@@ -212,6 +222,22 @@ fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH
             fi
         done
     done
+    # Only a compressed file, and whether KVER decompresses it is unknown: not "missing". Said so, and refused (2),
+    # so the operator checks the kernel instead of the firmware.
+    if [ "${known}" = 0 ]; then
+        for dir in ${custom:+"${custom}"} "${root}/updates/$1" "${root}/updates" "${root}/$1" "${root}"; do
+            for suffix in .zst .xz; do
+                if [ -r "${dir}/$2${suffix}" ]; then
+                    local option=XZ
+                    [ "${suffix}" = .zst ] && option=ZSTD
+                    echo "note: ${dir}/$2${suffix} is compressed, and whether kernel $1 decompresses ${suffix#.}" \
+                        "firmware is unknown (no /boot/config-$1); install that configuration, or state it with" \
+                        "NV_RS_FW_COMPRESSION=${suffix#.} if the kernel has CONFIG_FW_LOADER_COMPRESS_${option}=y" >&2
+                    return 2
+                fi
+            done
+        done
+    fi
     return 1
 }
 
