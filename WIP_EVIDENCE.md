@@ -134,6 +134,10 @@ für `wip-stuff2`.
 - **[OFF] HMM H4c Teil 1 (Migration einer Seite, Kernel-Hilfen), `pr/uvm-hmm-h4` `b67b040f`:** Review-Gate Run
   49305801885 auf `review/uvm-hmm-h4` `4d0bdd66` grün (7 Jobs; Kernel-Modul-Build gegen 6.8-Header). Zwei rote Läufe
   davor (49305104084 u. a.): Make-Syntax der neuen Probe, fehlendes `linux/rmap.h`. Ohne Aufrufer.
+- **[OFF] HMM H4c Teil 2+3 (Kopierpfad, Migration im Fault-Durchlauf), `pr/uvm-hmm-h4` `c68fc1d5`:** Review-Gates
+  Run 49309570831 (`ea77a064`) und Run 49311770312 (`2372b7c1`) grün (je 7 Jobs). Migration hinter dem Schalter
+  `nv_rs_uvm_hmm_migration` (aus); die Host-Fixture prüft nur, dass der Durchlauf sie dann nicht erreicht. Der
+  Migrationspfad selbst ist weder per Host-Test noch [HW] geprüft.
 
 - **[OFF] Gate `wip-stuff2` `7f553869`** (master `cb9e2f66`, modeset-bridge `b666d709`): Run 49183958068 grün.
   Die [HW]-Belege vom 2026-12-14 gelten für den Treiber-Code `f3b0c627`; neu hinzu kommt nur master #1503 (GV100-HBM)

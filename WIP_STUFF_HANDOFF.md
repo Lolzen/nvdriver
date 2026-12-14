@@ -600,7 +600,15 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   Geräteteil braucht jetzt `migrate_device_range` (6.1) wie Stock `UVM_IS_CONFIG_HMM`. Ohne Aufrufer.
   Befund für Teil 3: eine schon per H3 abgebildete Seite muss auf der GPU umgebogen sein, bevor `migrate_vma_finalize`
   die alte Seite freigibt (Stock bildet vor `finalize` ab); Kopie und Video-PTE laufen deshalb noch unter den
-  Seitensperren. Nächster Schritt: H4c Teil 2 (Kopierpfad von C, `copy_wait` auf `HMM_CE`, Bau beim ersten Mal).
+  Seitensperren.
+  H4c Teil 2 (`b670826a`, Gate grün Run 49309570831): `ga10x_kchan::hmm_copy` (baut `HMM_CE` beim ersten Gebrauch,
+  dann `copy_wait`), Export `nv_rs_uvm_hmm_copy` (beide Richtungen, RM-Node-Lock beim Aufrufer).
+  H4c Teil 3 (`c68fc1d5`, Gate grün Run 49311770312 auf `2372b7c1`): Migration im Fault-Durchlauf (`uvm_node.c`
+  `nv_rs_uvm_deferred_prealloc`/`_migrate`, `nv_rs_uvm_devmem_get`; Rust `nv_rs_uvm_fault_deferred_map_video`,
+  `nv_rs_uvm_hmm_vram_bytes`): Vorab-Seite vor `mmap_lock`, unter `mmap_lock` setup → Kopie → `migrate_vma_pages` →
+  Video-PTE (+ TLB-Invalidate, wenn H3 die Systemseite abgebildet hatte) → `finalize`; RM-/UVM-Lock nur per Trylock.
+  **Schalter `nv_rs_uvm_hmm_migration` ist aus** (sonst würde `nvt24` schon migrieren und CPU-Zugriffe bis H4d mit
+  SIGBUS enden). Offen vor H4e: Host-Test des Migrationspfads. Nächster Schritt: H4d (`migrate_to_ram`).
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
