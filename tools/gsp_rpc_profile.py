@@ -130,7 +130,12 @@ class Layouts:
         union = m.group(1) == "union"
         off, align, fields, end = 0, 1, [], 0
         for decl in m.group(2).split(";"):
-            decl = re.sub(r"NV_ALIGN_BYTES\(\d+\)", "", decl).strip()
+            # NV_ALIGN_BYTES(n) is __attribute__((aligned(n))) on the member (nvtypes.h): it raises the member's
+            # alignment, and with it the offset and the structure's alignment and size
+            explicit = [int(n, 0) for n in re.findall(r"NV_ALIGN_BYTES\(\s*(0x[0-9a-fA-F]+|\d+)\s*\)", decl)]
+            decl = re.sub(r"NV_ALIGN_BYTES\(\s*(?:0x[0-9a-fA-F]+|\d+)\s*\)", "", decl).strip()
+            if "NV_ALIGN_BYTES" in decl or "__attribute__" in decl or "aligned" in decl:
+                raise KeyError(f"{name}: alignment annotation the extractor cannot read: {decl!r}")
             if not decl:
                 continue
             d = re.fullmatch(r"(?:struct\s+)?(\w+)\s+(\w+)\s*((?:\[[^\]]*\])*)", decl)
@@ -144,6 +149,7 @@ class Layouts:
             else:
                 sub = self.layout(ty)
                 size, a = sub["bytes"], sub["align"]
+            a = max([a] + explicit)
             count, flexible = 1, False
             for dim in re.findall(r"\[([^\]]*)\]", dims):
                 dim = dim.strip()
@@ -194,6 +200,12 @@ def dispatch(tree: Path) -> "tuple[list, list]":
     for m in re.finditer(r"case\s+NV_VGPU_MSG_EVENT_(\w+)\s*:\s*//", sw[switch_at(sw):]):
         if not any(d["event"] == m.group(1) for d in out):
             out.append({"event": m.group(1), "handler": None, "body_sha256": None, "structure": None})
+    # every case label of the switch must be one of the two forms above: a case whose handler call is wrapped
+    # (a braced block, a cast, an intermediate statement) would otherwise drop the event without a word
+    missed = sorted(set(re.findall(r"case\s+NV_VGPU_MSG_EVENT_(\w+)\s*:", code[split:])) - {d["event"] for d in out})
+    if missed:
+        die(f"_kgspProcessRpcEvent: case {', '.join(missed)} is neither an immediate handler call nor a commented "
+            f"handlerless case; extend tools/gsp_rpc_profile.py dispatch()")
     return out, unlocked
 
 

@@ -341,3 +341,106 @@ fn post_event_target_follows_each_release() {
         assert_eq!(post_event_target(list, sub, true), r615, "615 {list} {sub}");
     }
 }
+
+/// `missing_field` checks the shape [`decode`] reads, not only the element size: a field read alone that became an
+/// array (which `Reader::opt` would read as 0) is reported.
+#[test]
+fn a_field_of_another_shape_is_reported() {
+    macro_rules! post_event {
+        ($h_event_count:expr) => {
+            [
+                Field {
+                    name: "hClient",
+                    offset: 0,
+                    size: 4,
+                    count: 1,
+                },
+                Field {
+                    name: "hEvent",
+                    offset: 4,
+                    size: 4,
+                    count: $h_event_count,
+                },
+                Field {
+                    name: "notifyIndex",
+                    offset: 12,
+                    size: 4,
+                    count: 1,
+                },
+                Field {
+                    name: "data",
+                    offset: 16,
+                    size: 4,
+                    count: 1,
+                },
+                Field {
+                    name: "info16",
+                    offset: 20,
+                    size: 2,
+                    count: 1,
+                },
+                Field {
+                    name: "status",
+                    offset: 24,
+                    size: 4,
+                    count: 1,
+                },
+                Field {
+                    name: "eventDataSize",
+                    offset: 28,
+                    size: 4,
+                    count: 1,
+                },
+                Field {
+                    name: "bNotifyList",
+                    offset: 32,
+                    size: 1,
+                    count: 1,
+                },
+                Field {
+                    name: "eventData",
+                    offset: 33,
+                    size: 1,
+                    count: 0,
+                },
+            ]
+        };
+    }
+    macro_rules! abi {
+        ($fields:expr) => {
+            RpcAbi {
+                release: "999.2.2",
+                num_functions: 300,
+                num_events: 0x1100,
+                functions: &[("GSP_RM_CONTROL", 76)],
+                events: &[("POST_EVENT", 0x1003)],
+                dispatch: &[Dispatch {
+                    event: 0x1003,
+                    name: "POST_EVENT",
+                    handler: "_kgspRpcPostEvent",
+                    structure: "rpc_post_event_v99_00",
+                }],
+                bootup_unlocked: &[],
+                bugcodes: &["Unknown Error"],
+                recovery_types: &[("REFRESH", 0)],
+                boot: Boot {
+                    guest_system_info: false,
+                    vgx_version: (0, 0),
+                    trace_records: 0,
+                    trace_record_bytes: 0,
+                },
+                layouts: &[Struct {
+                    name: "rpc_post_event_v99_00",
+                    bytes: 40,
+                    fields: $fields,
+                }],
+            }
+        };
+    }
+    static ONE: [Field; 9] = post_event!(1);
+    static TWO: [Field; 9] = post_event!(2);
+    static SCALAR: RpcAbi = abi!(&ONE);
+    static ARRAY: RpcAbi = abi!(&TWO);
+    assert_eq!(missing_field(&SCALAR), None);
+    assert_eq!(missing_field(&ARRAY), Some(("POST_EVENT", "hEvent")));
+}

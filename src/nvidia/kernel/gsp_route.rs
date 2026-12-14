@@ -981,6 +981,8 @@ pub(crate) fn forget_gpu(gpu: u32, gpu_nice: Option<&mut nv_rs_core::gpu_nice::G
             clear_mirror_slot(i);
         }
     }
+    // the mirrors go without drop_mirror_slot: their notification actions go here, or no later free could name them
+    clear_nonstall_actions_gpu(gpu);
     match gpu_nice {
         Some(tbl) => tbl.remove_gpu(gpu),
         None => unsafe { crate::rmapi_node::on_gsp_gpu_teardown(gpu) },
@@ -1413,7 +1415,7 @@ pub(crate) fn pre(
             // RC records are settled as they go: what is queued for the client's GPUs is delivered first, as for any
             // free below (only for the client's owner, the one `free_memory_users` acts for)
             if memory_has_channel_users(client, owner, object) {
-                deliver_gsp_posts_early(node, client, client);
+                deliver_gsp_posts_early(node, owner, client, client);
             }
             if let Some(st) = free_memory_users(&mut node.gpu_nice, client, owner, object) {
                 wr(top, 12, st);
@@ -1429,7 +1431,7 @@ pub(crate) fn pre(
         // so a free that is still refused later (an object in use, say) has changed no notification. Only the client's
         // owner can trigger it: a free by another caller is refused for ownership, and must have no side effect first.
         if caller_owns_client {
-            deliver_gsp_posts_early(node, client, object);
+            deliver_gsp_posts_early(node, owner, client, object);
         }
         // only an RM_FREE the native path accepts (size, node)
         if matches!(
@@ -1542,11 +1544,13 @@ pub(crate) fn pre(
         );
         return None;
     }
-    // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION to DISABLE: stock delivered every RC notification queued so far while
-    // the action still allowed it, so those go out before the action changes; what a full callback ring leaves
-    // queued keeps the replaced action (`NonstallAction::held`)
-    if cmd == 0x2080_0301 && m.class == 0x2080 && params.len() >= 8 && rd(params, 4) == 0 {
-        deliver_gsp_posts_early(node, client, object);
+    // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION, to any action: stock handles every notification on arrival, under the
+    // action in force then, so what is queued goes out before the action changes. A change to DISABLE would
+    // otherwise drop notifications the old action allowed; a change to SINGLE or REPEAT would let a notification
+    // queued before the arm use it (a SINGLE one would consume the arm, and the next real notification would find
+    // DISABLE). What a full callback ring leaves queued keeps the replaced action (`NonstallAction::held`).
+    if cmd == 0x2080_0301 && m.class == 0x2080 && params.len() >= 8 {
+        deliver_gsp_posts_early(node, owner, client, object);
     }
     let g = ga10x::get(m.gpu)?;
     // Opt-in: ignore CUDA Force-P2 memory downclock (`NV0080_CTRL_CMD_PERF_CUDA_LIMIT_SET_CONTROL`,
@@ -2489,6 +2493,20 @@ pub(crate) fn pre(
         // (`subdeviceCtrlCmdEventSetNotification_IMPL` records it after forwarding); room was checked above,
         // except for a DISABLE that needs no entry, which updates an existing one only
         let (ev_idx, action) = (rd(params, 0), rd(params, 4));
+        // stock, after forwarding: "must be in disabled state to transition to an active state"
+        // (subdevice_ctrl_event_kernel.c:117-128, 615.71.09): SINGLE or REPEAT over an active action is
+        // NV_ERR_INVALID_STATE and CPU-RM keeps the action it had
+        if action != 0 && subdevice_action(g.gpu_id, client, object, ev_idx, 0) != 0 {
+            trace(
+                b"control -> GSP-RM, active action kept (object, command, index, status)\0",
+                object,
+                cmd,
+                ev_idx,
+                nv_rs_core::rmapi::status::INVALID_STATE.0,
+            );
+            wr(top, 28, nv_rs_core::rmapi::status::INVALID_STATE.0);
+            return Some(0);
+        }
         let create = subdevice_action_needs_entry(ev_idx, action);
         if !set_nonstall_action(g, client, object, ev_idx, action, create) {
             // `subdevice_action_fits` admitted it, so this does not happen
@@ -5768,7 +5786,7 @@ fn free_memory_users(
     owner: u64,
     object: u32,
 ) -> Option<u32> {
-    let (gpus, n) = owned_client_gpus(client, owner);
+    let (gpus, n) = authorized_gpus(client, owner);
     for &gpu in &gpus[..n] {
         let Some(g) = ga10x::get(gpu) else { continue };
         while let Some((chan, tsg)) = objs::channel_using_memory(g, client, object) {
@@ -5931,27 +5949,10 @@ pub(crate) fn free_channel_groups_of_gpu(node: &mut Node, engine: &mut dyn Engin
     }
 }
 
-/// The GPUs where `owner` (the file) owns `client` ([`free_memory_users`]).
-fn owned_client_gpus(client: u32, owner: u64) -> ([u32; 8], usize) {
-    let mut gpus = [u32::MAX; 8];
-    let mut n = 0;
-    for m in table()[..mirror_hi()].iter() {
-        if m.used
-            && m.class == CLASS_ROOT
-            && m.client == client
-            && m.owner == owner
-            && n < gpus.len()
-        {
-            gpus[n] = m.gpu;
-            n += 1;
-        }
-    }
-    (gpus, n)
-}
 
 /// Whether [`free_memory_users`] would free a channel before `client`'s object `object`.
 fn memory_has_channel_users(client: u32, owner: u64, object: u32) -> bool {
-    let (gpus, n) = owned_client_gpus(client, owner);
+    let (gpus, n) = authorized_gpus(client, owner);
     gpus[..n].iter().any(|&gpu| {
         ga10x::get(gpu).is_some_and(|g| objs::channel_using_memory(g, client, object).is_some())
     })
@@ -6397,11 +6398,12 @@ fn subdevice_single_shot_done(gpu: u32, ev_idx: u32, rc_seq: u64) {
     }
 }
 
-fn clear_nonstall_actions_object(gpu: u32, client: u32, source: u32) {
+/// Drops every used action record `matches` selects; the generation moves when any went.
+fn clear_nonstall_actions_where(matches: impl Fn(&NonstallAction) -> bool) {
     let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
     let mut changed = false;
     for e in table.iter_mut() {
-        if e.used && e.gpu == gpu && e.client == client && e.source == source {
+        if e.used && matches(e) {
             e.used = false;
             changed = true;
         }
@@ -6411,21 +6413,21 @@ fn clear_nonstall_actions_object(gpu: u32, client: u32, source: u32) {
     }
 }
 
-/// Drops the nonstall action records of `client`, but only on the GPUs this session was authorized
-/// on. The handle alone is not an identity: after it is reused by a session on another GPU, clearing
-/// by number would wipe that session's records while leaving its firmware state untouched.
-fn clear_nonstall_actions_client(client: u32, authorized: &[u32]) {
-    let table = unsafe { &mut *core::ptr::addr_of_mut!(NONSTALL_ACTIONS) };
-    let mut changed = false;
-    for e in table.iter_mut() {
-        if e.used && e.client == client && authorized.contains(&e.gpu) {
-            e.used = false;
-            changed = true;
-        }
-    }
-    if changed {
-        NONSTALL_ACTION_GEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    }
+fn clear_nonstall_actions_object(gpu: u32, client: u32, source: u32) {
+    clear_nonstall_actions_where(|e| e.gpu == gpu && e.client == client && e.source == source);
+}
+
+/// Drops the nonstall action records of `client`, but only on the GPUs whose GSP-RM session released it. The
+/// handle alone is not an identity: after it is reused by a session on another GPU, clearing by number would wipe
+/// that session's records while leaving its firmware state untouched; and a GPU that refused the free keeps its
+/// root mirror and queued posts for the retry, which are delivered under these actions.
+fn clear_nonstall_actions_client(client: u32, released: &[u32]) {
+    clear_nonstall_actions_where(|e| e.client == client && released.contains(&e.gpu));
+}
+
+/// Drops every action record of `gpu`, when its GSP-RM session ends ([`forget_gpu`]).
+fn clear_nonstall_actions_gpu(gpu: u32) {
+    clear_nonstall_actions_where(|e| e.gpu == gpu);
 }
 
 /// Marks the C hardirq nonstall fast-post snapshot temporarily not-ready while Rust
@@ -7308,18 +7310,6 @@ pub(crate) fn cancel_kernel_event(gpu: u32, client: u32, handle: u32) {
     }
 }
 /// The GPUs `client` has a root on (at most 8).
-fn client_gpus(client: u32) -> [Option<u32>; 8] {
-    let mut r = [None; 8];
-    let mut n = 0;
-    for m in table().iter() {
-        if m.used && m.class == CLASS_ROOT && m.client == client && n < 8 {
-            r[n] = Some(m.gpu);
-            n += 1;
-        }
-    }
-    r
-}
-
 /// Before `object` of `client` (or the client itself) is freed, or a subdevice's notification action is set to
 /// DISABLE: stock handles each `RC_TRIGGERED` record and posted event when it arrives, while the objects it names,
 /// their listeners and the actions they were sent under exist, so what is queued for the GPUs involved is delivered
@@ -7332,14 +7322,31 @@ fn client_gpus(client: u32) -> [Option<u32>; 8] {
 /// dropped by the free's `cancel_kernel_event` / `free_client`, intentionally: its `callback_arg` belongs to a kernel
 /// client that has just freed the event and must not be called after that. Callbacks on other events still run.
 #[inline(never)]
-fn deliver_gsp_posts_early(node: &Node, client: u32, object: u32) {
-    let gpus = if object == client {
-        client_gpus(client)
+fn deliver_gsp_posts_early(node: &Node, owner: u64, client: u32, object: u32) {
+    // the GPUs where this caller's client lives, as the free selects them (another file's client with the same
+    // handle on another GPU is not involved): for the client itself every GPU its owner holds it on; for an object,
+    // its mirror's GPU under this owner, else the GPU of a host-only event registration (an OS event on a channel's
+    // error ContextDma, say), whose RC notifications must go out while it is still registered
+    let mut gpus = [None; 8];
+    if object == client {
+        let (owned, n) = authorized_gpus(client, owner);
+        for (slot, gpu) in gpus.iter_mut().zip(owned[..n].iter()) {
+            *slot = Some(*gpu);
+        }
     } else {
-        let mut r = [None; 8];
-        r[0] = find(client, object).map(|m| m.gpu);
-        r
-    };
+        gpus[0] = find(client, object)
+            .map(|m| m.gpu)
+            .filter(|&gpu| find_root(gpu, client).is_some_and(|r| r.owner == owner))
+            .or_else(|| {
+                node.classes
+                    .events
+                    .events
+                    .iter()
+                    .flatten()
+                    .find(|e| e.client == client && e.handle == object)
+                    .map(|e| e.gpu_id)
+            });
+    }
     for gpu in gpus.into_iter().flatten() {
         if let Some(g) = ga10x::get(gpu) {
             if g.has_posted_events() {
@@ -7411,7 +7418,6 @@ fn free_client(
         }
     }
     drop_mem_mapper_client(client, owner);
-    clear_nonstall_actions_client(client, authorized);
     #[cfg(test)]
     run_test_close_hook(client, true);
     let mut status = 0u32;
@@ -7476,8 +7482,10 @@ fn free_client(
     }
     if ncleared > 0 {
         // Scoped like the firmware free above: a handle another session reuses on another GPU keeps
-        // its scheduler records, and a GPU whose free was refused keeps them for the retry.
+        // its scheduler records and notification actions, and a GPU whose free was refused keeps them for
+        // the retry (its queued posts are still delivered under those actions).
         gpu_nice.remove_client_scoped(client, Some(&cleared[..ncleared]));
+        clear_nonstall_actions_client(client, &cleared[..ncleared]);
     }
     status
 }
@@ -7743,6 +7751,8 @@ pub(crate) fn close(gpu_nice: &mut nv_rs_core::gpu_nice::GpuNiceTable, owner: u6
             // The TSGs stay behind only when the firmware refused the free; a handle another
             // session reuses on another GPU keeps its records.
             gpu_nice.remove_client_scoped(c, Some(&authorized[..nauth]));
+            // its notification actions, kept by free_client for a retry, go with the mirrors
+            clear_nonstall_actions_client(c, &authorized[..nauth]);
         }
     }
 }
