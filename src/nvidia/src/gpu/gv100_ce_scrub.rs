@@ -134,7 +134,7 @@ pub const fn encode_gpfifo_entry_user(pb_gpu_va: u64, dwords: u32) -> [u32; 2] {
 }
 
 #[inline]
-fn push_word(out: &mut [u32], len: &mut usize, word: u32) -> bool {
+pub(crate) fn push_word(out: &mut [u32], len: &mut usize, word: u32) -> bool {
     if *len >= out.len() {
         return false;
     }
