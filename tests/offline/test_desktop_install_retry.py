@@ -79,7 +79,7 @@ HEADER = "#!/bin/sh\nexec tail -n +3 $0\n# Managed by tools/install_desktop_boot
 class DesktopInstallRetryTests(unittest.TestCase):
     def retry(self, fail_update_at=0, after_uninstall=False, source_left=False, grub_cmdline="",
               published_arguments="", allow_unsigned=False, firmware=True, ada_gpu=False, ada_ucode=False,
-              initramfs=True):
+              initramfs=True, custom_firmware=False):
         """Run the installer on the state an interrupted earlier run left, with /boot/grub/grub.cfg still offering
         Stage 2 (the menu was not regenerated). By default an interrupted install: /etc/grub.d/42_nvidia_rs already
         without Stage 2 (the filtered source was moved into place) and the earlier 615.71.09 hook installed. With
@@ -88,7 +88,8 @@ class DesktopInstallRetryTests(unittest.TestCase):
         are on the published Stage 1 entry's command line. With allow_unsigned, NV_RS_ALLOW_UNSIGNED=1 on a running
         kernel that loads unsigned modules (lockdown none, no Secure Boot, no sig_enforce). Without firmware, the
         release's GSP-RM firmware is missing. With ada_gpu, the target is an AD102 whose 580 cold-boot ucodes are
-        installed only with ada_ucode. Without initramfs, /boot lacks the running kernel's initrd.img."""
+        installed only with ada_ucode. Without initramfs, /boot lacks the running kernel's initrd.img. With
+        custom_firmware the release firmware is only in /work/custom, the running kernel's firmware_class.path."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             for directory in ("tools", "etc/default/grub.d", "etc/grub.d", "etc/udev/rules.d",
@@ -102,8 +103,11 @@ class DesktopInstallRetryTests(unittest.TestCase):
                 (work / "stock" / name).touch()
             (work / "firmware" / "nvidia" / RELEASE).mkdir(parents=True)
             if firmware:
+                where = work / "custom" if custom_firmware else work / "firmware"
+                (where / "nvidia" / RELEASE).mkdir(parents=True, exist_ok=True)
                 for name in ("gsp_ga10x.bin", "ucodes_ga10x.bin"):
-                    (work / "firmware" / "nvidia" / RELEASE / name).touch()
+                    (where / "nvidia" / RELEASE / name).touch()
+            (work / "fw-path").write_text("/work/custom\n" if custom_firmware else "")
             (work / "pci" / "0000:01:00.0").mkdir(parents=True)
             if ada_gpu:
                 (work / "pci" / "0000:01:00.0" / "device").write_text("0x2684\n")
@@ -143,6 +147,7 @@ class DesktopInstallRetryTests(unittest.TestCase):
                  "--setenv", "NV_RS_DRIVER_VERSION", RELEASE,
                  "--setenv", "NV_RS_FIRMWARE_DIR", "/work/firmware",
                  "--setenv", "NV_RS_PCI_SYSFS", "/work/pci",
+                 "--setenv", "NV_RS_FW_PATH_PARAM", "/work/fw-path",
                  "--setenv", "FAIL_UPDATE_AT", str(fail_update_at),
                  "--setenv", "BASH_ENV", "/work/hooks.sh",
                  "/bin/bash", "/work/tools/install_desktop_boot.sh"],
@@ -226,6 +231,17 @@ class DesktopInstallRetryTests(unittest.TestCase):
         self.assertEqual(ops, [], ops)
         self.assertIn("nv_rs_desktop=stage1", menu)
         self.assertIn("nv_rs_desktop=stage2", menu)
+
+    def test_firmware_is_checked_where_the_new_entry_looks(self):
+        # The release firmware is only in the running kernel's firmware_class.path: the new entry boots without it
+        # unless its own command line sets that path, so the install stops while the earlier entries are offered.
+        result, ops, menu = self.retry(custom_firmware=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("firmware missing", result.stderr)
+        self.assertEqual(ops, [], ops)
+        self.assertIn("nv_rs_desktop=stage2", menu)
+        result, ops, menu = self.retry(custom_firmware=True, grub_cmdline="quiet firmware_class.path=/work/custom")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_unsigned_opt_out_on_a_permissive_kernel_and_menu(self):
         result, ops, menu = self.retry(allow_unsigned=True)

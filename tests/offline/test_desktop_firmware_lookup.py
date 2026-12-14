@@ -70,5 +70,47 @@ class FirmwareLookupTests(unittest.TestCase):
         self.assertTrue(found([NAME], config=""))
 
 
+class EntryFirmwarePathTests(unittest.TestCase):
+    def path(self, text, override=None):
+        """(printed path, status) of nv_rs_cmdline_firmware_path TEXT."""
+        result = subprocess.run(["bash", "-c", '. "$1"; nv_rs_cmdline_firmware_path "$2"', "path",
+                                 str(ROOT / "tools/desktop_release.sh"), text],
+                                capture_output=True, text=True, timeout=10)
+        return result.stdout, result.returncode
+
+    def test_the_entrys_own_path(self):
+        self.assertEqual(self.path("/vmlinuz ro quiet"), ("", 0))
+        self.assertEqual(self.path("/vmlinuz ro firmware_class.path=/opt/fw"), ("/opt/fw", 0))
+        # names compare with - and _ alike, and the last one counts
+        self.assertEqual(self.path("/vmlinuz ro firmware-class.path=/a firmware_class.path=/b"), ("/b", 0))
+        # GRUB removes the quotes before the kernel reads it
+        self.assertEqual(self.path("/vmlinuz ro 'firmware_class.path=/opt/fw'"), ("/opt/fw", 0))
+        # after a bare -- the arguments belong to init
+        self.assertEqual(self.path("/vmlinuz ro -- firmware_class.path=/opt/fw"), ("", 0))
+        # a word that depends on GRUB's state at boot cannot be evaluated here
+        self.assertEqual(self.path("/vmlinuz ro firmware_class.path=$fw")[1], 2)
+
+    def test_the_installers_path_replaces_the_running_kernels(self):
+        # NV_RS_FW_CLASS_PATH (set, even empty) is the boot's path; the running kernel's parameter is not read then
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "custom" / NAME).parent.mkdir(parents=True)
+            (work / "custom" / NAME).touch()
+            (work / "firmware").mkdir()
+            (work / "param").write_text(str(work / "custom") + "\n")
+            (work / "config").write_text("")
+            def lookup(entry_path):
+                env = 'NV_RS_FIRMWARE_DIR="$2" NV_RS_FW_PATH_PARAM="$3" NV_RS_KERNEL_CONFIG="$4" '
+                if entry_path is not None:
+                    env += f'NV_RS_FW_CLASS_PATH="{entry_path}" '
+                return subprocess.run(["bash", "-c", '. "$1"; ' + env + 'fw_file_exists "$5" "$6"', "x",
+                                       str(ROOT / "tools/desktop_release.sh"), str(work / "firmware"),
+                                       str(work / "param"), str(work / "config"), KVER, NAME],
+                                      capture_output=True, text=True, timeout=10).returncode
+            self.assertEqual(lookup(None), 0)
+            self.assertEqual(lookup(""), 1)
+            self.assertEqual(lookup(str(work / "custom")), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
