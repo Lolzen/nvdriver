@@ -248,8 +248,29 @@ nv_rs_release_fw_missing() { # nv_rs_release_fw_missing KVER FORM RELEASE
     local fw
     [ "$2" = 615 ] || return 0
     for fw in gsp_ga10x.bin ucodes_ga10x.bin; do
-        fw_file_exists "$1" "nvidia/$3/${fw}" || printf ' %s' "nvidia/$3/${fw}"
+        nv_rs_fw_problem "$1" "nvidia/$3/${fw}" "nvidia/$3/${fw}"
     done
+}
+
+# Prints LABEL (with a leading space) when firmware RELATIVE is not usable on kernel KVER: missing, or present only
+# compressed while whether KVER decompresses it is unknown (fw_file_exists status 2), which is said as such. Prints
+# nothing when it is usable. Several RELATIVE paths are alternatives: usable when one is.
+nv_rs_fw_problem() { # nv_rs_fw_problem KVER RELATIVE... LABEL
+    local kver="$1" label="${*: -1}" rel rc unknown=0
+    shift
+    for rel in "${@:1:$#-1}"; do
+        rc=0
+        fw_file_exists "${kver}" "${rel}" || rc=$?
+        case "${rc}" in
+            0) return 0 ;;
+            2) unknown=1 ;;
+        esac
+    done
+    if [ "${unknown}" = 1 ]; then
+        printf ' %s (only compressed; whether %s decompresses it is unknown)' "${label}" "${kver}"
+    else
+        printf ' %s (missing)' "${label}"
+    fi
 }
 
 # Checks the 580 boot ucodes a cold boot of PCI_BDF's chip needs, whatever the release (the AD10x SEC2 scrubber with
@@ -264,17 +285,15 @@ nv_rs_boot_ucode_ok() { # nv_rs_boot_ucode_ok KVER PCI_BDF DRIVER_VER REPO_ROOT 
     if [ "${dev}" -ge $((0x2680)) ] && [ "${dev}" -le $((0x28ff)) ]; then
         chip=ad102 kind="Ada Lovelace" what="GSP boot/scrubber"
         for fw in bootloader-580.bin booter_load-580.bin booter_unload-580.bin; do
-            fw_file_exists "$1" "nvidia/ad102/gsp/${fw}" || missing="${missing} ${fw}"
+            missing+="$(nv_rs_fw_problem "$1" "nvidia/ad102/gsp/${fw}" "${fw}")"
         done
-        if ! fw_file_exists "$1" "nvidia/ad102/gsp/scrubber-580.bin" &&
-           ! fw_file_exists "$1" "nvidia/ad102/sec2/scrubber-580.bin"; then
-            missing="${missing} scrubber-580.bin"
-        fi
+        missing+="$(nv_rs_fw_problem "$1" nvidia/ad102/gsp/scrubber-580.bin nvidia/ad102/sec2/scrubber-580.bin \
+            scrubber-580.bin)"
     elif { [ "${dev}" -ge $((0x2b80)) ] && [ "${dev}" -le $((0x2dff)) ]; } ||
          { [ "${dev}" -ge $((0x2f00)) ] && [ "${dev}" -le $((0x2fff)) ]; }; then
         chip=gb202 kind="Blackwell" what="GSP-FMC"
         for fw in bootloader-580.bin fmc-580.bin; do
-            fw_file_exists "$1" "nvidia/gb202/gsp/${fw}" || missing="${missing} ${fw}"
+            missing+="$(nv_rs_fw_problem "$1" "nvidia/gb202/gsp/${fw}" "${fw}")"
         done
     fi
     [ -n "${missing}" ] || return 0
@@ -283,7 +302,7 @@ nv_rs_boot_ucode_ok() { # nv_rs_boot_ucode_ok KVER PCI_BDF DRIVER_VER REPO_ROOT 
         hint="$(find /usr/src -maxdepth 3 -path '/usr/src/nvidia-580*/nvidia/nv-kernel.o_binary' 2>/dev/null | head -n 1 || true)"
         [ -n "${hint}" ] || hint="/usr/src/nvidia-580.178.04/nvidia/nv-kernel.o_binary"
     fi
-    echo "error: ${kind} GPU ($2, dev=${dev_hex}) is missing /lib/firmware/nvidia/${chip}/gsp/:${missing}" >&2
+    echo "error: ${kind} GPU ($2, dev=${dev_hex}) cannot use its cold-boot ucode in /lib/firmware/nvidia/${chip}/:${missing}" >&2
     echo "       Extract the 580 ${kind} ${what} ucode before $5:" >&2
     echo "         sudo python3 $4/tools/extract_gsp_boot_ucode.py --rm-object \"${hint}\" --chip ${chip} --out-dir /lib/firmware/nvidia" >&2
     if [ "${NV_RS_ALLOW_MISSING_FW:-0}" = 1 ]; then
