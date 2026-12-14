@@ -261,7 +261,8 @@ fi
 # key or a bad signature stops here, before anything is replaced or torn down. The installed files are what the
 # published Stage 1 (and 580 Stage 2) entries load at their next boot: unsigned replacements are refused as well when
 # one of them enforces signatures on its command line.
-mapfile -t NV_RS_ENTRY_CMDLINES < <(nv_rs_published_cmdlines)
+NV_RS_ENTRY_CMDLINES=()
+nv_rs_add_published_cmdlines || exit 1
 VERIFY_SIGNATURES=1
 if [ "${NV_RS_ALLOW_UNSIGNED:-0}" = 1 ]; then
     nv_rs_unsigned_allowed || exit 1

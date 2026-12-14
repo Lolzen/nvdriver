@@ -1,6 +1,7 @@
 """Signature policy of the desktop scripts (tools/desktop_release.sh): signing is required unless the operator sets
 NV_RS_ALLOW_UNSIGNED=1 on a running kernel that loads unsigned modules and no boot entry that loads them enforces
 signatures on its command line."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ def run_policy(function, lockdown=None, allow_unsigned=None, securityfs_mounted=
     """Runs FUNCTION from tools/desktop_release.sh in a sandbox whose /sys/kernel/security/lockdown holds LOCKDOWN
     (absent when None), with no sig_enforce parameter and no Secure Boot (mokutil fails, no EFI variables).
     SECURITYFS_MOUNTED lists securityfs at /sys/kernel/security in /proc/mounts; the sandbox cannot mount one.
-    FILES maps absolute sandbox paths to their contents."""
+    FILES maps absolute sandbox paths to their contents, or to (contents, mode)."""
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "hooks.sh").write_text("mokutil() { return 1; }\n")
@@ -31,7 +32,9 @@ def run_policy(function, lockdown=None, allow_unsigned=None, securityfs_mounted=
             (work / "lockdown").write_text(lockdown + "\n")
             args += ["--ro-bind", str(work / "lockdown"), "/sys/kernel/security/lockdown"]
         for index, (path, text) in enumerate((files or {}).items()):
+            text, mode = text if isinstance(text, tuple) else (text, 0o644)
             (work / f"file{index}").write_text(text)
+            (work / f"file{index}").chmod(mode)
             args += ["--ro-bind", str(work / f"file{index}"), path]
         args += ["--ro-bind", str(ROOT / "tools/desktop_release.sh"), "/work/desktop_release.sh",
                  "--ro-bind", str(work / "hooks.sh"), "/work/hooks.sh",
@@ -44,9 +47,11 @@ def run_policy(function, lockdown=None, allow_unsigned=None, securityfs_mounted=
 
 def evaluate(arguments):
     """The status and output of nv_rs_cmdline_enforces_signatures for a linux line with the GRUB text ARGUMENTS after
-    its image (a pure function: no sandbox needed)."""
+    its image (a pure function: no sandbox needed). ARGUMENTS as bytes reach the script as they are, whatever the
+    locale's encoding (a lone Latin-1 byte such as 0xa0); as text they are encoded with it."""
+    line = b"/vmlinuz-6.8 " + arguments if isinstance(arguments, bytes) else "/vmlinuz-6.8 " + arguments
     result = subprocess.run(["bash", "-c", '. "$1"; nv_rs_cmdline_enforces_signatures "$2"', "policy",
-                             str(ROOT / "tools/desktop_release.sh"), "/vmlinuz-6.8 " + arguments],
+                             str(ROOT / "tools/desktop_release.sh"), line],
                             capture_output=True, text=True, timeout=10)
     return result.returncode, result.stdout.strip()
 
@@ -108,7 +113,7 @@ class GrubCommandLineTests(unittest.TestCase):
     def test_the_kernel_splits_where_grub_does_not(self):
         # GRUB quotes only words with a space: a tab or Latin-1 0xa0 in a word separates kernel arguments, and so
         # does a space after an escaped quote, which ends the kernel's quoting.
-        for arguments in ("'a\tmodule.sig_enforce=1'", "a\xa0module.sig_enforce=1",
+        for arguments in ("'a\tmodule.sig_enforce=1'", b"a\xa0module.sig_enforce=1",
                           "'a\" module.sig_enforce=1 \"b'"):
             with self.subTest(arguments=arguments):
                 self.assertEqual(enforcing_argument(arguments), "module.sig_enforce=1")
@@ -185,10 +190,8 @@ class UnsignedOptOutTests(unittest.TestCase):
                                     "nv_rs_unsigned_allowed", permissive, allow_unsigned="1"))
 
 
-# The scripts read the list with mapfile from a process substitution; this sandbox has no /proc (its /proc/mounts is
-# a file), so no /dev/fd either: the same list through a here-string.
-PUBLISHED = ("while IFS= read -r line; do NV_RS_ENTRY_CMDLINES+=(\"$line\"); done "
-             "<<< \"$(nv_rs_published_cmdlines)\"; ")
+# As the scripts collect the list: a failed scan stops them (status 3 here) before the opt-out is decided.
+PUBLISHED = "nv_rs_add_published_cmdlines || exit 3; "
 STAGE1_ENTRY = ("menuentry 'Ubuntu — nvidia_rs Desktop (Stage 1)' {\n"
                 "\tlinux\t/vmlinuz-6.8 root=UUID=r ro lockdown=integrity nv_rs_desktop=stage1\n}\n")
 STOCK_ENTRY = "menuentry 'Ubuntu' {\n\tlinux\t/vmlinuz-6.8 root=UUID=r ro module.sig_enforce=1\n}\n"
@@ -207,6 +210,26 @@ class PublishedEntryTests(unittest.TestCase):
         self.assertTrue(run_policy(PUBLISHED +
                                    "nv_rs_unsigned_allowed", permissive, allow_unsigned="1",
                                    files={"/boot/grub/grub.cfg": STOCK_ENTRY}))
+
+    def test_a_command_continued_over_lines_counts_as_one(self):
+        # GRUB reads a line that ends in a backslash on into the next: the entry's marker is on the second line.
+        permissive = "[none] integrity confidentiality"
+        continued = ("menuentry 'Ubuntu — nvidia_rs Desktop (Stage 1)' {\n"
+                     "\tlinux\t/vmlinuz-6.8 root=UUID=r ro module.sig_enforce=1 \\\n"
+                     "\t\tnv_rs_desktop=stage1\n}\n")
+        self.assertFalse(run_policy(PUBLISHED + "nv_rs_unsigned_allowed", permissive, allow_unsigned="1",
+                                    files={"/boot/grub/grub.cfg": STOCK_ENTRY + continued}))
+        # an escaped backslash at the end of a line continues nothing: the entry below is permissive
+        escaped = ("menuentry 'Ubuntu — nvidia_rs Desktop (Stage 1)' {\n"
+                   "\tlinux\t/vmlinuz-6.8 root=UUID=r ro nv_rs_desktop=stage1 a\\\\\n}\n")
+        self.assertTrue(run_policy(PUBLISHED + "nv_rs_unsigned_allowed", permissive, allow_unsigned="1",
+                                   files={"/boot/grub/grub.cfg": escaped}))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
+    def test_an_unreadable_menu_stops_the_scan(self):
+        # A menu the scan cannot read may hold the only enforcing entry: the scan fails instead of finding none.
+        self.assertFalse(run_policy(PUBLISHED + "exit 0", files={"/boot/grub/grub.cfg": (STAGE1_ENTRY, 0)}))
+        self.assertTrue(run_policy(PUBLISHED + "exit 0", files={"/boot/grub/grub.cfg": (STAGE1_ENTRY, 0o644)}))
 
 
 if __name__ == "__main__":
