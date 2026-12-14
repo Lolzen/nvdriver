@@ -533,6 +533,15 @@ impl Ga10xGpu {
         }
     }
 
+    /// The next queued posted event, without taking it (`Ga10xGsp::posted_front`).
+    pub(crate) fn gsp_posted_front(&self) -> Option<ga10x_gsp::PostedEvent> {
+        if self.gsp.is_null() {
+            None
+        } else {
+            unsafe { (*self.gsp).posted_front() }
+        }
+    }
+
     /// Pops the next decoded `EVENT_POST_EVENT` (`0x1003`) record from GSP-RM.
     pub(crate) fn take_gsp_posted_event(&mut self) -> Option<ga10x_gsp::PostedEvent> {
         if self.gsp.is_null() {

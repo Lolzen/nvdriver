@@ -685,8 +685,10 @@ pub(crate) struct RcRecord {
     pub subdevices_only: bool,
 }
 
-/// RC records waiting for the deferred pass (`ga10x_objects::rc_triggered`); stock handles each in its event loop,
-/// so this only has to cover the records one burst of MSGQ processing can produce before the pass runs.
+/// RC records waiting for the deferred pass (`ga10x_objects::rc_triggered`); stock handles each in its event loop.
+/// The event drains stop reading GSP-RM's queue while it is full ([`Ga10xGsp::rc_room`]), so a record they would
+/// take stays in the queue until the pass made room; only an RPC wait, which must read past it to its reply, can
+/// find it full.
 const RC_RING: usize = 128;
 
 /// One GA10x GPU's GSP-RM: boot state, system memory, queues.
@@ -2780,7 +2782,17 @@ impl Ga10xGsp {
         let r = self.rc_ring[usize::from(self.rc_head)];
         self.rc_head = ((usize::from(self.rc_head) + 1) % RC_RING) as u8;
         self.rc_count -= 1;
+        // a drain that stopped at a full ring left GSP-RM's messages in its queue: they can be read again
+        if self.has_pending_msgq() {
+            unsafe { nv_rs_rmapi_engine_events_later() };
+        }
         Some(r)
+    }
+
+    /// Whether the RC ring can take a record: the event drains read GSP-RM's queue only while it can, so an
+    /// `RC_TRIGGERED` they take is never dropped.
+    fn rc_room(&self) -> bool {
+        usize::from(self.rc_count) < RC_RING
     }
 
     /// The [`RcRecord::seq`] of the last record queued (0 before any).
@@ -2969,6 +2981,11 @@ impl Ga10xGsp {
         self.msgq_used() >= 1
     }
 
+    /// The next queued posted event, without taking it.
+    pub(crate) fn posted_front(&self) -> Option<PostedEvent> {
+        (self.posted_count > 0).then(|| self.posted_events[usize::from(self.posted_head)])
+    }
+
     /// Pops the next queued `EVENT_POST_EVENT` (`0x1003`) record, if any.
     pub(crate) fn take_posted_event(&mut self) -> Option<PostedEvent> {
         if self.posted_count == 0 {
@@ -2988,7 +3005,8 @@ impl Ga10xGsp {
     /// stall interrupt fires). It does not wait for messages. An `ECC_NOTIFIER_WRITE_ACK` a record raised is sent
     /// after it ([`Self::flush_async`]) and, as `_issueRpcAsync` from the event handler, waits for command-queue
     /// room like any send (`GspMsgQueueSendCommand`: up to 1 s per element; 615.71.09 message_queue_cpu.c:555-576).
-    /// Stops before `posted_events` fills so distinct completions are never dropped.
+    /// Stops before `posted_events` or the RC ring fills, so distinct completions and RC records are never dropped:
+    /// what is left stays in GSP-RM's queue for the pass after the delivery made room.
     /// Returns the number of events processed.
     #[inline(never)]
     pub(crate) fn drain_events(&mut self) -> usize {
@@ -3001,6 +3019,7 @@ impl Ga10xGsp {
         let mut drained = 0usize;
         while drained < 64
             && (self.posted_count as usize) < POSTED_EVENT_RING
+            && self.rc_room()
             && self.msgq_used() >= 1
         {
             let m = match self.recv(0) {
@@ -3030,7 +3049,7 @@ impl Ga10xGsp {
         use gsp_gmc::StatusRecord;
         let mut drained = 0usize;
         let mut records = 0usize;
-        while records < 64 && (self.posted_count as usize) < POSTED_EVENT_RING {
+        while records < 64 && (self.posted_count as usize) < POSTED_EVENT_RING && self.rc_room() {
             records += 1;
             let t = match self.recv_gmc() {
                 Ok(GmcRx::Record(t)) => t,

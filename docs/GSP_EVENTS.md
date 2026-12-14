@@ -116,6 +116,10 @@ Step by step:
    `notifyActions[37]` is not DISABLE.
    - CPU-RM records the action when GSP-RM accepts `NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION`.
    - A SINGLE action falls back to DISABLE after firing.
+   - A queued notification is taken only when every kernel callback it raises fits in the callback ring and the
+     deferred table, so no recipient loses it; the SINGLE action falls back only once the callbacks were handed off.
+   - RC records wait in a queue of 128 for this pass. The event drains stop reading GSP-RM's message queue while it
+     is full, so a record stays with GSP-RM until there is room.
 
 5. **Not done:**
    - `krcCheckBusError`;
