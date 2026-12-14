@@ -399,6 +399,11 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 
 ### 2026-12-14
 
+- **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
+  Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
+  bei fatalen Faults (Xid 31) unverändert bis zum Stock-Vergleich `nvd24`; `-u`-Exportliste als Vereinigung auflösen.
+  Diese Session lässt beide Branches in Ruhe.
+
 - **`pr/modeset-bridge-615-v2` Merge-Konflikt mit master `cb9e2f66` (#1503):** nur Exportlisten
   (`src/nvidia/Makefile`, `tools/vm/build_guest_test.sh`); beide Seiten behalten, `rmapi_hbm_slot_reclaim` an
   master-Position. Merge-Commit `b666d709`; Review-Gate Run 49182825108 auf `review/modeset-bridge-merge-master`
