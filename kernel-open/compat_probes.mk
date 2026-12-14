@@ -22,6 +22,10 @@ endif
 ifeq ($(shell grep -qs 'vma_start_write' $(NV_RS_MM_HEADERS) && echo y),y)
 ccflags-y += -DNV_RS_HAVE_VMA_START_WRITE
 endif
+# dev_pagemap_ops.page_free -> folio_free (6.19, stock conftest NV_PAGEMAP_OPS_HAS_FOLIO_FREE)
+ifeq ($(shell grep -qs 'folio_free' $(srctree)/include/linux/memremap.h && echo y),y)
+ccflags-y += -DNV_RS_PAGEMAP_OPS_HAS_FOLIO_FREE
+endif
 # migrate_device_range() (6.1): part of stock UVM's UVM_IS_CONFIG_HMM() (conftest NV_MIGRATE_DEVICE_RANGE_PRESENT)
 ifeq ($(shell grep -qs 'migrate_device_range' $(srctree)/include/linux/migrate.h && echo y),y)
 ccflags-y += -DNV_RS_HAVE_MIGRATE_DEVICE_RANGE
