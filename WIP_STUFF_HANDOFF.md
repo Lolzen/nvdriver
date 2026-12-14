@@ -410,7 +410,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   auf AD102 leer; `bReservedMemAtBottom` nie gesetzt), also legt GSP-RM die Region. Einziger gefundener abweichender
   Eingang: `NVGMC_SI_PLATFORM_FLAGS_RESERVE_ZERO_FB_ADDR_AS_REGION` (kernel_gsp.c:5165), auf AD10x per HAL 1
   (g_mem_mgr_nvoc.c:248-257), nvdriver schickte 0. **Fix `edba4c42` auf `pr/gmc-zero-fb-region`** (von master);
-  Review-Gate Run 49191885106 läuft. Ob GSP-RM damit genau 0xC0000 mehr reserviert, ist nicht herleitbar
+  Review-Gate Run 49191885106 grün; in `wip-stuff2` gemergt (`d208efda`, Konflikt mit `console-mem-size` an derselben
+  Stelle, beide Seiten behalten). Die falschen Kommentare „Konsole 0x3c0000“ (`fb_heap_gmc.rs`, Test von
+  `reserved_console_size`) erst nach dem `nvd25`-Ergebnis in ihren PRs korrigieren. Ob GSP-RM damit genau 0xC0000 mehr reserviert, ist nicht herleitbar
   (GSP-RM geschlossen): Probe `nvd25` (neu, `wip-tools` `35c1f58d`) zeigt Regionsanfang und Heap gegen Stock. Die
   CPU-RM-Reserved 0x30000 oben bleiben danach als Rest (geplant). Nebenbefund für später: Stock schickt auch
   `FEATURE_FLAGS_UNIX_HDMI_FRL_COMPLIANCE` 1 (g_gpu_nvoc.c:451) und die zwei KernelDisplay-Flags, nvdriver nicht.
