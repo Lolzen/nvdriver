@@ -79,6 +79,7 @@ nv_conns() {
 }
 # nv_mask DIR: GPU UUIDs out of every text file (txt, log, json, strace, csv, ...; grep -I skips binary files), in
 # both forms: with dashes, and as 32 hex digits after "uuid" (CUDA's cuDeviceGetUuid, the parity JSON).
+# EDID hex dumps are never written (see nv_xrandr).
 nv_mask() {
     find "$1" -type f -exec grep -lIZ '' {} + 2>/dev/null | xargs -0 -r sed -i -E \
         -e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' \
