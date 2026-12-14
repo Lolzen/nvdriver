@@ -568,7 +568,12 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   `HMM_VRAM_CLIENT` über `kernel_vram_alloc`/`kernel_vram_free` (aus `modeset_vram_alloc`/`_free` ausgelagert, Modeset
   nutzt sie mit), Exporte `nv_rs_uvm_hmm_vram_root_alloc`/`_free` (RM-Node-Lock beim Aufrufer); `hmm_adapter.c`
   verwaltet Blöcke und 4-KiB-Seiten je Gerät unter einem Spinlock (`page_free` ohne RM-Lock), Probe `page_pgmap`
-  (6.14). H4b damit komplett, ohne Aufrufer. Nächster Schritt: H4c, Migration beim GPU-Fault (Plan §12.6).
+  (6.14). H4b damit komplett, ohne Aufrufer.
+  Upstream master `a7f991b7` (86 Commits) in `pr/uvm-hmm-h4` gemergt (`4892c7b5`, Gate grün Run 49300570218 auf
+  `review/uvm-hmm-h4` `9a4fc90d`): `-u`-Liste vereinigt; BAR1-Wurzel-Update von upstream in den Core verlagert
+  (#1355), dabei bekam `Bar1RootIo` die Methode `invalidate`, damit auch dieser Pfad `nv_rs_mmu_invalidate_lock` hält
+  (sonst hätte er das VF-Invalidate-Register an der H3c-Sperre vorbei geschrieben). Auf `review/uvm-hmm-h4` ersetzt
+  upstreams eigener Testfix den gepickten `32b066d1`. Nächster Schritt: H4c, Migration beim GPU-Fault (Plan §12.6).
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad

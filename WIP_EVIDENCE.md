@@ -128,6 +128,9 @@ für `wip-stuff2`.
 - **[OFF] HMM H4b Teil 3b (Grafikspeicher-Blöcke), `pr/uvm-hmm-h4` `87765cd4`:** Review-Gate Run 49296631162 auf
   `review/uvm-hmm-h4` `180661ea` grün (7 Jobs). Geändert ist auch der Modeset-Scanout-Pfad (`modeset_vram_alloc`
   nutzt jetzt `kernel_vram_alloc`, gleiche Anfrage und Fehlerwerte); dafür kein [HW]-Beleg. HMM-Teil ohne Aufrufer.
+- **[OFF] `pr/uvm-hmm-h4` mit upstream master `a7f991b7`, `4892c7b5`:** Review-Gate Run 49300570218 auf
+  `review/uvm-hmm-h4` `9a4fc90d` grün (7 Jobs). Geändert gegenüber upstream: der BAR1-Invalidate (#1355) hält die
+  H3c-Invalidate-Sperre; kein [HW]-Beleg für diesen Pfad mit Sperre (läuft bei jedem GA10x/AD10x-Bring-up).
 
 - **[OFF] Gate `wip-stuff2` `7f553869`** (master `cb9e2f66`, modeset-bridge `b666d709`): Run 49183958068 grün.
   Die [HW]-Belege vom 2026-12-14 gelten für den Treiber-Code `f3b0c627`; neu hinzu kommt nur master #1503 (GV100-HBM)
