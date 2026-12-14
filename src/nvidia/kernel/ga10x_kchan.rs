@@ -819,6 +819,30 @@ fn release_with(g: &mut Ga10xGpu, cfg: &KchanConfig, idle: bool, drain: Option<f
     true
 }
 
+fn hmm_ce_slot(g: &mut Ga10xGpu) -> &mut KernelCeChannel {
+    &mut g.hmm_ce
+}
+
+/// HMM migration's kernel copy-engine channel ([`kchan::HMM_CE_SPEC`], a CeUtils channel with VRAM USERD).
+pub(crate) static HMM_CE: KchanConfig = KchanConfig {
+    spec: kchan::HMM_CE_SPEC,
+    request_userd_sysmem: false,
+    slot: hmm_ce_slot,
+    pick_ce: pick_first_async_ce,
+    notes: KchanNotes {
+        copy_engine: b"hmm-ce: copy engine (type, runlist, pbdma, grce)\0",
+        chosen: b"hmm-ce: chosen (ce, runlist, pbdma, type)\0",
+        rpc: b"hmm-ce: rpc (step, object/cmd, status, errno)\0",
+        mapped: b"hmm-ce: mapped (first dma, runs, pages, cache)\0",
+        built: b"hmm-ce: built (chid, tsg, token, vas root)\0",
+        userd: b"hmm-ce: userd (sysmem, addr, reason)\0",
+        client_free: b"hmm-ce: client free (status, errno)\0",
+        free_unconfirmed: b"hmm-ce: client free unconfirmed, kept (chid, tsg)\0",
+        tlb_failed: b"hmm-ce: tlb invalidate failed, kept (chid, tsg)\0",
+        ids_kept: b"hmm-ce: ids kept (chid, tsg)\0",
+    },
+};
+
 /// `NVC361_NOTIFY_CHANNEL_PENDING` (0x90) in the usermode region, which Turing through Ada place at
 /// `NV_VIRTUAL_FUNCTION` (BAR0 0xB80000; `gpuGetRegBaseOffset_TU102`, `kern_gpu_tu102.c:284-296`;
 /// `kfifoUpdateUsermodeDoorbell_IMPL`, `kernel_fifo.c:4054-4085`).

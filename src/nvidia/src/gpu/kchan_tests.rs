@@ -59,18 +59,7 @@ const SCRUB_SPEC: Spec = Spec {
     request_flags: OS04_FLAGS_CHANNEL_SKIP_SCRUBBER,
     uvm_owned: false,
     extra: None,
-    geometry: Geometry {
-        channel_pages: 109,
-        channel_size: 4096 * 0x64 + 4096 * 8 + 8,
-        gpfifo_offset: 4096 * 0x64,
-        gpfifo_entries: 4096,
-        pb_va: 0x0000_0010_0000_0000,
-        notifier_va: 0x0000_0010_0010_0000,
-        notifier_size: 0x30,
-        zero_word: Some(4096 * 0x64 + 4096 * 8),
-        channel_cache: MEMORY_UNCACHED,
-        userd_page: None,
-    },
+    geometry: CEUTILS_GEOMETRY,
 };
 
 /// Stock-UVM-like 9-RPC spec (`nv_gpu_ops.c:6122-6447`): cached channel buffer, optional sysmem
@@ -983,4 +972,15 @@ fn ceutils_submit_layout() {
     );
     // the UVM layout keeps USERD right after the ring, where the semaphore words would go
     assert_eq!(UVM_SPEC.geometry.ce_submit(0), None);
+}
+
+#[test]
+fn hmm_ce_spec_is_a_ceutils_channel() {
+    let g = HMM_CE_SPEC.geometry;
+    assert!(g.fits());
+    assert!(g.fits_va_space(VA_LIMIT_V3, SPLIT_VAS_START, SPLIT_VAS_SIZE));
+    assert_eq!(g.zero_word, Some(g.host_semaphore_offset() as u32));
+    assert_eq!(g.channel_size as u64, g.finish_payload_offset() + 4);
+    assert!(g.ce_submit(0).is_some());
+    assert!(kernel_client::contains(HMM_CE_SPEC.handles.client));
 }

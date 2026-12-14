@@ -430,6 +430,44 @@ impl Geometry {
 /// `CE_METHOD_SIZE_PER_BLOCK` (`ce_utils_sizes.h`): the pushbuffer block of one CeUtils GPFIFO entry.
 pub const CE_BLOCK_BYTES: u32 = 0x64;
 
+/// A CeUtils channel buffer (`channelSetupChannelBufferSizes`, `channel_utils.c:216-248`; `ce_utils_sizes.h`):
+/// `NUM_COPY_BLOCKS` (4096) blocks of [`CE_BLOCK_BYTES`], the GPFIFO ring of 4096 entries, the host semaphore and
+/// the finish payload; uncached, with USERD in kernel-side video memory (`mem_utils_gm107.c:141-147`, `:1017-1084`).
+/// The host semaphore word is zeroed once the channel is up (`mem_utils.c:2043`).
+pub const CEUTILS_GEOMETRY: Geometry = Geometry {
+    channel_pages: 109,
+    channel_size: 4096 * CE_BLOCK_BYTES + 4096 * 8 + 8,
+    gpfifo_offset: 4096 * CE_BLOCK_BYTES,
+    gpfifo_entries: 4096,
+    pb_va: 0x0000_0010_0000_0000,
+    notifier_va: 0x0000_0010_0010_0000,
+    notifier_size: 0x30,
+    zero_word: Some(4096 * CE_BLOCK_BYTES + 4096 * 8),
+    channel_cache: MEMORY_UNCACHED,
+    userd_page: None,
+};
+
+/// The kernel copy-engine channel HMM migration copies on (`reports/hmm-rea` §12.5): a CeUtils channel
+/// (`_memUtilsAllocateChannel` always asks for `SKIP_SCRUBBER`, `mem_utils_gm107.c:1082`) under the UVM kernel
+/// client. Object handles from the range RM generates internal handles in (`0xcaf0_0000`).
+pub const HMM_CE_SPEC: Spec = Spec {
+    handles: Handles {
+        client: kernel_client::UVM,
+        device: 0xcaf0_0020,
+        subdevice: 0xcaf0_0021,
+        vaspace: 0xcaf0_0022,
+        channel: 0xcaf0_0023,
+        copy: 0xcaf0_0024,
+        group: 0xcaf0_0025,
+        error_notifier: 0xcaf0_0026,
+        userd: 0xcaf0_0027,
+    },
+    request_flags: OS04_FLAGS_CHANNEL_SKIP_SCRUBBER,
+    uvm_owned: false,
+    extra: None,
+    geometry: CEUTILS_GEOMETRY,
+};
+
 /// One submission on a CeUtils-style channel buffer ([`Geometry::ce_submit`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CeSubmit {
