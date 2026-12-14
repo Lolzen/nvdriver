@@ -937,3 +937,50 @@ fn multi_arch_classes_and_request_flags_sanitization() {
             | (2 << OS04_FLAGS_USERD_INDEX_PAGE_VALUE_SHIFT)
     );
 }
+
+#[test]
+fn ceutils_submit_layout() {
+    let g = SCRUB_SPEC.geometry;
+    assert_eq!(g.host_semaphore_offset(), 0x6_c000);
+    assert_eq!(g.finish_payload_offset(), 0x6_c004);
+    assert_eq!(
+        g.ce_submit(0),
+        Some(CeSubmit {
+            put: 1,
+            block_offset: 0x64,
+            block_va: 0x0000_0010_0000_0064,
+            entry_offset: 0x6_4000,
+        })
+    );
+    // the ring wraps: the last entry is followed by block 0
+    assert_eq!(
+        g.ce_submit(4095),
+        Some(CeSubmit {
+            put: 0,
+            block_offset: 0,
+            block_va: 0x0000_0010_0000_0000,
+            entry_offset: 0x6_bff8,
+        })
+    );
+    assert_eq!(g.ce_submit(4096), None);
+    // no room for both semaphore words
+    assert_eq!(
+        Geometry {
+            channel_size: g.channel_size - 1,
+            ..g
+        }
+        .ce_submit(0),
+        None
+    );
+    // blocks would overlap the ring
+    assert_eq!(
+        Geometry {
+            gpfifo_offset: 4096 * 0x64 - 4,
+            ..g
+        }
+        .ce_submit(0),
+        None
+    );
+    // the UVM layout keeps USERD right after the ring, where the semaphore words would go
+    assert_eq!(UVM_SPEC.geometry.ce_submit(0), None);
+}

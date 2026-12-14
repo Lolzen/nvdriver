@@ -225,3 +225,65 @@ fn semaphore_release() {
     ));
     assert_eq!(out[5], 0x0000_0008);
 }
+
+#[test]
+fn set_object_and_host_semaphore() {
+    let mut out = [0u32; 8];
+    let mut len = 0;
+    assert!(push_set_object(CopyClass::AmpereB, &mut out, &mut len));
+    assert!(push_host_semaphore_release(
+        0x10_0006_c000,
+        7,
+        &mut out,
+        &mut len
+    ));
+    assert_eq!(
+        &out[..len],
+        &[
+            0x2001_0000,
+            0xc7b5,
+            0x2004_0004,
+            0x10,
+            0x0006_c000,
+            7,
+            0x0110_0002
+        ]
+    );
+}
+
+#[test]
+fn gpfifo_entry_words() {
+    assert_eq!(gpfifo_entry(0x10_0000_0064, 0x64), [0x64, 0x6410]);
+    // GET_HI keeps 8 bits, LENGTH counts words
+    assert_eq!(gpfifo_entry(0x1ff_0000_1000, 0x400), [0x1000, 0x400ff]);
+}
+
+#[test]
+fn ceutils_block_is_one_ce_block() {
+    let mut out = [0u32; 32];
+    let mut len = 0;
+    assert!(push_ceutils_copy(
+        CopyClass::AmpereB,
+        VID,
+        SYS,
+        0x1000,
+        0x10_0006_c004,
+        9,
+        0x10_0006_c000,
+        3,
+        &mut out,
+        &mut len
+    ));
+    assert_eq!(len * 4, 0x64);
+    assert_eq!(&out[..2], &[0x2001_0000, 0xc7b5]);
+    // copy without a membar, then the finish payload with a system membar
+    assert_eq!(out[13], 0x0400_3182);
+    assert_eq!(
+        &out[14..20],
+        &[0x2003_8090, 0x10, 0x0006_c004, 9, 0x2001_80c0, 0x0400_000c]
+    );
+    assert_eq!(
+        &out[20..25],
+        &[0x2004_0004, 0x10, 0x0006_c000, 3, 0x0110_0002]
+    );
+}
