@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Character-device adapter for /dev/nvidia-rs-uvm. User memory is copied here;
  * all UVM ioctl and VA-space rules live in Rust (src/nvidia/src/uvm). */
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
 #include <linux/file.h>
@@ -817,6 +818,9 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
  * migrate_to_ram) and the teardown of device pages (H4e) exist: before H4d a CPU access to a migrated page would get
  * SIGBUS. Pageable faults then keep H3's remote mapping of the system page. */
 static bool nv_rs_uvm_hmm_migration;
+module_param_named(uvm_hmm_migration, nv_rs_uvm_hmm_migration, bool, 0444);
+MODULE_PARM_DESC(uvm_hmm_migration,
+                 "HMM: migrate pageable memory to the faulting GPU (stock always does; nvdriver bring-up, default off)");
 
 /* Each GPU's device-private pages (uvm_devmem.c), set up at its first migration; given back in H4e. */
 #define NV_RS_UVM_DEVMEM_GPUS 32
@@ -856,6 +860,79 @@ static struct nv_rs_hmm_devmem *nv_rs_uvm_devmem_get(u32 gpu_id)
 out:
     mutex_unlock(&nv_rs_uvm_devmem_mutex);
     return devmem;
+}
+
+/* Whether `block` (a device page's zone_device_data) is one of the VA space `ctx`'s blocks. */
+static bool nv_rs_uvm_hmm_block_of(void *block, void *ctx)
+{
+    struct nv_rs_uvm_handle *va = ctx;
+    struct nv_rs_hmm_block *b;
+
+    if (!block)
+        return false;
+    list_for_each_entry(b, &va->hmm_blocks, link) {
+        if ((void *)b == block)
+            return true;
+    }
+    return false;
+}
+
+/* Empty roots go back to the RM video allocator. Called with no lock held (it takes the RM API lock). */
+static void nv_rs_uvm_hmm_roots_release(void)
+{
+    u64 offset;
+    u32 i, handle;
+
+    mutex_lock(&nv_rs_uvm_devmem_mutex);
+    for (i = 0; i < NV_RS_UVM_DEVMEM_GPUS; i++) {
+        struct nv_rs_hmm_devmem *devmem = nv_rs_uvm_devmem[i].devmem;
+
+        while (devmem && nv_rs_hmm_devmem_take_empty_root(devmem, &offset, &handle)) {
+            nv_rs_rmapi_node_lock();
+            nv_rs_uvm_hmm_vram_root_free(nv_rs_uvm_devmem[i].gpu_id, handle);
+            nv_rs_rmapi_node_unlock();
+        }
+    }
+    mutex_unlock(&nv_rs_uvm_devmem_mutex);
+}
+
+/* uvm_hmm_unregister_gpu at the VA space's end (uvm_hmm.c:322-375): its device pages go back to system memory before
+ * its blocks go, so no page names a freed block, then the emptied roots go back. Retried until done, as stock (a
+ * device-private page cannot be pinned). Its GPU VA spaces are stopped (mm shutdown); no lock is held. */
+static void nv_rs_uvm_hmm_evict(struct nv_rs_uvm_handle *va)
+{
+    u32 i, left;
+
+    if (list_empty(&va->hmm_blocks))
+        return;
+    do {
+        left = 0;
+        mutex_lock(&nv_rs_uvm_devmem_mutex);
+        for (i = 0; i < NV_RS_UVM_DEVMEM_GPUS; i++) {
+            if (nv_rs_uvm_devmem[i].devmem)
+                left += nv_rs_hmm_devmem_evict(nv_rs_uvm_devmem[i].devmem, nv_rs_uvm_hmm_block_of, va);
+        }
+        mutex_unlock(&nv_rs_uvm_devmem_mutex);
+        if (left)
+            msleep(1);
+    } while (left);
+    nv_rs_uvm_hmm_roots_release();
+}
+
+/* uvm_devmem_deinit at module unload: every VA space is gone, so the roots are empty and the ranges are kept for
+ * nv_rs_hmm_devmem_exit. */
+static void nv_rs_uvm_hmm_devmem_release(void)
+{
+    u32 i;
+
+    nv_rs_uvm_hmm_roots_release();
+    mutex_lock(&nv_rs_uvm_devmem_mutex);
+    for (i = 0; i < NV_RS_UVM_DEVMEM_GPUS; i++) {
+        if (nv_rs_uvm_devmem[i].devmem)
+            nv_rs_hmm_devmem_put(nv_rs_uvm_devmem[i].devmem);
+        nv_rs_uvm_devmem[i].devmem = NULL;
+    }
+    mutex_unlock(&nv_rs_uvm_devmem_mutex);
 }
 
 /* One deferred fault through the worker's pass. */
@@ -1225,7 +1302,9 @@ static int nv_rs_uvm_release(struct inode *inode, struct file *file)
 
         /* the last retainer is done with the mm before it goes (uvm_va_space_mm_shutdown) */
         wait_event(va->mm_wait, nv_rs_uvm_mm_unretained(va));
-        /* uvm_hmm_va_space_destroy: the blocks' notifiers go while the mm is still grabbed */
+        /* uvm_hmm_unregister_gpu: device pages back to system memory first; uvm_hmm_va_space_destroy: the blocks'
+         * notifiers go while the mm is still grabbed */
+        nv_rs_uvm_hmm_evict(va);
         nv_rs_uvm_hmm_blocks_free(va);
         /* uvm_va_space_mm_unregister's mmdrop, then uvm_release_mm's mmput and fput */
         if (mm) {
@@ -1615,6 +1694,7 @@ void nv_rs_uvm_node_exit(void)
     nv_rs_rm_api_unlock();
     cancel_work_sync(&nv_rs_uvm_drain_work);
     nv_rs_uvm_drain_cpu_dma_ht();
-    /* uvm_devmem_exit: the kept device-private ranges go with the module */
+    /* uvm_devmem_deinit, uvm_devmem_exit: the device-private ranges go with the module */
+    nv_rs_uvm_hmm_devmem_release();
     nv_rs_hmm_devmem_exit();
 }

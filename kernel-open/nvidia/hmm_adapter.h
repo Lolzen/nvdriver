@@ -77,6 +77,7 @@ u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, v
 void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset);
 u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem);
 void nv_rs_hmm_devmem_set_block(struct nv_rs_hmm_devmem *devmem, u64 offset, void *block);
+u32 nv_rs_hmm_devmem_evict(struct nv_rs_hmm_devmem *devmem, bool (*owned)(void *block, void *ctx), void *ctx);
 void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m);
 bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m);
 void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m);
