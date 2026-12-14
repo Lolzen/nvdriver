@@ -563,8 +563,10 @@ static int nv_rs_hwmon_read_live(struct nv_rs_hwmon_slot *slot, int idx,
     nv_rs_hwmon_maybe_refresh(slot);
     if (READ_ONCE(slot->removing))
         return -ENODATA;
-    session = nv_rs_hwmon_session(slot);
     spin_lock_irqsave(&slot->sample_lock, flags);
+    /* Read under sample_lock: a publication tagged with a newer session
+     * cannot land between this lookup and the compare below. */
+    session = nv_rs_hwmon_session(slot);
     if (READ_ONCE(slot->removing)) {
         spin_unlock_irqrestore(&slot->sample_lock, flags);
         return -ENODATA;
@@ -634,8 +636,8 @@ static int nv_rs_hwmon_read_limit(struct nv_rs_hwmon_slot *slot, u32 bit,
     nv_rs_hwmon_maybe_refresh(slot);
     if (READ_ONCE(slot->removing))
         return -ENODATA;
-    session = nv_rs_hwmon_session(slot);
     spin_lock_irqsave(&slot->sample_lock, flags);
+    session = nv_rs_hwmon_session(slot); /* under sample_lock, as above */
     if (slot->limits_live &&
         (!nv_rs_hwmon_age_fresh(slot->limits_stamp, slot->limits_src_deadline_ns) ||
          (slot->limits_src_deadline_ns && slot->limits_session != session)))

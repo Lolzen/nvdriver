@@ -775,8 +775,8 @@ impl<A: RmAlloc> Table<A> {
     /// unchanged object request sends nothing while the kernel side's subscription is in doubt; and when GSP-RM
     /// refuses the union and the kernel side's bits add to the objects', the objects' union is sent alone and,
     /// taken, the kernel side's mask is dropped (the next link records and asks for it again). With no
-    /// object left (the last one freed) the objects' union is stock's empty mask, so a refused kernel mask cannot
-    /// keep GSP-RM on freed objects' bits.
+    /// object left (the last one freed) the objects' union is stock's empty mask, sent after a refused or an
+    /// unanswered kernel mask, so neither can keep GSP-RM on freed objects' bits.
     fn helper(&mut self, gpu: u32, send: impl FnMut(u32, PollRequest) -> NvStatus) -> NvStatus {
         self.update(gpu, send, false)
     }
@@ -823,7 +823,11 @@ impl<A: RmAlloc> Table<A> {
         let kernel_only =
             union != for_objects_req && for_objects_req == confirmed && objects_confirmed;
         let mut st = self.send_rpc(gpu, union, &mut send, kernel_only);
-        if st != status::OK && st != UNCONFIRMED && union.mask & !objects.mask != 0 {
+        // With no object left on the GPU an unanswered request falls back too: nobody else would correct a
+        // subscription GSP-RM may keep for freed objects' bits, and the empty mask is stock's request here.
+        let no_objects = !self.objects.iter().flatten().any(|o| o.gpu == gpu);
+        if st != status::OK && (st != UNCONFIRMED || no_objects) && union.mask & !objects.mask != 0
+        {
             st = self.send_rpc(gpu, objects, &mut send, false);
             if st == status::OK {
                 if let Some(b) = self.buffer_mut(gpu) {
@@ -832,9 +836,11 @@ impl<A: RmAlloc> Table<A> {
             }
         }
         if st == status::OK {
-            // GSP-RM holds the live aggregate: a later failed cleanup starts with a fresh retry budget
+            // GSP-RM holds the live aggregate: a later failed cleanup starts with a fresh retry budget, and the
+            // update an unanswered first request left owed (the fallback's) is settled
             if let Some(b) = self.buffer_mut(gpu) {
                 b.reconcile_failures = 0;
+                b.dirty = false;
             }
         }
         st
