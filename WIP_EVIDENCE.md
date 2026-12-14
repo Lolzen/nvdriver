@@ -48,13 +48,36 @@ für `wip-stuff2`.
 | 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 (2026-12-14 23:53) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | belegt für die 3 DP-Ausgänge; HDMI nicht angeschlossen |
 | 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
 | 615-4 Sauberes Entladen | [HW] nvdiag 20 (2026-12-14 23:56) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | belegt (Teardown, WPR2 frei, Neu-Attach, Desktop wieder da) |
-| 615-4 Suspend ohne / mit Desktop | — | — | offen → nvdiag 21 / 22 (erwartet [ANN]: 22 scheitert, GSP-RM wird beim Resume kalt gebootet) |
+| 615-4 Suspend ohne / mit Desktop | [HW] 21: GPU zurück, Konsole; 22: GPU zurück, X-Sitzung verloren | — | **nicht erfüllt**: nach Resume kalt gebooteter GSP-RM ohne die Objekte der laufenden Clients (nvidia-modeset, Xorg); fbdev-WARN (Taint +512) |
 | 615-4 A3 (Stage 2) | — | — | verschoben (Stage 2 nur 580) |
 | 615-5 Spur-A2-Benchmarks | — | — | offen |
 
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[HW] Suspend nvdiag 21 / 22, `wip-stuff2` `83b9dfe2`, srcversion `8A6537975B0F1543F286F3F`** (Archiv
+  `nvrs-diag21-22-partial.tar.gz`; ersetzt „Ausgang offen“ von Lauf 2):
+  - **nvdiag 21** (ohne Desktop, eigener Boot, 23:48): Suspend sauber (`GSP-RM suspended`, fwsec-sb 0,
+    booter-unload WPR2-Ende 0, „stopped cleanly“, S3). Resume: Kaltstart des GSP-RM (VBIOS/FWSEC, fwsec-frts 0,
+    booter-load), GSP_INIT beantwortet nach 0x36d ms, „GSP-RM and kernel-side RM up“ bei 54,60 s. Danach wie in 22:
+    nvidia-modeset-Fehler und der fbdev-WARN (s. u.). **Kein Hänger:** 54,608 s `elogind: Power key pressed short …
+    Powering off` — der Druck auf den Einschaltknopf während der 20 s Schlaf hat die Maschine geweckt und dann
+    heruntergefahren. Darum fehlt „nach resume“ in `health.txt`.
+  - **nvdiag 22** (mit Desktop, Boot von Lauf 1, 23:57): Suspend/Resume des GSP-RM wie in 21 (GSP_INIT 0x684 ms,
+    RM up 300,08 s). Dann: `SET_NOTIFICATION not routed (no GSP-RM object): nvdriver's (object, client) 10002
+    c1d00000` ×4 → nvidia-modeset „Failed to disable hotplug / HDMI FRL retrain notifications (error 0x1)“,
+    „Failure reading maximum pixel clock“ für DP-0/2/4, nvidia-drm „Failed to detect display state“; **WARN**
+    `drm_fbdev_ttm.c:152` „Damage blitter failed: ret=-12“ (Taint 12288 → 12800). 300,13 s elogind „Removed
+    session 3“: Xorg 4118 der Nutzersitzung beendet. sddm startet ein neues Xorg (300,15 s neuer Client, Device,
+    Subdevice, Display 0x73, alle Controls Status 0): 3 Monitore erkannt (DFP-1/4/6, 2670 MHz), vblank auf 3 Köpfen,
+    `nvidia-smi` rc 0. `xrandr`/`glxinfo` nachher scheitern an der X-Autorisierung für das neue Xorg (kein Befund).
+  - **Bewertung:** Die GPU übersteht S3 in beiden Läufen; was nicht übersteht, sind die vor dem Suspend angelegten
+    Client-Objekte. nvidia_rs fährt beim Suspend den GSP-RM ganz herunter („the next open boots it again“) und bootet
+    ihn beim Resume neu; die RM-Objekte von nvidia-modeset (Client `c1d00000`) und Xorg existieren danach im GSP-RM
+    nicht mehr. Stock-CPU-RM übergibt beim Entladen `bInPMTransition` an GSP-RM (`rpcUnloadingGuestDriver_v1F_07`,
+    `rpc.c:9256-9273`) [OGKM 615]; der vollständige S/R-Pfad (Erhalt der Objekte über den Suspend) ist für
+    nvidia_rs nicht abgeleitet. **Suspend ist keine Evidenz für einen offenen PR** und wird in PR-Texten nicht
+    behauptet.
 - **[HW] PR-Evidenz-Lauf 2 (Konsole), `wip-stuff2` `83b9dfe2`, srcversion `8A6537975B0F1543F286F3F`:**
   - nvdiag 24 (`nvt24`, `ga10x_replayable_faults=1`): `hmm_check` RESULT PASS, Schreiben auf read-only-Speicher →
     `cuCtxSynchronize` 700 wie Stock; danach `cuda_basic` rc 0. Kernel-Log: `GSP-RM: RC triggered (engine, chid,
@@ -67,7 +90,7 @@ für `wip-stuff2`.
     Schritt d mit Status 0x63, 47550 Wiederholungen (665700 Logzeilen); `hmm_check` danach überall 700,
     `hmm_migrate_check` Timeout. Taint unverändert, kein Oops.
   - nvdiag 21 (`nvt21`, Suspend ohne Desktop): Konsolen-Log endet bei „Fall 21 23:48:52“ (sddm aus), kein Archiv;
-    `nvdiag22.out` leer, kein Archiv. Ausgang beider Suspend-Läufe offen (Nutzer fragen).
+    `nvdiag22.out` leer, kein Archiv. Ausgang: siehe Suspend-Eintrag oben.
   Quelle: `nvrs-tty24.tar.gz`, `nvrs-tty26.tar.gz`, `nvrs-tty21.log`, `nvdiag22.out`.
 - **[HW] PR-Evidenz-Lauf 1 im Desktop, 2026-12-14 23:53–23:57, `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F`, Stock-Userspace 615.71.09, Kernel 7.3.1_1:**
   ein Boot, Stage 1 bei 38 s geladen (Profil 615.71.09, GSP_INIT nach 1688 ms ab booter-load). In allen fünf
