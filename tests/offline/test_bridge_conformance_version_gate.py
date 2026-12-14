@@ -191,11 +191,21 @@ class TestBridgeConformanceVersionGate(unittest.TestCase):
         615 stock modules runs the exact gate, here without CONFIG_MODVERSIONS (no CRC records anywhere). With
         `--target-stock-abi 615.71.09` as well (`TARGET_STOCK_ABI`), the agreeing pair is accepted too."""
         ms = load_module("check_modeset_symbol_conformance", "tools/check_modeset_symbol_conformance.py")
-        for extra in ([], ["--target-stock-abi", "615.71.09"]):
+        for extra in ([], ["--target-stock-abi", "615.71.09"], ["--target-stock-abi", "615"]):
             with self.subTest(extra=extra):
                 self._run_615_modeset_check(ms, extra)
 
-    def _run_615_modeset_check(self, ms, extra: list[str]) -> None:
+    def test_modeset_target_major_refuses_another_patch_release_of_stock(self) -> None:
+        """A major-only target admits every 615.x stock tree, but the bridge is built and labelled for one release
+        and stock nvidia-modeset.ko accepts only its own at load: a stock tree of another 615 release is refused
+        before any symbol is compared, whether the bridge release came from `--release` or from the target."""
+        ms = load_module("check_modeset_symbol_conformance", "tools/check_modeset_symbol_conformance.py")
+        for extra in (["--target-stock-abi", "615"], ["--target-stock-abi", "615.71.09"]):
+            with self.subTest(extra=extra):
+                self._run_615_modeset_check(ms, extra, stock_version="615.80.02", expect_rc=2)
+
+    def _run_615_modeset_check(self, ms, extra: list[str], stock_version: str = "615.71.09",
+                               expect_rc: int = 0) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             for name in ("rust.o", "nv_rs.ko", "nv_rs.symvers", "bridge.ko", "bridge.symvers",
@@ -212,7 +222,7 @@ class TestBridgeConformanceVersionGate(unittest.TestCase):
                 if args[1:] == ("-n", "nvidia"):
                     return str(tmp / "stock-nv.ko")
                 if args[1] == "-F" and args[2] == "version":
-                    return "615.71.09\n"
+                    return stock_version + "\n"
                 raise AssertionError(f"unexpected run args: {args}")
 
             def fake_elf(path: Path):
@@ -247,7 +257,14 @@ class TestBridgeConformanceVersionGate(unittest.TestCase):
                 mock.patch.object(sys, "argv", ["check_modeset_symbol_conformance.py", "--release", "615.71.09", *extra]),
                 mock.patch.dict(os.environ, {}, clear=True),
             ):
-                self.assertEqual(ms.main(), 0)
+                try:
+                    rc = ms.main()
+                except SystemExit as exc:
+                    rc = exc.code
+                self.assertEqual(rc, expect_rc)
+                if expect_rc != 0:
+                    self.assertFalse(report_path.exists())
+                    return
                 report = json.loads(report_path.read_text())
                 self.assertTrue(report["passed"])
                 self.assertFalse(report["skipped_exact_gate"])

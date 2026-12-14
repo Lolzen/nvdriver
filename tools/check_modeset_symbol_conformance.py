@@ -19,7 +19,8 @@ Checks:
 `--release` (`make modeset-bridge NV_RS_MODESET_RELEASE=<release>`) names the release the
 bridge is built for (580.178.04, another 580.x, or a driver profile's such as 615.71.09); the
 exact stock gate runs when the stock nvidia.ko is that release (default: `REFERENCE_DRIVER_VERSION`
-of version.mk). Without CONFIG_MODVERSIONS the CRC checks pass vacuously: run the check without
+of version.mk). With a target stock ABI, even a major-only one, the stock nvidia.ko must be exactly
+that release: stock nvidia-modeset.ko accepts only its own release at load. Without CONFIG_MODVERSIONS the CRC checks pass vacuously: run the check without
 `--stock-symvers` there. The stock nvidia-drm.ko <- nvidia-modeset.ko pair comparison reads the DRM
 module's import CRC records, which only a CONFIG_MODVERSIONS build has; `--stock-symvers` makes that
 comparison required, so without the records the check fails.
@@ -486,6 +487,18 @@ def main() -> int:
     if target is not None and args.release and not stock_abi.matches(target, args.release):
         print(
             f"ERROR: the bridge is built for {args.release} but the target stock ABI is {target}",
+            file=sys.stderr,
+        )
+        return 2
+    # Both releases inside the target major is not enough: stock nvidia-modeset.ko accepts only its own exact
+    # release in the RM ops handshake, so a bridge built and labelled for another patch release of the same major
+    # would pass the symbol and CRC checks here and still be refused at load.
+    if target is not None and stock_nvidia_version != reference_version:
+        print(
+            f"ERROR: the bridge is built for {reference_version} but the stock nvidia.ko is "
+            f"{stock_nvidia_version or 'of unknown version'} (target stock ABI {target}); stock modules accept "
+            "only their exact release, so build the bridge for it (NV_RS_MODESET_RELEASE=<stock release>) "
+            "or name that release as the target",
             file=sys.stderr,
         )
         return 2
