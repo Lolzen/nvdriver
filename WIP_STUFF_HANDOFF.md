@@ -9,7 +9,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 | Zuletzt aktualisiert | 2026-12-13 (master `1f37320d` mit #1505 gemergt; PR-Stände der anderen Sitzung und modeset-bridge `4ef7ac6d` integriert) |
 | Basis | `master` `1f37320d` (Upstream, Stand 2026-12-13: #1181, #1422, #1445, #1505) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
-| Nächster Schritt | **Nutzer:** H3e auf der Karte (`ga10x_replayable_faults=1`, CUDA auf `malloc()`), danach Hotplug, Entladen, Suspend, Spur-A2-Benchmarks. **Agent:** Gate auf `wip-stuff2` auswerten, H3e-Offline-Tests, 615-2 CPU-RM-Reserved 0x30000 |
+| Nächster Schritt | **Nutzer:** Stock-Vergleich `nvd24`/`nvd17` (unter Stock), dann nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (+0xF0000: CPU-RM-Reserved 0x30000 und 0xC0000 unerklärt), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
