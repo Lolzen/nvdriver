@@ -2957,6 +2957,12 @@ fn chan_runlist(g: &mut Ga10xGpu, c: usize) -> Option<u8> {
     (e < g.runlist.len() && g.runlist_valid[e]).then(|| g.runlist[e])
 }
 
+/// Whether channel `ch` existed when `rc` was queued: stock handles the record when it arrives, so a channel
+/// registered later (one reusing the chid or instance block of a channel already gone) is not one it can find.
+fn known_to(ch: &Chan, rc: &ga10x_gsp::RcRecord) -> bool {
+    ch.handle != 0 && ch.rc_seq < rc.seq
+}
+
 /// Whether an RC on channel `c` reaches channel `i` (`krcErrorSetNotifier` / `krcErrorSendEventNotificationsCtxDma`):
 /// with `RC_NOTIFIER_SCOPE_TSG` (subcontexts are supported on every GSP chip) every channel of its TSG, else `c`
 /// alone. Walked over the channel table, so a TSG of any size is reached whole. Stock walks the TSG's channel list
@@ -2967,7 +2973,7 @@ fn rc_reaches(g: &Ga10xGpu, c: usize, rc: &ga10x_gsp::RcRecord, i: usize) -> boo
         return i == c;
     }
     let o = g.objs.chan[i];
-    o.handle != 0 && o.client == ch.client && o.tsg == ch.tsg && o.rc_seq < rc.seq
+    known_to(&o, rc) && o.client == ch.client && o.tsg == ch.tsg
 }
 
 /// What an RC record names (`_kgspRpcRCTriggered` up to the channel lookup).
@@ -2993,6 +2999,8 @@ enum RcTarget {
 ///   so the comparison reduces to a `VIDEO_MEMORY` aperture and `ch.inst == instblkAddr`; another aperture matches
 ///   no channel.
 /// - A VF channel: 580.178.04 notifies the subdevices without a channel; 615.71.09+ return before any notification.
+///
+/// Only channels that existed when the record was queued ([`known_to`]) are looked at.
 fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
     // its channels went before delivery (`rc_forget_channel`): the subdevices are all it still notifies
     if rc.subdevices_only {
@@ -3020,12 +3028,13 @@ fn rc_target(g: &mut Ga10xGpu, rc: &ga10x_gsp::RcRecord) -> RcTarget {
         };
         (0..g.objs.chan.len()).find(|&c| {
             // two fields, not a copy of the entry (that would be a memcpy call in the kernel object)
-            let (handle, chid) = (g.objs.chan[c].handle, g.objs.chan[c].chid);
-            handle != 0 && chid == rc.chid && chan_runlist(g, c) == Some(rl)
+            let ch = &g.objs.chan[c];
+            let (known, chid) = (known_to(ch, rc), ch.chid);
+            known && chid == rc.chid && chan_runlist(g, c) == Some(rl)
         })
     } else {
         g.objs.chan.iter().position(|ch| {
-            ch.handle != 0
+            known_to(ch, rc)
                 && rc.instblk_aperture == INST_BLOCK_APERTURE_VIDEO_MEMORY
                 && ch.inst == rc.instblk
         })
@@ -3102,7 +3111,7 @@ fn rc_forget_channel(g: &mut Ga10xGpu, c: usize) {
             continue;
         }
         if let RcTarget::Channel(t) = rc_target(g, &rec) {
-            if let Err(slot) = rc_write_notifiers(g, t, &rec, false) {
+            if let Err(slot) = rc_write_notifiers(g, t, &rec, None) {
                 rec.write_failed = true;
                 rec.write_stop = slot as u32;
             }
@@ -3166,10 +3175,10 @@ fn rc_write_notifiers(
     g: &mut Ga10xGpu,
     c: usize,
     rc: &ga10x_gsp::RcRecord,
-    post: bool,
+    mut post: Option<&mut RcSink<'_>>,
 ) -> Result<(), usize> {
     for i in 0..g.objs.chan.len() {
-        if rc_reaches(g, c, rc, i) && !rc_write_notifier(g, i, rc, post) {
+        if rc_reaches(g, c, rc, i) && !rc_write_notifier(g, i, rc, post.as_deref_mut()) {
             return Err(i);
         }
     }
@@ -3191,9 +3200,14 @@ fn rc_ctxdma_post(ch: &Chan, rc: &ga10x_gsp::RcRecord) -> ga10x_gsp::PostedEvent
 }
 
 /// Slot 0 of channel `i`'s error notifier (info32 = exceptType, info16 = NV2080 engine, status 0xffff). Through a
-/// context DMA the write also notifies that context DMA's index-0 events, posted only with `post`. False (and logged)
-/// when the channel has no error context.
-fn rc_write_notifier(g: &mut Ga10xGpu, i: usize, rc: &ga10x_gsp::RcRecord, post: bool) -> bool {
+/// context DMA the write also notifies that context DMA's index-0 events, posted only into a `post` sink. False (and
+/// logged) when the channel has no error context.
+fn rc_write_notifier(
+    g: &mut Ga10xGpu,
+    i: usize,
+    rc: &ga10x_gsp::RcRecord,
+    post: Option<&mut RcSink<'_>>,
+) -> bool {
     // the fields this needs, not a copy of the entry (a memcpy call in the kernel object)
     let ch = &g.objs.chan[i];
     let (client, handle, chid) = (ch.client, ch.handle, ch.chid);
@@ -3210,8 +3224,9 @@ fn rc_write_notifier(g: &mut Ga10xGpu, i: usize, rc: &ga10x_gsp::RcRecord, post:
             rc.nv2080_engine as u16,
             0xffff,
         );
-        if post {
-            g.gsp_post(rc_ctxdma_post(&g.objs.chan[i], rc));
+        if let Some(sink) = post {
+            let ev = rc_ctxdma_post(&g.objs.chan[i], rc);
+            sink.post(g, ev);
         }
         true
     } else {
@@ -3317,6 +3332,45 @@ fn rc_retarget(
 /// `SET_MEMORY_NOTIFIES` notifier memory.
 #[inline(never)]
 pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
+    rc_triggered_to(g, rc, &mut RcSink::Gpu);
+}
+
+/// Where the RC pass posts its notifications: through the GPU into its GSP-RM state's posted-event FIFO (the
+/// delivery pass), or into a `Ga10xGsp` the caller already holds (the pass inside an RPC wait, [`rc_service`], which
+/// must not reach that state through the GPU a second time).
+pub(crate) enum RcSink<'a> {
+    Gpu,
+    Gsp(&'a mut ga10x_gsp::Ga10xGsp),
+}
+
+impl RcSink<'_> {
+    fn post(&mut self, g: &mut Ga10xGpu, ev: ga10x_gsp::PostedEvent) {
+        match self {
+            RcSink::Gpu => g.gsp_post(ev),
+            RcSink::Gsp(gsp) => crate::ga10x::post_or_log(g.pci, gsp, ev),
+        }
+    }
+}
+
+/// The RC pass inside a GSP-RM RPC wait whose RC queue is full (`Ga10xGsp::rc_triggered`): stock handles each
+/// `RC_TRIGGERED` that arrives before the reply in `_kgspRpcRecvPoll` itself (`_kgspProcessRpcEvent` ->
+/// `_kgspRpcRCTriggered`), so the queued records are handled now, oldest first, as far as the posted-event FIFO takes
+/// their notifications; they are delivered by the next pass. Installed by `Ga10xGpu::rpc_scratch_staged` for the
+/// length of one RPC, with `gpu` the GPU making it; `gsp` is that GPU's GSP-RM state, which the pass reaches only
+/// through `gsp` (no `Ga10xGpu::gsp_*` call), since the wait holds it.
+pub(crate) fn rc_service(gpu: *mut c_void, gsp: &mut ga10x_gsp::Ga10xGsp) {
+    let g = unsafe { &mut *gpu.cast::<Ga10xGpu>() };
+    while let Some(rec) = gsp.rc_at(0) {
+        if gsp.posted_room() < rc_posts(g, &rec) {
+            break;
+        }
+        let _ = gsp.take_rc();
+        rc_triggered_to(g, rec, &mut RcSink::Gsp(&mut *gsp));
+    }
+}
+
+/// [`rc_triggered`] posting into `sink`.
+fn rc_triggered_to(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord, sink: &mut RcSink<'_>) {
     use ga10x_gsp::{PostedEvent, SCOPE_OBJECT, SCOPE_SUBDEVICE};
     // `osEventNotificationWithInfo(.., info32 = exceptType, info16 = attribution id)`: an OS event carries info32 and
     // info16 (nvdriver's OS-event post is dataless); a kernel callback gets data 0 and NV_OK
@@ -3331,7 +3385,7 @@ pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
     let c = match rc_target(g, &rc) {
         RcTarget::Channel(c) => c,
         RcTarget::Subdevices => {
-            g.gsp_post(subdevice);
+            sink.post(g, subdevice);
             return;
         }
         RcTarget::Nobody => return,
@@ -3354,13 +3408,13 @@ pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
                 let owed = !rc.write_failed || i < rc.write_stop as usize;
                 if owed && rc_reaches(g, c, &rc, i) && g.objs.chan[i].err_ctxdma != 0 {
                     let ch = g.objs.chan[i];
-                    g.gsp_post(rc_ctxdma_post(&ch, &rc));
+                    sink.post(g, rc_ctxdma_post(&ch, &rc));
                 }
             }
             if rc.write_failed {
                 return;
             }
-        } else if rc_write_notifiers(g, c, &rc, true).is_err() {
+        } else if rc_write_notifiers(g, c, &rc, Some(&mut *sink)).is_err() {
             return;
         }
     }
@@ -3369,20 +3423,23 @@ pub(crate) fn rc_triggered(g: &mut Ga10xGpu, rc: ga10x_gsp::RcRecord) {
             continue;
         }
         let ch = g.objs.chan[i];
-        g.gsp_post(if ch.err_ctxdma != 0 {
-            rc_ctxdma_post(&ch, &rc)
-        } else {
-            PostedEvent {
-                client: ch.client,
-                object: ch.handle,
-                notify_index: CHANNEL_RC_NOTIFIER_INDEX,
-                scope: SCOPE_OBJECT,
-                rc_seq: rc.seq,
-                ..PostedEvent::default()
-            }
-        });
+        sink.post(
+            g,
+            if ch.err_ctxdma != 0 {
+                rc_ctxdma_post(&ch, &rc)
+            } else {
+                PostedEvent {
+                    client: ch.client,
+                    object: ch.handle,
+                    notify_index: CHANNEL_RC_NOTIFIER_INDEX,
+                    scope: SCOPE_OBJECT,
+                    rc_seq: rc.seq,
+                    ..PostedEvent::default()
+                }
+            },
+        );
     }
-    g.gsp_post(subdevice);
+    sink.post(g, subdevice);
 }
 
 #[cfg(test)]
@@ -3477,6 +3534,35 @@ mod tests {
         );
         assert_eq!(res, Ok(0));
         assert!(entry_cleared);
+    }
+
+    #[test]
+    fn rc_target_skips_a_channel_registered_after_the_record() {
+        // a record for a chid whose channel went before it was queued: stock handles it on arrival and finds no
+        // channel; a channel that reuses the chid before the deferred pass is not it
+        let gpu_id = 0x0007_0007u32;
+        let (later, earlier) = crate::ga10x_gsp::with_test_enodev_transport(false, |gsp| {
+            crate::ga10x::with_test_control_gpu(gpu_id, gsp, || {
+                let g = crate::ga10x::get(gpu_id).unwrap();
+                g.runlist[0x01] = 0;
+                g.runlist_valid[0x01] = true;
+                g.objs.chan[0].client = 0xc1e0_0007;
+                g.objs.chan[0].handle = 0xc56f_0007;
+                g.objs.chan[0].chid = 5;
+                g.objs.chan[0].rc_seq = 3;
+                let rc = ga10x_gsp::RcRecord {
+                    nv2080_engine: 0x01, // GR0 -> RM_ENGINE_TYPE_GR0
+                    chid: 5,
+                    seq: 3,
+                    ..ga10x_gsp::RcRecord::default()
+                };
+                let later = rc_target(g, &rc);
+                let earlier = rc_target(g, &ga10x_gsp::RcRecord { seq: 4, ..rc });
+                (later, earlier)
+            })
+        });
+        assert!(later == RcTarget::NoChannel);
+        assert!(earlier == RcTarget::Channel(0));
     }
 
     #[test]

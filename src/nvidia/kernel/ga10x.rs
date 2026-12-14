@@ -366,6 +366,24 @@ enum SubdevCtrlErr {
 /// as a large RPC (`Ga10xGsp::rpc_large`), and its reply is joined here.
 pub(crate) const SCRATCH_BYTES: usize = 2 * fw::MAX_ELEMENT_BYTES;
 
+/// Queues `ev` on `gsp`'s posted-event FIFO for the next delivery pass; logged against `pci` when the FIFO is full.
+pub(crate) fn post_or_log(
+    pci: *mut c_void,
+    gsp: &mut ga10x_gsp::Ga10xGsp,
+    ev: ga10x_gsp::PostedEvent,
+) {
+    if !gsp.post_local(ev) {
+        ga10x_gsp::error(
+            pci,
+            b"posted_events FIFO full: CPU-RM notification dropped (client, object, index)\0",
+            u64::from(ev.client),
+            u64::from(ev.object),
+            u64::from(ev.notify_index),
+            0,
+        );
+    }
+}
+
 impl Ga10xGpu {
     /// Returns the cached CE fault method buffer size (`0x2080_2a08`), querying GSP-RM at most once.
     #[inline(never)]
@@ -544,6 +562,15 @@ impl Ga10xGpu {
         }
     }
 
+    /// The next queued posted event, without taking it (`Ga10xGsp::posted_front`).
+    pub(crate) fn gsp_posted_front(&self) -> Option<ga10x_gsp::PostedEvent> {
+        if self.gsp.is_null() {
+            None
+        } else {
+            unsafe { (*self.gsp).posted_front() }
+        }
+    }
+
     /// Pops the next decoded `EVENT_POST_EVENT` (`0x1003`) record from GSP-RM.
     pub(crate) fn take_gsp_posted_event(&mut self) -> Option<ga10x_gsp::PostedEvent> {
         if self.gsp.is_null() {
@@ -645,15 +672,8 @@ impl Ga10xGpu {
 
     /// Queues a notification CPU-RM raises itself behind GSP-RM's own posted events.
     pub(crate) fn gsp_post(&mut self, ev: ga10x_gsp::PostedEvent) {
-        if !self.gsp.is_null() && !unsafe { (&mut *self.gsp).post_local(ev) } {
-            ga10x_gsp::error(
-                self.pci,
-                b"posted_events FIFO full: CPU-RM notification dropped (client, object, index)\0",
-                u64::from(ev.client),
-                u64::from(ev.object),
-                u64::from(ev.notify_index),
-                0,
-            );
+        if !self.gsp.is_null() {
+            post_or_log(self.pci, unsafe { &mut *self.gsp }, ev);
         }
     }
 
@@ -797,8 +817,15 @@ impl Ga10xGpu {
         tx_len: usize,
     ) -> Result<(u32, usize), (i32, bool)> {
         let s = unsafe { core::slice::from_raw_parts_mut(self.scratch, SCRATCH_BYTES) };
-        let gsp = unsafe { &mut *self.gsp };
-        gsp.rpc_inplace_staged(function, s, tx_len)
+        // `_kgspRpcRecvPoll` handles an `RC_TRIGGERED` that comes before the reply: when the RC queue is full the wait
+        // runs this GPU's RC pass (`ga10x_objects::rc_service`). From here on the GPU is reached through `gpu` only,
+        // and the pass reaches the GSP-RM state only through the reference the wait gives it.
+        let gpu: *mut Self = self;
+        let gsp = unsafe { &mut *(*gpu).gsp };
+        gsp.set_rc_service(Some((crate::ga10x_objects::rc_service, gpu.cast())));
+        let r = gsp.rpc_inplace_staged(function, s, tx_len);
+        gsp.set_rc_service(None);
+        r
     }
 
     /// `GSP_RM_ALLOC` (`rpc_gsp_rm_alloc_v03_00`): the RM status, with the parameters GSP-RM wrote back.

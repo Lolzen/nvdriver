@@ -24,12 +24,12 @@ nvidia_rs matches that.
 
    It writes `analysis/gsp-rpc/580.178.04.json` and `analysis/driver-profiles/<release>/rpc.json`.
 
-2. **Generated tables.** `tools/driver_profile.py` renders `profile/v*/rpc.rs`, and `--base` renders
-   `gpu/gsp_event_base.rs`. Each is a `gsp_event::RpcAbi`.
+2. **Generated tables.** `tools/driver_profile.py` renders `profile/v*/rpc.rs`, and `tools/gsp_rpc_profile.py --base`
+   renders `gpu/gsp_event_base.rs`. Each is a `gsp_event::RpcAbi`.
 
 3. **Decoding by name.** The kernel decodes every message with `gsp_event::decode(active(), function, payload)`. It
    looks up the event by name and reads fields by name at the release's offsets. The numbering is per release:
-   - 580.178.04 has `NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE` at `0x1022`; 615.71.09 has `RECOVERY_ACTION` there.
+   - 580.178.04 has `NVLINK_ABM_FABRIC_HEALTH_MASK_UPDATE` at `0x1023`; 615.71.09 has `TRIGGER_BUGCHECK` there.
    - The `GPU_RECOVERY_EVENT_TYPE` members are numbered differently: 580.178.04 `SYS_REBOOT = 2`, 615.71.09+
      `SYS_OS_REBOOT = 2`.
 
@@ -56,10 +56,10 @@ nvidia_rs matches that.
 | `GSP_LOCKDOWN_NOTICE` | all | `bInLockdown` | kept |
 | `GSP_POST_NOCAT_RECORD` | all | `rcdbNocatInsertNocatError` | logged, no NOCAT journal (PARTIAL) |
 | `ECC_POSSIBLE_ERR_FAST_PATH` | 615+ | `NV_RM_RPC_ECC_NOTIFIER_WRITE_ACK` (async) | ack sent once the message is handled |
-| `PMU_HALTED` | 615+ | `bFatalError = NV_TRUE` | `fatal`: every later RPC refused with ENODEV |
+| `PMU_HALTED` | 615+ | `bFatalError = NV_TRUE` | `fatal`: every later RPC and GMCAPI command refused with ENODEV (`_kgspRpcSanityCheck`); unload sends no `GSP_SUSPEND` and stops its wait after one drain |
 | `FORCED_DRIVER_SHUTDOWN` | 615+ | `gpuMarkDeviceForReset`, then `bFatalError` | `PBUS_SW_SCRATCH(30)` bit 0 on TU10x..GH100 (`gpuWritePBusScratch_TU102`), then `fatal`; GB10x+ use another register (not written) |
 | `TRIGGER_BUGCHECK` | 615+ | `os_bug_check`: `panic(OS_BUG_CHECK_BUGCODE_STR[code])` | the same panic, the release's text |
-| `RECOVERY_ACTION` | all (number differs) | `gpuSetRecovery*` / `sysSetRecovery*` by type | flags kept by the release's type name; `gpuRefreshRecoveryAction` not ported (PARTIAL) |
+| `RECOVERY_ACTION` | all (type values differ) | `gpuSetRecovery*` / `sysSetRecovery*` by type | flags kept by the release's type name; `gpuRefreshRecoveryAction` not ported (PARTIAL) |
 | `FECS_ERROR` | all | `fecsHandleFecsLoggingError` resets the FECS trace buffer | no FECS trace buffer is bound (PARTIAL) |
 | `UPDATE_GSP_TRACE` | all | records to the bound GSP trace buffer (RATS) | none bound (PARTIAL) |
 | `SIM_READ`, `SIM_WRITE` | all | only under `IS_SIMULATION` | excluded |
@@ -116,6 +116,13 @@ Step by step:
    `notifyActions[37]` is not DISABLE.
    - CPU-RM records the action when GSP-RM accepts `NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION`.
    - A SINGLE action falls back to DISABLE after firing.
+   - A queued notification is taken only when every kernel callback it raises fits in the callback ring and the
+     deferred table, so no recipient loses it; the SINGLE action falls back only once the callbacks were handed off.
+   - RC records wait in a queue of 128 for this pass. The event drains stop reading GSP-RM's message queue while it
+     is full, so a record stays with GSP-RM until there is room.
+   - An RPC wait has to read past a record to its reply. When the queue is full there, the wait runs this pass on
+     the queued records itself, as stock handles the record inside `_kgspRpcRecvPoll`. A record is dropped (and
+     logged) only when the posted-event FIFO cannot take the queued records' notifications either.
 
 5. **Not done:**
    - `krcCheckBusError`;

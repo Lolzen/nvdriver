@@ -685,9 +685,17 @@ pub(crate) struct RcRecord {
     pub subdevices_only: bool,
 }
 
-/// RC records waiting for the deferred pass (`ga10x_objects::rc_triggered`); stock handles each in its event loop,
-/// so this only has to cover the records one burst of MSGQ processing can produce before the pass runs.
+/// RC records waiting for the deferred pass (`ga10x_objects::rc_triggered`); stock handles each in its event loop.
+/// The event drains stop reading GSP-RM's queue while it is full ([`Ga10xGsp::rc_room`]), so a record they would
+/// take stays in the queue until the pass made room. An RPC wait must read past it to its reply: there the GPU's RC
+/// pass runs inline ([`RcService`]), as stock handles the record inside `_kgspRpcRecvPoll`, and a record is dropped
+/// (logged) only when the posted-event FIFO cannot take the queued records' notifications either.
 const RC_RING: usize = 128;
+
+/// The GPU level's RC pass (`ga10x_objects::rc_service`) and the GPU it runs on: called by [`Ga10xGsp::rc_triggered`]
+/// when the RC queue is full, which only an RPC wait meets. It handles queued records into the posted-event FIFO,
+/// reaching this state only through the reference it is given.
+pub(crate) type RcService = (fn(*mut c_void, &mut Ga10xGsp), *mut c_void);
 
 /// One GA10x GPU's GSP-RM: boot state, system memory, queues.
 pub(crate) struct Ga10xGsp {
@@ -782,6 +790,8 @@ pub(crate) struct Ga10xGsp {
     rc_count: u8,
     /// `RC_TRIGGERED` records queued so far ([`RcRecord::seq`]; a channel takes the value at registration).
     rc_seq: u64,
+    /// The RC pass an RPC wait runs when the RC queue is full ([`RcService`]); set for the length of one RPC.
+    rc_service: Option<RcService>,
     /// `ECC_NOTIFIER_WRITE_ACK` is due (`_kgspRpcEccPossibleErrFastPath`; 580.178.04: `_kgspRpcRCTriggered` on
     /// `ROBUST_CHANNEL_FAST_PATH_ERROR`); sent by [`Self::flush_async`] once the message being read is done.
     ecc_ack_pending: bool,
@@ -2773,7 +2783,15 @@ impl Ga10xGsp {
             seq: self.rc_seq + 1,
             ..RcRecord::default()
         };
-        if usize::from(self.rc_count) < RC_RING {
+        // full inside an RPC wait: the RC pass handles the queued records now (`_kgspRpcRecvPoll` runs
+        // `_kgspRpcRCTriggered` before it reads on), oldest first, which makes room for this one
+        if !self.rc_room() {
+            if let Some((pass, gpu)) = self.rc_service.take() {
+                pass(gpu, self);
+                self.rc_service = Some((pass, gpu));
+            }
+        }
+        if self.rc_room() {
             let tail = (usize::from(self.rc_head) + usize::from(self.rc_count)) % RC_RING;
             self.rc_ring[tail] = rec;
             self.rc_seq = rec.seq;
@@ -2781,7 +2799,7 @@ impl Ga10xGsp {
             unsafe { nv_rs_rmapi_engine_events_later() };
         } else {
             self.error(
-                b"GSP-RM: RC queue full, record dropped (engine, chid, type)\0",
+                b"GSP-RM: RC queue and posted-event FIFO full, record dropped (engine, chid, type)\0",
                 u64::from(rc.nv2080_engine),
                 u64::from(rc.chid),
                 u64::from(rc.except_type),
@@ -2808,7 +2826,22 @@ impl Ga10xGsp {
         let r = self.rc_ring[usize::from(self.rc_head)];
         self.rc_head = ((usize::from(self.rc_head) + 1) % RC_RING) as u8;
         self.rc_count -= 1;
+        // a drain that stopped at a full ring left GSP-RM's messages in its queue: they can be read again
+        if self.has_pending_msgq() {
+            unsafe { nv_rs_rmapi_engine_events_later() };
+        }
         Some(r)
+    }
+
+    /// Whether the RC ring can take a record: the event drains read GSP-RM's queue only while it can, so an
+    /// `RC_TRIGGERED` they take is never dropped.
+    fn rc_room(&self) -> bool {
+        usize::from(self.rc_count) < RC_RING
+    }
+
+    /// Installs (or with `None` removes) the RC pass an RPC wait runs when the RC queue is full.
+    pub(crate) fn set_rc_service(&mut self, service: Option<RcService>) {
+        self.rc_service = service;
     }
 
     /// The [`RcRecord::seq`] of the last record queued (0 before any).
@@ -2997,6 +3030,11 @@ impl Ga10xGsp {
         self.msgq_used() >= 1
     }
 
+    /// The next queued posted event, without taking it.
+    pub(crate) fn posted_front(&self) -> Option<PostedEvent> {
+        (self.posted_count > 0).then(|| self.posted_events[usize::from(self.posted_head)])
+    }
+
     /// Pops the next queued `EVENT_POST_EVENT` (`0x1003`) record, if any.
     pub(crate) fn take_posted_event(&mut self) -> Option<PostedEvent> {
         if self.posted_count == 0 {
@@ -3012,9 +3050,12 @@ impl Ga10xGsp {
         Some(ev)
     }
 
-    /// Non-blocking drain of unsolicited async events in GSP-RM's message queue
-    /// (called under `nv_rs_rmapi_lock` when the GSP stall interrupt fires).
-    /// Stops before `posted_events` fills so distinct completions are never dropped.
+    /// Drain of unsolicited async events in GSP-RM's message queue (called under `nv_rs_rmapi_lock` when the GSP
+    /// stall interrupt fires). It does not wait for messages. An `ECC_NOTIFIER_WRITE_ACK` a record raised is sent
+    /// after it ([`Self::flush_async`]) and, as `_issueRpcAsync` from the event handler, waits for command-queue
+    /// room like any send (`GspMsgQueueSendCommand`: up to 1 s per element; 615.71.09 message_queue_cpu.c:555-576).
+    /// Stops before `posted_events` or the RC ring fills, so distinct completions and RC records are never dropped:
+    /// what is left stays in GSP-RM's queue for the pass after the delivery made room.
     /// Returns the number of events processed.
     #[inline(never)]
     pub(crate) fn drain_events(&mut self) -> usize {
@@ -3027,6 +3068,7 @@ impl Ga10xGsp {
         let mut drained = 0usize;
         while drained < 64
             && (self.posted_count as usize) < POSTED_EVENT_RING
+            && self.rc_room()
             && self.msgq_used() >= 1
         {
             let m = match self.recv(0) {
@@ -3056,7 +3098,7 @@ impl Ga10xGsp {
         use gsp_gmc::StatusRecord;
         let mut drained = 0usize;
         let mut records = 0usize;
-        while records < 64 && (self.posted_count as usize) < POSTED_EVENT_RING {
+        while records < 64 && (self.posted_count as usize) < POSTED_EVENT_RING && self.rc_room() {
             records += 1;
             let t = match self.recv_gmc() {
                 Ok(GmcRx::Record(t)) => t,
@@ -3416,16 +3458,16 @@ impl Ga10xGsp {
 
     /// A request whose reply is not waited for, on either framing (`_issueRpcAsync`; the reply is dropped).
     /// `Err((errno, published))` as [`Self::push_gmc_record`]: `published` is false when the request certainly did
-    /// not reach the queue. On the 580 framing [`Self::push`] fails before writing for `E2BIG` and `ETIMEDOUT`.
+    /// not reach the queue. On the 580 framing that is every failure: [`Self::push`] publishes the element with the
+    /// command queue's write pointer, its last step that can fail, so whatever it returns an error for (a frame too
+    /// large, a write pointer out of range, no room in time, a failed copy or pointer store) GSP-RM never sees.
     #[inline(never)]
     fn send_async(&mut self, function: u32, tx: &[u8]) -> Result<(), (i32, bool)> {
         if !self.running {
             return Err((ENODEV, false));
         }
         if !self.gmc {
-            return self
-                .send(function, tx)
-                .map_err(|e| (e, e != E2BIG && e != ETIMEDOUT));
+            return self.send(function, tx).map_err(|e| (e, false));
         }
         let max = (gsp_gmc::gmc::max_rpc_size() as usize).min(fw::MAX_ELEMENT_BYTES - ELEM_PAYLOAD);
         let seq = self.rpc_seq;
@@ -5053,6 +5095,12 @@ impl Ga10xGsp {
         size: u32,
         deadline: Option<u64>,
     ) -> Result<(), i32> {
+        // `kgspSendRpc` -> `_kgspRpcSanityCheck`: nothing is sent to a GSP-RM marked fatal (PMU_HALTED,
+        // FORCED_DRIVER_SHUTDOWN), GMCAPI commands included (`gpuSendGmcRpc_KERNEL`; 615.71.09 kernel_gsp.c:364-377,
+        // 488; gpu.c:7831-7871)
+        if self.fatal {
+            return Err(ENODEV);
+        }
         struct DeadlineRegs<'a> {
             inner: PciRegIo<'a>,
             deadline: Option<u64>,
@@ -5888,7 +5936,9 @@ impl Ga10xGsp {
     }
 
     /// `kgspUnloadRm_IMPL`, normal unload: GMCAPI `GSP_SUSPEND` (flags 0, fire-and-forget), then
-    /// `kgspWaitForProcessorSuspend(TRUE)`: GSP-RM's events are handled until `MAILBOX0 & 0x80000000`.
+    /// `kgspWaitForProcessorSuspend(TRUE)`: GSP-RM's events are handled until `MAILBOX0 & 0x80000000`. With GSP-RM
+    /// marked fatal the request is not sent ([`Self::send_gmc_until`]) and the wait ends after one drain
+    /// (`kgspRecvPoll`: `_kgspRpcDrainEvents`, then `_kgspRpcSanityCheck`; 615.71.09 kernel_gsp.c:3366-3402).
     #[inline(never)]
     fn suspend_gmc(&mut self) {
         let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
@@ -5903,7 +5953,9 @@ impl Ga10xGsp {
             0,
         ) {
             Ok(n) => {
-                if self
+                if self.fatal {
+                    self.note(b"gmc: GSP-RM fatal: GSP_SUSPEND not sent\0", 0, 0, 0, 0);
+                } else if self
                     .send_gmc(nv_rs_core::gpu::gsp_rpc::NVDM_TYPE_GMCAPI, n)
                     .is_err()
                 {
@@ -5944,6 +5996,17 @@ impl Ga10xGsp {
             if suspended && out.records == 0 && out.empty {
                 self.note(
                     b"gmc: GSP-RM suspended (mailbox0)\0",
+                    u64::from(self.frd(GSP, 0x040)),
+                    0,
+                    0,
+                    0,
+                );
+                break;
+            }
+            // GSP-RM marked fatal, before this pass or by a record it drained: no reply-dependent wait
+            if self.fatal {
+                self.note(
+                    b"gmc: GSP-RM fatal: suspend not waited for (mailbox0)\0",
                     u64::from(self.frd(GSP, 0x040)),
                     0,
                     0,
