@@ -2835,6 +2835,47 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_vram_root_alloc(
     }
 }
 
+/// Copies `size` bytes (a page) for HMM migration on `gpu_id` on its kernel copy-engine channel and waits for the
+/// copy: from `src` to `dst`, each video memory (offset) when its `_video` flag is set, else system memory (DMA
+/// address). 0 or a negative errno.
+///
+/// # Safety
+/// Caller holds the RM API node lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_copy(
+    gpu_id: u32,
+    dst: u64,
+    dst_video: bool,
+    src: u64,
+    src_video: bool,
+    size: u64,
+) -> i32 {
+    #[cfg(not(nv_rs_edu_guest))]
+    {
+        use nv_rs_core::gpu::ce_copy::{Aperture, PhysAddress};
+        let at = |address, video: bool| PhysAddress {
+            aperture: if video {
+                Aperture::Video
+            } else {
+                Aperture::System
+            },
+            address,
+        };
+        let Some(g) = crate::ga10x::get(gpu_id) else {
+            return -19; // -ENODEV
+        };
+        match crate::ga10x_kchan::hmm_copy(g, at(dst, dst_video), at(src, src_video), size) {
+            Ok(()) => 0,
+            Err(e) => e,
+        }
+    }
+    #[cfg(nv_rs_edu_guest)]
+    {
+        let _ = (gpu_id, dst, dst_video, src, src_video, size);
+        -19 // -ENODEV
+    }
+}
+
 /// Gives a root of [`nv_rs_uvm_hmm_vram_root_alloc`] back.
 ///
 /// # Safety

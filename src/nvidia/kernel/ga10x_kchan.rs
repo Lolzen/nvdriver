@@ -18,7 +18,7 @@ use core::ptr;
 use core::sync::atomic::{fence, Ordering};
 
 use crate::ga10x::Ga10xGpu;
-use crate::ga10x_gsp::{self, EBUSY, EINVAL, ENOMEM, EOPNOTSUPP, ETIMEDOUT};
+use crate::ga10x_gsp::{self, EBUSY, EINVAL, EIO, ENOMEM, EOPNOTSUPP, ETIMEDOUT};
 use crate::ga10x_objects as objs;
 use nv_rs_core::gpu::gsp_gmc::rm_layout::ChannelAlloc;
 use nv_rs_core::fifo::USERD_GP_PUT;
@@ -929,4 +929,23 @@ pub(crate) fn copy_wait(
     } else {
         Err(ETIMEDOUT)
     }
+}
+
+/// One copy for HMM migration (`reports/hmm-rea` §12.6): builds [`HMM_CE`] on first use (stock UVM sets its channels
+/// up with the GPU, nvdriver when the first migration needs one), then [`copy_wait`] with the GPU's copy class.
+/// `-EOPNOTSUPP` for a copy class [`CopyClass`] does not encode; a failed build is its errno, else `-EIO`.
+pub(crate) fn hmm_copy(
+    g: &mut Ga10xGpu,
+    dst: PhysAddress,
+    src: PhysAddress,
+    size: u64,
+) -> Result<(), i32> {
+    let class = g
+        .ce_classes()
+        .and_then(|c| CopyClass::from_class(c.copy))
+        .ok_or(EOPNOTSUPP)?;
+    if !g.hmm_ce.build.channel {
+        build(g, &HMM_CE).map_err(|f| if f.errno != 0 { f.errno } else { EIO })?;
+    }
+    copy_wait(g, &HMM_CE, class, dst, src, size)
 }

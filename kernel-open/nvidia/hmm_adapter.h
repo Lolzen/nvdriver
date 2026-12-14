@@ -80,6 +80,9 @@ void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m);
 /* Rust (uvm_node.rs): a 2 MiB root out of the RM video allocator, and its release; caller holds the RM API node lock */
 int nv_rs_uvm_hmm_vram_root_alloc(u32 gpu_id, u64 *offset, u32 *handle);
 void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle);
+/* Rust (uvm_node.rs): one page copy on the GPU's kernel copy-engine channel, built on first use; video memory by
+ * offset when the flag is set, else system memory by DMA address; caller holds the RM API node lock */
+int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_video, u64 size);
 /* uvm_node.c: the GPU side of an invalidation of [start, end) in the block `cookie` names, called with
  * nv_rs_hmm_lock held (uvm_hmm.c:416 hmm_invalidate) */
 void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end);
