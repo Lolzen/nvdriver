@@ -77,11 +77,12 @@ nv_conns() {
             "$(cat "$c/enabled" 2>/dev/null)" "$(wc -c < "$c/edid" 2>/dev/null)" "$(head -n 1 "$c/modes" 2>/dev/null)"
     done
 }
-# nv_mask DIR: GPU and device UUIDs out of every text file; EDID hex dumps are never written (see nv_xrandr).
+# nv_mask DIR: GPU UUIDs out of every text file (txt, log, json, strace, csv, ...; grep -I skips binary files), in
+# both forms: with dashes, and as 32 hex digits after "uuid" (CUDA's cuDeviceGetUuid, the parity JSON).
 nv_mask() {
-    find "$1" -type f \( -name '*.txt' -o -name '*.log' \) -exec sed -i -E \
+    find "$1" -type f -exec grep -lIZ '' {} + 2>/dev/null | xargs -0 -r sed -i -E \
         -e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' \
-        -e 's/([Uu][Uu][Ii][Dd][^0-9a-fA-F]{0,8})[0-9a-fA-F]{32}/\1<uuid>/g' {} +
+        -e 's/([Uu][Uu][Ii][Dd][^0-9a-fA-F]{0,8})[0-9a-fA-F]{32}/\1<uuid>/g'
 }
 # nv_xrandr: xrandr state without the EDID hex lines (they hold the monitors' serial numbers).
 nv_xrandr() {
