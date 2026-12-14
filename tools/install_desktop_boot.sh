@@ -368,7 +368,10 @@ else
         fi
     }
     check_nvidia_rs_param compat_chardev_major __BOOL_TRUE__
-    check_nvidia_rs_param uvm_sysfs_compat __BOOL_TRUE__
+    # Stage 1's CUDA needs it (stock libcuda with the built-in UVM); Stage 2 runs without it, as before this check
+    if [ "$STAGE" = "stage1" ]; then
+        check_nvidia_rs_param uvm_sysfs_compat __BOOL_TRUE__
+    fi
     check_nvidia_rs_param pci_target "${PCI_BDF}"
     check_nvidia_rs_param runtime_engines __BOOL_TRUE__
     for arg in "${RELEASE_ARGS[@]}"; do
