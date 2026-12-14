@@ -420,6 +420,10 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   `32b066d1` doch nötig (gepickt, neues Gate 49207751295). **Regel präzisiert:** `32b066d1` picken, wenn die Basis
   `d5e42949` (#1181) enthält, nicht nach `0433e69f` fragen.
   Gate 49207751295 grün; `pr/modeset-bridge-615-v2` auf `b9d81efb` vorgespult. Offen: CodeRabbit-Re-Review upstream.
+  Architektur-Review (2): `fdc866cf` Checker verlangt bei Target exakt das Bridge-Release (Major-only-Target ließ
+  615.80.x-Stock gegen 615.71.09-Bridge durch), Doku „Deliberate Divergences from Stock" (PRIME-vmap von
+  Videospeicher verweigert, Datei-Geräte beim Removal entzogen); Testerwartung korrigiert `a25541e1`. Gate
+  49294185262 grün, PR-Branch auf `a25541e1`.
 - **Kommentar-Fixes Konsole 0x300000:** `review/fb-heap-gmc-stock-reserve-v2-console` (Fix `28a8cca8`) und
   `review/gmc-console-mem-size-v2` (Fix `352f3e3f`). Erste Gates rot durch den fälschlich gepickten `32b066d1`
   (Basis `6a82d2f0`), revertiert; neue Gates 49200147152/49200153124. Gate `wip-stuff2` `97c9a3ba` (master #1513
