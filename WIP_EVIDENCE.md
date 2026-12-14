@@ -141,6 +141,10 @@ für `wip-stuff2`.
 - **[OFF] HMM H4d (`migrate_to_ram`) + H4c-Abbruch-Fix, `pr/uvm-hmm-h4` `2c153a4e`:** Review-Gate Run 49317707896 auf
   `review/uvm-hmm-h4` `2c4b5982` grün (7 Jobs; Kernel-Modul-Build gegen 6.8). Hinter dem ausgeschalteten Schalter;
   weder Host-Test noch [HW].
+- **Probe für HMM H4 angelegt, noch kein Lauf:** nvdiag 26 (`nvt26` mit Migration, `nvt26n` ohne, `nvd26` unter
+  Stock), `wip-tools` `c80633db`, in `wip-stuff2` gemergt. Prüft Inhalte nach GPU-zuerst, CPU/GPU-Runden,
+  CPU-zuerst, `munmap` und Prozessende mit Seiten auf der GPU; ob Seiten wanderten, zeigen nur INFO-Zeilen (Grafikspeicher,
+  `hmm-ce`-Zeilen im Kernel-Log). Braucht einen Build mit `pr/uvm-hmm-h4`.
 - **[OFF] HMM H4e Teil 1+2 (Abbau, Modulparameter, Host-Test), `pr/uvm-hmm-h4` `1615fe44`:** Review-Gate Run
   49321743535 auf `review/uvm-hmm-h4` `b37ba1cd` grün (7 Jobs); im Log `test_hmm_migration ... ok` (Migration und
   Vorab-Reservierung aus `uvm_node.c`, Kernel- und Rust-Seite als Stubs). Ohne Host-Test: `hmm_adapter.c`

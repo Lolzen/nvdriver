@@ -659,6 +659,16 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   Schalter jetzt **Modulparameter `uvm_hmm_migration`, Standard aus**. H4e Teil 2 (`1615fe44`): Host-Test
   `test_hmm_migration` (11 Migrations-, 6 Vorab-Fälle, Reihenfolge und Sperren). Gate grün Run 49321743535 auf
   `b37ba1cd`. Nächster Schritt: Kartentest mit `uvm_hmm_migration=1` (Beschreibung für `wip-tools` an den Nutzer).
+  Kartentest angelegt (Nutzer bat darum): **nvdiag 26** (`wip-tools` `c80633db`, hier gemergt). `nvt26` lädt mit
+  `ga10x_replayable_faults=1 uvm_hmm_migration=1` (tty-Modus `hmmmig`), `nvt26n` ohne Migration (Gegenprobe,
+  Archiv `nvrs-diag26-nomig`), `nvr26` aus dem Desktop, `nvd26` auf dem geladenen Modul oder unter Stock
+  (`-stock`). `wip/hmm_migrate_check.py`: GPU schreibt zuerst, CPU liest; 8 CPU/GPU-Runden auf denselben Seiten;
+  CPU zuerst, dann GPU; `munmap` mit Seiten auf der GPU; ein Kindprozess endet mit 64 MiB auf der GPU (Rückholung
+  beim Abbau). INFO: belegter Grafikspeicher (`cuMemGetInfo`), Rücklesezeit. Danach `hmm_check.py` im selben
+  Laden; Zusammenfassung `summary.txt` (hmm-ce-Zeilen, deferred faults, Xid, WARN, Taint, `nvidia-smi`).
+  **Voraussetzung:** `pr/uvm-hmm-h4` in `wip-stuff2` gemergt und gebaut (Parameter `uvm_hmm_migration`), sonst bricht
+  Fall 26 mit „Build ohne HMM H4“ ab. Beim ersten Lauf wird der Kernel-CE-Kanal (`HMM_CE`) zum ersten Mal gebaut:
+  eine GPU, Health-Check vorher/nachher (macht der Fall).
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
