@@ -9,7 +9,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 | Zuletzt aktualisiert | 2026-12-13 (master `1f37320d` mit #1505 gemergt; PR-Stände der anderen Sitzung und modeset-bridge `4ef7ac6d` integriert) |
 | Basis | `master` `1f37320d` (Upstream, Stand 2026-12-13: #1181, #1422, #1445, #1505) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
-| Nächster Schritt | **Nutzer:** nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (unten durch Zero-FB-Fix geschlossen, `nvd25`; offen: CPU-RM-Reserve 0x30000 und Regionsende ohne Reserve/internen Heap), Xid-31-Zahl beim HMM-Abbruch (Stock 1, wir 54–106), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
+| Nächster Schritt | **Nutzer:** nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (unten Zero-FB-Fix, oben CPU-RM-Reserve `728ce40d`; offen: Regionsende, Plan im Logbuch 2026-12-14), Xid-31-Zahl beim HMM-Abbruch (Stock 1, wir 54–106), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -419,6 +419,19 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   `wip-stuff2` gemergt (`e26420d6`, Gate 49201455879 grün). Kommentar-Fixes grün und vorgespult
   (`pr/fb-heap-gmc-stock-reserve-v2` → `28a8cca8`, `pr/gmc-console-mem-size-v2` → `352f3e3f`). Erwartung `nvd25`:
   Heap 0x5e6010000 = Stock (PASS); offen: Regionsende (`FB_GET_FB_REGION_INFO` CPU-seitig beantworten).
+- **Nächster Agent-Schritt: Regionsende (`FB_GET_FB_REGION_INFO`, 0x20801320) wie die Stock-CPU-RM.** Plan:
+  1. Stock (`subdeviceCtrlCmdFbGetFBRegionInfo_IMPL`, `mem_mgr_ctrl.c:642`) antwortet selbst aus `Ram.fbRegion` und
+     lässt `bRsvdRegion` und `bInternalHeap` weg; `regionTag` schreibt er nicht; Rest bis 16 Einträge: Nullen,
+     `blackList` alles TRUE; kein Eintrag → `NOT_SUPPORTED`. Bereiche ohne ISO: `blackList[PRIMARY, CURSOR, VIDEO]`.
+     Layout 904 B: `numFBRegions` u32 @0, Einträge ab 8 je 56 B (base, limit, reserved u64; performance u32 @24;
+     supportCompressed, supportISO, bProtected @28..30; blackList[18] @31; regionTag u32 @52).
+  2. Inhalt = GSP-RM-Tabelle (`fbRegionInfoParams`, Bereiche mit `reserved != 0` sind ganz reserviert) minus
+     `PmaRegions::cpu_rm_carve` oben am letzten nicht geschützten Bereich, minus reservierter Heap oben am schnellsten
+     passenden Bereich (`memmgrCalcReservedFbSpace` Auswahl `idxFastRegion`, mem_mgr.c:2146; Split in
+     `memmgrRegionSetupCommon`). RTX 4090 erwartet: ein Eintrag 0x65a0000..0x5ec5affff, reserved 0.
+  3. nvdriver behält die Regionstabelle zur Laufzeit nicht (`fw::StaticInfo` hat nur `pma`): kompakte Kopie der
+     nicht reservierten Bereiche anlegen (Heap-Speicher, Stack ≤ 1 KiB beachten) und in `gsp_route.rs` neben
+     `0x2080_1303` lokal antworten, nur wenn die Tabelle bekannt ist (615/GMC).
 - **`nvd25` unter nvdriver:** Regionsanfang = Stock (Zero-FB-Fix wirkt), Heap +0x30000 (CPU-RM-Reserve offen),
   Regionsende +0x5e80000 (Stock nimmt reservierten Heap und Reserve heraus). `pr/modeset-bridge-615-v2` gegen master
   #1513 gemergt (`58247aa7`, Review-Gate 49194392827). `pr/uvm-hmm-h1`..`h4` haben denselben Makefile-Konflikt mit
