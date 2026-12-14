@@ -260,17 +260,21 @@ bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
 #endif
 
 #if IS_ENABLED(CONFIG_HMM_MIRROR) && IS_ENABLED(CONFIG_MMU_NOTIFIER) && IS_ENABLED(CONFIG_DEVICE_PRIVATE) && \
-    !(defined(CONFIG_ARM64) && !defined(DIRECT_MAP_PHYSMEM_END))
+    defined(NV_RS_HAVE_MIGRATE_DEVICE_RANGE) && !(defined(CONFIG_ARM64) && !defined(DIRECT_MAP_PHYSMEM_END))
 /*
  * HMM H4a: the device-private pages of a GPU's video memory (uvm_devmem.c:192-268, 615.71.09). One
  * MEMORY_DEVICE_PRIVATE pagemap per GPU over its allocatable video memory; a GPU page's PFN is
  * (range.start + video offset) >> PAGE_SHIFT. A range a GPU gave back is kept for the next GPU that needs the same
  * size (devmem_reuse_pagemap, uvm_devmem_deinit) and goes at module unload (uvm_devmem_exit, :562-573).
- * UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES() (uvm_linux.h:110-119) is false on arm64 without DIRECT_MAP_PHYSMEM_END.
+ * UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES() (uvm_linux.h:110-119) is false on arm64 without DIRECT_MAP_PHYSMEM_END,
+ * and UVM_IS_CONFIG_HMM() (uvm_linux.h:89-93) needs migrate_device_range (6.1).
  */
 #include <linux/bitmap.h>
+#include <linux/fs.h>
+#include <linux/hugetlb.h>
 #include <linux/ioport.h>
 #include <linux/memremap.h>
+#include <linux/migrate.h>
 #include <linux/spinlock.h>
 
 #if !defined(NV_RS_HAVE_PAGE_PGMAP)
@@ -514,6 +518,123 @@ void nv_rs_hmm_devmem_exit(void)
     }
     mutex_unlock(&nv_rs_hmm_devmem_mutex);
 }
+/* vma_has_cow_sharing (uvm_hmm.c:3994-4011) */
+static bool nv_rs_hmm_vma_has_cow_sharing(struct vm_area_struct *vma)
+{
+    if (!vma || !vma->anon_vma)
+        return false;
+    /* child: the chain has entries for ancestor anon_vmas besides its own */
+    if (!list_is_singular(&vma->anon_vma_chain))
+        return true;
+    /* parent: its anon_vma has children from fork() (racy, as stock: at worst a page is not migrated) */
+    return READ_ONCE(vma->anon_vma->num_children) > 1;
+}
+
+/* uvm_hmm_must_use_sysmem with migrations enabled (uvm_hmm.c:4015-4040): the page at `addr` stays in system memory
+ * and the GPU maps it remotely. Caller holds mmap_lock. */
+bool nv_rs_hmm_must_use_sysmem(struct mm_struct *mm, u64 addr)
+{
+    struct vm_area_struct *vma = vma_lookup(mm, (unsigned long)addr);
+
+    return !vma || nv_rs_hmm_vma_has_cow_sharing(vma) || !vma_is_anonymous(vma) || (vma->vm_flags & VM_SPECIAL) ||
+           vma_is_dax(vma) || is_vm_hugetlb_page(vma);
+}
+
+/* One page's migration to a GPU (uvm_hmm_va_block_service_locked, uvm_hmm.c:3050-3200, for a one-page region). */
+struct nv_rs_hmm_migration {
+    struct migrate_vma args;
+    unsigned long src;
+    unsigned long dst;
+};
+
+struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(void)
+{
+    return kzalloc(sizeof(struct nv_rs_hmm_migration), GFP_KERNEL);
+}
+
+void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m)
+{
+    kfree(m);
+}
+
+/* migrate_vma_setup for the page at `addr` (mmap_lock held; migrate_vma_setup_locked): the source page is locked and
+ * its CPU mapping replaced by a migration entry until nv_rs_hmm_migrate_finalize. Returns a negative errno, or
+ * NV_RS_HMM_MIGRATE_NONE (nothing isolated: H3's remote mapping), _COPY (a system page or none, to copy or zero) or
+ * _SAME (already a page of `devmem`: only the GPU mapping, fill_dst_pfn's same_devmem case). After 0 or more, the
+ * caller calls nv_rs_hmm_migrate_finalize. */
+int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem, struct mm_struct *mm,
+                            u64 addr)
+{
+    struct page *page;
+    int ret;
+
+    memset(m, 0, sizeof(*m));
+    m->args.vma = vma_lookup(mm, (unsigned long)addr);
+    if (!m->args.vma)
+        return -EFAULT;
+    m->args.start = (unsigned long)addr & PAGE_MASK;
+    m->args.end = m->args.start + PAGE_SIZE;
+    m->args.src = &m->src;
+    m->args.dst = &m->dst;
+    m->args.flags = MIGRATE_VMA_SELECT_SYSTEM | MIGRATE_VMA_SELECT_DEVICE_PRIVATE | MIGRATE_VMA_SELECT_DEVICE_COHERENT;
+    m->args.pgmap_owner = &nv_rs_hmm_devmem_owner;
+    ret = migrate_vma_setup(&m->args);
+    if (ret < 0) {
+        m->args.vma = NULL;
+        return ret;
+    }
+    if (!(m->src & MIGRATE_PFN_MIGRATE))
+        return NV_RS_HMM_MIGRATE_NONE;
+    page = migrate_pfn_to_page(m->src);
+    if (page && is_zone_device_page(page)) {
+        /* a device page of another GPU or driver: not migrated here (stock copies GPU to GPU) */
+        if (page_pgmap(page) != &devmem->pagemap)
+            return NV_RS_HMM_MIGRATE_NONE;
+        return NV_RS_HMM_MIGRATE_SAME;
+    }
+    return NV_RS_HMM_MIGRATE_COPY;
+}
+
+/* The copy source of a _COPY migration for the GPU: the system page, or the zero page for an empty anonymous page
+ * (dmamap_src_sysmem_and_fill_dst: "a zero page will be allocated on the GPU"). Released with nv_rs_hmm_dma_unmap. */
+u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, void **dev_out)
+{
+    struct page *page = migrate_pfn_to_page(m->src);
+
+    if (!page)
+        page = ZERO_PAGE(0);
+    return nv_rs_hmm_dma_map(gpu_id, (u64)(page_to_pfn(page) | HMM_PFN_VALID), dev_out);
+}
+
+/* fill_dst_pfn (uvm_hmm.c:2121-2176): the destination is the device page at video memory `offset` of `devmem`, from
+ * nv_rs_hmm_devmem_alloc_page. If the kernel does not migrate it, migrate_vma_finalize frees it (page_free). */
+void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset)
+{
+    struct page *dpage = pfn_to_page(nv_rs_hmm_devmem_pfn(devmem, offset));
+
+#if defined(NV_RS_ZONE_DEVICE_PAGE_INIT_HAS_PGMAP)
+    zone_device_page_init(dpage, page_pgmap(dpage), 0);
+#else
+    zone_device_page_init(dpage);
+#endif
+    m->dst = migrate_pfn(page_to_pfn(dpage));
+}
+
+/* migrate_vma_pages, after the copy: true when the page moved (the source is still marked to migrate). */
+bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m)
+{
+    migrate_vma_pages(&m->args);
+    return !!(m->src & MIGRATE_PFN_MIGRATE);
+}
+
+/* migrate_vma_finalize: the pages are unlocked and the source (moved) or the destination (not moved) released.
+ * The GPU mapping of the new page is written before this (uvm_hmm_gpu_fault_finalize_and_map). */
+void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m)
+{
+    if (m->args.vma)
+        migrate_vma_finalize(&m->args);
+    m->args.vma = NULL;
+}
 #else /* no HMM, no device-private pages, or arm64 without DIRECT_MAP_PHYSMEM_END: H4 stays off */
 int nv_rs_hmm_devmem_get(u64 size, struct nv_rs_hmm_devmem **out)
 {
@@ -551,6 +672,44 @@ void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset)
 bool nv_rs_hmm_devmem_take_empty_root(struct nv_rs_hmm_devmem *devmem, u64 *offset, u32 *handle)
 {
     return false;
+}
+
+bool nv_rs_hmm_must_use_sysmem(struct mm_struct *mm, u64 addr)
+{
+    return true;
+}
+
+struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(void)
+{
+    return NULL;
+}
+
+void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m)
+{
+}
+
+int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem, struct mm_struct *mm,
+                            u64 addr)
+{
+    return -EOPNOTSUPP;
+}
+
+u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, void **dev_out)
+{
+    return 0;
+}
+
+void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset)
+{
+}
+
+bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m)
+{
+    return false;
+}
+
+void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m)
+{
 }
 
 void nv_rs_hmm_devmem_exit(void)
