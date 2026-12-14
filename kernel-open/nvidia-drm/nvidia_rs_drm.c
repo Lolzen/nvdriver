@@ -416,6 +416,10 @@ struct nv_rs_drm_device {
 	struct list_head gem_list;
 	/* Completed once the removal has taken every GEM object off its KMS memory (nv_rs_drm_detach_kms). */
 	struct completion kms_detached;
+	/* Kernel BAR1 mappings of video memory handed out by nv_rs_gem_vmap() and not yet given back with
+	 * nv_rs_gem_vunmap(). The removal frees no video memory before this is 0 (nv_rs_drm_detach_kms). */
+	atomic_t kmap_users;
+	wait_queue_head_t kmap_wq;
 	u64 modifiers[8];
 	struct nv_rs_drm_crtc crtcs[NV_RS_KMS_MAX_HEADS];
 	struct drm_plane primary_planes[NV_RS_KMS_MAX_HEADS];
@@ -810,6 +814,8 @@ static int nv_rs_gem_vmap_locked(struct nv_rs_gem_object *nv_gem, struct iosys_m
 					return -ENOMEM;
 				nv_gem->kms_mem->kmap_addr = (void __force *)io;
 			}
+			/* given back in nv_rs_gem_vunmap(); the removal waits for that before the memory goes */
+			atomic_inc(&nv_gem->nv_dev->kmap_users);
 			iosys_map_set_vaddr_iomem(
 				map, (void __iomem __force *)nv_gem->kms_mem->kmap_addr);
 			return 0;
@@ -830,10 +836,76 @@ static int nv_rs_gem_vmap_locked(struct nv_rs_gem_object *nv_gem, struct iosys_m
 	return -EINVAL;
 }
 
+/* The mapping itself stays cached with the memory and goes with it; a BAR1 one only stops being in use here. */
 static void nv_rs_gem_vunmap(struct drm_gem_object *obj, struct iosys_map *map)
 {
-	(void)obj;
+	struct nv_rs_drm_device *nv_dev = to_nv_gem(obj)->nv_dev;
+
+	/* only nv_rs_gem_vmap_locked()'s video memory path hands out an I/O mapping */
+	if (map->is_iomem && atomic_dec_and_test(&nv_dev->kmap_users))
+		wake_up_all(&nv_dev->kmap_wq);
 	iosys_map_clear(map);
+}
+
+/*
+ * A DMA-BUF exported from a video memory object gives its importers no kernel mapping: they get no scatterlist of it
+ * either (nv_rs_gem_get_sg_table), and a BAR1 mapping an importer held could outlast the GPU's removal for as long as
+ * the importer's userspace keeps it, while the removal must free the memory without waiting for userspace. Kernel
+ * mappings of video memory are then only those this device's own DRM clients take, for the length of one access. The
+ * DMA-BUF keeps the DRM core's operations otherwise; the copy is taken from the first export.
+ */
+static const struct dma_buf_ops *nv_rs_prime_base_ops;
+static struct dma_buf_ops nv_rs_prime_ops;
+static DEFINE_MUTEX(nv_rs_prime_ops_lock);
+
+static int nv_rs_prime_dmabuf_vmap(struct dma_buf *dma_buf, struct iosys_map *map)
+{
+	struct nv_rs_gem_object *nv_gem = to_nv_gem(dma_buf->priv);
+	bool vidmem = false;
+	int idx;
+
+	if (nv_gem->kind == NV_RS_GEM_NVKMS) {
+		if (nv_rs_kms_enter(nv_gem->nv_dev, &idx) && nv_gem->kms_mem)
+			vidmem = nv_gem->kms_mem->is_vidmem;
+		nv_rs_kms_exit(idx);
+	}
+	if (vidmem)
+		return -EOPNOTSUPP;
+	return nv_rs_prime_base_ops->vmap(dma_buf, map);
+}
+
+static struct dma_buf *nv_rs_gem_prime_export(struct drm_gem_object *obj, int flags)
+{
+	struct dma_buf *dma_buf = drm_gem_prime_export(obj, flags);
+
+	if (IS_ERR(dma_buf))
+		return dma_buf;
+	mutex_lock(&nv_rs_prime_ops_lock);
+	if (!nv_rs_prime_base_ops && dma_buf->ops->vmap) {
+		nv_rs_prime_ops = *dma_buf->ops;
+		nv_rs_prime_ops.vmap = nv_rs_prime_dmabuf_vmap;
+		nv_rs_prime_base_ops = dma_buf->ops;
+	}
+	/* not yet installed in a file descriptor or on the object: no one has called through the DRM core's ops */
+	if (dma_buf->ops == nv_rs_prime_base_ops)
+		dma_buf->ops = &nv_rs_prime_ops;
+	mutex_unlock(&nv_rs_prime_ops_lock);
+	return dma_buf;
+}
+
+/* drm_gem_prime_import() recognizes its own exports by the DRM core's operations, which ours replace: a DMA-BUF of
+ * this device comes back as its GEM object here, as the core would return it (drm_gem_prime_import_dev). */
+static struct drm_gem_object *nv_rs_gem_prime_import(struct drm_device *dev, struct dma_buf *dma_buf)
+{
+	if (dma_buf->ops == &nv_rs_prime_ops) {
+		struct drm_gem_object *obj = dma_buf->priv;
+
+		if (obj->dev == dev) {
+			drm_gem_object_get(obj);
+			return obj;
+		}
+	}
+	return drm_gem_prime_import(dev, dma_buf);
 }
 #endif
 
@@ -1041,7 +1113,11 @@ static int nv_rs_gem_mmap_nvkms(struct drm_gem_object *obj, struct nv_rs_gem_obj
 
 static const struct drm_gem_object_funcs nv_rs_gem_object_funcs = {
 	.free         = nv_rs_gem_free_object,
+#ifdef NV_RS_HAVE_DRM_IOSYS_MAP
+	.export       = nv_rs_gem_prime_export,
+#else
 	.export       = drm_gem_prime_export,
+#endif
 	.get_sg_table = nv_rs_gem_get_sg_table,
 #ifdef NV_RS_HAVE_DRM_IOSYS_MAP
 	.vmap         = nv_rs_gem_vmap,
@@ -3554,6 +3630,9 @@ static int nv_rs_setup_kms_objects(struct nv_rs_drm_device *nv_dev)
 	dev->mode_config.cursor_width = 256;
 	dev->mode_config.cursor_height = 256;
 	dev->mode_config.preferred_depth = 24;
+	/* As stock (615.71.09 nvidia-drm-drv.c:360). fbdev emulation then draws into a shadow buffer and maps the
+	 * scanout buffer only for each damage blit, so it holds no kernel mapping of video memory across a removal. */
+	dev->mode_config.prefer_shadow = 1;
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 18, 0)
 	dev->mode_config.allow_fb_modifiers = true;
 #endif
@@ -3748,6 +3827,9 @@ static struct drm_driver nv_rs_drm_driver = {
 	.num_ioctls                = ARRAY_SIZE(nv_rs_drm_ioctls),
 	.prime_handle_to_fd        = drm_gem_prime_handle_to_fd,
 	.prime_fd_to_handle        = drm_gem_prime_fd_to_handle,
+#ifdef NV_RS_HAVE_DRM_IOSYS_MAP
+	.gem_prime_import          = nv_rs_gem_prime_import,
+#endif
 	.gem_prime_import_sg_table = nv_rs_gem_prime_import_sg_table,
 	.dumb_create               = nv_rs_dumb_create,
 	.name                      = "nvidia-drm",
@@ -3822,6 +3904,8 @@ static int nv_rs_drm_register_gpu(u32 gpu_id, struct pci_dev *fallback_pdev)
 	mutex_init(&nv_dev->gem_lock);
 	INIT_LIST_HEAD(&nv_dev->gem_list);
 	init_completion(&nv_dev->kms_detached);
+	atomic_set(&nv_dev->kmap_users, 0);
+	init_waitqueue_head(&nv_dev->kmap_wq);
 
 	nv_dev->gpu_id = gpu_id;
 	ret = nv_kms.open_device(gpu_id, &nv_dev->kms_dev);
@@ -3920,30 +4004,38 @@ err_free:
  * removal (nv_rs_modeset_retire_gpu waits for its closes) and leave a session a reprobe at the same address could
  * find. Called after drm_dev_unplug() and the display shutdown: no section sees the device any more once the running
  * ones are waited for, every GEM object gives back its KMS memory, then the device is closed.
+ *
+ * Video memory goes only once no kernel consumer holds a BAR1 mapping of it. The SRCU wait covers the vmap call, not
+ * the use of the address it returned, and zapping the mappings removes user PTEs only; so the removal also waits for
+ * every such mapping to be given back (nv_rs_gem_vunmap). No new one appears once the sections are waited for, and
+ * the ones left are short: this device's DRM clients map for one access (fbdev blits from its shadow buffer,
+ * prefer_shadow) and were unregistered by drm_dev_unplug(), and a DMA-BUF importer is given none
+ * (nv_rs_prime_dmabuf_vmap). Then the memory and its kernel mapping go together.
  */
 static void nv_rs_drm_detach_kms(struct nv_rs_drm_device *nv_dev)
 {
 	struct nv_rs_kms_device *kms = nv_dev->kms_dev;
 	struct nv_rs_gem_object *nv_gem, *next;
+	unsigned int waited_s = 0;
 
 	if (!kms)
 		return;
 	WRITE_ONCE(nv_dev->kms_dev, NULL);
 	synchronize_srcu(&nv_rs_kms_srcu);
+	while (!wait_event_timeout(nv_dev->kmap_wq, atomic_read(&nv_dev->kmap_users) == 0, 10 * HZ)) {
+		waited_s += 10;
+		pr_warn("nvidia_rs_drm: gpu_id=0x%x removal waits %us for %d kernel mapping(s) of video memory\n",
+			nv_dev->gpu_id, waited_s, atomic_read(&nv_dev->kmap_users));
+	}
 	mutex_lock(&nv_dev->gem_lock);
 	list_for_each_entry_safe(nv_gem, next, &nv_dev->gem_list, dev_link) {
 		/* a CPU mapping of the KMS memory (BAR1 or its pages) goes before the memory; faulting it again
 		 * finds no device and gets SIGBUS */
 		if (nv_gem->kms_mem)
 			nv_rs_gem_zap_mappings(&nv_gem->base);
-		if (nv_gem->kms_mem &&
-		    (nv_gem->kms_mem->is_vidmem ?
-		     nv_gem->kms_mem->kmap_addr && !nv_gem->kms_mem->bar1_cookie :
-		     nv_gem->kms_mem->pages != NULL)) {
-			/* an exported DMA-BUF's importer or a kernel vmap may still use these pages, or the kernel's
-			 * write-combined BAR1 mapping of video memory (nv_rs_gem_vmap_locked): they stay with the
-			 * object until its final release, as stock iounmaps that mapping only there (615.71.09
-			 * nvidia-drm-gem-nvkms-memory.c:39-47); the device-bound parts go now */
+		if (nv_gem->kms_mem && !nv_gem->kms_mem->is_vidmem && nv_gem->kms_mem->pages) {
+			/* an exported DMA-BUF's importer or a kernel vmap may still use these pages: they stay with
+			 * the object until its final release; the device-bound parts go now */
 			nv_kms.disown_memory(kms, nv_gem->kms_mem);
 			nv_gem->kms_disowned = true;
 		} else {
