@@ -263,7 +263,8 @@ struct nv_rs_kms_ops {
 	void (*free_memory)(struct nv_rs_kms_device *dev,
 			    struct nv_rs_kms_memory *mem);
 	/* The GPU goes: system memory keeps its pages and kernel mapping for the consumers still holding them, and
-	 * leaves the device; free_memory(NULL, mem) frees it later. Video memory is freed at once. */
+	 * leaves the device; free_memory(NULL, mem) frees it later. Video memory is freed at once, except that a
+	 * kernel BAR1 mapping (kmap_addr) stays until free_memory(NULL, mem). */
 	void (*disown_memory)(struct nv_rs_kms_device *dev,
 			      struct nv_rs_kms_memory *mem);
 

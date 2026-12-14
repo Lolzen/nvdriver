@@ -3692,16 +3692,21 @@ static void kms_free_memory(struct nv_rs_kms_device *dev,
  * GEM object's pages until the object's final release, nvidia-drm-gem-nvkms-memory.c:39-76). The entry leaves the
  * device's list, so the device's final close does not free it, and its RM handles go with the device's client. The
  * host backing (pages, kernel mapping, page retention) stays until kms_free_memory(NULL, mem). Video memory has no
- * host backing and is freed at once.
+ * host backing: its allocation goes now, and only a kernel write-combined BAR1 mapping a vmap consumer may still
+ * hold stays, so that consumer's address stays mapped until its release (stock iounmaps it only in the object's
+ * final free, nvidia-drm-gem-nvkms-memory.c:39-47). Without such a mapping, video memory is freed at once.
  */
 static void kms_disown_memory(struct nv_rs_kms_device *dev,
 			      struct nv_rs_kms_memory *mem)
 {
 	struct nv_rs_kms_mem_entry *entry;
+	u64 vram_token = 0;
 
 	if (!dev || !mem)
 		return;
-	if (mem->is_vidmem) {
+	/* the same test as nv_rs_drm_detach_kms(), which keeps `mem` only when it is disowned here (a kernel vmap
+	 * refuses a dynamic BAR1 mapping, so a mapped one is static) */
+	if (mem->is_vidmem && (!mem->kmap_addr || mem->bar1_cookie)) {
 		kms_free_memory(dev, mem);
 		return;
 	}
@@ -3713,8 +3718,15 @@ static void kms_disown_memory(struct nv_rs_kms_device *dev,
 		/* freed with the device's RM client at its final close */
 		entry->mem.rm_ctxdma_handle = 0;
 		entry->mem.rm_mem_handle = 0;
+		if (entry->mem.is_vidmem) {
+			/* the device-bound video memory goes now; the kernel mapping stays */
+			vram_token = entry->mem.vram_token;
+			entry->mem.vram_token = 0;
+		}
 	}
 	mutex_unlock(&nv_rs_kms_lock);
+	if (vram_token)
+		nv_rs_modeset_vram_free(dev->gpu_id, vram_token);
 }
 
 /* ---- NvDisplay Core / Window / CursorImm hardware pushbuffer commit (REA 580.178.04) ---- */
