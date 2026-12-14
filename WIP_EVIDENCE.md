@@ -27,7 +27,7 @@ für `wip-stuff2`.
 
 | Meilenstein | Letzter Beleg | Stand des Belegs | Status auf `wip-stuff2` |
 |---|---|---|---|
-| 615-0 Gate `wip-stuff2` | [OFF] Run 49168885749 grün | `1c5c51b6` (2026-12-13, Integration abends; `9c5ade53` nur Handoff-Text) | belegt |
+| 615-0 Gate `wip-stuff2` | [OFF] Run 49183958068 grün | `7f553869` (2026-12-14, master `cb9e2f66` + modeset-bridge `b666d709`) | belegt |
 | 615-1 Compute-Trial (GSP-RM 615 bootet, Parity-Digests = Stock, Leistung) | [HW] `run-20261209-135225` | `wip-stuff` `af04a89a` | **neu zu belegen** (Teilbeleg: `cuda_basic` im Desktop, nvdiag 12, s. u.; Parity-Suite und Leistung nicht) |
 | 615-H H0 Replayable Faults | [HW] nvdiag 24 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`ga10x_replayable_faults=Y`, ~4700 Fault-Batches bedient, GPU-Zugriffe auf Pageable-Speicher korrekt) |
 | 615-H H2 `va_space_mm` | [HW] nvdiag 12 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | belegt (`uvm_mm_check` PASS 10/10) |
@@ -52,6 +52,10 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+
+- **[OFF] Gate `wip-stuff2` `7f553869`** (master `cb9e2f66`, modeset-bridge `b666d709`): Run 49183958068 grün.
+  Die [HW]-Belege vom 2026-12-14 gelten für den Treiber-Code `f3b0c627`; neu hinzu kommt nur master #1503 (GV100-HBM)
+  und die Merge-Auflösung der Exportliste, nichts im AD10x-Pfad.
 
 - **[OFF] Review-Gate modeset-bridge Merge mit master `b666d709`:** Run 49182825108 auf
   `review/modeset-bridge-merge-master` (`cb73b98b`) grün, 7 Jobs.

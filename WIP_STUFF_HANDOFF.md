@@ -403,7 +403,7 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   (`src/nvidia/Makefile`, `tools/vm/build_guest_test.sh`); beide Seiten behalten, `rmapi_hbm_slot_reclaim` an
   master-Position. Merge-Commit `b666d709`; Review-Gate Run 49182825108 auf `review/modeset-bridge-merge-master`
   grün, `pr/modeset-bridge-615-v2` auf `b666d709` vorgespult und in `wip-stuff2` gemergt (bringt master `cb9e2f66`
-  mit; Exportliste vereinigt). Gate für `wip-stuff2` angestoßen.
+  mit; Exportliste vereinigt). Gate `wip-stuff2` `7f553869` grün (Run 49183958068).
 
 - **`nvtrest` ausgewertet:** mpv-Vulkan, VDPAU (`vdpau-copy`), Stress (Parity = Stock, glmark2, vkcube, 10
   X-Neustarts) belegt. Befunde: `total_mem` +0xF0000 über Stock (erwartet +0x30000, Rest unerklärt, §5 Heap-Lücke);
