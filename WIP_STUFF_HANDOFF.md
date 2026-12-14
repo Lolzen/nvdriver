@@ -579,7 +579,14 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   `review/uvm-hmm-h4` `9a4fc90d`): `-u`-Liste vereinigt; BAR1-Wurzel-Update von upstream in den Core verlagert
   (#1355), dabei bekam `Bar1RootIo` die Methode `invalidate`, damit auch dieser Pfad `nv_rs_mmu_invalidate_lock` hält
   (sonst hätte er das VF-Invalidate-Register an der H3c-Sperre vorbei geschrieben). Auf `review/uvm-hmm-h4` ersetzt
-  upstreams eigener Testfix den gepickten `32b066d1`. Nächster Schritt: H4c, Migration beim GPU-Fault (Plan §12.6).
+  upstreams eigener Testfix den gepickten `32b066d1`.
+  H4c Teil 1 (`c0118ea0`, Fixes `676b451a` Probe-Syntax, `b67b040f` `linux/rmap.h`; Gate grün Run 49305801885 auf
+  `4d0bdd66`): `hmm_adapter.c` `nv_rs_hmm_must_use_sysmem` (Stock `uvm_hmm_must_use_sysmem`), `nv_rs_hmm_migrate_setup`/
+  `_src_dma`/`_dst`/`_commit`/`_finalize` (eine Seite, `migrate_vma_*`), Probe `zone_device_page_init` (6.19); der
+  Geräteteil braucht jetzt `migrate_device_range` (6.1) wie Stock `UVM_IS_CONFIG_HMM`. Ohne Aufrufer.
+  Befund für Teil 3: eine schon per H3 abgebildete Seite muss auf der GPU umgebogen sein, bevor `migrate_vma_finalize`
+  die alte Seite freigibt (Stock bildet vor `finalize` ab); Kopie und Video-PTE laufen deshalb noch unter den
+  Seitensperren. Nächster Schritt: H4c Teil 2 (Kopierpfad von C, `copy_wait` auf `HMM_CE`, Bau beim ersten Mal).
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
