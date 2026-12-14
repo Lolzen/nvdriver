@@ -127,11 +127,14 @@ nv_rs_load_stock_deps() { # nv_rs_load_stock_deps PATH (as nv_rs_stock_deps)
     done
 }
 
-# The firmware root request_firmware searches; NV_RS_FIRMWARE_DIR overrides it for the offline tests, whose sandbox
-# cannot write /lib/firmware.
-fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH (the request_firmware search path)
-    local dir root="${NV_RS_FIRMWARE_DIR:-/lib/firmware}"
-    for dir in "${root}/updates/$1" "${root}/updates" "${root}/$1" "${root}"; do
+# Whether request_firmware finds RELATIVE_PATH for kernel KVER: first in firmware_class.path when it is set, then in
+# the firmware root's updates/KVER, updates, KVER and the root itself (drivers/base/firmware_loader/main.c, fw_path).
+# NV_RS_FIRMWARE_DIR overrides the root and NV_RS_FW_PATH_PARAM the parameter's file for the offline tests, whose
+# sandbox cannot write /lib/firmware.
+fw_file_exists() { # fw_file_exists KVER RELATIVE_PATH
+    local dir custom="" root="${NV_RS_FIRMWARE_DIR:-/lib/firmware}"
+    custom="$(cat "${NV_RS_FW_PATH_PARAM:-/sys/module/firmware_class/parameters/path}" 2>/dev/null || true)"
+    for dir in ${custom:+"${custom}"} "${root}/updates/$1" "${root}/updates" "${root}/$1" "${root}"; do
         if [ -r "${dir}/$2" ] || [ -r "${dir}/$2.zst" ] || [ -r "${dir}/$2.xz" ]; then
             return 0
         fi
