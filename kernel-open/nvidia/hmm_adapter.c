@@ -271,6 +271,7 @@ bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
  */
 #include <linux/bitmap.h>
 #include <linux/fs.h>
+#include <linux/highmem.h>
 #include <linux/hugetlb.h>
 #include <linux/ioport.h>
 #include <linux/memremap.h>
@@ -705,6 +706,101 @@ u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const str
     return PFN_PHYS(m->src >> MIGRATE_PFN_SHIFT) - devmem->pagemap.range.start;
 }
 
+/* uvm_hmm_pmm_gpu_evict_pfn (uvm_hmm.c:222-256): the device page at `offset` goes back to a new system page, whoever
+ * maps it (migrate_device_range). Eviction cannot fail, so a failed copy leaves a zeroed page, as stock's
+ * memzero_page. The GPU mapping is not touched: callers evict once that GPU VA space is stopped. The source page is
+ * locked here, so the RM API lock is only tried. 0, or -EBUSY to try again (stock NV_ERR_BUSY_RETRY whenever the page
+ * did not move). */
+static int nv_rs_hmm_devmem_evict_page(struct nv_rs_hmm_devmem *devmem, u64 offset)
+{
+    unsigned long src = 0, dst = 0;
+    struct page *dpage;
+    void *dev = NULL;
+    u64 dma;
+
+    if (migrate_device_range(&src, nv_rs_hmm_devmem_pfn(devmem, offset), 1))
+        return -EBUSY;
+    if (!(src & MIGRATE_PFN_MIGRATE))
+        goto finalize;
+    dpage = alloc_page(GFP_HIGHUSER_MOVABLE);
+    if (!dpage)
+        goto finalize;
+    lock_page(dpage);
+    dma = nv_rs_hmm_dma_map(devmem->gpu_id, (u64)(page_to_pfn(dpage) | HMM_PFN_VALID), &dev);
+    if (!dma || !nv_rs_rmapi_node_trylock()) {
+        if (dma)
+            nv_rs_hmm_dma_unmap(dev, dma);
+        unlock_page(dpage);
+        put_page(dpage);
+        migrate_device_finalize(&src, &dst, 1);
+        return -EBUSY;
+    }
+    if (nv_rs_uvm_hmm_copy(devmem->gpu_id, dma, false, offset, true, PAGE_SIZE))
+        clear_highpage(dpage);
+    nv_rs_rmapi_node_unlock();
+    nv_rs_hmm_dma_unmap(dev, dma);
+    dst = migrate_pfn(page_to_pfn(dpage));
+    migrate_device_pages(&src, &dst, 1);
+finalize:
+    migrate_device_finalize(&src, &dst, 1);
+    return (src & MIGRATE_PFN_MIGRATE) ? 0 : -EBUSY;
+}
+
+/* uvm_hmm_unregister_gpu's scan (uvm_hmm.c:340-368): every used device page whose block `owned` claims goes back to
+ * system memory. Racy like stock's: a page freed or reused meanwhile is skipped or found again next time. Returns how
+ * many pages could not be evicted now. Sleeps; called without the RM API, UVM and mmap locks. */
+u32 nv_rs_hmm_devmem_evict(struct nv_rs_hmm_devmem *devmem, bool (*owned)(void *block, void *ctx), void *ctx)
+{
+    struct nv_rs_hmm_root *root;
+    u32 count = 0, n_roots = 0, n, i, j, left = 0;
+    u64 *roots, *pages;
+    unsigned long flags, bit;
+
+    spin_lock_irqsave(&devmem->lock, flags);
+    list_for_each_entry(root, &devmem->roots, link)
+        count++;
+    spin_unlock_irqrestore(&devmem->lock, flags);
+    if (!count)
+        return 0;
+    roots = kvmalloc_array(count, sizeof(*roots), GFP_KERNEL);
+    pages = kmalloc_array(NV_RS_HMM_ROOT_PAGES, sizeof(*pages), GFP_KERNEL);
+    if (!roots || !pages) {
+        kvfree(roots);
+        kfree(pages);
+        return 1;
+    }
+    spin_lock_irqsave(&devmem->lock, flags);
+    list_for_each_entry(root, &devmem->roots, link) {
+        if (n_roots == count)
+            break;
+        roots[n_roots++] = root->offset;
+    }
+    spin_unlock_irqrestore(&devmem->lock, flags);
+    for (i = 0; i < n_roots; i++) {
+        n = 0;
+        spin_lock_irqsave(&devmem->lock, flags);
+        list_for_each_entry(root, &devmem->roots, link) {
+            if (root->offset != roots[i])
+                continue;
+            for_each_set_bit(bit, root->pages, NV_RS_HMM_ROOT_PAGES) {
+                u64 offset = root->offset + ((u64)bit << PAGE_SHIFT);
+
+                if (owned(pfn_to_page(nv_rs_hmm_devmem_pfn(devmem, offset))->zone_device_data, ctx))
+                    pages[n++] = offset;
+            }
+            break;
+        }
+        spin_unlock_irqrestore(&devmem->lock, flags);
+        for (j = 0; j < n; j++) {
+            if (nv_rs_hmm_devmem_evict_page(devmem, pages[j]))
+                left++;
+        }
+    }
+    kvfree(roots);
+    kfree(pages);
+    return left;
+}
+
 /* The block whose GPU PTE maps the device page at `offset`: the CPU fault on it clears that PTE (migrate_to_ram). */
 void nv_rs_hmm_devmem_set_block(struct nv_rs_hmm_devmem *devmem, u64 offset, void *block)
 {
@@ -814,6 +910,11 @@ u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const str
 
 void nv_rs_hmm_devmem_set_block(struct nv_rs_hmm_devmem *devmem, u64 offset, void *block)
 {
+}
+
+u32 nv_rs_hmm_devmem_evict(struct nv_rs_hmm_devmem *devmem, bool (*owned)(void *block, void *ctx), void *ctx)
+{
+    return 0;
 }
 
 void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m)
