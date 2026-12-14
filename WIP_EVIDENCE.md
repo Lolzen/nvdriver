@@ -79,6 +79,9 @@ für `wip-stuff2`.
   Review-Gate Run 49189716466 auf `review/uvm-hmm-h4` `451181c4` grün (7 Jobs); im Log liefen die 12
   `gpu::ce_copy::tests` und `gpu::kchan::tests::ceutils_submit_layout`. Vektoren von Hand aus den Stock-Quellen
   abgeleitet, kein [O]-Orakel. Kein Verhalten geändert (keine gebundene `KchanConfig`, kein Aufrufer).
+- **[OFF] HMM H4b Teil 3a (Bindung des HMM-CE-Kanals), `pr/uvm-hmm-h4` `679620ff`:** Review-Gate Run 49191301376 auf
+  `review/uvm-hmm-h4` `6b582306` grün (7 Jobs, `kchan::tests::hmm_ce_spec_is_a_ceutils_channel` im Log). Kein
+  Verhalten geändert: der Kanal wird noch nicht gebaut, der Abbau gibt ihn nur frei, wenn er etwas hält.
 
 - **[OFF] Gate `wip-stuff2` `7f553869`** (master `cb9e2f66`, modeset-bridge `b666d709`): Run 49183958068 grün.
   Die [HW]-Belege vom 2026-12-14 gelten für den Treiber-Code `f3b0c627`; neu hinzu kommt nur master #1503 (GV100-HBM)
