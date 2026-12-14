@@ -819,6 +819,32 @@ case "$1" in
     cat $D/answers.txt $D/rc.txt 2>/dev/null
     echo "fertig: /home/gee/nvrs-diag23$NV_SFX.tar.gz"
     ;;
+25)
+    # 615-2 heap gap: the FB region and the heap CUDA reports (probe_fb_stats.py, read-only controls) against stock's
+    # reference, plus the kernel's console framebuffer (its size goes to GSP-RM). Desktop, no X restart, no reboot;
+    # under nvdriver or stock (archive nvrs-diag25-stock).
+    nv_preflight any
+    D=/home/gee/nvrs-diag25$NV_SFX; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    R=/home/gee/nvdriver
+    nv_env "$D"
+    sudo -u gee timeout 60 python3 $R/tools/probe_fb_stats.py > "$D/fb-stats.txt" 2> "$D/fb-stats.err"
+    echo "probe_fb_stats rc=$?" > "$D/rc.txt"
+    cp /home/gee/nvdriver-baseline/nvrs-ada/reference-fb-stats.json "$D/" 2>/dev/null
+    {
+        echo "== dmesg (heap, console)"
+        dmesg | grep -E 'static info: FB length|heap split|user register access map|efifb|simpledrm|vesafb|BOOTFB|fbcon'
+        echo "== /proc/iomem (framebuffer)"
+        grep -iE 'efifb|vesafb|bootfb|simple' /proc/iomem
+        echo "== /sys/class/graphics"
+        for f in /sys/class/graphics/fb*; do
+            [ -e "$f/name" ] && echo "$f: $(cat "$f/name") $(cat "$f/virtual_size" 2>/dev/null) stride $(cat "$f/stride" 2>/dev/null)"
+        done
+    } > "$D/console.txt" 2>&1
+    python3 -I "$(nv_helper heap_check.py)" "$D/fb-stats.txt" "$D/reference-fb-stats.json" > "$D/heap.txt" 2>&1
+    nv_pack "25$NV_SFX"
+    cat "$D/heap.txt"
+    echo "Archiv: /home/gee/nvrs-diag25$NV_SFX.tar.gz"
+    ;;
 24)
     # HMM H3: a CUDA kernel on malloc()/mmap() memory (pageable memory access). Under nvidia_rs it must be loaded
     # with ga10x_replayable_faults=1 (nvt24/nvr24 do that). Under the stock driver (alias nvd24 from a stock desktop)
@@ -963,6 +989,7 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
          "nvd17 mpv" prüft mpv zusätzlich)
   nvd18  A1: Monitore, Modi, GL/Vulkan, Vsync (fragt nach)                nvdriver oder Stock
   nvd24  HMM-Test ohne Neuladen; unter Stock der Vergleichslauf (Xid-Zahl) nvdriver (mit Replayable Faults) oder Stock
+  nvd25  Heap-Lücke: FB-Region und CUDA-Heap gegen Stock (Sekunden)        nvdriver oder Stock
   nvd19  Hotplug je Ausgang, Cold-Plug, DPMS (fragt nach)                 nvdriver oder Stock
   nvd20  Entladen und Neuladen (Desktop geht weg, Login kommt wieder)     nur nvdriver
   nvd22  Suspend mit Desktop (Desktop geht weg)                           nvdriver oder Stock
