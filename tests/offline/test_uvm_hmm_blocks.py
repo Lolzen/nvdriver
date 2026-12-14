@@ -18,7 +18,8 @@ SOURCE = (ROOT / "kernel-open/nvidia/uvm_node.c").read_text()
 def definition(start):
     """The top-level definition that begins with `start`: a function up to its closing brace, a struct up to `};`."""
     index = SOURCE.index(start)
-    end = SOURCE.index("\n};\n" if start.startswith("struct ") else "\n}\n", index)
+    is_struct = start.startswith("struct ") and "(" not in start
+    end = SOURCE.index("\n};\n" if is_struct else "\n}\n", index)
     return SOURCE[index:end + 3]
 
 
