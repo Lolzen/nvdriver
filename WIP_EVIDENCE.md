@@ -141,6 +141,10 @@ für `wip-stuff2`.
 - **[OFF] HMM H4d (`migrate_to_ram`) + H4c-Abbruch-Fix, `pr/uvm-hmm-h4` `2c153a4e`:** Review-Gate Run 49317707896 auf
   `review/uvm-hmm-h4` `2c4b5982` grün (7 Jobs; Kernel-Modul-Build gegen 6.8). Hinter dem ausgeschalteten Schalter;
   weder Host-Test noch [HW].
+- **[OFF] HMM H4e Teil 1+2 (Abbau, Modulparameter, Host-Test), `pr/uvm-hmm-h4` `1615fe44`:** Review-Gate Run
+  49321743535 auf `review/uvm-hmm-h4` `b37ba1cd` grün (7 Jobs); im Log `test_hmm_migration ... ok` (Migration und
+  Vorab-Reservierung aus `uvm_node.c`, Kernel- und Rust-Seite als Stubs). Ohne Host-Test: `hmm_adapter.c`
+  (`migrate_to_ram`, Rückholung per `migrate_device_range`). Kein [HW]-Beleg; `uvm_hmm_migration` Standard aus.
 
 - **[OFF] Gate `wip-stuff2` `7f553869`** (master `cb9e2f66`, modeset-bridge `b666d709`): Run 49183958068 grün.
   Die [HW]-Belege vom 2026-12-14 gelten für den Treiber-Code `f3b0c627`; neu hinzu kommt nur master #1503 (GV100-HBM)

@@ -626,6 +626,12 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   Mit behoben: H4c-Abbruch nach gesetztem Ziel gibt es jetzt vor `finalize` zurück (`nv_rs_hmm_migrate_drop_dst`),
   sonst hätte `finalize` die unkopierte Gerätseite eingetragen. Schalter weiter aus. Nächster Schritt: H4e (Abbau,
   Host-Test Migration/Rückmigration, Einschalten), danach ein Kartentest, der noch nicht in `WIP_EVIDENCE.md` steht.
+  H4e Teil 1 (`ce2e0e7c`): Gerätseiten beim Ende eines VA-Space zurückholen (`nv_rs_uvm_hmm_evict` vor `blocks_free`,
+  `nv_rs_hmm_devmem_evict` wie Stock `uvm_hmm_unregister_gpu`/`uvm_hmm_pmm_gpu_evict_pfn`, `migrate_device_range`,
+  Kopie, sonst Nullseite; wiederholt bis leer), leere Wurzelblöcke zurück, Gerätespeicher beim Entladen zurück;
+  Schalter jetzt **Modulparameter `uvm_hmm_migration`, Standard aus**. H4e Teil 2 (`1615fe44`): Host-Test
+  `test_hmm_migration` (11 Migrations-, 6 Vorab-Fälle, Reihenfolge und Sperren). Gate grün Run 49321743535 auf
+  `b37ba1cd`. Nächster Schritt: Kartentest mit `uvm_hmm_migration=1` (Beschreibung für `wip-tools` an den Nutzer).
 
 - **HMM H4 an die andere Session übergeben** (Nutzer): Arbeit auf `pr/uvm-hmm-h4`, Gate über `review/uvm-hmm-h4`.
   Absprachen: zuerst Offline-Tests (HMM-Blocktabelle, Sequenzprüfung), dann H4 (Migration) aus OGKM 615; Abbruchpfad
