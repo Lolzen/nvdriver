@@ -120,6 +120,24 @@ else
     done
 fi
 
+# What a Stage 1 boot needs besides the release files, checked before any entry is withdrawn (1b) so that the earlier
+# desktop entry stays offered while the operator fixes it: the chip's cold-boot ucodes, and on the generic GRUB path
+# the target kernel's initramfs, which the entries name.
+nv_rs_boot_ucode_ok "${KVER}" "${PCI_BDF}" "${NV_RS_RELEASE}" "${REPO_ROOT}" "withdrawing the desktop entries" || exit 1
+INITRD=""
+if [ "${GRUB_STYLE}" = generic ]; then
+    for candidate in "initramfs-${KVER}.img" "initrd.img-${KVER}"; do
+        if [ -f "/boot/${candidate}" ]; then
+            INITRD="${candidate}"
+            break
+        fi
+    done
+    if [ -z "${INITRD}" ]; then
+        echo "error: no initramfs for ${KVER} in /boot (initramfs-${KVER}.img or initrd.img-${KVER})" >&2
+        exit 1
+    fi
+fi
+
 # GRUB defaults are shell configuration. Evaluate local overrides in the same
 # order as grub-mkconfig, keeping their assignments inside this subshell.
 KERNEL_CMDLINE="$(
@@ -170,7 +188,7 @@ published_has() { # published_has PATTERN: the generated menu boots an entry mat
 # install for a newer kernel leaves the older kernel's entries published). Without a hook (an interrupted uninstall
 # removes it before the menu source and regenerates the menu last) the entries still offered have no known owner:
 # they may select another kernel, which the hook installed below refuses, so they are withdrawn the same way
-# (nv_rs_entries_withdrawn). A 580 hook that binds another GPU than this install's is withdrawn as well.
+# (nv_rs_entries_withdrawn). A hook that binds another GPU than this install's is withdrawn as well.
 if nv_rs_entries_withdrawn "${NV_RS_FORM}" "${NV_RS_RELEASE}" "${KVER}" "${PCI_BDF}"; then
     if [ -f "${NV_RS_BOOT_HOOK}" ]; then
         HOOK_DESC="the installed boot hook (${HOOK_FORM} ${HOOK_VER}, kernel ${HOOK_KVER:-?}, GPU ${HOOK_TARGET:-?})"
@@ -448,17 +466,6 @@ if [ "${GRUB_STYLE}" = generic ]; then
 "
     done
     GRUB_INSMODS="${GRUB_INSMODS}	insmod $(grub-probe --target=fs /boot)"
-    INITRD=""
-    for candidate in "initramfs-${KVER}.img" "initrd.img-${KVER}"; do
-        if [ -f "/boot/${candidate}" ]; then
-            INITRD="${candidate}"
-            break
-        fi
-    done
-    if [ -z "${INITRD}" ]; then
-        echo "error: no initramfs for ${KVER} in /boot (initramfs-${KVER}.img or initrd.img-${KVER})" >&2
-        exit 1
-    fi
 fi
 STAGE_CMDLINE="modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm"
 
@@ -521,52 +528,6 @@ fi
 
 echo "=== 6. Verifying GRUB menu entries (entry 0 must remain stock ${GRUB_DIST}) ==="
 grep -E "^menuentry " "${NV_RS_GRUB_CFG}" | nl -v 0
-if [ -r "/sys/bus/pci/devices/${PCI_BDF}/device" ]; then
-    PCI_DEV_HEX="$(cat "/sys/bus/pci/devices/${PCI_BDF}/device" 2>/dev/null || echo 0)"
-    PCI_DEV_NUM=$((PCI_DEV_HEX))
-    if [ "${PCI_DEV_NUM}" -ge $((0x2680)) ] && [ "${PCI_DEV_NUM}" -le $((0x28ff)) ]; then
-        MISSING_ADA_FW=""
-        for fw in bootloader-580.bin booter_load-580.bin booter_unload-580.bin; do
-            if ! fw_file_exists "${KVER}" "nvidia/ad102/gsp/${fw}"; then
-                MISSING_ADA_FW="${MISSING_ADA_FW} ${fw}"
-            fi
-        done
-        if ! fw_file_exists "${KVER}" "nvidia/ad102/gsp/scrubber-580.bin" && \
-           ! fw_file_exists "${KVER}" "nvidia/ad102/sec2/scrubber-580.bin"; then
-            MISSING_ADA_FW="${MISSING_ADA_FW} scrubber-580.bin"
-        fi
-        if [ -n "${MISSING_ADA_FW}" ]; then
-            RM_OBJ_HINT="$(find /usr/src -maxdepth 3 -path '/usr/src/nvidia-580*/nvidia/nv-kernel.o_binary' 2>/dev/null | head -n 1 || true)"
-            [ -n "${RM_OBJ_HINT}" ] || RM_OBJ_HINT="/usr/src/nvidia-580.178.04/nvidia/nv-kernel.o_binary"
-            echo ""
-            echo "WARNING: Ada Lovelace (RTX 40 series, PCI ${PCI_BDF} dev=${PCI_DEV_HEX}) detected, but"
-            echo "         /lib/firmware/nvidia/ad102/gsp/ is missing:${MISSING_ADA_FW}"
-            echo "         Extract 580 Ada GSP boot/scrubber ucode before booting:"
-            echo "           sudo python3 ${REPO_ROOT}/tools/extract_gsp_boot_ucode.py \\"
-            echo "               --rm-object \"${RM_OBJ_HINT}\" \\"
-            echo "               --chip ad102 --out-dir /lib/firmware/nvidia"
-        fi
-    elif { [ "${PCI_DEV_NUM}" -ge $((0x2b80)) ] && [ "${PCI_DEV_NUM}" -le $((0x2dff)) ]; } || \
-         { [ "${PCI_DEV_NUM}" -ge $((0x2f00)) ] && [ "${PCI_DEV_NUM}" -le $((0x2fff)) ]; }; then
-        MISSING_BW_FW=""
-        for fw in bootloader-580.bin fmc-580.bin; do
-            if ! fw_file_exists "${KVER}" "nvidia/gb202/gsp/${fw}"; then
-                MISSING_BW_FW="${MISSING_BW_FW} ${fw}"
-            fi
-        done
-        if [ -n "${MISSING_BW_FW}" ]; then
-            RM_OBJ_HINT="$(find /usr/src -maxdepth 3 -path '/usr/src/nvidia-580*/nvidia/nv-kernel.o_binary' 2>/dev/null | head -n 1 || true)"
-            [ -n "${RM_OBJ_HINT}" ] || RM_OBJ_HINT="/usr/src/nvidia-580.178.04/nvidia/nv-kernel.o_binary"
-            echo ""
-            echo "WARNING: Blackwell (RTX 50 series, PCI ${PCI_BDF} dev=${PCI_DEV_HEX}) detected, but"
-            echo "         /lib/firmware/nvidia/gb202/gsp/ is missing:${MISSING_BW_FW}"
-            echo "         Extract 580 Blackwell GSP-FMC ucode before booting:"
-            echo "           sudo python3 ${REPO_ROOT}/tools/extract_gsp_boot_ucode.py \\"
-            echo "               --rm-object \"${RM_OBJ_HINT}\" \\"
-            echo "               --chip gb202 --out-dir /lib/firmware/nvidia"
-        fi
-    fi
-fi
 echo ""
 echo "Installed cleanly for driver ${NV_RS_RELEASE}. Permanent default remains entry 0 (stock ${GRUB_DIST} + stock nvidia)."
 if [ "${GRUB_STYLE}" = generic ]; then

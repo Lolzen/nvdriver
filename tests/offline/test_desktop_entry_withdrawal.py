@@ -1,7 +1,8 @@
 """Which installed boot hooks make install_desktop_boot.sh withdraw the nvidia_rs entries before it replaces anything
 (nv_rs_entries_withdrawn in tools/desktop_release.sh): a hook that would refuse what the install puts in place, no
-hook, or a 615 hook for another kernel. A 580 hook loads the booted kernel's modules, so a 580 install for another
-kernel leaves the published entries in place, as long as the new hook binds the same GPU."""
+hook, a hook that binds another GPU, or a 615 hook for another kernel. A 580 hook loads the booted kernel's modules,
+so a 580 install for another kernel leaves the published entries in place, as long as the new hook binds the same
+GPU."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -54,6 +55,10 @@ class EntryWithdrawalTests(unittest.TestCase):
         # A 615 hook loads nothing outside its INSTALL_KVER, whose stock modules it pins.
         self.assertTrue(withdrawn(hook_615("6.8.0-45-generic"), "615", RELEASE, "6.11.0-9-generic"))
         self.assertFalse(withdrawn(hook_615("6.11.0-9-generic"), "615", RELEASE, "6.11.0-9-generic"))
+
+    def test_615_install_for_another_gpu_withdraws_the_entries(self):
+        # Same release and kernel, but the new hook binds another GPU: the published entry would run it there.
+        self.assertTrue(withdrawn(hook_615("6.11.0-9-generic"), "615", RELEASE, "6.11.0-9-generic", "0000:02:00.0"))
 
     def test_a_hook_that_refuses_the_new_modules_is_withdrawn(self):
         kver = "6.11.0-9-generic"

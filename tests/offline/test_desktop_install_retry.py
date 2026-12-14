@@ -77,7 +77,7 @@ HEADER = "#!/bin/sh\nexec tail -n +3 $0\n# Managed by tools/install_desktop_boot
 @unittest.skipUnless(sandbox_works(), "requires bubblewrap and a usable namespace")
 class DesktopInstallRetryTests(unittest.TestCase):
     def retry(self, fail_update_at=0, after_uninstall=False, source_left=False, grub_cmdline="",
-              published_arguments="", allow_unsigned=False, firmware=True):
+              published_arguments="", allow_unsigned=False, firmware=True, ada_gpu=False, ada_ucode=False):
         """Run the installer on the state an interrupted earlier run left, with /boot/grub/grub.cfg still offering
         Stage 2 (the menu was not regenerated). By default an interrupted install: /etc/grub.d/42_nvidia_rs already
         without Stage 2 (the filtered source was moved into place) and the earlier 615.71.09 hook installed. With
@@ -85,7 +85,8 @@ class DesktopInstallRetryTests(unittest.TestCase):
         uninstall removes the hook first). GRUB_CMDLINE is /etc/default/grub's GRUB_CMDLINE_LINUX, PUBLISHED_ARGUMENTS
         are on the published Stage 1 entry's command line. With allow_unsigned, NV_RS_ALLOW_UNSIGNED=1 on a running
         kernel that loads unsigned modules (lockdown none, no Secure Boot, no sig_enforce). Without firmware, the
-        release's GSP-RM firmware is missing."""
+        release's GSP-RM firmware is missing. With ada_gpu, the target is an AD102 whose 580 cold-boot ucodes are
+        installed only with ada_ucode."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             for directory in ("tools", "etc/default/grub.d", "etc/grub.d", "etc/udev/rules.d",
@@ -101,6 +102,14 @@ class DesktopInstallRetryTests(unittest.TestCase):
             if firmware:
                 for name in ("gsp_ga10x.bin", "ucodes_ga10x.bin"):
                     (work / "firmware" / "nvidia" / RELEASE / name).touch()
+            (work / "pci" / "0000:01:00.0").mkdir(parents=True)
+            if ada_gpu:
+                (work / "pci" / "0000:01:00.0" / "device").write_text("0x2684\n")
+            if ada_ucode:
+                (work / "firmware" / "nvidia" / "ad102" / "gsp").mkdir(parents=True)
+                for name in ("bootloader-580.bin", "booter_load-580.bin", "booter_unload-580.bin",
+                             "scrubber-580.bin"):
+                    (work / "firmware" / "nvidia" / "ad102" / "gsp" / name).touch()
             for script in ("install_desktop_boot.sh", "desktop_release.sh"):
                 shutil.copyfile(ROOT / "tools" / script, work / "tools" / script)
             (work / "tools/sign_modules.sh").write_text("exit 0\n")
@@ -129,6 +138,7 @@ class DesktopInstallRetryTests(unittest.TestCase):
                  "--setenv", "NV_RS_ALLOW_UNSIGNED", "1" if allow_unsigned else "0",
                  "--setenv", "NV_RS_DRIVER_VERSION", RELEASE,
                  "--setenv", "NV_RS_FIRMWARE_DIR", "/work/firmware",
+                 "--setenv", "NV_RS_PCI_SYSFS", "/work/pci",
                  "--setenv", "FAIL_UPDATE_AT", str(fail_update_at),
                  "--setenv", "BASH_ENV", "/work/hooks.sh",
                  "/bin/bash", "/work/tools/install_desktop_boot.sh"],
@@ -192,6 +202,17 @@ class DesktopInstallRetryTests(unittest.TestCase):
         self.assertEqual(ops, [], ops)
         self.assertIn("nv_rs_desktop=stage1", menu)
         self.assertIn("nv_rs_desktop=stage2", menu)
+
+    def test_missing_cold_boot_ucode_stops_before_the_entries_are_withdrawn(self):
+        # An AD10x cold boot needs the SEC2 scrubber and the GSP booters besides the release files.
+        result, ops, menu = self.retry(ada_gpu=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("scrubber-580.bin", result.stderr)
+        self.assertEqual(ops, [], ops)
+        self.assertIn("nv_rs_desktop=stage1", menu)
+        self.assertIn("nv_rs_desktop=stage2", menu)
+        result, ops, menu = self.retry(ada_gpu=True, ada_ucode=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_unsigned_opt_out_on_a_permissive_kernel_and_menu(self):
         result, ops, menu = self.retry(allow_unsigned=True)
