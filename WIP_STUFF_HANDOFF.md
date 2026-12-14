@@ -508,6 +508,12 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   Offen: H4b Teil 3b, Grafikspeicher-Blöcke für HMM aus dem RM-Video-Allokator (wie Stock UVM-PMM aus der PMA;
   in nvdriver `video_alloc_for_arch_with_engine`, wie `modeset_vram_alloc`). Wartet, bis die Heap-Arbeit der anderen
   Session in `rmapi_node.rs` steht (Absprache mit dem Nutzer 2026-12-14).
+  **Stand 2026-12-14 (Heap-Session):** Heap-Arbeit für den Allokator fertig, Gates grün: `pr/gmc-zero-fb-region`
+  (`edba4c42`), `pr/fb-heap-gmc-stock-reserve-v2` (`28a8cca8`), `pr/fb-heap-cpu-rm-reserved` (`728ce40d`, gestapelt).
+  Keiner davon ändert `rmapi_node.rs` oder `video_alloc_for_arch_with_engine`; sie ändern nur die gemeldete PMA-Größe
+  (`fb_heap_gmc.rs`, `ga10x_mem.rs`, `ga10x.rs`, `gsp_route.rs`, `gsp_gmc.rs`). Offen ist nur das Regionsende von
+  `FB_GET_FB_REGION_INFO` (Control-Antwort, kein Allokator). 3b ist damit frei; Merge-Reibung höchstens in
+  `ga10x_mem.rs`/`ga10x.rs`.
   H4c-Plan (`055437e2`, `reports/hmm-rea` §12.6, nur Doku): Residenz wie Stock `block_select_processor_residency`
   (ohne Policy: Migration auf die faultende GPU, außer `uvm_hmm_must_use_sysmem`), Ablauf
   `uvm_hmm_va_block_service_locked` (Vorab-Chunks, `migrate_vma_setup` mit Owner-Filter im Notifier, Kopie,
