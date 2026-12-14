@@ -6,8 +6,9 @@
  * mirror publication racing a failed poll, and preservation of static
  * limit attributes.
  *
- * Build (host):  cc -std=gnu11 -Itests/hwmon-mock tests/hwmon-mock/fixture.c -o hwmon-fixture
+ * Build (host):  cc -std=gnu11 -Wall -Wextra -Werror -Itests/hwmon-mock tests/hwmon-mock/fixture.c -o hwmon-fixture
  * Run:           ./hwmon-fixture
+ * The gate builds and runs it in tools/test_pci_bridge.sh.
  */
 #include <stdio.h>
 
@@ -506,17 +507,33 @@ static void sample_live_limits(void)
                              NV_RS_HWMON_VALID_LIMITS_LIVE;
 }
 
+#define MOCK_MS_NS(ms) ((u64)(ms) * NSEC_PER_MSEC)
+
+/* Dates the sample's values: measured at measured_ms, served by the
+ * source until measured_ms + ttl_ms (CLOCK_MONOTONIC; the mock's runs
+ * with the jiffies, one per ms). */
+static void sample_source_dated(unsigned long measured_ms, unsigned long ttl_ms)
+{
+    mock_sample.valid_mask |= NV_RS_HWMON_VALID_SOURCE_AGE;
+    mock_sample.source_time_ns = MOCK_MS_NS(measured_ms);
+    mock_sample.source_deadline_ns = MOCK_MS_NS(measured_ms + ttl_ms);
+}
+
+/* The provider's poll takes 1 s before the adapter copies its sample. */
+static void delay_poll_handoff(void)
+{
+    mock_jiffies += 1000;
+}
+
 /* A provider that dates its values (RUSD): served until the earlier of 2 s
- * and the source's own bound after their measurement, not after the copy,
+ * after their measurement and the source's deadline, not after the copy,
  * so an old measurement copied late does not live longer. */
 static void test_source_dated_values_expire_from_their_measurement(void)
 {
     reset_slot();
     mock_jiffies = 10000;
     sample_live_limits();
-    mock_sample.valid_mask |= NV_RS_HWMON_VALID_SOURCE_AGE;
-    mock_sample.source_age_ms = 1500;
-    mock_sample.source_ttl_ms = 3000;
+    sample_source_dated(8500, 3000);
     CHECK(nv_rs_hwmon_register_dev(&mock_dev, 40) == 0, "register");
     CHECK(read_temp() == 40000, "a value measured 1.5 s before the poll is served");
     mock_set_hwmon_poll_ms(0); /* passive: no further poll renews it */
@@ -528,20 +545,73 @@ static void test_source_dated_values_expire_from_their_measurement(void)
     CHECK(read_power_cap() == -ENODATA, "live limit expires with it");
     nv_rs_hwmon_unregister_dev(&mock_dev);
 
-    /* the source's bound below the adapter's */
+    /* the source's deadline before the adapter's bound */
     reset_slot();
     mock_jiffies = 10000;
     sample_live_limits();
-    mock_sample.valid_mask |= NV_RS_HWMON_VALID_SOURCE_AGE;
-    mock_sample.source_age_ms = 200;
-    mock_sample.source_ttl_ms = 1200;
+    sample_source_dated(9800, 1200);
     CHECK(nv_rs_hwmon_register_dev(&mock_dev, 41) == 0, "register");
     CHECK(read_temp() == 40000, "served");
     mock_set_hwmon_poll_ms(0);
     mock_jiffies += 999;
-    CHECK(read_temp() == 40000, "served within the source's bound");
+    CHECK(read_temp() == 40000, "served before the source's deadline");
+    CHECK(read_power_cap() == 500000000, "live limit served before the source's deadline");
     mock_jiffies += 1;
-    CHECK(read_temp() == -ENODATA, "expires with the source's bound (1.2 s after its measurement)");
+    CHECK(read_temp() == -ENODATA, "expires at the source's deadline (1.2 s after its measurement)");
+    CHECK(read_power_cap() == -ENODATA, "live limit expires at the source's deadline");
+    nv_rs_hwmon_unregister_dev(&mock_dev);
+    mock_set_hwmon_poll_ms(500);
+}
+
+/* The adapter copies the sample 1 s after the provider took it: the
+ * values still expire from their measurement and the source's deadline,
+ * not from the provider's poll or the copy. */
+static void test_source_dated_values_expire_despite_a_delayed_handoff(void)
+{
+    reset_slot();
+    mock_jiffies = 10000;
+    sample_live_limits();
+    sample_source_dated(9500, 3000);
+    mock_on_poll = delay_poll_handoff;
+    CHECK(nv_rs_hwmon_register_dev(&mock_dev, 42) == 0, "register");
+    CHECK(read_temp() == 40000, "served after a delayed handoff");
+    CHECK(mock_jiffies == 11000, "the handoff took 1 s");
+    mock_on_poll = NULL;
+    mock_set_hwmon_poll_ms(0);
+    mock_jiffies += 499;
+    CHECK(read_temp() == 40000, "served up to 2 s after its measurement");
+    mock_jiffies += 1;
+    CHECK(read_temp() == -ENODATA,
+          "expires 2 s after its measurement, not 2 s after the poll began");
+    CHECK(read_power_cap() == -ENODATA, "live limit expires with it");
+    nv_rs_hwmon_unregister_dev(&mock_dev);
+
+    /* the source's deadline falls inside the adapter's bound */
+    reset_slot();
+    mock_jiffies = 10000;
+    sample_live_limits();
+    sample_source_dated(9500, 1800);
+    mock_on_poll = delay_poll_handoff;
+    CHECK(nv_rs_hwmon_register_dev(&mock_dev, 43) == 0, "register");
+    CHECK(read_temp() == 40000, "served after a delayed handoff");
+    mock_on_poll = NULL;
+    mock_set_hwmon_poll_ms(0);
+    mock_jiffies += 299;
+    CHECK(read_temp() == 40000, "served before the source's deadline");
+    mock_jiffies += 1;
+    CHECK(read_temp() == -ENODATA, "expires at the source's deadline whatever the handoff delay");
+    nv_rs_hwmon_unregister_dev(&mock_dev);
+
+    /* a deadline already past at the copy is never served */
+    reset_slot();
+    mock_jiffies = 10000;
+    sample_live_limits();
+    sample_source_dated(9500, 1200);
+    mock_on_poll = delay_poll_handoff;
+    CHECK(nv_rs_hwmon_register_dev(&mock_dev, 44) == 0, "register");
+    CHECK(read_temp() == -ENODATA, "a sample past its deadline at the copy is not served");
+    CHECK(read_power_cap() == -ENODATA, "nor its live limits");
+    mock_on_poll = NULL;
     nv_rs_hwmon_unregister_dev(&mock_dev);
     mock_set_hwmon_poll_ms(500);
 }
@@ -641,6 +711,51 @@ static void test_live_limits_provider_is_observed_between_reads(void)
     CHECK(read_temp() == 40000, "read arms");
     nv_rs_hwmon_unregister_dev(&mock_dev);
     CHECK(!slot->observe_work.pending, "unregister cancels the observer");
+}
+
+/* A read that finds the live limits expired stops serving them but keeps
+ * the provider live: its observer keeps polling, even when it runs before
+ * its period while the read path's refresh is rate-limited, and the next
+ * observer poll serves the limits again. Only a failed poll or a missing
+ * provider ends the provider state. */
+static void test_expired_live_limits_keep_the_provider_observed(void)
+{
+    struct nv_rs_hwmon_slot *slot;
+    int calls;
+
+    reset_slot();
+    mock_set_hwmon_poll_ms(5000);
+    mock_jiffies = 10000;
+    sample_live_limits();
+    sample_source_dated(8400, 3000);
+    CHECK(nv_rs_hwmon_register_dev(&mock_dev, 45) == 0, "register");
+    slot = slot_of(&mock_dev);
+    CHECK(read_power_cap() == 500000000, "a cap measured 1.6 s before the poll is served");
+    CHECK(slot->observe_work.pending, "observer armed");
+    calls = mock_poll_calls;
+    mock_jiffies += 400;
+    CHECK(read_power_cap() == -ENODATA, "the cap expires 2 s after its measurement");
+    CHECK(mock_poll_calls == calls, "the read's refresh is rate-limited");
+    CHECK(slot->limits_live, "expiry keeps the provider live");
+    CHECK(read_power_cap() == -ENODATA, "the expired cap stays invalid");
+    /* the observer runs early: rate-limited, it still re-arms */
+    mock_run_delayed_work(&slot->observe_work);
+    CHECK(mock_poll_calls == calls, "an early observer run does not poll");
+    CHECK(slot->observe_work.pending && slot->observing, "the observer re-arms after the expiry");
+    /* its next period polls a fresh measurement */
+    sample_source_dated(10450, 3000);
+    mock_jiffies += 100;
+    mock_run_delayed_work(&slot->observe_work);
+    CHECK(mock_poll_calls == calls + 1, "the observer polls at its period");
+    CHECK(read_power_cap() == 500000000, "the next observer poll serves the cap again");
+    /* a failed poll still ends the provider state */
+    mock_poll_rc = -5;
+    mock_jiffies += 500;
+    mock_run_delayed_work(&slot->observe_work);
+    CHECK(!slot->limits_live && !slot->observing, "a failed poll ends the provider state");
+    CHECK(read_power_cap() == -ENODATA, "no cap after the failed poll");
+    nv_rs_hwmon_unregister_dev(&mock_dev);
+    mock_set_hwmon_poll_ms(500);
 }
 
 static void test_long_poll_interval_honors_request_and_exposes_expiry(void)
@@ -988,6 +1103,8 @@ int main(void)
     test_live_limits_expire_and_are_dropped_without_a_provider();
     test_live_limits_provider_is_observed_between_reads();
     test_source_dated_values_expire_from_their_measurement();
+    test_source_dated_values_expire_despite_a_delayed_handoff();
+    test_expired_live_limits_keep_the_provider_observed();
     test_unregister_drain_skips_poll_and_keeps_gpu_id();
     test_removal_during_failing_poll_returns_enodata();
     test_custom_poll_callback_live_gpc_clock();

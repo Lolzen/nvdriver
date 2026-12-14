@@ -31,6 +31,11 @@ typedef unsigned short umode_t;
 static unsigned long mock_jiffies;
 #define jiffies mock_jiffies
 #define msecs_to_jiffies(ms) ((unsigned long)(ms) * HZ / 1000)
+#define NSEC_PER_MSEC 1000000ULL
+#define MSEC_PER_SEC 1000UL
+/* CLOCK_MONOTONIC advances with the mock jiffies (HZ 1000: one per ms). */
+#define ktime_get_ns() ((u64)mock_jiffies * NSEC_PER_MSEC)
+static inline u64 div_u64(u64 dividend, u32 divisor) { return dividend / divisor; }
 #define time_before(a, b) ((long)(b) - (long)(a) > 0)
 #define time_after(a, b) time_before(b, a)
 

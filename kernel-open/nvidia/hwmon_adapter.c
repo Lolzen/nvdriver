@@ -21,12 +21,15 @@
 #include <linux/hwmon-sysfs.h>
 #include <linux/jiffies.h>
 #include <linux/limits.h>
+#include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/pci.h>
 #include <linux/spinlock.h>
 #include <linux/sysfs.h>
+#include <linux/time64.h>
+#include <linux/timekeeping.h>
 #include <linux/workqueue.h>
 #include "hwmon_adapter.h"
 
@@ -75,7 +78,7 @@ static const u32 nv_rs_hwmon_live_bits[NV_RS_HWMON_LIVE_COUNT] = {
     NV_RS_HWMON_VALID_MEM_UTIL, NV_RS_HWMON_VALID_PSTATE,
 };
 
-static_assert(sizeof(struct nv_rs_hwmon_sample) == 64,
+static_assert(sizeof(struct nv_rs_hwmon_sample) == 72,
               "nv_rs_hwmon_sample ABI mismatch with Rust HwmonSample");
 
 /*
@@ -114,10 +117,10 @@ struct nv_rs_hwmon_slot {
     bool attempted;
     unsigned long last_poll_jiffies;
     unsigned long live_stamps[NV_RS_HWMON_LIVE_COUNT];
-    /* The source's own serving bound of a channel's value, from its
-     * stamp (NV_RS_HWMON_VALID_SOURCE_AGE; 0: none, the stamp is the
-     * copy). */
-    unsigned long live_src_ttl[NV_RS_HWMON_LIVE_COUNT];
+    /* The source's own deadline for a channel's value on CLOCK_MONOTONIC
+     * (ktime_get_ns; NV_RS_HWMON_VALID_SOURCE_AGE; 0: none, the stamp is
+     * the copy). */
+    u64 live_src_deadline_ns[NV_RS_HWMON_LIVE_COUNT];
     u64 pub_seq[NV_RS_HWMON_LIVE_COUNT];
     atomic_t valid_mask;
     atomic_t temp_mc;
@@ -137,7 +140,7 @@ struct nv_rs_hwmon_slot {
      * live age bound. Static limit providers leave this false. */
     bool limits_live;
     unsigned long limits_stamp;
-    unsigned long limits_src_ttl;
+    u64 limits_src_deadline_ns;
     /* Periodic poll of a live-limits provider (nv_rs_hwmon_observe_fn),
      * armed under poll_lock while observing is set. */
     bool observing;
@@ -209,7 +212,7 @@ static void nv_rs_hwmon_apply_sample(struct nv_rs_hwmon_slot *slot,
         atomic_set(&slot->pstate, (int)s->pstate);
     if (m & NV_RS_HWMON_LIMIT_BITS) {
         slot->limits_stamp = jiffies;
-        slot->limits_src_ttl = 0;
+        slot->limits_src_deadline_ns = 0;
     }
     atomic_or((int)m, &slot->valid_mask);
 }
@@ -230,35 +233,52 @@ static unsigned long nv_rs_hwmon_live_ttl_jiffies(unsigned int poll_ms)
 
 /* A live reading is only served while the last publication that
  * carried its channel is younger than the bounded served-age window,
- * and, for a source that dates its values (src_ttl not 0), while it is
- * within the source's own bound. The stamp of such a value is its
- * measurement, not the copy, so a copy renewed from an old measurement
- * does not extend its life. The unsigned jiffies difference is
- * wrap-safe over the full counter width; on every supported target
- * (x86_64, arm64) that is 64 bits of jiffies, so an ancient stamp can
- * never compare young. */
-static bool nv_rs_hwmon_age_fresh(const struct nv_rs_hwmon_slot *slot,
-                                  unsigned long stamp, unsigned long src_ttl)
+ * and, for a source that dates its values (src_deadline_ns not 0),
+ * before the source's own deadline, read on the source's clock
+ * (CLOCK_MONOTONIC). The stamp of such a value is its measurement, not
+ * the copy, so a copy renewed from an old measurement does not extend
+ * its life, and the deadline is absolute, so neither does a delay
+ * between the provider's poll and the copy. The unsigned jiffies
+ * difference is wrap-safe over the full counter width; on every
+ * supported target (x86_64, arm64) that is 64 bits of jiffies, so an
+ * ancient stamp can never compare young. */
+static bool nv_rs_hwmon_age_fresh(unsigned long stamp, u64 src_deadline_ns)
 {
     unsigned long ttl = nv_rs_hwmon_live_ttl_jiffies(READ_ONCE(hwmon_poll_ms));
 
-    if (src_ttl && src_ttl < ttl)
-        ttl = src_ttl;
-    return (unsigned long)(jiffies - stamp) < ttl;
+    if ((unsigned long)(jiffies - stamp) >= ttl)
+        return false;
+    return !src_deadline_ns || ktime_get_ns() < src_deadline_ns;
 }
 
-/* The stamp and source bound of a polled sample's values: its
- * measurement when the provider dates it (NV_RS_HWMON_VALID_SOURCE_AGE),
- * else now. */
+/* The longest measurement age a stamp is dated back by: older values are
+ * past every served-age bound anyway. */
+#define NV_RS_HWMON_SOURCE_AGE_MAX_MS 60000u
+
+/* The stamp and source deadline of a polled sample's values: their
+ * measurement when the provider dates them (NV_RS_HWMON_VALID_SOURCE_AGE),
+ * else now. The measurement is converted to a jiffies stamp at the copy,
+ * rounding its age up, so the adapter's own age bound never understates
+ * it; the source's deadline is kept as it is, on its own clock. */
 static void nv_rs_hwmon_sample_date(const struct nv_rs_hwmon_sample *s,
-                                    unsigned long *stamp, unsigned long *src_ttl)
+                                    unsigned long *stamp, u64 *src_deadline_ns)
 {
+    u64 now_ns;
+    u64 age_ms = 0;
+
     *stamp = jiffies;
-    *src_ttl = 0;
-    if (s->valid_mask & NV_RS_HWMON_VALID_SOURCE_AGE) {
-        *stamp -= msecs_to_jiffies(s->source_age_ms);
-        *src_ttl = max_t(unsigned long, msecs_to_jiffies(s->source_ttl_ms), 1);
-    }
+    *src_deadline_ns = 0;
+    if (!(s->valid_mask & NV_RS_HWMON_VALID_SOURCE_AGE))
+        return;
+    now_ns = ktime_get_ns();
+    if (now_ns > s->source_time_ns)
+        age_ms = div_u64(now_ns - s->source_time_ns + NSEC_PER_MSEC - 1,
+                         NSEC_PER_MSEC);
+    if (age_ms > NV_RS_HWMON_SOURCE_AGE_MAX_MS)
+        age_ms = NV_RS_HWMON_SOURCE_AGE_MAX_MS;
+    *stamp -= msecs_to_jiffies((unsigned int)age_ms);
+    /* 0 means "no source deadline": a deadline at 0 has passed anyway */
+    *src_deadline_ns = max_t(u64, s->source_deadline_ns, 1);
 }
 
 /* Stops serving the limits a live-limits provider published: without
@@ -295,7 +315,7 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
     unsigned long flags;
     struct nv_rs_hwmon_sample sample;
     unsigned long stamp;
-    unsigned long src_ttl;
+    u64 src_deadline_ns;
     u64 seq_before[NV_RS_HWMON_LIVE_COUNT];
     nv_rs_hwmon_poll_fn poll_fn;
     void *poll_cookie;
@@ -389,7 +409,7 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
      * consulted on failure. Static limit attributes are preserved
      * across failures and are applied from successful poll results
      * as before. */
-    nv_rs_hwmon_sample_date(&sample, &stamp, &src_ttl);
+    nv_rs_hwmon_sample_date(&sample, &stamp, &src_deadline_ns);
     spin_lock_irqsave(&slot->sample_lock, flags);
     for (i = 0; i < NV_RS_HWMON_LIVE_COUNT; i++) {
         u32 bit = nv_rs_hwmon_live_bits[i];
@@ -402,7 +422,7 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
             s.valid_mask = bit;
             nv_rs_hwmon_apply_sample(slot, &s);
             slot->live_stamps[i] = stamp;
-            slot->live_src_ttl[i] = src_ttl;
+            slot->live_src_deadline_ns[i] = src_deadline_ns;
         } else {
             atomic_andnot(bit, &slot->valid_mask);
         }
@@ -426,7 +446,7 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
         /* live limits are dated like the live channels of the sample */
         if (slot->limits_live) {
             slot->limits_stamp = stamp;
-            slot->limits_src_ttl = src_ttl;
+            slot->limits_src_deadline_ns = src_deadline_ns;
         }
     } else {
         /* A failed poll gives no current measurement of live limits. */
@@ -447,7 +467,7 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
      * nor a hwmon_poll_ms above it starve a healthy producer. The
      * observer re-arms itself while the provider is live and stops when a
      * poll finds it unavailable (failure, -ENODEV, e.g. during a GSP-RM
-     * restart). It is restarted by reads only: the next sysfs refresh
+     * restart), not when a read finds its limits expired. It is restarted by reads only: the next sysfs refresh
      * that finds the provider again (at most hwmon_poll_ms after the
      * last attempt) arms it, and that poll is the new baseline, served
      * from the next change on. A relink alone does not restart it. */
@@ -513,7 +533,7 @@ static int nv_rs_hwmon_read_live(struct nv_rs_hwmon_slot *slot, int idx,
 {
     u32 bit = nv_rs_hwmon_live_bits[idx];
     unsigned long stamp;
-    unsigned long src_ttl;
+    u64 src_deadline_ns;
     unsigned long flags;
     u32 mask;
     long value = 0;
@@ -528,7 +548,7 @@ static int nv_rs_hwmon_read_live(struct nv_rs_hwmon_slot *slot, int idx,
     }
     mask = (u32)atomic_read(&slot->valid_mask);
     stamp = slot->live_stamps[idx];
-    src_ttl = slot->live_src_ttl[idx];
+    src_deadline_ns = slot->live_src_deadline_ns[idx];
     switch (idx) {
     case NV_RS_HWMON_LIVE_TEMP:
         value = atomic_read(&slot->temp_mc);
@@ -555,7 +575,7 @@ static int nv_rs_hwmon_read_live(struct nv_rs_hwmon_slot *slot, int idx,
         value = atomic_read(&slot->pstate);
         break;
     }
-    if (!(mask & bit) || !nv_rs_hwmon_age_fresh(slot, stamp, src_ttl)) {
+    if (!(mask & bit) || !nv_rs_hwmon_age_fresh(stamp, src_deadline_ns)) {
         /* A stale channel stays invalid: clear its valid bit so a
          * jiffies wraparound cannot revive an ancient reading. The
          * clear happens inside the same critical section that
@@ -577,7 +597,9 @@ static int nv_rs_hwmon_read_live(struct nv_rs_hwmon_slot *slot, int idx,
 /* Limit read: validity bit, value and, for a live-limits provider, the
  * age of its last publication of the limits, in one critical section. A
  * live limit older than the live age bound is not served and stops being
- * valid; static limits have no age. */
+ * valid; static limits have no age. Expiry is not a provider failure: the
+ * provider stays live-limits (limits_live), so its observer keeps polling
+ * and its next sample serves the limits again. */
 static int nv_rs_hwmon_read_limit(struct nv_rs_hwmon_slot *slot, u32 bit,
                                   long *val)
 {
@@ -589,8 +611,8 @@ static int nv_rs_hwmon_read_limit(struct nv_rs_hwmon_slot *slot, u32 bit,
         return -ENODATA;
     spin_lock_irqsave(&slot->sample_lock, flags);
     if (slot->limits_live &&
-        !nv_rs_hwmon_age_fresh(slot, slot->limits_stamp, slot->limits_src_ttl))
-        nv_rs_hwmon_drop_live_limits(slot);
+        !nv_rs_hwmon_age_fresh(slot->limits_stamp, slot->limits_src_deadline_ns))
+        atomic_andnot(NV_RS_HWMON_LIMIT_BITS, &slot->valid_mask);
     if (!((u32)atomic_read(&slot->valid_mask) & bit)) {
         spin_unlock_irqrestore(&slot->sample_lock, flags);
         return -ENODATA;
@@ -816,7 +838,7 @@ int nv_rs_hwmon_register_dev_poll(struct device *dev, u32 gpu_id,
     slot->attempted = false;
     slot->last_poll_jiffies = 0;
     memset(slot->live_stamps, 0, sizeof(slot->live_stamps));
-    memset(slot->live_src_ttl, 0, sizeof(slot->live_src_ttl));
+    memset(slot->live_src_deadline_ns, 0, sizeof(slot->live_src_deadline_ns));
     memset(slot->pub_seq, 0, sizeof(slot->pub_seq));
     atomic_set(&slot->valid_mask, 0);
     atomic_set(&slot->temp_mc, 0);
@@ -832,7 +854,7 @@ int nv_rs_hwmon_register_dev_poll(struct device *dev, u32 gpu_id,
     atomic_set(&slot->pstate, 0);
     slot->limits_live = false;
     slot->limits_stamp = 0;
-    slot->limits_src_ttl = 0;
+    slot->limits_src_deadline_ns = 0;
     slot->observing = false;
     INIT_DELAYED_WORK(&slot->observe_work, nv_rs_hwmon_observe_fn);
 
@@ -997,7 +1019,7 @@ void nv_rs_hwmon_update_sample(u32 gpu_id, const struct nv_rs_hwmon_sample *samp
                 for (c = 0; c < NV_RS_HWMON_LIVE_COUNT; c++)
                     if (sample->valid_mask & nv_rs_hwmon_live_bits[c]) {
                         slot->live_stamps[c] = jiffies;
-                        slot->live_src_ttl[c] = 0;
+                        slot->live_src_deadline_ns[c] = 0;
                         slot->pub_seq[c]++;
                     }
                 slot->mirror_seq++;
