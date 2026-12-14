@@ -87,6 +87,12 @@ class EntryFirmwarePathTests(unittest.TestCase):
         self.assertEqual(self.path("/vmlinuz ro 'firmware_class.path=/opt/fw'"), ("/opt/fw", 0))
         # after a bare -- the arguments belong to init
         self.assertEqual(self.path("/vmlinuz ro -- firmware_class.path=/opt/fw"), ("", 0))
+        # a relative path is the kernel's from the root
+        self.assertEqual(self.path("/vmlinuz ro firmware_class.path=firmware"), ("/firmware", 0))
+        # a value of 256 bytes or more is refused by the kernel, which keeps the one before
+        long = "/" + "x" * 255
+        self.assertEqual(self.path(f"/vmlinuz ro firmware_class.path=/a firmware_class.path={long}"), ("/a", 0))
+        self.assertEqual(self.path(f"/vmlinuz ro firmware_class.path={long[:-1]}"), (long[:-1], 0))
         # a word that depends on GRUB's state at boot cannot be evaluated here
         self.assertEqual(self.path("/vmlinuz ro firmware_class.path=$fw")[1], 2)
 
@@ -108,6 +114,12 @@ class EntryFirmwarePathTests(unittest.TestCase):
                                        str(work / "param"), str(work / "config"), KVER, NAME],
                                       capture_output=True, text=True, timeout=10).returncode
             self.assertEqual(lookup(None), 0)
+            # a relative path is not this script's working directory
+            relative = subprocess.run(
+                ["bash", "-c", '. "$1"; NV_RS_FIRMWARE_DIR="$2" NV_RS_FW_CLASS_PATH=custom NV_RS_KERNEL_CONFIG="$3" '
+                 'fw_file_exists "$4" "$5"', "x", str(ROOT / "tools/desktop_release.sh"), str(work / "firmware"),
+                 str(work / "config"), KVER, NAME], cwd=work, capture_output=True, text=True, timeout=10)
+            self.assertEqual(relative.returncode, 1)
             self.assertEqual(lookup(""), 1)
             self.assertEqual(lookup(str(work / "custom")), 0)
 
