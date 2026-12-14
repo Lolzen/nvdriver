@@ -1451,7 +1451,8 @@ def gsp_event_lists():
     req_text = text[text.index("pub const REQUIRED"):text.index("];\n", text.index("pub const REQUIRED"))]
     required = {}
     for ev, body in re.findall(r'\(\s*"(\w+)",\s*&\[(.*?)\],?\s*\)', req_text, re.S):
-        required[ev] = [(f, int(sz), opt == "true") for f, sz, opt in re.findall(r'\("(\w+)",\s*(\d+),\s*(true|false)\)', body)]
+        required[ev] = [(f, int(sz), shape, opt == "true") for f, sz, shape, opt
+                        in re.findall(r'\("(\w+)",\s*(\d+),\s*Shape::(\w+),\s*(true|false)\)', body)]
     return handled, required
 
 
@@ -1516,11 +1517,14 @@ def rpc_items(version: str, base: str) -> list:
             continue
         lay = new["layouts"].get(d["structure"], {"fields": []})
         have = {f["name"]: f for f in lay["fields"]}
-        # as gsp_event::missing_field: a field present must have its size, an absent one is lost unless optional
-        lost = [f for f, size, opt in fields if (have[f]["size"] != size if f in have else not opt)]
+        # as gsp_event::missing_field: a field present must have its element size and shape (one element is not an
+        # array; a byte array may have any count, 0 when flexible), an absent one is lost unless optional
+        lost = [f for f, size, shape, opt in fields
+                if (have[f]["size"] != size or (shape == "One" and have[f].get("count", 1) != 1)
+                    if f in have else not opt)]
         if lost:
             items.append(item("rpc", f"rpc:layout:{name}", f"`{d['structure']}` lacks or resized "
-                              f"{', '.join(lost)}, which gsp_event::decode reads", True,
+                              f"{', '.join(lost)}, which gsp_event::decode reads (size or shape)", True,
                               evidence={"release": lay}))
     # the requests nvidia_rs sends (SENT): its senders encode the base layout, so a field added or moved is ported
     for prefix in sorted(set(old.get("sent", {})) | set(new.get("sent", {}))):

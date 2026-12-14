@@ -216,65 +216,87 @@ pub const HANDLED: &[&str] = &[
     "FORCED_DRIVER_SHUTDOWN",
 ];
 
-/// The structure fields [`decode`] reads, per event (fields marked optional may be absent in a release).
-pub const REQUIRED: &[(&str, &[(&str, u32, bool)])] = &[
+/// How [`decode`] reads a field: one element ([`Reader::opt`], which reads nothing from an array), or the bytes of
+/// an array, fixed or flexible ([`Reader::tail`]). The size is the element's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    One,
+    Bytes,
+}
+
+/// The structure fields [`decode`] reads, per event, with their element size and [`Shape`] (fields marked optional
+/// may be absent in a release).
+pub const REQUIRED: &[(&str, &[(&str, u32, Shape, bool)])] = &[
     (
         "POST_EVENT",
         &[
-            ("hClient", 4, false),
-            ("hEvent", 4, false),
-            ("notifyIndex", 4, false),
-            ("data", 4, false),
-            ("info16", 2, false),
-            ("status", 4, false),
-            ("eventDataSize", 4, false),
-            ("bNotifyList", 1, false),
-            ("eventData", 1, false),
+            ("hClient", 4, Shape::One, false),
+            ("hEvent", 4, Shape::One, false),
+            ("notifyIndex", 4, Shape::One, false),
+            ("data", 4, Shape::One, false),
+            ("info16", 2, Shape::One, false),
+            ("status", 4, Shape::One, false),
+            ("eventDataSize", 4, Shape::One, false),
+            ("bNotifyList", 1, Shape::One, false),
+            ("eventData", 1, Shape::Bytes, false),
         ],
     ),
     (
         "RC_TRIGGERED",
         &[
-            ("nv2080EngineType", 4, false),
-            ("chid", 4, false),
-            ("gfid", 4, false),
-            ("exceptLevel", 4, false),
-            ("exceptType", 4, false),
-            ("scope", 4, false),
-            ("partitionAttributionId", 2, false),
-            ("mmuFaultAddrLo", 4, false),
-            ("mmuFaultAddrHi", 4, false),
-            ("rcChannelInfoType", 4, true),
-            ("instblkAddrLo", 4, true),
-            ("instblkAddrHi", 4, true),
-            ("instblkAperture", 4, true),
-            ("bHangDebugDumpStaged", 1, true),
-            ("rcJournalBufferSize", 4, false),
+            ("nv2080EngineType", 4, Shape::One, false),
+            ("chid", 4, Shape::One, false),
+            ("gfid", 4, Shape::One, false),
+            ("exceptLevel", 4, Shape::One, false),
+            ("exceptType", 4, Shape::One, false),
+            ("scope", 4, Shape::One, false),
+            ("partitionAttributionId", 2, Shape::One, false),
+            ("mmuFaultAddrLo", 4, Shape::One, false),
+            ("mmuFaultAddrHi", 4, Shape::One, false),
+            ("rcChannelInfoType", 4, Shape::One, true),
+            ("instblkAddrLo", 4, Shape::One, true),
+            ("instblkAddrHi", 4, Shape::One, true),
+            ("instblkAperture", 4, Shape::One, true),
+            ("bHangDebugDumpStaged", 1, Shape::One, true),
+            ("rcJournalBufferSize", 4, Shape::One, false),
         ],
     ),
     (
         "OS_ERROR_LOG",
         &[
-            ("exceptType", 4, false),
-            ("runlistId", 4, false),
-            ("chid", 4, false),
-            ("errString", 1, false),
+            ("exceptType", 4, Shape::One, false),
+            ("runlistId", 4, Shape::One, false),
+            ("chid", 4, Shape::One, false),
+            ("errString", 1, Shape::Bytes, false),
         ],
     ),
-    ("GSP_LOCKDOWN_NOTICE", &[("bLockdownEngaging", 1, false)]),
+    (
+        "GSP_LOCKDOWN_NOTICE",
+        &[("bLockdownEngaging", 1, Shape::One, false)],
+    ),
     (
         "RECOVERY_ACTION",
-        &[("type", 4, false), ("value", 1, false)],
+        &[
+            ("type", 4, Shape::One, false),
+            ("value", 1, Shape::One, false),
+        ],
     ),
-    ("TRIGGER_BUGCHECK", &[("bugCode", 4, false)]),
+    ("TRIGGER_BUGCHECK", &[("bugCode", 4, Shape::One, false)]),
     (
         "FECS_ERROR",
-        &[("grIdx", 4, false), ("error_type", 1, false)],
+        &[
+            ("grIdx", 4, Shape::One, false),
+            ("error_type", 1, Shape::One, false),
+        ],
     ),
-    ("UPDATE_GSP_TRACE", &[("records", 4, false)]),
+    ("UPDATE_GSP_TRACE", &[("records", 4, Shape::One, false)]),
     (
         "UCODE_LIBOS_PRINT",
-        &[("ucodeEngDesc", 4, false), ("libosPrintBufSize", 4, false)],
+        &[
+            ("ucodeEngDesc", 4, Shape::One, false),
+            ("libosPrintBufSize", 4, Shape::One, false),
+            ("libosPrintBuf", 1, Shape::Bytes, false),
+        ],
     ),
 ];
 
@@ -305,16 +327,19 @@ pub const RECOVERY_TYPES: &[&str] = &[
     "SYS_SYSTEM_REBOOT",
 ];
 
-/// The first field [`decode`] reads that `abi`'s structure lacks or sized differently: `(event, field)`.
+/// The first field [`decode`] reads that `abi`'s structure lacks, sizes differently or gives another [`Shape`]:
+/// `(event, field)`.
 pub fn missing_field(abi: &RpcAbi) -> Option<(&'static str, &'static str)> {
     for (event, fields) in REQUIRED {
         let Some(d) = abi.dispatch.iter().find(|d| name_eq(d.name, event)) else {
             continue;
         };
         let st = abi.layout(d.structure);
-        for (name, size, optional) in fields.iter() {
+        for (name, size, shape, optional) in fields.iter() {
             let ok = match st.and_then(|s| s.field(name)) {
-                Some(f) => f.size == *size,
+                // an element read alone must not be an array (Reader::opt would read 0); a byte array may have any
+                // count, 0 for a flexible member
+                Some(f) => f.size == *size && (*shape == Shape::Bytes || f.count == 1),
                 None => *optional,
             };
             if !ok {

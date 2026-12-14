@@ -187,6 +187,9 @@ const STATUS_LINK_TIMEOUT_US: u64 = 4_000_000;
 /// that could not be read (its shared-memory read failed, or GSP has not published all of its elements yet); later
 /// passes wait for an interrupt or an RPC wait to read the queue again.
 const GMC_RX_STALL_RETRIES: u8 = 8;
+/// Deferred event passes (about 1 ms apart) that retry an `ECC_NOTIFIER_WRITE_ACK` whose send published nothing (a
+/// full command queue, a failed queue copy, a refused head write) before it is dropped.
+const ECC_ACK_RETRIES: u8 = 8;
 /// [`Ga10xGsp::gmc_head_settled`]: reads of a stalled status-queue head that fail are retried this many times,
 /// 100 us apart, before the transport is stopped. A read that keeps failing then costs well under a millisecond
 /// under the RM lock instead of the poll deadline (stock does not retry it at all).
@@ -782,6 +785,9 @@ pub(crate) struct Ga10xGsp {
     /// `ECC_NOTIFIER_WRITE_ACK` is due (`_kgspRpcEccPossibleErrFastPath`; 580.178.04: `_kgspRpcRCTriggered` on
     /// `ROBUST_CHANNEL_FAST_PATH_ERROR`); sent by [`Self::flush_async`] once the message being read is done.
     ecc_ack_pending: bool,
+    /// Sends of the owed `ECC_NOTIFIER_WRITE_ACK` that published nothing, in a row: deferred event passes retry it
+    /// until [`ECC_ACK_RETRIES`], then it is dropped and logged.
+    ecc_ack_tries: u8,
     /// `KernelGsp::bFatalError` (`PMU_HALTED`, `FORCED_DRIVER_SHUTDOWN`): no RPC is sent any more
     /// (`_kgspRpcSanityCheck` returns `NV_ERR_RESET_REQUIRED`).
     pub fatal: bool,
@@ -2914,19 +2920,32 @@ impl Ga10xGsp {
         else {
             return;
         };
-        if let Err(e) = self.send_async(f, &[]) {
-            self.error(
-                b"ECC_NOTIFIER_WRITE_ACK not sent (errno)\0",
-                e as u64,
-                0,
-                0,
-                0,
-            );
-            // a full command queue published nothing: the ack stays owed and goes with the next flush
-            if e == ETIMEDOUT {
-                self.ecc_ack_pending = true;
+        match self.send_async(f, &[]) {
+            Ok(()) => self.ecc_ack_tries = 0,
+            Err((e, published)) => {
+                self.ecc_ack_tries = self.ecc_ack_tries.saturating_add(1);
+                self.error(
+                    b"ECC_NOTIFIER_WRITE_ACK not sent (errno, published, tries)\0",
+                    e as u64,
+                    u64::from(published),
+                    u64::from(self.ecc_ack_tries),
+                    0,
+                );
+                // A send that published nothing leaves the ack owed: a deferred event pass sends it again
+                // (ga10x_events::retry sees [`Self::ecc_ack_owed`]), up to ECC_ACK_RETRIES passes.
+                if !published && self.running && !self.fatal && self.ecc_ack_tries < ECC_ACK_RETRIES {
+                    self.ecc_ack_pending = true;
+                    unsafe { nv_rs_rmapi_engine_events_later() };
+                } else {
+                    self.ecc_ack_tries = 0;
+                }
             }
         }
+    }
+
+    /// Whether an `ECC_NOTIFIER_WRITE_ACK` is still owed and can be sent ([`Self::flush_async`]).
+    pub(crate) fn ecc_ack_owed(&self) -> bool {
+        self.ecc_ack_pending && self.running && !self.fatal
     }
 
     fn push_posted_event(&mut self, ev: PostedEvent) -> bool {
@@ -3396,33 +3415,23 @@ impl Ga10xGsp {
     }
 
     /// A request whose reply is not waited for, on either framing (`_issueRpcAsync`; the reply is dropped).
+    /// `Err((errno, published))` as [`Self::push_gmc_record`]: `published` is false when the request certainly did
+    /// not reach the queue. On the 580 framing [`Self::push`] fails before writing for `E2BIG` and `ETIMEDOUT`.
     #[inline(never)]
-    fn send_async(&mut self, function: u32, tx: &[u8]) -> Result<(), i32> {
+    fn send_async(&mut self, function: u32, tx: &[u8]) -> Result<(), (i32, bool)> {
         if !self.running {
-            return Err(ENODEV);
+            return Err((ENODEV, false));
         }
         if !self.gmc {
-            return self.send(function, tx);
+            return self
+                .send(function, tx)
+                .map_err(|e| (e, e != E2BIG && e != ETIMEDOUT));
         }
-        use nv_rs_core::gpu::gsp_rpc::{RpcHeader, NVDM_TYPE_RM_RPC, RPC_HEADER_BYTES};
-        let max = gsp_gmc::gmc::max_rpc_size() as usize;
-        if tx.len() + RPC_HEADER_BYTES > max {
-            return Err(E2BIG);
-        }
-        self.gmc_head_settled()?;
-        if !self.running || self.fatal {
-            return Err(ENODEV);
-        }
+        let max = (gsp_gmc::gmc::max_rpc_size() as usize).min(fw::MAX_ELEMENT_BYTES - ELEM_PAYLOAD);
         let seq = self.rpc_seq;
         self.rpc_seq = self.rpc_seq.wrapping_add(1);
-        let elem = unsafe { core::slice::from_raw_parts_mut(self.elem, fw::MAX_ELEMENT_BYTES) };
-        let msg = &mut elem[ELEM_PAYLOAD..ELEM_PAYLOAD + max];
-        fw::zero(msg);
-        RpcHeader::request(function, tx.len() as u32, seq, 0)
-            .encode(msg)
-            .map_err(|_| EINVAL)?;
-        fw::copy(&mut msg[RPC_HEADER_BYTES..RPC_HEADER_BYTES + tx.len()], tx);
-        self.send_gmc(NVDM_TYPE_RM_RPC, (RPC_HEADER_BYTES + tx.len()) as u32)?;
+        self.push_gmc_record(function, tx, seq, max, None)?;
+        // the reply is not waited for: dropped when it comes
         self.mark_stale(function, seq);
         Ok(())
     }
