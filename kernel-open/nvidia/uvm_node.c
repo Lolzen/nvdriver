@@ -874,13 +874,15 @@ bool nv_rs_uvm_hmm_migrate_span_valid(void)
     return nv_rs_uvm_migrate_span;
 }
 
-/* HMM H4c: migration to the GPU on a GPU fault (uvm_hmm_va_block_service_locked). Off until the CPU side (H4d,
- * migrate_to_ram) and the teardown of device pages (H4e) exist: before H4d a CPU access to a migrated page would get
- * SIGBUS. Pageable faults then keep H3's remote mapping of the system page. */
+/* HMM H4c: migration to the GPU on a GPU fault (uvm_hmm_va_block_service_locked). Off by default, as in stock: its
+ * uvm_disable_sam_migration defaults to true ([OGKM 615] uvm_va_space.c:50-54), so pageable.migrations_enabled is
+ * off (:205-217) and HMM pages stay in system memory (uvm_hmm_must_use_sysmem, uvm_hmm.c:4027); the nvdiag 26 and 27
+ * stock runs show it. Off, pageable faults keep H3's remote mapping of the system page. On is stock with
+ * uvm_disable_sam_migration=0 (H4c-H4e). */
 static bool nv_rs_uvm_hmm_migration;
 module_param_named(uvm_hmm_migration, nv_rs_uvm_hmm_migration, bool, 0444);
 MODULE_PARM_DESC(uvm_hmm_migration,
-                 "HMM: migrate pageable memory to the faulting GPU (stock always does; nvdriver bring-up, default off)");
+                 "HMM: migrate pageable memory to the faulting GPU (stock: uvm_disable_sam_migration=0; default off, as stock)");
 
 /* Each GPU's device-private pages (uvm_devmem.c), set up at its first migration; given back in H4e. */
 #define NV_RS_UVM_DEVMEM_GPUS 32
