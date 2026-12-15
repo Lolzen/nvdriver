@@ -57,8 +57,12 @@ für `wip-stuff2`.
 ### 2026-12-15
 - **[HW] `nvt27` auf `ed320e22` (Stock-Batching, TTY, `uvm_hmm_migration` aus):** RESULT PASS, alle drei Prefetches
   `status 0, sync 0`, nach Prefetch zur GPU 1 CPU-Fault (nicht migriert), alle Werte stimmen, gleich Stock. Quelle:
-  `nvrs-tty27.tar.gz` (nur `tty.log`); Laufzeit und Kernel-Log stehen in `nvrs-diag27-nomig.tar.gz`, noch nicht
-  ausgewertet.
+  `nvrs-tty27.tar.gz` (nur `tty.log`) und `nvrs-diag27-nomig.tar.gz` (2026-12-15 02:31, srcversion
+  `0C73BB684E72508390EFC5B` = Repo-Modul). **Laufzeit:** Kernel-Log `nvdiag27 start` 36,978 s → `nvdiag27 end`
+  37,245 s = **0,27 s** (vorher 36 s auf `7d457379`; Stock etwa 3 s laut `health`-Zeitstempeln, hier 02:31:57 →
+  02:31:59). Batches voll: `raw=256`, je Durchgang 31–64 Faults abgebildet, `replays=1`; 10 Zeilenpaare im Log (gedrosselt,
+  also Untergrenze; vorher 14210). Taint 12288 vorher/nachher, keine Xid, kein WARN. Damit reicht Stocks Batching
+  für diesen Fall; die Bedienung je 2-MiB-Block mit Prefetch (`reports/hmm-rea` §15) ist dafür nicht nötig.
 - **[HW] nvdiag 27 unter nvidia_rs (`nvt27`, TTY, Repo `7d457379`, `uvm_hmm_migration=N`):** `hmm_prefetch_check`
   RESULT PASS, Taint 12288 vorher/nachher, keine Xid, kein WARN, kein `rt UVM`-Fehler. **Gleich Stock** (`nvd27`):
   alle drei Prefetches `status 0, sync 0`, nach Prefetch zur GPU 1 CPU-Fault beim Rücklesen (nicht migriert), alle

@@ -9,7 +9,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 | Zuletzt aktualisiert | 2026-12-15 (eine Session übernimmt ab jetzt alles, auch HMM; `wip-stuff2` `d1327560`: Fault-Batching wie Stock gemergt, Gate Run 49438425252 grün; PR-Evidenz-Report `reports/pr-evidence-2026-12-14-rtx4090.md` `a6e49904`) |
 | Basis | `master` `ea6208e6` (Upstream, Stand 2026-12-14: u. a. #1355 BAR1-Rebind, #1217 FB-Flush, #1441 vGPU, #1526, eigene #1409/#1418) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
-| Nächster Schritt | **Nutzer:** PR-Evidenz-Texte (im Chat, Link auf den Report) in den acht offenen PRs posten; `nvrs-diag27-nomig.tar.gz` vom Lauf auf `ed320e22` hochladen (Laufzeit, Batch-Zahl); später nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), Fall 10, Spur-A2-Benchmarks. **Agent:** `nvt27` auf `ed320e22` auswerten (Laufzeit gegen Stock 3 s; reicht das Batching oder braucht es Stocks Bedienung je 2-MiB-Block mit Prefetch, `reports/hmm-rea` §15); HMM Schritt 3b Teil 2 erst nach dem `hmm-ce`-Kanalfehler aus `nvt26` (Status 0x63 in Schritt d); Suspend mit Erhalt der Client-Objekte (615-4, nvdiag 21/22 2026-12-14: GPU übersteht S3, Objekte nicht); 615-2 Heap-Regionsende; nach dem Merge von #1589 die gestapelten Branches rebasen (Force-Push nur mit OK) |
+| Nächster Schritt | **Nutzer:** PR-Evidenz-Texte (im Chat, Link auf den Report) in den acht offenen PRs posten; später nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), Fall 10, Spur-A2-Benchmarks. **Agent:** HMM Schritt 3b Teil 2 erst nach dem `hmm-ce`-Kanalfehler aus `nvt26` (Status 0x63 in Schritt d); Suspend mit Erhalt der Client-Objekte (615-4, nvdiag 21/22 2026-12-14: GPU übersteht S3, Objekte nicht); 615-2 Heap-Regionsende; nach dem Merge von #1589 die gestapelten Branches rebasen (Force-Push nur mit OK) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -409,6 +409,15 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-15
+- **[HW] `nvt27` auf `ed320e22` ausgewertet:** 0,27 s zwischen den Kernel-Log-Marken statt 36 s, Batches mit 256
+  Rohpaketen, PASS wie Stock (`WIP_EVIDENCE.md`). Das Batching reicht; Block-Bedienung mit Prefetch zurückgestellt.
+- **`nvt26`-Fehler eingegrenzt [OFF]:** Schritt d ist `Step::Channel` (`kchan.rs:502ff`): GSP-RM lehnt die Kanal-
+  Allokation des `hmm-ce`-Kanals (`0xcaf00023`, CE2, Runlist 1) mit `0x63` `STATE_IN_USE` ab, die Clients davor
+  (`c1e0f003`, Device, Subdevice, VA-Space, Server-PDEs) gehen durch. Einzige `STATE_IN_USE`-Quelle im 615-FIFO-Code
+  [OGKM]: `kfifoChidMgrAllocChannelGroupHwID_IMPL` mit festem TSG (`kernel_fifo.c:1443-1447`), also ist die von
+  nvidia_rs vorgegebene interne TSG-ID im CHID-Manager dieser Runlist schon belegt [ANN, nächster Schritt: prüfen,
+  welche IDs `free_tsg_id`/`kernel_chid` je Runlist liefern und wer sie hält]. Dazu baut der Fault-Pfad den Kanal bei
+  jedem Fault neu (47550 Versuche): ein Fehlschlag muss gemerkt werden.
 - **Übernahme:** Die HMM-Session ist beendet; ab jetzt führt eine Session alles (PRs, Evidenz, HMM). Stand der HMM-Arbeit
   wie in den Einträgen darunter und `reports/hmm-rea` §13–§15. Offene HMM-Punkte: Auswertung `nvt27` auf `ed320e22`
   (Archiv `nvrs-diag27-nomig.tar.gz` fehlt noch), `nvt26`-Fehler (`hmm-ce`-Kanal, Schritt d, Status 0x63, nur mit
