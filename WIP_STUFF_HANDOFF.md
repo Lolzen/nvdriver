@@ -409,6 +409,10 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **HMM Schritt 3 geplant** (`reports/hmm-rea` §14, `pr/uvm-hmm-h4` `b338d97e`): `UVM_MIGRATE` antwortet heute für
+  Nicht-Managed-Bereiche `NV_ERR_INVALID_ADDRESS`; Stock geht für HMM über `uvm_hmm_migrate_ranges`. Neuer Fall
+  **nvdiag 27** (`wip-tools` `8a0230d9`, hier gemergt): `cuMemPrefetchAsync` auf `malloc()`-Speicher hin und zurück.
+  Zuerst `nvd27` unter Stock (migriert Stock bei explizitem Prefetch?), dann 3a/3b.
 - **HMM 2b abgeschlossen bis auf einen REA-Punkt:** Schattenpuffer angemeldet und geleert (für CE/PBDMA-Faults, die
   GSP-RM übergibt); der read-only-Fault bleibt GSP-RMs eigener (`MMU_FAULT_QUEUED` mit GET = PUT = 0, dann RC).
   Warum GSP-RM unter nvidia_rs kein `OS_ERROR_LOG` schickt (Stock: eine Xid-31-Zeile), braucht REA der geschlossenen

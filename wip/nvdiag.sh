@@ -1,5 +1,5 @@
 #!/bin/bash
-# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help   (Fälle 1-26, Kommentare je Fall)
+# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help   (Fälle 1-27, Kommentare je Fall)
 # Gepflegt auf dem Branch wip-tools (nur wip/), nach wip-stuff2 gemergt; der Nutzer macht nur git pull. Nie in einen
 # Upstream-PR. Aliase: wip/aliases; Übersicht: nvhelp. Hilfsskripte (*.py) liegen in wip/, sonst unter /home/gee.
 
@@ -943,6 +943,40 @@ case "$1" in
     echo "fertig: /home/gee/nvrs-diag26$NV_SFX.tar.gz"
     ;;
 
+27)
+    # HMM step 3: cuMemPrefetchAsync (UVM_MIGRATE) on malloc()/mmap() memory to the GPU and back
+    # (hmm_prefetch_check.py). Under the stock driver (nvd27) it shows what stock does on an explicit prefetch; under
+    # nvidia_rs loaded with ga10x_replayable_faults=1 (nvt27; nvt27m with uvm_hmm_migration=1 too) whether UVM_MIGRATE
+    # takes HMM ranges. Archive nvrs-diag27[-stock|-nomig]. No X needed.
+    nv_preflight any
+    MIG=-
+    if [ "$NV_DRV" = nvdriver ]; then
+        [ -e /dev/nvidia-uvm ] || { echo "/dev/nvidia-uvm fehlt"; exit 1; }
+        if [ "$(cat /sys/module/nvidia_rs/parameters/ga10x_replayable_faults 2>/dev/null)" != "Y" ]; then
+            echo "nvidia_rs laeuft ohne ga10x_replayable_faults=1: nvt27 nehmen"; exit 1
+        fi
+        MIG=$(cat /sys/module/nvidia_rs/parameters/uvm_hmm_migration 2>/dev/null || echo fehlt)
+        [ "$MIG" = Y ] || NV_SFX=-nomig
+    fi
+    D=/home/gee/nvrs-diag27$NV_SFX; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    echo "uvm_hmm_migration: $MIG" >> "$D/env.txt"
+    nv_health before > "$D/health-before.txt" 2>&1
+    dmesg -w > "$D/dmesg.txt" 2>&1 & DPID=$!
+    sleep 1
+    echo "nvdiag27 start" > /dev/kmsg
+    sudo -u gee timeout 180 python3 -I "$(nv_helper hmm_prefetch_check.py)" > "$D/hmm_prefetch_check.txt" 2>&1
+    echo "hmm_prefetch_check rc=$?" >> "$D/rc.txt"
+    echo "nvdiag27 end" > /dev/kmsg
+    sleep 1
+    kill "$DPID" 2>/dev/null
+    nv_health after > "$D/health-after.txt" 2>&1
+    grep -E "nvidia_rs|NVRM|nvidia-uvm|Xid|BUG|WARNING|Oops|hmm-ce" "$D/dmesg.txt" > "$D/dmesg-nvrs.txt"
+    nv_pack "27$NV_SFX"
+    cat "$D/rc.txt"; grep -E "^(OK|FAIL|INFO|RESULT)|-> " "$D/hmm_prefetch_check.txt"
+    echo "fertig: /home/gee/nvrs-diag27$NV_SFX.tar.gz"
+    ;;
+
 tty|reload)
     # tty CASE [hmm|hmmmig]: a console test (no desktop). Loads Stage 1 (with ga10x_replayable_faults=1 for "hmm", and
     # uvm_hmm_migration=1 as well for "hmmmig") and stops
@@ -957,7 +991,7 @@ tty|reload)
     [ -n "$LIST" ] || { echo "Aufruf: nvdiag.sh tty|reload <Fall>|\"<Fall> <Fall>...\" [hmm]"; exit 2; }
     if [ "$KIND" = reload ]; then
         for N in $LIST; do
-            case "$N" in 12|13|24|26) ;; *) echo "reload nur für die Fälle 12, 13, 24, 26"; exit 2 ;; esac
+            case "$N" in 12|13|24|26|27) ;; *) echo "reload nur für die Fälle 12, 13, 24, 26, 27"; exit 2 ;; esac
         done
     fi
     TAG=$(echo $LIST | tr ' ' '-'); L=/home/gee/nvrs-tty$TAG.log
@@ -1037,6 +1071,7 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
   nvt26  HMM H4: Migration in den Grafikspeicher und zurück, lädt mit
          Replayable Faults und uvm_hmm_migration=1                        nur nvdriver
   nvt26n dasselbe ohne Migration (Gegenprobe, Archiv ...26-nomig)         nur nvdriver
+  nvt27  HMM Schritt 3: cuMemPrefetchAsync auf malloc()-Speicher          nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
          alles in /home/gee/nvrs-tty12-24.tar.gz                           nur nvdriver
   nvtrest 11, 14 und 10 nacheinander (mpv-Vulkan, VDPAU, Stress), ein Neustart;
@@ -1057,6 +1092,7 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd18  A1: Monitore, Modi, GL/Vulkan, Vsync (fragt nach)                nvdriver oder Stock
   nvd24  HMM-Test ohne Neuladen; unter Stock der Vergleichslauf (Xid-Zahl) nvdriver (mit Replayable Faults) oder Stock
   nvd26  HMM H4 ohne Neuladen; unter Stock der Vergleichslauf              nvdriver (mit Replayable Faults) oder Stock
+  nvd27  HMM Schritt 3 (Prefetch); unter Stock der Vergleichslauf          nvdriver (mit Replayable Faults) oder Stock
   nvd25  Heap-Lücke: FB-Region und CUDA-Heap gegen Stock (Sekunden)        nvdriver oder Stock
   nvd19  Hotplug je Ausgang, Cold-Plug, DPMS (fragt nach)                 nvdriver oder Stock
   nvd20  Entladen und Neuladen (Desktop geht weg, Login kommt wieder)     nur nvdriver
@@ -1068,6 +1104,6 @@ Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-26)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-27)"
     ;;
 esac

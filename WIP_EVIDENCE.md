@@ -55,6 +55,8 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **Probe für HMM Schritt 3 angelegt, noch kein Lauf:** nvdiag 27 (`nvd27` unter Stock zuerst, `nvt27`/`nvt27m` unter
+  nvidia_rs), `wip-tools` `8a0230d9`.
 - **[HW] `nvt24` auf `d69b9776` (Diagnose `MMU_FAULT_QUEUED`), Konsole:** `shadow buffer registered` (1139,0 s); beim
   read-only-Test `gmc: MMU_FAULT_QUEUED (shadow GET, PUT, reported so far) 0 0 0` (1168,940 s), 1 ms später
   `GSP-RM: RC triggered ... 1f`. GSP-RM kündigt an, reiht aber nichts ein (den GR-Fault behandelt es selbst); keine

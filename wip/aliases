@@ -32,6 +32,8 @@ alias nvt21='sudo bash "$NVDIAG" tty 21'        # Suspend ohne Desktop
 alias nvt24='sudo bash "$NVDIAG" tty 24 hmm'    # HMM H3e (lädt mit ga10x_replayable_faults=1)
 alias nvt26='sudo bash "$NVDIAG" tty 26 hmmmig'  # HMM H4: Migration (lädt mit Replayable Faults + uvm_hmm_migration=1)
 alias nvt26n='sudo bash "$NVDIAG" tty 26 hmm'    # HMM H4 Gegenprobe ohne Migration -> nvrs-diag26-nomig
+alias nvt27='sudo bash "$NVDIAG" tty 27 hmm'     # HMM Schritt 3: Prefetch auf malloc()-Speicher
+alias nvt27m='sudo bash "$NVDIAG" tty 27 hmmmig' # dasselbe mit uvm_hmm_migration=1
 alias nvtall='sudo bash "$NVDIAG" tty "12 24" hmm' # 12 und 24, ein Laden, ein Neustart -> nvrs-tty12-24.tar.gz
 alias nvtrest='sudo bash "$NVDIAG" tty "11 14 10"' # mpv-Vulkan, VDPAU, Stress; ein Neustart -> nvrs-tty11-14-10.tar.gz
 
@@ -50,6 +52,7 @@ alias nvd18='sudo bash "$NVDIAG" 18 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}
 # nvdriver (nur mit Replayable Faults geladen) oder Stock; unter Stock der Vergleichslauf -> nvrs-diag24-stock.tar.gz
 alias nvd24='sudo bash "$NVDIAG" 24'
 alias nvd26='sudo bash "$NVDIAG" 26'            # HMM H4 auf dem geladenen Modul; unter Stock der Vergleichslauf
+alias nvd27='sudo bash "$NVDIAG" 27'            # HMM Schritt 3 auf dem geladenen Modul; unter Stock der Vergleichslauf
 alias nvd25='sudo bash "$NVDIAG" 25'            # nvdriver oder Stock: Heap-Lücke (615-2), Sekunden
 alias nvd19='sudo bash "$NVDIAG" 19 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"'   # nvdriver oder Stock
 # nur nvdriver; Desktop geht weg und kommt mit dem Login wieder (abgekoppelt, Ergebnis danach im Archiv)
