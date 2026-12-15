@@ -376,10 +376,12 @@ void nv_rs_uvm_free_fault_ring(void *dev_ptr, void *cpu_ptr, u64 dma_addr)
     }
 }
 
-/* A replayable fault buffer that GSP-RM programs (src/nvidia/kernel/ga10x_faults.rs): `bytes` (at most 1 MiB, the
- * 256 pages of NV2080_CTRL_INTERNAL_GMMU_FAULT_BUFFER_MAX_PAGES) of zeroed coherent system memory, which is where
- * 615.71.09 CPU-RM puts it (kgmmuFaultBufferGetAddressSpace: ADDR_SYSMEM, cached). Contiguous, so page i of the
- * buffer is at dma + i * 4 KiB. */
+/* A fault buffer that GSP-RM writes (src/nvidia/kernel/ga10x_faults.rs): the replayable buffer (at most the 256 pages
+ * of NV2080_CTRL_INTERNAL_GMMU_FAULT_BUFFER_MAX_PAGES), or the non-replayable client shadow buffer and its queue (at
+ * most the 3000 pages of NV2080_CTRL_INTERNAL_GMMU_CLIENT_SHADOW_FAULT_BUFFER_MAX_PAGES; AD102 asks for 0x221000
+ * bytes). `bytes` of zeroed coherent system memory, which is where 615.71.09 CPU-RM puts them
+ * (kgmmuFaultBufferGetAddressSpace: ADDR_SYSMEM, cached). Contiguous, so page i is at dma + i * 4 KiB; a size the page
+ * allocator cannot give in one piece fails with -ENOMEM and the caller goes on without that buffer. */
 int nv_rs_uvm_alloc_fault_buffer(u32 gpu_id, u32 bytes, u64 *dma_out, void **cpu_out,
                                  void **dev_out);
 int nv_rs_uvm_alloc_fault_buffer(u32 gpu_id, u32 bytes, u64 *dma_out, void **cpu_out,
@@ -390,7 +392,7 @@ int nv_rs_uvm_alloc_fault_buffer(u32 gpu_id, u32 bytes, u64 *dma_out, void **cpu
     size_t len = PAGE_ALIGN((size_t)bytes);
     void *cpu;
 
-    if (!dma_out || !cpu_out || !dev_out || bytes == 0 || bytes > (1u << 20))
+    if (!dma_out || !cpu_out || !dev_out || bytes == 0 || bytes > 3000u * 4096u)
         return -EINVAL;
     dev = nv_rs_uvm_dev_get(gpu_id);
     if (!dev)
