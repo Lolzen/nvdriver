@@ -340,6 +340,8 @@ bool nv_rs_rmapi_userd_block_available(u32, u32, u64) { return false; }
 void nv_rs_uvm_fault_poll_start(void) {}
 /* HMM H3: no HMM block exists on the host, and register-level TLB invalidates need no host lock */
 void nv_rs_uvm_hmm_tree_gone(u32, u64) {}
+/* HMM step 3b: no mm on the host, so no UVM_MIGRATE span is an HMM one */
+bool nv_rs_uvm_hmm_migrate_span_valid(void) { return false; }
 unsigned long nv_rs_mmu_invalidate_lock(void) { return 0; }
 void nv_rs_mmu_invalidate_unlock(unsigned long) {}
 

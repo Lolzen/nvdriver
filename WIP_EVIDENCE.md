@@ -55,6 +55,9 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-15
+- **[OFF/CI] HMM Schritt 3a + 3b Teil 1** (`pr/uvm-hmm-h4` `ba2b0b8f`, hier gemergt): Host-Tests
+  `migrate_takes_an_uncovered_span_to_hmm` (Cargo) und `test_hmm_migrate_span` (HMM-Fixture) im Gate grün
+  (Runs 49432088076, 49433513621; `validate_all --offline` beim zweiten noch offen). Noch kein Kartenlauf.
 - **[HW] nvdiag 27 unter Stock (`nvd27`, Repo `0d5328a9`, Stock 615.71.09):** `hmm_prefetch_check` RESULT PASS,
   Taint 12288 vorher/nachher, keine Xid, kein WARN. Alle drei Prefetches antworten `status 0, sync 0`: zur GPU auf
   CPU-beschriebenen Speicher (danach beim Rücklesen 1 CPU-Fault -> **nicht migriert**), zurück zur CPU (0 Faults), und

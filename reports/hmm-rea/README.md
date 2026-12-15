@@ -577,3 +577,55 @@ kernel-side, fire and forget).
 
 Until 2b-1, GSP-RM finds no shadow buffer, so it should service such faults itself; why it still sent
 `MMU_FAULT_QUEUED` and no `OS_ERROR_LOG` is not derivable without the closed GSP-RM build (REA not available).
+
+### 13.4 Card result and the open REA point (2026-12-15)
+
+`nvt24` on `wip-stuff2` `d69b9776` (`6b7c5fb1` diagnostics): `shadow buffer registered (cd400000, 0x221000, capacity
+0x11061)`, then on the read-only write `gmc: MMU_FAULT_QUEUED (shadow GET, PUT, reported so far) 0 0 0` and 1 ms
+later `GSP-RM: RC triggered ... 1f`. GSP-RM announces the fault but queues nothing: the read-only GR fault is one it
+services itself (RC), and `MMU_FAULT_QUEUED` is only the notice to UVM. Steps 2b-1/2b-2 are therefore in place for the
+CE/PBDMA faults GSP-RM does hand over, but they do not explain the missing Xid line.
+
+**Open, needs REA of the closed GSP-RM 615.71.09 build:** under stock, GSP-RM sends `OS_ERROR_LOG` for this RC (the
+one Xid 31 line, text "MMU Fault: ENGINE GRAPHICS GPC.. GPCCLIENT_T1_0 faulted @ ... FAULT_RO_VIOLATION
+ACCESS_TYPE_VIRT_WRITE", which no CPU-RM print in the open tree produces); under nvidia_rs it RCs the same channel
+(`RC_TRIGGERED` type 0x1f) but sends no `OS_ERROR_LOG`. What makes GSP-RM log the Xid is not in the open sources.
+Candidates to check with REA: the condition around GSP-RM's `nvErrorLog`/OS_ERROR_LOG send, and the packed registry
+CPU-RM passes at boot (`osPackageRegistry`, `kernel_gsp.c:5284-5292`) against what nvidia_rs passes. Functional parity
+holds meanwhile (one RC, CUDA 700, no extra Xid lines).
+
+## 14. Step 3: `UVM_MIGRATE` on HMM ranges, plan
+
+### 14.1 What nvidia_rs does now
+
+`VaSpace::migrate` (`src/nvidia/src/uvm/va_space.rs`) answers `NV_ERR_INVALID_ADDRESS` for any range that is not a
+managed range (`is_managed_range`), so `cudaMemPrefetchAsync` on `malloc()` memory fails although the same memory is
+GPU-accessible through H3.
+
+### 14.2 What stock does ([S] OGKM 615.71.09 `kernel-open/nvidia-uvm/`)
+
+- `uvm_api_migrate` (`uvm_migrate.c:839`) -> `uvm_migrate_ranges` (`:541-557`): without a managed range at `base`,
+  `uvm_hmm_migrate_ranges` (`uvm_hmm.c`), which returns `NV_ERR_INVALID_ADDRESS` only when HMM is off for the VA space.
+  It walks the range block by block (`hmm_va_block_find_create`, no VMA: `NV_ERR_INVALID_ADDRESS`), clips each to its
+  VMA and calls `hmm_migrate_range` (`:749`) -> `uvm_hmm_va_block_migrate_locked` (`:3319`).
+- `uvm_hmm_va_block_migrate_locked`: to a GPU, a VMA that must stay in system memory (`uvm_hmm_must_use_sysmem`) is made
+  resident on the CPU and mapped (`hmm_make_resident_cpu`); otherwise the destination chunks are pre-allocated
+  (`uvm_va_block_populate_pages_gpu`), `migrate_vma_setup`, copy, `migrate_vma_pages`, mappings, `migrate_vma_finalize`
+  (the H4c sequence). To the CPU, device pages are migrated back (the H4d copy). HMM always takes a single pass
+  (`uvm_migrate.c:649`).
+
+### 14.3 Steps (each its own gate)
+
+| Step | Content |
+|---|---|
+| 3a | `VaSpace::migrate`: a range outside the managed ranges goes to a new `Backend::hmm_migrate(base, length, dest)` when the VA space has HMM (`va_space_mm` registered, pageable access on), else `NV_ERR_INVALID_ADDRESS` as now; the semaphore release and flag checks stay as they are. Host test. |
+| 3b | Kernel backend, under the same locks as the deferred pass: to a GPU, each page is faulted in and mapped (H3, `hmm_range_fault`) or, with `uvm_hmm_migration=1`, migrated with the H4c helpers; to the CPU, device pages in the range come back (H4e's evict helper). No VMA: `NV_ERR_INVALID_ADDRESS`. |
+| 3c | Card test (`wip-tools` case 27): `cuMemPrefetchAsync` on `malloc()` memory to the GPU and back, status and CPU-fault count, against stock first (whether stock migrates on an explicit prefetch here, given it did not on a fault). |
+
+**3a built (2026-12-15).** `VaSpace::migrate` sends a span that no UVM VA range overlaps to `Backend::hmm_migrate(dest_gpu, base, length, cpu_nid)` when the VA space has pageable access (`pageable_access`, the same test `UVM_PAGEABLE_MEM_ACCESS` answers). A span a VA range covers only in part stays `NV_ERR_INVALID_ADDRESS` (`uvm_policy.c:73-100`). The trait default answers `NV_ERR_INVALID_ADDRESS`, so on the card nothing changes until 3b; the host test is `migrate_takes_an_uncovered_span_to_hmm`. Range overlap now has one helper, `range_empty` (`uvm_va_space_range_empty`), which `uvm_api_range_type_check` also uses.
+
+For 3b, from [OGKM 615] `uvm_migrate.c:985-995` [S]: on a CDMM span (a discrete GPU, `uvm_va_space.c:845`) a GPU destination becomes the CPU when `pageable.migrations_enabled` is off (`uvm_va_space.c:205-217`: off with `uvm_disable_sam_migration` or `UVM_INIT_FLAGS_DISABLE_PAGEABLE_MIGRATIONS`; the x86-64 `UVM_CAN_USE_DEVICE_PRIVATE_MEMREMAP_PAGES()` is 1, so the hack at `:855-870` does not apply). In 3b, nvdriver's `uvm_hmm_migration=0` plays that part: with it off, a prefetch to the GPU leaves the pages in system memory and maps them for the GPU (H3) instead of migrating them.
+
+**Stock run (2026-12-15, `nvd27`, `WIP_EVIDENCE.md`):** all three prefetches answer 0, and the pages are not migrated (1 CPU fault reading back after a prefetch to the GPU and a kernel). That is stock's default, `uvm_disable_sam_migration=1` ([OGKM 615] `uvm_va_space.c:50-54`), which also explains why stock does not migrate on a GPU fault (`uvm_hmm.c:4027`).
+
+**3b part 1 built (2026-12-15).** `uvm_node.c` checks the span before the RM API lock and `nv_rs_uvm_lock`, under the bound mm's `mmap_lock`, as stock takes `mmap_lock` before the VA space lock (`uvm_migrate.c:879`). The span is valid when VMAs cover it without a gap and each passes `nv_rs_hmm_vma_check` (`uvm_is_valid_vma_range`, `uvm_policy.c:40-58`; `uvm_hmm_vma_is_valid` via `hmm_va_block_find_create`, `uvm_hmm.c:605-627`). Without a bound mm the span is invalid. `KernelUvmBackend::hmm_migrate` answers from that check: 0, or `NV_ERR_INVALID_ADDRESS`. The pages stay where they are, which is stock's default behaviour. Host fixture: `test_hmm_migrate_span`. Part 2, the eager move with `uvm_hmm_migration=1`, follows the card test of part 1.

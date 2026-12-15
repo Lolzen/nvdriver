@@ -787,6 +787,36 @@ int main(void)
 """
 
 
+SPAN_CHECKS = r"""
+/* HMM step 3b: UVM_MIGRATE's span check before the locks (one VMA, [vma_start, vma_end)) */
+static struct nv_rs_uvm_handle va;
+static struct mm_struct mm = { 1 };
+
+int main(void)
+{
+    va.mm = &mm; va.mm_alive = true;
+    vma_start = 0x7f0000000000ull; vma_end = vma_start + 0x400000;
+
+    /* covered by the VMA: valid, mmap_lock and the mm retain both given back */
+    assert(nv_rs_uvm_hmm_span_valid(&va, vma_start, 0x200000));
+    assert(nv_rs_uvm_hmm_span_valid(&va, vma_start + 0x200000, 0x200000));
+    assert(mmap_locks == 0 && va.mm_retained == 0);
+    /* past its end, before its start, empty or wrapping: invalid */
+    assert(!nv_rs_uvm_hmm_span_valid(&va, vma_start + 0x200000, 0x201000));
+    assert(!nv_rs_uvm_hmm_span_valid(&va, vma_start - 0x1000, 0x2000));
+    assert(!nv_rs_uvm_hmm_span_valid(&va, vma_start, 0));
+    assert(!nv_rs_uvm_hmm_span_valid(&va, ~0ull - 0xfff, 0x2000));
+    assert(mmap_locks == 0 && va.mm_retained == 0);
+    /* no bound mm (its mm file is gone): invalid, without taking mmap_lock */
+    va.mm_alive = false;
+    assert(!nv_rs_uvm_hmm_span_valid(&va, vma_start, 0x1000));
+    assert(mmap_locks == 0 && va.mm_retained == 0);
+    printf("HMM migrate span fixture passed\n");
+    return 0;
+}
+"""
+
+
 class HmmHostFixture(unittest.TestCase):
     def test_hmm_blocks_invalidation_and_deferred_pass(self):
         source = "\n".join((
@@ -834,6 +864,18 @@ class HmmHostFixture(unittest.TestCase):
             MIGRATION_CHECKS,
         ))
         self.assertIn("HMM migration fixture passed", run(source))
+
+    def test_hmm_migrate_span(self):
+        source = "\n".join((
+            FIXTURE,
+            definition("struct nv_rs_hmm_pte_slot {"),
+            definition("struct nv_rs_uvm_handle {"),
+            definition("struct mm_struct *nv_rs_uvm_mm_retain("),
+            definition("void nv_rs_uvm_mm_release("),
+            definition("static bool nv_rs_uvm_hmm_span_valid("),
+            SPAN_CHECKS,
+        ))
+        self.assertIn("HMM migrate span fixture passed", run(source))
 
 
 def run(source):

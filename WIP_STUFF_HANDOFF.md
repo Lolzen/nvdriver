@@ -409,6 +409,12 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-15
+- **HMM Schritt 3a + 3b Teil 1 gemergt** (`pr/uvm-hmm-h4` `ba2b0b8f`; Gate 3a Run 49432088076 grün, Gate 3b
+  Run 49433513621 grün bis auf das noch laufende `validate_all --offline`): `UVM_MIGRATE` auf einem HMM-Bereich prüft
+  dessen VMAs unter `mmap_lock` vor den Treiber-Locks (wie Stock, `uvm_migrate.c:879`) und antwortet 0 bzw.
+  `NV_ERR_INVALID_ADDRESS`; die Seiten bleiben, wo sie sind (Stock-Standard `uvm_disable_sam_migration=1`). Host-Test
+  `test_hmm_migrate_span`. **Nächster Kartentest:** `nvt27` (TTY) -> `nvrs-diag27-nomig.tar.gz`, erwartet wie Stock:
+  drei Prefetches mit Status 0, PASS, keine Xid. Teil 2 (sofortiges Verschieben mit `uvm_hmm_migration=1`) danach.
 - **HMM Schritt 3a gebaut** (`pr/uvm-hmm-h4` `b2064f79`, Gate auf `review/uvm-hmm-h4` `30672696` gestartet):
   `UVM_MIGRATE` reicht einen von keinem VA-Bereich überdeckten Bereich an `Backend::hmm_migrate` weiter, wenn der
   VA-Space pageable Zugriff hat; Kernel unverändert bis 3b (Standard `INVALID_ADDRESS`). Host-Test

@@ -75,6 +75,7 @@ unsafe extern "C" {
     fn nv_rs_uvm_insert_page(vma: *mut c_void, addr: u64, cpu_ptr: *mut c_void) -> i32;
     fn nv_rs_uvm_kvzalloc(size: usize) -> *mut c_void;
     fn nv_rs_uvm_hmm_tree_gone(gpu_id: u32, root_phys: u64);
+    fn nv_rs_uvm_hmm_migrate_span_valid() -> bool;
     fn nv_rs_uvm_kvfree(ptr: *mut c_void);
     fn nv_rs_uvm_cond_resched();
     fn nv_rs_rmapi_os_page_dma_batch(
@@ -2688,6 +2689,27 @@ impl Backend for KernelUvmBackend {
             unsafe { rmapi_node::flush_gpu_tlb(tree.gpu_id, tree.root_phys) };
         }
         Ok(())
+    }
+
+    /// HMM step 3b, part 1: uvm_node.c checked the span's VMAs under mmap_lock before the locks
+    /// (`nv_rs_uvm_hmm_span_valid`). The pages stay where they are, as in stock with its default
+    /// `uvm_disable_sam_migration=1` ([OGKM 615] `uvm_va_space.c:50-54`): `pageable.migrations_enabled`
+    /// is off, a GPU destination becomes the CPU (`uvm_migrate.c:985-995`), and making system pages
+    /// resident on the CPU selects nothing (`uvm_hmm.c:3319-3390`, `MIGRATE_VMA_SELECT_DEVICE_*`
+    /// only). The GPU maps them on its next fault (H3). With `uvm_hmm_migration=1` the pages still
+    /// move only on a fault (H4c) or a CPU access (H4d); the eager move is part 2.
+    fn hmm_migrate(
+        &mut self,
+        _dest_gpu: Option<u64>,
+        _base: u64,
+        _length: u64,
+        _cpu_nid: i32,
+    ) -> Result<NvStatus, Unavailable> {
+        Ok(if unsafe { nv_rs_uvm_hmm_migrate_span_valid() } {
+            status::OK
+        } else {
+            status::INVALID_ADDRESS
+        })
     }
 }
 
