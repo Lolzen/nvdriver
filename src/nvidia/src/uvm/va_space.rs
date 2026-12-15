@@ -1082,8 +1082,10 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
     /// - the mm is released (`UVM_VA_SPACE_MM_STATE_RELEASED`): `UVM_MM_INITIALIZE` and
     ///   `UVM_REGISTER_GPU_VASPACE` answer `NV_ERR_PAGE_TABLE_NOT_AVAIL` from then on.
     ///
-    /// Not done here, and why: the replayable fault buffers are not flushed and nothing waits for
-    /// retainers, because no fault or worker path takes the mm before H3 (`reports/hmm-rea` §10);
+    /// Not done here, and why: the kernel side (`uvm_node.c`, the mm file's release) waits for the
+    /// mm's last retainer, which every deferred pageable fault is, and a fault fetched after the mm
+    /// was released finds no mm and is cancelled, so the replayable fault buffers are not flushed
+    /// (`reports/hmm-rea` §10);
     /// `nvUvmInterfaceUnsetPageDirectory` is left to the GPU VA space's destruction, since it has no
     /// effect on accesses outside MPS (the comment at the call), and these VA spaces are not MPS
     /// servers ([`Self::mm_enabled`]).

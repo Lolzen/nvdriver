@@ -364,8 +364,6 @@ pub(crate) fn link(g: &mut Ga10xGpu) {
         );
         return;
     }
-    // stock's batch size and BATCH_FLUSH replay policy (uvm_gpu_replayable_faults.c:72-83)
-    e.ring.batch_flush = true;
     link_shadow(g, e, &static_info);
     unsafe { nv_rs_uvm_fault_poll_start() };
 }

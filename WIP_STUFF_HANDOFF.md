@@ -409,8 +409,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-15
-- **Fault-Batching wie Stock gemergt** (`pr/uvm-hmm-h4` `48ea87fc`, Gate auf `review/uvm-hmm-h4` `9c3443b5` läuft
-  noch; auf Wunsch des Nutzers vorab gemergt): GA10x-Ring holt bis zu 256 Einträge pro Batch, leert den Puffer vor dem
+- **Fault-Batching wie Stock gemergt** (`pr/uvm-hmm-h4` `48ea87fc`; Gate `9c3443b5` rot: der größere Ring machte die
+  GV100-Kopien zu `memcpy`-Aufrufen, behoben in `a186c5ed` (Policy aus `regs` abgeleitet), neues Gate auf `44d0c1ef`
+  läuft): GA10x-Ring holt bis zu 256 Einträge pro Batch, leert den Puffer vor dem
   Replay (`BATCH_FLUSH`, über `r620_faults::Ring::flush`), der Fault-Worker bedient bis zu 20 Batches am Stück, volle
   Deferred-Queue bricht nicht mehr ab, die zwei Batch-Logzeilen sind gedrosselt (nvdiag 26 zählt sie: nur noch
   Untergrenze). V100-Ring unverändert. `reports/hmm-rea` §15. **Nächster Kartentest:** `nvt27` (TTY), erwartet PASS und
