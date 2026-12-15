@@ -409,6 +409,10 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **HMM 2b, Diagnose gemergt** (`6b7c5fb1`, Gate grün Run 49428432622): `nvt24` auf `d6ef6701` meldete den
+  Schattenpuffer an, reichte aber keinen Fault zurück und zeigte keine Xid. `MMU_FAULT_QUEUED` hinterlässt jetzt
+  `gmc: MMU_FAULT_QUEUED (shadow GET, PUT, reported so far)`. Nächster Lauf `nvt24`: keine Zeile = GSP-RM meldet nichts;
+  PUT == GET = meldet, reiht aber nichts ein; PUT > GET ohne Meldung = Fehler beim Auslesen bei uns.
 - **HMM 2b, Allokator-Fix gemergt** (`833ab7d1`, Gate grün Run 49425170618): `nvt24` auf `da96f1cd` scheiterte an der
   1-MiB-Grenze von `nv_rs_uvm_alloc_fault_buffer` (Schattenpuffer AD102 0x221000 Bytes, `-EINVAL`). Grenze jetzt 3000
   Seiten. Nächster Kartentest: `nvt24` erneut (erwartet `shadow buffer registered`, `non-replayable fault reported`,

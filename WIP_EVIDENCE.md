@@ -55,6 +55,15 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[HW] `nvt24` auf `d6ef6701` (HMM 2b mit Allokator-Fix), Konsole:** `shadow buffer registered (DMA address, bytes,
+  capacity) cd400000 221000 11061` (24,4 s); `hmm_check` PASS, read-only 700, `cuda_basic` rc 0, Taint 12288, Fall OK.
+  Aber kein `non-replayable fault reported` und keine Xid-Zeile; ein `RC_TRIGGERED` (Typ 0x1f) wie zuvor. Ob GSP-RM
+  etwas einreihte, zeigt das Log nicht (`MMU_FAULT_QUEUED` war stumm): Diagnosezeile `6b7c5fb1`, hier gemergt
+  ([OFF] Gate grün Run 49428432622). Quelle: `nvrs-tty24.tar.gz`.
+- **[HW] nvdiag 26 ohne Migration (`nvt26n`, `d6ef6701`):** `hmm_migrate_check` und `hmm_check` PASS,
+  `CPU faults while reading back: 0 -> not migrated`, keine Xid, Taint 12288, kein WARN. Gleiches Verhalten wie Stock
+  (dort ebenfalls nicht migriert). Quelle: `nvrs-diag26-nomig.tar.gz`. (Das zugleich geschickte Stock-Archiv ist
+  der schon erfasste zweite Stock-Lauf.)
 - **[HW] `nvt24` auf `da96f1cd` (HMM 2b-1/2b-2), Konsole:** `hmm_check` PASS, read-only 700, `cuda_basic` rc 0, Taint
   12288, Fall OK. **2b nicht wirksam:** `non-replayable faults: shadow buffer not allocated (queue error, buffer error,
   bytes) 0 -22 221000` (28,8 s): der AD102-Schattenpuffer ist 0x221000 Bytes, der Allokator nahm höchstens 1 MiB. Daher
