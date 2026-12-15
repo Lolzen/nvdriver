@@ -566,6 +566,21 @@ pub trait Backend {
     ) -> Result<(), Unavailable> {
         Ok(())
     }
+    /// `UVM_MIGRATE` of an HMM span (`uvm_hmm_migrate_ranges`, [OGKM 615] `uvm_hmm.c:3464-3520`):
+    /// `[base, base + length)` overlaps no UVM VA range and the VA space has pageable access. The
+    /// destination is the GPU VA space token `dest_gpu`, or the CPU (`None`, NUMA node `cpu_nid`,
+    /// -1 for any). The backend owns the mm: a span not wholly covered by VMAs is
+    /// `NV_ERR_INVALID_ADDRESS` (`uvm_api_range_type_check`, `uvm_policy.c:75`). Without HMM
+    /// migration support the span stays unreachable, as before.
+    fn hmm_migrate(
+        &mut self,
+        _dest_gpu: Option<u64>,
+        _base: u64,
+        _length: u64,
+        _cpu_nid: i32,
+    ) -> Result<NvStatus, Unavailable> {
+        Ok(status::INVALID_ADDRESS)
+    }
     /// Release a 32-bit UVM semaphore in a semaphore pool (`uvm_migrate.c:semaphore_release`).
     fn semaphore_pool_release(
         &mut self,
@@ -2627,15 +2642,19 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
         let Some(last) = base.checked_add(length - 1) else {
             return ApiRangeType::Invalid;
         };
-        let has_overlap = self.ranges[..self.range_count]
-            .iter()
-            .flatten()
-            .any(|r| r.start <= last && base <= r.end);
-        if !has_overlap && ats_enabled {
+        if self.range_empty(base, last) && ats_enabled {
             ApiRangeType::Ats
         } else {
             ApiRangeType::Invalid
         }
+    }
+
+    /// `uvm_va_space_range_empty`: no UVM VA range overlaps `[base, last]`.
+    fn range_empty(&self, base: u64, last: u64) -> bool {
+        !self.ranges[..self.range_count]
+            .iter()
+            .flatten()
+            .any(|r| r.start <= last && base <= r.end)
     }
 
     /// True iff `[base, base + length - 1]` is valid, page-aligned, and completely covered
@@ -2939,10 +2958,20 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
             }
             None
         };
-        if length > 0 {
-            if !self.is_managed_range(base, length) {
+        if length > 0 && !self.is_managed_range(base, length) {
+            // uvm_api_range_type_check ([OGKM 615] `uvm_policy.c:73-90`, 580 `:73-92`): a span no VA
+            // range overlaps is HMM's on a VA space with pageable access (CDMM on a discrete GPU),
+            // and uvm_migrate takes it to uvm_hmm_migrate_ranges (`uvm_migrate.c:551-555`) in one
+            // pass (`:649`); a partly covered span stays NV_ERR_INVALID_ADDRESS.
+            if !self.pageable_access(environment) || !self.range_empty(base, base + length - 1) {
                 return Ok(status::INVALID_ADDRESS);
             }
+            let st =
+                backend.hmm_migrate(dest_gpu.map(|(_, token)| token), base, length, cpu_nid)?;
+            if st != status::OK {
+                return Ok(st);
+            }
+        } else if length > 0 {
             let end = base + length - 1;
             let dest_proc = match dest_gpu {
                 Some((gpu_id, _)) => ProcessorId::Gpu(gpu_id),

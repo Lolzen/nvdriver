@@ -421,6 +421,18 @@ impl Backend for Mock {
             format!("semaphore_pool_release {addr:x} {payload:#x}"),
         ))
     }
+    fn hmm_migrate(
+        &mut self,
+        dest_gpu: Option<u64>,
+        base: u64,
+        length: u64,
+        cpu_nid: i32,
+    ) -> Result<NvStatus, Unavailable> {
+        Ok(self.step(
+            "hmm_migrate",
+            format!("hmm_migrate {dest_gpu:x?} {base:x} {length:x} {cpu_nid}"),
+        ))
+    }
     fn unmap_sked_reflected(
         &mut self,
         token: u64,
@@ -6230,4 +6242,96 @@ fn environment_is_limited_to_the_implemented_hmm_steps() {
         );
         assert_eq!((result, block[0]), (0, expected));
     }
+}
+
+/// `UVM_MIGRATE` on a span no UVM VA range overlaps: HMM's with pageable access
+/// (`uvm_api_range_type_check`, [OGKM 615] `uvm_policy.c:73-90`; `uvm_migrate.c:551-555`),
+/// `NV_ERR_INVALID_ADDRESS` without it, and a partly covered span is never HMM's.
+#[test]
+fn migrate_takes_an_uncovered_span_to_hmm() {
+    fn migrate(
+        environment: &Environment,
+        file: &mut TestFile,
+        mock: &mut Mock,
+        base: u64,
+        length: u64,
+    ) -> u32 {
+        call_in(
+            environment,
+            file,
+            mock,
+            ioctl::UVM_MIGRATE,
+            &[
+                (0, &base.to_le_bytes()),
+                (8, &length.to_le_bytes()),
+                (16, &CPU_UUID),
+                (0x34, &(-1i32).to_le_bytes()),
+            ],
+        )
+        .0
+    }
+    fn hmm_calls(mock: &mut Mock) -> Vec<String> {
+        mock.taken()
+            .into_iter()
+            .filter(|e| e.starts_with("hmm_migrate"))
+            .collect()
+    }
+
+    // without pageable access the span stays unreachable and the backend is not asked
+    let mut file = TestFile::open();
+    let mut mock = Mock::default();
+    assert_eq!(
+        call_in(&ENV, &mut file, &mut mock, ioctl::UVM_INITIALIZE, &[]).0,
+        0
+    );
+    assert_eq!(
+        migrate(&ENV, &mut file, &mut mock, 0x1000_0000, 0x20_0000),
+        status::INVALID_ADDRESS.0
+    );
+    assert!(hmm_calls(&mut mock).is_empty());
+
+    // with it, the backend migrates the span to the CPU, any NUMA node
+    let mut file = TestFile::open();
+    let mut mock = Mock::default();
+    assert_eq!(
+        call_in(&MM_ENV, &mut file, &mut mock, ioctl::UVM_INITIALIZE, &[]).0,
+        0
+    );
+    assert_eq!(
+        migrate(&MM_ENV, &mut file, &mut mock, 0x1000_0000, 0x20_0000),
+        0
+    );
+    assert_eq!(
+        hmm_calls(&mut mock),
+        ["hmm_migrate None 10000000 200000 -1"]
+    );
+
+    // the backend's status is the ioctl's (no VMA there: NV_ERR_INVALID_ADDRESS)
+    mock.fail = Some(("hmm_migrate", status::INVALID_ADDRESS));
+    assert_eq!(
+        migrate(&MM_ENV, &mut file, &mut mock, 0x1000_0000, 0x20_0000),
+        status::INVALID_ADDRESS.0
+    );
+    mock.fail = None;
+    let _ = mock.taken();
+
+    // a managed range takes its own path; a span it covers only in part is no HMM span
+    let vma = Vma {
+        start: 0x4000_0000,
+        end: 0x4020_0000,
+        offset: 0x4000_0000,
+        shared_rw: true,
+        same_mm: true,
+    };
+    assert_eq!(file.mmap(&MM_ENV, &mut mock, &vma).unwrap(), 0);
+    assert_eq!(
+        migrate(&MM_ENV, &mut file, &mut mock, 0x4000_0000, 0x20_0000),
+        0
+    );
+    assert!(hmm_calls(&mut mock).is_empty());
+    assert_eq!(
+        migrate(&MM_ENV, &mut file, &mut mock, 0x3ff0_0000, 0x20_0000),
+        status::INVALID_ADDRESS.0
+    );
+    assert!(hmm_calls(&mut mock).is_empty());
 }
