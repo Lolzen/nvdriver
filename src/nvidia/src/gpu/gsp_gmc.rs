@@ -2269,6 +2269,13 @@ pub mod rm_layout {
     pub fn channel_group_alloc_bytes() -> usize {
         rm().channel_group_alloc_bytes as usize
     }
+    /// Offset of `NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS.internalFlags`, the struct's last field where it has one
+    /// (`nvos.h`: 615.71.09 +24 of 28 after `reserved`; 620.85.02 and 621.73.03 +28 of 32 after `reserved2`); `None`
+    /// for 580's 20-byte struct, which ends with `bIsCallingContextVgpuPlugin`.
+    pub fn channel_group_internal_flags() -> Option<usize> {
+        let n = channel_group_alloc_bytes();
+        (n >= 28).then(|| n - 4)
+    }
 
     /// The fields of `NV_CHANNEL_ALLOC_PARAMS` the kernel side reads or fills, by offset. 615.71.09 inserts
     /// `hHandleVASpace` (+0x20) after `hVASpace`, which moves everything from `hUserdMemory` on by 4 and, from the

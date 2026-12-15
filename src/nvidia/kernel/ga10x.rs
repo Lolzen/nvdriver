@@ -2460,6 +2460,7 @@ impl Ga10xGpu {
         if self.hmm_ce.is_busy() {
             let _ = crate::ga10x_kchan::release(self, &crate::ga10x_kchan::HMM_CE);
         }
+        self.hmm_ce.build_error = 0;
         crate::ga10x_objects::release_all(self);
         for i in [3usize, 4, 5, 6, 10, 11] {
             let (pa, sz) = (self.gr_global_pa[i], self.gr_global_size[i]);
