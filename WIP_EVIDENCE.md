@@ -55,6 +55,11 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[HW] `nvt24` auf `da96f1cd` (HMM 2b-1/2b-2), Konsole:** `hmm_check` PASS, read-only 700, `cuda_basic` rc 0, Taint
+  12288, Fall OK. **2b nicht wirksam:** `non-replayable faults: shadow buffer not allocated (queue error, buffer error,
+  bytes) 0 -22 221000` (28,8 s): der AD102-Schattenpuffer ist 0x221000 Bytes, der Allokator nahm höchstens 1 MiB. Daher
+  wie vorher: ein `RC_TRIGGERED` (Typ 0x1f), keine Xid-Zeile; „GMCAPI event not handled“ für `MMU_FAULT_QUEUED` ist weg.
+  Fix `833ab7d1` (Grenze 3000 Seiten), [OFF] Gate grün Run 49425170618, hier gemergt. Quelle: `nvrs-tty24.tar.gz`.
 - **Struktureller Bruch:** `pr/uvm-hmm-h4` `89eb0123` gemergt (HMM 2b: Schattenpuffer für nicht wiederholbare Faults,
   nur mit `ga10x_replayable_faults=1`). GSP-RM schreibt ab jetzt in einen Puffer, den nvdriver ausliest; [OFF] Gate grün
   Run 49422345480. Kein [HW]-Beleg; Probe `nvt24`.

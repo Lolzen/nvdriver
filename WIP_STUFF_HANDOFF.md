@@ -409,6 +409,10 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **HMM 2b, Allokator-Fix gemergt** (`833ab7d1`, Gate grün Run 49425170618): `nvt24` auf `da96f1cd` scheiterte an der
+  1-MiB-Grenze von `nv_rs_uvm_alloc_fault_buffer` (Schattenpuffer AD102 0x221000 Bytes, `-EINVAL`). Grenze jetzt 3000
+  Seiten. Nächster Kartentest: `nvt24` erneut (erwartet `shadow buffer registered`, `non-replayable fault reported`,
+  eine Xid 31).
 - **HMM Schritt 2b-1/2b-2 gemergt** (`pr/uvm-hmm-h4` `89eb0123`, Gate grün Run 49422345480 auf `fc837b0f`): mit
   `ga10x_replayable_faults=1` meldet nvdriver den Schattenpuffer für nicht wiederholbare Faults bei GSP-RM an
   (`REGISTER_CLIENT_SHADOW_FAULT_BUFFER`), der Fault-Worker leert ihn und meldet jeden Fault mit
