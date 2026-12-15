@@ -54,6 +54,16 @@ für `wip-stuff2`.
 
 ## 2. Log (neueste oben)
 
+### 2026-12-15
+- **[HW] nvdiag 27 unter Stock (`nvd27`, Repo `0d5328a9`, Stock 615.71.09):** `hmm_prefetch_check` RESULT PASS,
+  Taint 12288 vorher/nachher, keine Xid, kein WARN. Alle drei Prefetches antworten `status 0, sync 0`: zur GPU auf
+  CPU-beschriebenen Speicher (danach beim Rücklesen 1 CPU-Fault -> **nicht migriert**), zurück zur CPU (0 Faults), und
+  auf unberührten Speicher mit anschließendem GPU-Schreiben (Werte stimmen). Erklärung [S]: OGKM 615
+  `uvm_va_space.c:50-54` `uvm_disable_sam_migration` steht standardmäßig auf `true`, damit ist
+  `pageable.migrations_enabled` aus (`:205-217`); `UVM_MIGRATE` lenkt ein GPU-Ziel auf die CPU um
+  (`uvm_migrate.c:985-995`) und der Fault-Pfad bleibt im Systemspeicher (`uvm_hmm.c:4027`). Das beantwortet die offene
+  Frage aus den nvd26-Läufen. Quelle: `nvrs-diag27-stock.tar.gz`.
+
 ### 2026-12-14
 - **Probe für HMM Schritt 3 angelegt, noch kein Lauf:** nvdiag 27 (`nvd27` unter Stock zuerst, `nvt27`/`nvt27m` unter
   nvidia_rs), `wip-tools` `8a0230d9`.

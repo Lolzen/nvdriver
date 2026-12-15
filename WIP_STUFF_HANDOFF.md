@@ -408,6 +408,17 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 
 ## 9. Logbuch (neueste oben)
 
+### 2026-12-15
+- **HMM Schritt 3a gebaut** (`pr/uvm-hmm-h4` `b2064f79`, Gate auf `review/uvm-hmm-h4` `30672696` gestartet):
+  `UVM_MIGRATE` reicht einen von keinem VA-Bereich überdeckten Bereich an `Backend::hmm_migrate` weiter, wenn der
+  VA-Space pageable Zugriff hat; Kernel unverändert bis 3b (Standard `INVALID_ADDRESS`). Host-Test
+  `migrate_takes_an_uncovered_span_to_hmm`.
+- **`nvd27` unter Stock ausgewertet** (`WIP_EVIDENCE.md` 2026-12-15): Stock antwortet auf Prefetch zur GPU mit 0 und
+  migriert nicht, weil `uvm_disable_sam_migration` standardmäßig `true` ist. Für 3b heißt das: mit
+  `uvm_hmm_migration=0` (unser Standard, entspricht Stock) wird ein GPU-Ziel wie bei Stock zur CPU umgelenkt;
+  nur mit `uvm_hmm_migration=1` wird wirklich migriert. `UVM_INIT_FLAGS_DISABLE_PAGEABLE_MIGRATIONS` (0x1) schaltet
+  es pro VA-Space ebenfalls ab.
+
 ### 2026-12-14
 - **HMM Schritt 3 geplant** (`reports/hmm-rea` §14, `pr/uvm-hmm-h4` `b338d97e`): `UVM_MIGRATE` antwortet heute für
   Nicht-Managed-Bereiche `NV_ERR_INVALID_ADDRESS`; Stock geht für HMM über `uvm_hmm_migrate_ranges`. Neuer Fall
