@@ -78,6 +78,10 @@ struct Shadow {
     gsp_holds: bool,
     /// The queue header held what neither side writes (`nr::Popped::Corrupt`): not read again.
     corrupt: bool,
+    /// Faults popped and reported so far (diagnostics).
+    reported: u64,
+    /// The GPU's PCI handle (`Ga10xGpu::pci`), to find the buffer from GSP-RM's event handling.
+    pci: *mut c_void,
 }
 
 impl Shadow {
@@ -93,6 +97,8 @@ impl Shadow {
             capacity: 0,
             gsp_holds: false,
             corrupt: false,
+            reported: 0,
+            pci: ptr::null_mut(),
         }
     }
 
@@ -387,6 +393,7 @@ fn link_shadow(g: &mut Ga10xGpu, e: &mut Entry, info: &GmmuStaticInfo) {
     };
     sh.bytes = bytes;
     sh.capacity = geo.capacity;
+    sh.pci = g.pci;
     if rq != 0 || rb != 0 || sh.q_cpu.is_null() || sh.cpu.is_null() || sh.dma % u64::from(page) != 0 {
         ga10x_gsp::error(
             g.pci,
@@ -450,6 +457,23 @@ fn link_shadow(g: &mut Ga10xGpu, e: &mut Entry, info: &GmmuStaticInfo) {
     }
 }
 
+/// GET and PUT of the shadow queue of the GPU behind `pci`, and the free running count of faults reported from it, for
+/// the note `MMU_FAULT_QUEUED` leaves (`ga10x_gsp`): whether GSP-RM queued anything is otherwise invisible. `None`
+/// without a registered buffer. The caller holds the RM API node lock.
+pub(crate) fn shadow_indices(pci: *mut c_void) -> Option<(u64, u64, u64)> {
+    // by the GPU's PCI handle recorded at registration: the caller is inside that GPU's GSP-RM, so its `Ga10xGpu`
+    // is not borrowed again here
+    let e = table().iter().find(|e| {
+        e.gpu_id != 0 && !pci.is_null() && e.nr.pci == pci && e.nr.gsp_holds && !e.nr.q_cpu.is_null()
+    })?;
+    let mut m = ShadowMem(&e.nr);
+    Some((
+        nr::QueueMem::rd64(&mut m, nr::QUEUE_GET),
+        nr::QueueMem::rd64(&mut m, nr::QUEUE_PUT),
+        e.nr.reported,
+    ))
+}
+
 /// UVM's non-replayable pass for one GPU (`uvm_parent_gpu_service_non_replayable_fault_buffer`, uvm_gpu_non_replayable_faults.c:835):
 /// every fault GSP-RM queued is popped and reported back with `REPORT_NON_REPLAYABLE_FAULT`
 /// (`schedule_kill_channel`, :548-575 -> `kill_channel_delayed`, :526-540), on which GSP-RM RCs the channel and logs
@@ -481,6 +505,7 @@ fn drain_shadow(g: &mut Ga10xGpu, e: &mut Entry) {
                     let _ = fw::wr32(&mut params, 4 * i, *w);
                 }
                 let st = g.internal_control_status(nr::REPORT_NON_REPLAYABLE_CMD, &mut params);
+                e.nr.reported = e.nr.reported.wrapping_add(1);
                 ga10x_gsp::note(
                     g.pci,
                     b"non-replayable fault reported (status, w0, w1, w2)\0",
