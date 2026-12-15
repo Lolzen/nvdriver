@@ -409,6 +409,11 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-14
+- **HMM 2b abgeschlossen bis auf einen REA-Punkt:** Schattenpuffer angemeldet und geleert (für CE/PBDMA-Faults, die
+  GSP-RM übergibt); der read-only-Fault bleibt GSP-RMs eigener (`MMU_FAULT_QUEUED` mit GET = PUT = 0, dann RC).
+  Warum GSP-RM unter nvidia_rs kein `OS_ERROR_LOG` schickt (Stock: eine Xid-31-Zeile), braucht REA der geschlossenen
+  GSP-RM-Firmware (`reports/hmm-rea` §13.4, `8b8f35f6`). Funktional gleich Stock (ein RC, CUDA 700). Weiter mit
+  HMM Schritt 3 (`UVM_MIGRATE` auf HMM-Bereichen); 2b-3 später.
 - **HMM 2b, Diagnose gemergt** (`6b7c5fb1`, Gate grün Run 49428432622): `nvt24` auf `d6ef6701` meldete den
   Schattenpuffer an, reichte aber keinen Fault zurück und zeigte keine Xid. `MMU_FAULT_QUEUED` hinterlässt jetzt
   `gmc: MMU_FAULT_QUEUED (shadow GET, PUT, reported so far)`. Nächster Lauf `nvt24`: keine Zeile = GSP-RM meldet nichts;

@@ -55,6 +55,11 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-14
+- **[HW] `nvt24` auf `d69b9776` (Diagnose `MMU_FAULT_QUEUED`), Konsole:** `shadow buffer registered` (1139,0 s); beim
+  read-only-Test `gmc: MMU_FAULT_QUEUED (shadow GET, PUT, reported so far) 0 0 0` (1168,940 s), 1 ms später
+  `GSP-RM: RC triggered ... 1f`. GSP-RM kündigt an, reiht aber nichts ein (den GR-Fault behandelt es selbst); keine
+  Xid-Zeile. `hmm_check` PASS, read-only 700, Fall OK. Offen als REA-Punkt (`reports/hmm-rea` §13.4): unter Stock
+  schickt GSP-RM für dieses RC `OS_ERROR_LOG` (die Xid-Zeile), unter nvidia_rs nicht. Quelle: `nvrs-tty24.tar.gz`.
 - **[HW] `nvt24` auf `d6ef6701` (HMM 2b mit Allokator-Fix), Konsole:** `shadow buffer registered (DMA address, bytes,
   capacity) cd400000 221000 11061` (24,4 s); `hmm_check` PASS, read-only 700, `cuda_basic` rc 0, Taint 12288, Fall OK.
   Aber kein `non-replayable fault reported` und keine Xid-Zeile; ein `RC_TRIGGERED` (Typ 0x1f) wie zuvor. Ob GSP-RM
