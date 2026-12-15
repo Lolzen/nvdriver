@@ -584,10 +584,13 @@ pub struct BatchTally {
     pub already_mapped: u32,
     pub cancelled: u32,
     pub deferred: u32,
-    /// The batch's fetched entries (`num_cached_faults`) and how many of them merged into another
-    /// (`num_duplicate_faults`), for the [`ReplayableFaultRing::batch_flush`] policy's flush mode.
-    pub raw_fetched: u32,
-    pub duplicates: u32,
+    /// More than [`REPLAY_UPDATE_PUT_RATIO`] percent of the batch's entries merged into another
+    /// (`num_duplicate_faults` against `num_cached_faults`): the [`ReplayableFaultRing::batch_flush`]
+    /// flush reads PUT again (`UVM_GPU_BUFFER_FLUSH_MODE_UPDATE_PUT`, uvm_gpu_replayable_faults.c:2985-2990).
+    /// A `bool`, so the ring keeps its size and its copies stay plain moves.
+    ///
+    /// [`REPLAY_UPDATE_PUT_RATIO`]: super::r620_service::REPLAY_UPDATE_PUT_RATIO
+    pub flush_update_put: bool,
     pub first_cancelled: Option<CoalescedFault>,
     single_pdb: Option<u64>,
     multi_pdb: bool,
@@ -767,16 +770,6 @@ pub struct ReplayableFaultRing {
     /// The batch whose deferred faults are outstanding: nothing is fetched, replayed or
     /// cancelled until [`Self::complete_deferred`].
     pub held_batch: Option<BatchTally>,
-    /// Stock's batching ([OGKM 615] `uvm_gpu_replayable_faults.c`): a batch fetches up to
-    /// `uvm_perf_fault_batch_count` entries ([`r620_faults::MAX_BATCH`], :72-77, which the
-    /// caller's scratch must hold), and with `UVM_PERF_FAULT_REPLAY_POLICY_BATCH_FLUSH` (the
-    /// default, :80) the entries left in the buffer are discarded before the replay
-    /// (`fault_buffer_flush_locked`, :600-658, from the service loop at :2984-2998), so stale
-    /// duplicates of serviced faults are not serviced again; a fault still unresolved comes back
-    /// with the replay. Off: a batch is `8 * scratch.len()` entries and nothing is flushed.
-    ///
-    /// [`r620_faults::MAX_BATCH`]: super::r620_faults::MAX_BATCH
-    pub batch_flush: bool,
 }
 
 impl Default for ReplayableFaultRing {
@@ -806,8 +799,24 @@ impl ReplayableFaultRing {
             pending_cancel_count: 0,
             pending_first_cancelled: None,
             held_batch: None,
-            batch_flush: false,
         }
+    }
+
+    /// Stock's batching ([OGKM 615] `uvm_gpu_replayable_faults.c`), on the GSP-owned ring
+    /// ([`Self::attach_gsp_owned`], the GA10x path): a batch fetches up to
+    /// `uvm_perf_fault_batch_count` entries ([`r620_faults::MAX_BATCH`], :72-77, which the
+    /// caller's scratch must hold), and with `UVM_PERF_FAULT_REPLAY_POLICY_BATCH_FLUSH` (the
+    /// default, :80) the entries left in the buffer are discarded before the replay
+    /// (`fault_buffer_flush_locked`, :600-658, from the service loop at :2984-2998), so stale
+    /// duplicates of serviced faults are not serviced again; a fault still unresolved comes back
+    /// with the replay. The GV100 ring keeps a batch of `8 * scratch.len()` entries without a
+    /// flush until it is measured on that card. Derived from [`Self::regs`] rather than kept in a
+    /// field: the ring is copied by value on the GV100 path, and a larger ring makes those copies
+    /// `memcpy` calls, which the kernel object must not make.
+    ///
+    /// [`r620_faults::MAX_BATCH`]: super::r620_faults::MAX_BATCH
+    pub const fn batch_flush(&self) -> bool {
+        matches!(self.regs, RingRegs::Vf)
     }
 
     fn record_pending_replay_pdb(&mut self, pdb_phys: Option<u64>, multi_pdb: bool) {
@@ -1096,7 +1105,7 @@ impl ReplayableFaultRing {
                 first_cancelled: None,
             });
         }
-        let max_raw = if self.batch_flush {
+        let max_raw = if self.batch_flush() {
             super::r620_faults::MAX_BATCH as u32
         } else {
             (scratch.len() as u32).saturating_mul(8).max(16)
@@ -1121,11 +1130,13 @@ impl ReplayableFaultRing {
             });
         }
 
+        let duplicates = fetched
+            .raw_fetched
+            .saturating_sub(fetched.coalesced_count as u32);
         let mut tally = BatchTally {
-            raw_fetched: fetched.raw_fetched,
-            duplicates: fetched
-                .raw_fetched
-                .saturating_sub(fetched.coalesced_count as u32),
+            flush_update_put: u64::from(duplicates) * 100
+                > u64::from(fetched.raw_fetched)
+                    * u64::from(super::r620_service::REPLAY_UPDATE_PUT_RATIO),
             ..BatchTally::default()
         };
         for fault in &scratch[..fetched.coalesced_count] {
@@ -1189,12 +1200,8 @@ impl ReplayableFaultRing {
         ring: &mut [[u32; 8]],
         tally: &BatchTally,
     ) -> Result<(ReplayType, u32, Option<CoalescedFault>), NvStatus> {
-        if self.batch_flush && tally.cancelled == 0 {
-            // UPDATE_PUT past REPLAY_UPDATE_PUT_RATIO percent duplicates, else CACHED_PUT (:2985-2990)
-            let update_put = u64::from(tally.duplicates) * 100
-                > u64::from(tally.raw_fetched)
-                    * u64::from(super::r620_service::REPLAY_UPDATE_PUT_RATIO);
-            self.flush_entries(io, ring, update_put)?;
+        if self.batch_flush() && tally.cancelled == 0 {
+            self.flush_entries(io, ring, tally.flush_update_put)?;
         }
         // Record required MMU replay/cancel work BEFORE issuing hardware writes so a
         // FIFO, ACK, or FB-flush timeout retains the unfinished replay/cancel steps for
@@ -1743,24 +1750,20 @@ mod tests {
         assert!(gpu.writes.contains(&(FB_FLUSH_REG, 1)));
     }
 
-    /// With `batch_flush` the entries a batch left in the buffer are discarded before its replay
-    /// (stock's `BATCH_FLUSH` policy, `fault_buffer_flush_locked`); without it they stay for the
-    /// next batch.
+    /// On the GSP-owned ring ([`ReplayableFaultRing::batch_flush`]) the entries a batch left in the
+    /// buffer are discarded before its replay (stock's `BATCH_FLUSH` policy,
+    /// `fault_buffer_flush_locked`); on the GV100 ring they stay for the next batch.
     #[test]
     fn batch_flush_discards_what_the_batch_left_before_the_replay() {
         struct MapAll;
         impl FaultPageMapper for MapAll {
             fn map_fault_page(&mut self, _: &CoalescedFault) -> FaultMapResult {
                 FaultMapResult::Mapped {
-                    pdb_phys: 0x0000_0001_a000_0000,
+                    pdb_phys: 0x1_0000_0000,
                 }
             }
         }
-        for flush in [false, true] {
-            let mut gpu = MockGpu::new();
-            let mut ring_state = ReplayableFaultRing::new();
-            ring_state.enable(&mut gpu, 0x5000_0000, 8, false).unwrap();
-            ring_state.batch_flush = flush;
+        fn five_faults() -> [[u32; 8]; 8] {
             let mut buf = [[0u32; 8]; 8];
             for (i, entry) in buf[..5].iter_mut().enumerate() {
                 *entry = make_pkt(
@@ -1771,39 +1774,62 @@ mod tests {
                     true,
                 );
             }
-            gpu.put = 5;
-            gpu.writes.clear();
-
-            // a scratch of two: the batch ends after two distinct faults
-            let mut scratch = [CoalescedFault::empty(); 2];
-            let out = ring_state
-                .service_batch(&mut gpu, &mut buf, &mut scratch, &mut MapAll)
-                .unwrap();
-            assert_eq!(
-                (out.raw_fetched, out.pages_mapped, out.replay_issued),
-                (2, 2, ReplayType::Start)
-            );
-            let left = buf[2..5]
+            buf
+        }
+        fn left(buf: &[[u32; 8]; 8]) -> usize {
+            buf[2..5]
                 .iter()
                 .filter(|e| FaultPacket::is_valid_raw(e))
-                .count();
-            if flush {
-                assert_eq!((left, ring_state.cached_get), (0, 5));
-                let get = gpu
-                    .writes
-                    .iter()
-                    .position(|w| *w == (FAULT_BUFFER_GET, 5))
-                    .unwrap();
-                let replay = gpu
-                    .writes
-                    .iter()
-                    .position(|w| *w == (MMU_INVALIDATE, 0x8000_00c9))
-                    .unwrap();
-                assert!(get < replay, "the flush comes before the replay");
-            } else {
-                assert_eq!((left, ring_state.cached_get), (3, 2));
-            }
+                .count()
         }
+        // a scratch of two: each batch ends after two distinct faults
+        let mut scratch = [CoalescedFault::empty(); 2];
+
+        let mut io = MockVf {
+            writes: Vec::new(),
+            get: 0,
+            put: 0,
+            invalidate: 0,
+        };
+        let mut ring = ReplayableFaultRing::new();
+        ring.attach_gsp_owned(&mut io, RingRegs::Vf, 8).unwrap();
+        assert!(ring.batch_flush());
+        let mut buf = five_faults();
+        io.put = 5;
+        let out = ring
+            .service_batch(&mut io, &mut buf, &mut scratch, &mut MapAll)
+            .unwrap();
+        assert_eq!((out.raw_fetched, out.replay_issued), (2, ReplayType::Start));
+        assert_eq!((left(&buf), ring.cached_get), (0, 5));
+        assert_eq!(
+            io.writes,
+            [
+                (0x00b8_3028, 2),
+                (
+                    0x00b8_3028,
+                    2 | GET_GETPTR_CORRUPTED_CLEAR | GET_OVERFLOW_CLEAR
+                ),
+                // the flush, then the replay
+                (0x00b8_3028, 5),
+                (
+                    0x00b8_3028,
+                    5 | GET_GETPTR_CORRUPTED_CLEAR | GET_OVERFLOW_CLEAR
+                ),
+                (0x00b8_30b0, 0x8000_00cb),
+            ]
+        );
+
+        let mut gpu = MockGpu::new();
+        let mut ring_state = ReplayableFaultRing::new();
+        ring_state.enable(&mut gpu, 0x5000_0000, 8, false).unwrap();
+        assert!(!ring_state.batch_flush());
+        let mut buf = five_faults();
+        gpu.put = 5;
+        let out = ring_state
+            .service_batch(&mut gpu, &mut buf, &mut scratch, &mut MapAll)
+            .unwrap();
+        assert_eq!((out.raw_fetched, out.replay_issued), (2, ReplayType::Start));
+        assert_eq!((left(&buf), ring_state.cached_get), (3, 2));
     }
 
     #[test]
