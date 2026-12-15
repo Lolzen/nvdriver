@@ -9,7 +9,7 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 | Zuletzt aktualisiert | 2026-12-15 (eine Session übernimmt ab jetzt alles, auch HMM; `wip-stuff2` `d1327560`: Fault-Batching wie Stock gemergt, Gate Run 49438425252 grün; PR-Evidenz-Report `reports/pr-evidence-2026-12-14-rtx4090.md` `a6e49904`) |
 | Basis | `master` `ea6208e6` (Upstream, Stand 2026-12-14: u. a. #1355 BAR1-Rebind, #1217 FB-Flush, #1441 vGPU, #1526, eigene #1409/#1418) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
-| Nächster Schritt | **Nutzer:** PR-Evidenz-Texte (im Chat, Link auf den Report) in den acht offenen PRs posten; später nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), Fall 10, Spur-A2-Benchmarks. **Agent:** HMM Schritt 3b Teil 2 erst nach dem `hmm-ce`-Kanalfehler aus `nvt26` (Status 0x63 in Schritt d); Suspend mit Erhalt der Client-Objekte (615-4, nvdiag 21/22 2026-12-14: GPU übersteht S3, Objekte nicht); 615-2 Heap-Regionsende; nach dem Merge von #1589 die gestapelten Branches rebasen (Force-Push nur mit OK) |
+| Nächster Schritt | **Nutzer:** PR-Evidenz-Texte (im Chat, Link auf den Report) in den acht offenen PRs posten; später nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), Fall 10, Spur-A2-Benchmarks. **Nutzer:** `nvt26` plus `nvd18`/`nvd12`/`nvt24` auf `65710fec` (TSG-ID-Fix). **Agent:** HMM Schritt 3b Teil 2 nach dem `nvt26`-Lauf; Suspend mit Erhalt der Client-Objekte (615-4, nvdiag 21/22 2026-12-14: GPU übersteht S3, Objekte nicht); 615-2 Heap-Regionsende; nach dem Merge von #1589 die gestapelten Branches rebasen (Force-Push nur mit OK) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -409,6 +409,17 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-15
+- **`nvt26`-Fix [OFF, Kartentest offen]:** `pr/uvm-hmm-h4` `abf37edf`, hier gemergt (`65710fec`). Stock-CPU-RM wählt
+  als GSP-Client jede TSG-ID selbst, je Runlist (eigene Chram ab GA10x, `kernel_fifo.c:122-159`, ab
+  `KFIFO_NUM_GSP_RESERVED_TSGS`): Client-TSGs über `internalFlags` `TSG_ID|TSG_ID_VALID`
+  (`kernel_channel_group_api.c:125-126`, `:437-455`, GSP-RM fest `:273-286`), die interne TSG eines Device-Kanals über
+  `INTERNAL_TSG_ID|VALID` (`kernel_channel.c:2781-2798`), keine frei: `NO_FREE_FIFOS` 0x4f. nvidia_rs reichte
+  Client-TSGs ohne ID durch (GSP-RM wählte ab 1) und setzte für eigene Kanäle IDs aus einer globalen Bitmap ab 1:
+  Kollision, `STATE_IN_USE`. Jetzt Bitmap je Runlist, alle drei Wege nehmen daraus (nur GMCAPI 615/620/621; 580
+  unverändert). Abweichung: Engine ohne gemeldete Runlist lässt die Wahl weiter GSP-RM (Stock scheitert dort); der
+  Golden-Kanal wählt weiter GSP-RM (lebt nur innerhalb `golden()`). Dazu merkt `hmm_copy` einen Bau-Fehlschlag
+  (`KernelCeChannel::build_error`) bis zum Abbau der GPU statt bei jedem Fault neu zu bauen. Kartentest: `nvt26`,
+  Gegenprobe Desktop/CUDA (`nvd18`, `nvd12`, `nvt24`), weil sich die TSG-Vergabe aller Clients ändert.
 - **[HW] `nvt27` auf `ed320e22` ausgewertet:** 0,27 s zwischen den Kernel-Log-Marken statt 36 s, Batches mit 256
   Rohpaketen, PASS wie Stock (`WIP_EVIDENCE.md`). Das Batching reicht; Block-Bedienung mit Prefetch zurückgestellt.
 - **`nvt26`-Fehler eingegrenzt [OFF]:** Schritt d ist `Step::Channel` (`kchan.rs:502ff`): GSP-RM lehnt die Kanal-
