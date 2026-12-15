@@ -577,3 +577,19 @@ kernel-side, fire and forget).
 
 Until 2b-1, GSP-RM finds no shadow buffer, so it should service such faults itself; why it still sent
 `MMU_FAULT_QUEUED` and no `OS_ERROR_LOG` is not derivable without the closed GSP-RM build (REA not available).
+
+### 13.4 Card result and the open REA point (2026-12-15)
+
+`nvt24` on `wip-stuff2` `d69b9776` (`6b7c5fb1` diagnostics): `shadow buffer registered (cd400000, 0x221000, capacity
+0x11061)`, then on the read-only write `gmc: MMU_FAULT_QUEUED (shadow GET, PUT, reported so far) 0 0 0` and 1 ms
+later `GSP-RM: RC triggered ... 1f`. GSP-RM announces the fault but queues nothing: the read-only GR fault is one it
+services itself (RC), and `MMU_FAULT_QUEUED` is only the notice to UVM. Steps 2b-1/2b-2 are therefore in place for the
+CE/PBDMA faults GSP-RM does hand over, but they do not explain the missing Xid line.
+
+**Open, needs REA of the closed GSP-RM 615.71.09 build:** under stock, GSP-RM sends `OS_ERROR_LOG` for this RC (the
+one Xid 31 line, text "MMU Fault: ENGINE GRAPHICS GPC.. GPCCLIENT_T1_0 faulted @ ... FAULT_RO_VIOLATION
+ACCESS_TYPE_VIRT_WRITE", which no CPU-RM print in the open tree produces); under nvidia_rs it RCs the same channel
+(`RC_TRIGGERED` type 0x1f) but sends no `OS_ERROR_LOG`. What makes GSP-RM log the Xid is not in the open sources.
+Candidates to check with REA: the condition around GSP-RM's `nvErrorLog`/OS_ERROR_LOG send, and the packed registry
+CPU-RM passes at boot (`osPackageRegistry`, `kernel_gsp.c:5284-5292`) against what nvidia_rs passes. Functional parity
+holds meanwhile (one RC, CUDA 700, no extra Xid lines).
