@@ -584,6 +584,10 @@ pub struct BatchTally {
     pub already_mapped: u32,
     pub cancelled: u32,
     pub deferred: u32,
+    /// The batch's fetched entries (`num_cached_faults`) and how many of them merged into another
+    /// (`num_duplicate_faults`), for the [`ReplayableFaultRing::batch_flush`] policy's flush mode.
+    pub raw_fetched: u32,
+    pub duplicates: u32,
     pub first_cancelled: Option<CoalescedFault>,
     single_pdb: Option<u64>,
     multi_pdb: bool,
@@ -763,6 +767,16 @@ pub struct ReplayableFaultRing {
     /// The batch whose deferred faults are outstanding: nothing is fetched, replayed or
     /// cancelled until [`Self::complete_deferred`].
     pub held_batch: Option<BatchTally>,
+    /// Stock's batching ([OGKM 615] `uvm_gpu_replayable_faults.c`): a batch fetches up to
+    /// `uvm_perf_fault_batch_count` entries ([`r620_faults::MAX_BATCH`], :72-77, which the
+    /// caller's scratch must hold), and with `UVM_PERF_FAULT_REPLAY_POLICY_BATCH_FLUSH` (the
+    /// default, :80) the entries left in the buffer are discarded before the replay
+    /// (`fault_buffer_flush_locked`, :600-658, from the service loop at :2984-2998), so stale
+    /// duplicates of serviced faults are not serviced again; a fault still unresolved comes back
+    /// with the replay. Off: a batch is `8 * scratch.len()` entries and nothing is flushed.
+    ///
+    /// [`r620_faults::MAX_BATCH`]: super::r620_faults::MAX_BATCH
+    pub batch_flush: bool,
 }
 
 impl Default for ReplayableFaultRing {
@@ -792,6 +806,7 @@ impl ReplayableFaultRing {
             pending_cancel_count: 0,
             pending_first_cancelled: None,
             held_batch: None,
+            batch_flush: false,
         }
     }
 
@@ -1081,7 +1096,11 @@ impl ReplayableFaultRing {
                 first_cancelled: None,
             });
         }
-        let max_raw = (scratch.len() as u32).saturating_mul(8).max(16);
+        let max_raw = if self.batch_flush {
+            super::r620_faults::MAX_BATCH as u32
+        } else {
+            (scratch.len() as u32).saturating_mul(8).max(16)
+        };
         let fetched = self.fetch_and_coalesce(io, ring, scratch, max_raw)?;
         if fetched.raw_fetched == 0 {
             let (replay_issued, cancelled, first_cancelled) =
@@ -1102,7 +1121,13 @@ impl ReplayableFaultRing {
             });
         }
 
-        let mut tally = BatchTally::default();
+        let mut tally = BatchTally {
+            raw_fetched: fetched.raw_fetched,
+            duplicates: fetched
+                .raw_fetched
+                .saturating_sub(fetched.coalesced_count as u32),
+            ..BatchTally::default()
+        };
         for fault in &scratch[..fetched.coalesced_count] {
             let result = if fault.is_fatal {
                 FaultMapResult::Cancel
@@ -1121,7 +1146,7 @@ impl ReplayableFaultRing {
             self.held_batch = Some(tally);
             (ReplayType::None, 0, None)
         } else {
-            self.finish_batch(io, &tally)?
+            self.finish_batch(io, ring, &tally)?
         };
 
         Ok(ServiceSummary {
@@ -1142,6 +1167,7 @@ impl ReplayableFaultRing {
     pub fn complete_deferred(
         &mut self,
         io: &mut impl RegisterIo,
+        ring: &mut [[u32; 8]],
         resolved: &BatchTally,
     ) -> Result<(ReplayType, u32, Option<CoalescedFault>), NvStatus> {
         let Some(mut tally) = self.held_batch.take() else {
@@ -1151,15 +1177,25 @@ impl ReplayableFaultRing {
         self.total_pages_mapped = self
             .total_pages_mapped
             .saturating_add(u64::from(resolved.pages_mapped));
-        self.finish_batch(io, &tally)
+        self.finish_batch(io, ring, &tally)
     }
 
-    /// Records the batch's replay/cancel work, then issues it.
+    /// Records the batch's replay/cancel work, then issues it. With [`Self::batch_flush`] a
+    /// batch without cancels first flushes the buffer, as stock's `BATCH_FLUSH` policy does before
+    /// its replay (a batch with a fatal fault goes to the cancel path there, :2964-2976).
     fn finish_batch(
         &mut self,
         io: &mut impl RegisterIo,
+        ring: &mut [[u32; 8]],
         tally: &BatchTally,
     ) -> Result<(ReplayType, u32, Option<CoalescedFault>), NvStatus> {
+        if self.batch_flush && tally.cancelled == 0 {
+            // UPDATE_PUT past REPLAY_UPDATE_PUT_RATIO percent duplicates, else CACHED_PUT (:2985-2990)
+            let update_put = u64::from(tally.duplicates) * 100
+                > u64::from(tally.raw_fetched)
+                    * u64::from(super::r620_service::REPLAY_UPDATE_PUT_RATIO);
+            self.flush_entries(io, ring, update_put)?;
+        }
         // Record required MMU replay/cancel work BEFORE issuing hardware writes so a
         // FIFO, ACK, or FB-flush timeout retains the unfinished replay/cancel steps for
         // retry on the next pass (preserving partial progress when Start succeeds and a
@@ -1181,6 +1217,104 @@ impl ReplayableFaultRing {
             self.record_pending_replay_pdb(target_pdb, tally.multi_pdb);
         }
         self.flush_pending_replays(io)
+    }
+}
+
+impl ReplayableFaultRing {
+    /// `fault_buffer_flush_locked`'s walk (uvm_gpu_replayable_faults.c:600-658) through
+    /// [`r620_faults::Ring::flush`](super::r620_faults::Ring::flush): PUT read again when
+    /// `update_put`, every entry up to it marked invalid, GET written. The replay follows in
+    /// [`Self::finish_batch`]. An entry that does not become valid within the bounded wait ends the
+    /// walk there (the stock loop waits for it); the next batch fetches it.
+    fn flush_entries(
+        &mut self,
+        io: &mut impl RegisterIo,
+        ring: &mut [[u32; 8]],
+        update_put: bool,
+    ) -> Result<(), NvStatus> {
+        if self.max_entries == 0 || (self.max_entries as usize) > ring.len() {
+            return Ok(());
+        }
+        let mut walk = super::r620_faults::Ring {
+            cached_get: self.cached_get,
+            cached_put: self.cached_put,
+            ..super::r620_faults::Ring::new(self.max_entries)
+        };
+        let mut hw = FlushHw {
+            io,
+            regs: self.regs,
+            ring,
+            waits: 0,
+            error: None,
+        };
+        walk.flush(&mut hw, update_put);
+        self.cached_get = walk.cached_get;
+        self.cached_put = walk.cached_put;
+        self.overflow_count = self
+            .overflow_count
+            .saturating_add(u64::from(walk.overflow_seen));
+        hw.error.map_or(Ok(()), Err)
+    }
+}
+
+/// How often [`FlushHw::relax`] reads PUT while an entry's VALID bit is not set yet.
+const FLUSH_WAIT_READS: u32 = 1000;
+
+/// A [`ReplayableFaultRing`]'s buffer and registers as [`r620_faults::FaultHw`] for its flush. A
+/// register error ends the walk: reads answer an out-of-range index (the cached one is kept) and
+/// the first error is returned.
+///
+/// [`r620_faults::FaultHw`]: super::r620_faults::FaultHw
+struct FlushHw<'a, R: RegisterIo> {
+    io: &'a mut R,
+    regs: RingRegs,
+    ring: &'a mut [[u32; 8]],
+    waits: u32,
+    error: Option<NvStatus>,
+}
+
+impl<R: RegisterIo> FlushHw<'_, R> {
+    fn read(&mut self, reg: u32) -> u32 {
+        match self.io.read32(reg) {
+            Ok(v) => v,
+            Err(e) => {
+                self.error.get_or_insert(e);
+                PTR_MASK
+            }
+        }
+    }
+}
+
+impl<R: RegisterIo> super::r620_faults::FaultHw for FlushHw<'_, R> {
+    fn read_put(&mut self) -> u32 {
+        let reg = self.regs.put();
+        self.read(reg)
+    }
+    fn read_get(&mut self) -> u32 {
+        let reg = self.regs.get();
+        self.read(reg)
+    }
+    fn write_get(&mut self, raw: u32) {
+        if let Err(e) = self.io.write32(self.regs.get(), raw) {
+            self.error.get_or_insert(e);
+        }
+    }
+    fn entry_is_valid(&mut self, index: u32) -> bool {
+        self.error.is_none() && FaultPacket::is_valid_raw(&self.ring[index as usize])
+    }
+    fn read_entry(&mut self, index: u32) -> [u32; 8] {
+        self.ring[index as usize]
+    }
+    fn clear_valid(&mut self, index: u32) {
+        FaultPacket::clear_valid_raw(&mut self.ring[index as usize]);
+    }
+    fn relax(&mut self) -> bool {
+        // a register read as the pause, and the entry read again after it
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        let reg = self.regs.put();
+        let _ = self.read(reg);
+        self.waits += 1;
+        self.error.is_none() && self.waits < FLUSH_WAIT_READS
     }
 }
 
@@ -1609,6 +1743,69 @@ mod tests {
         assert!(gpu.writes.contains(&(FB_FLUSH_REG, 1)));
     }
 
+    /// With `batch_flush` the entries a batch left in the buffer are discarded before its replay
+    /// (stock's `BATCH_FLUSH` policy, `fault_buffer_flush_locked`); without it they stay for the
+    /// next batch.
+    #[test]
+    fn batch_flush_discards_what_the_batch_left_before_the_replay() {
+        struct MapAll;
+        impl FaultPageMapper for MapAll {
+            fn map_fault_page(&mut self, _: &CoalescedFault) -> FaultMapResult {
+                FaultMapResult::Mapped {
+                    pdb_phys: 0x0000_0001_a000_0000,
+                }
+            }
+        }
+        for flush in [false, true] {
+            let mut gpu = MockGpu::new();
+            let mut ring_state = ReplayableFaultRing::new();
+            ring_state.enable(&mut gpu, 0x5000_0000, 8, false).unwrap();
+            ring_state.batch_flush = flush;
+            let mut buf = [[0u32; 8]; 8];
+            for (i, entry) in buf[..5].iter_mut().enumerate() {
+                *entry = make_pkt(
+                    0x7_fdf0_1000,
+                    0x7f00_0000_0000 + ((i as u64 + 1) << 16),
+                    2,
+                    0x1,
+                    true,
+                );
+            }
+            gpu.put = 5;
+            gpu.writes.clear();
+
+            // a scratch of two: the batch ends after two distinct faults
+            let mut scratch = [CoalescedFault::empty(); 2];
+            let out = ring_state
+                .service_batch(&mut gpu, &mut buf, &mut scratch, &mut MapAll)
+                .unwrap();
+            assert_eq!(
+                (out.raw_fetched, out.pages_mapped, out.replay_issued),
+                (2, 2, ReplayType::Start)
+            );
+            let left = buf[2..5]
+                .iter()
+                .filter(|e| FaultPacket::is_valid_raw(e))
+                .count();
+            if flush {
+                assert_eq!((left, ring_state.cached_get), (0, 5));
+                let get = gpu
+                    .writes
+                    .iter()
+                    .position(|w| *w == (FAULT_BUFFER_GET, 5))
+                    .unwrap();
+                let replay = gpu
+                    .writes
+                    .iter()
+                    .position(|w| *w == (MMU_INVALIDATE, 0x8000_00c9))
+                    .unwrap();
+                assert!(get < replay, "the flush comes before the replay");
+            } else {
+                assert_eq!((left, ring_state.cached_get), (3, 2));
+            }
+        }
+    }
+
     #[test]
     fn a_deferred_fault_holds_the_batch_replay_until_it_completes() {
         struct DeferMapper;
@@ -1659,7 +1856,9 @@ mod tests {
                 pdb_phys: 0x0000_0001_a000_0000,
             },
         );
-        let (replay, cancelled, _) = ring_state.complete_deferred(&mut gpu, &resolved).unwrap();
+        let (replay, cancelled, _) = ring_state
+            .complete_deferred(&mut gpu, &mut buf, &resolved)
+            .unwrap();
         assert_eq!(replay, ReplayType::Start);
         assert_eq!(cancelled, 0);
         assert!(ring_state.held_batch.is_none());

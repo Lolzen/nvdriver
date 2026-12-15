@@ -33,7 +33,7 @@ use crate::ga10x_gsp::{self, Regs};
 use nv_rs_abi::NvStatus;
 use nv_rs_core::gpu::ga10x_gsp as fw;
 use nv_rs_core::gpu::registers::RegisterIo;
-use nv_rs_core::uvm::r620_faults::{self as rf, GmmuStaticInfo};
+use nv_rs_core::uvm::r620_faults::{self as rf, GmmuStaticInfo, MAX_BATCH};
 use nv_rs_core::uvm::r620_nonreplay as nr;
 use nv_rs_core::uvm::replayable_faults::{
     BatchTally, CoalescedFault, CompletedBatches, FaultPageMapper, ReplayType, ReplayableFaultRing,
@@ -169,10 +169,17 @@ impl Entry {
             nr: Shadow::empty(),
         }
     }
+
+    /// The replayable buffer's entries; empty without a buffer. The caller holds the RM API node
+    /// lock and does not keep the slice past it.
+    fn ring_entries(&self) -> &'static mut [[u32; 8]] {
+        crate::rmapi_engine::fault_ring_entries(self.cpu, (self.bytes / rf::ENTRY_BYTES) as usize)
+    }
 }
 
 static mut TABLE: [Entry; MAX_GPUS] = [Entry::empty(); MAX_GPUS];
-static mut SCRATCH: [CoalescedFault; 32] = [CoalescedFault::empty(); 32];
+/// One batch, coalesced: stock's `uvm_perf_fault_batch_count` ([`ReplayableFaultRing::batch_flush`]).
+static mut SCRATCH: [CoalescedFault; MAX_BATCH] = [CoalescedFault::empty(); MAX_BATCH];
 
 /// The table; the caller holds the RM API node lock.
 fn table() -> &'static mut [Entry; MAX_GPUS] {
@@ -357,6 +364,8 @@ pub(crate) fn link(g: &mut Ga10xGpu) {
         );
         return;
     }
+    // stock's batch size and BATCH_FLUSH replay policy (uvm_gpu_replayable_faults.c:72-83)
+    e.ring.batch_flush = true;
     link_shadow(g, e, &static_info);
     unsafe { nv_rs_uvm_fault_poll_start() };
 }
@@ -578,7 +587,8 @@ pub(crate) fn complete_all(
             continue;
         };
         let mut io = Bar0(g.mem.regs);
-        match e.ring.complete_deferred(&mut io, &resolved(e.gpu_id)) {
+        let ring = e.ring_entries();
+        match e.ring.complete_deferred(&mut io, ring, &resolved(e.gpu_id)) {
             Ok(result) => done.add(e.gpu_id, result),
             Err(st) => ga10x_gsp::error(
                 g.pci,
@@ -604,12 +614,7 @@ pub(crate) fn service_all(mapper: &mut impl FaultPageMapper) -> Option<(ServiceS
         };
         drain_shadow(g, e);
         let mut io = Bar0(g.mem.regs);
-        let ring = unsafe {
-            core::slice::from_raw_parts_mut(
-                e.cpu.cast::<[u32; 8]>(),
-                (e.bytes / rf::ENTRY_BYTES) as usize,
-            )
-        };
+        let ring = e.ring_entries();
         if !matches!(e.ring.has_pending_faults(&mut io, ring), Ok(true)) {
             continue;
         }

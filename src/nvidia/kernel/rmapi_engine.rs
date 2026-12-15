@@ -348,6 +348,15 @@ pub(crate) fn golden_reset_params() -> Option<(u64, nv_rs_core::gpu::gr_golden::
 }
 
 static mut FAULT_BATCH_SCRATCH: [CoalescedFault; 32] = [CoalescedFault::empty(); 32];
+
+/// A replayable fault buffer's `count` 32-byte entries at `cpu`; empty when `cpu` is null. The
+/// caller holds the lock that serializes the buffer and does not keep the slice past it.
+pub(crate) fn fault_ring_entries(cpu: *mut c_void, count: usize) -> &'static mut [[u32; 8]] {
+    if cpu.is_null() || count == 0 {
+        return &mut [];
+    }
+    unsafe { core::slice::from_raw_parts_mut(cpu.cast::<[u32; 8]>(), count) }
+}
 static mut SCRUB_PB_SCRATCH: [u32; nv_rs_core::gpu::gv100_ce_scrub::MAX_PUSH_DWORDS] =
     [0; nv_rs_core::gpu::gv100_ce_scrub::MAX_PUSH_DWORDS];
 
@@ -1926,6 +1935,13 @@ impl LiveEngine {
         }
     }
 
+    /// The replayable fault buffer's entries, if it is allocated. Caller serializes with
+    /// `nv_rs_uvm_lock`, and the slice is not kept past it.
+    fn fault_ring_slice(&self) -> Option<&'static mut [[u32; 8]]> {
+        let entries = fault_ring_entries(self.fault_ring_cpu, self.fault_ring_entries as usize);
+        (!entries.is_empty()).then_some(entries)
+    }
+
     /// Services pending GV100 replayable MMU faults from the hardware ring.
     /// Caller must serialize with `nv_rs_uvm_lock`.
     #[inline(never)]
@@ -1933,20 +1949,10 @@ impl LiveEngine {
         &mut self,
         mapper: &mut impl FaultPageMapper,
     ) -> Option<ServiceSummary> {
-        if !self.active
-            || self.pci.is_null()
-            || !self.fault_ring.enabled
-            || self.fault_ring_cpu.is_null()
-            || self.fault_ring_entries == 0
-        {
+        if !self.active || self.pci.is_null() || !self.fault_ring.enabled {
             return None;
         }
-        let entries = unsafe {
-            core::slice::from_raw_parts_mut(
-                self.fault_ring_cpu.cast::<[u32; 8]>(),
-                self.fault_ring_entries as usize,
-            )
-        };
+        let entries = self.fault_ring_slice()?;
         let mut ring = self.fault_ring;
         let pending = matches!(ring.has_pending_faults(self, entries), Ok(true));
         if !pending {
@@ -10993,7 +10999,8 @@ impl LiveEnginePool {
                 continue;
             }
             let mut ring = eng.fault_ring;
-            let result = ring.complete_deferred(eng, &resolved(eng.gpu_id));
+            let entries = eng.fault_ring_slice().unwrap_or_default();
+            let result = ring.complete_deferred(eng, entries, &resolved(eng.gpu_id));
             eng.fault_ring = ring;
             if let Ok(result) = result {
                 done.add(eng.gpu_id, result);

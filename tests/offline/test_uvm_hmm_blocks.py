@@ -68,6 +68,7 @@ struct list_head { struct list_head *next, *prev; };
 #define WARN_ON(c) (assert(!(c)), (c))
 #define pr_err(...) printf(__VA_ARGS__)
 #define pr_info(...) printf(__VA_ARGS__)
+#define pr_info_ratelimited(...) printf(__VA_ARGS__)
 
 static void INIT_LIST_HEAD(struct list_head *h) { h->next = h->prev = h; }
 static void list_add(struct list_head *n, struct list_head *h)

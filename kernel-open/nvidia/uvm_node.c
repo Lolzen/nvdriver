@@ -173,7 +173,9 @@ static void nv_rs_uvm_fault_cancelled(u32 gpu_id, u64 inst_ptr, u64 va)
            (unsigned long long)inst_ptr, notified, diag[0], diag[1], diag[2]);
 }
 
-static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
+/* One batch: fetched and serviced under the locks, its pageable faults then without them. Whether the batch had
+ * faults (fetched any, or deferred some); false also when a lock was busy. */
+static bool nv_rs_uvm_fault_service_batch(void)
 {
     u32 mapped = 0;
     u32 replays = 0;
@@ -182,9 +184,7 @@ static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
     u32 cancelled_gpu_id = 0;
     u64 cancelled_inst_ptr = 0;
     u64 cancelled_va = 0;
-    (void)work;
-    if (!atomic_read(&nv_rs_uvm_fault_poll_active))
-        return;
+
     /* only tried: the RM API side may stop this worker while it holds the lock (same order as elsewhere) */
     if (nv_rs_rmapi_node_trylock()) {
         if (mutex_trylock(&nv_rs_uvm_lock)) {
@@ -199,14 +199,36 @@ static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
             nv_rs_uvm_fault_cancelled(cancelled_gpu_id, cancelled_inst_ptr, cancelled_va);
         nv_rs_rmapi_node_unlock();
         if (raw > 0) {
-            pr_info("nvidia_rs: UVM replayable fault batch serviced: raw=%u mapped=%u replays=%u\n",
+            pr_info_ratelimited("nvidia_rs: UVM replayable fault batch serviced: raw=%u mapped=%u replays=%u\n",
                     raw, mapped, replays);
         }
     }
     if (deferred)
         nv_rs_uvm_deferred_pass(deferred);
+    return raw > 0 || deferred > 0;
+}
+
+/* uvm_parent_gpu_service_replayable_faults ([OGKM 615] uvm_gpu_replayable_faults.c:2900-3020) services batches until
+ * the buffer is empty, at most uvm_perf_fault_max_batches_per_service (20, :103-108) per run of the bottom half. Here
+ * the run is the poll worker's: with the limit reached it runs again at once, otherwise after a jiffy. */
+#define NV_RS_UVM_FAULT_BATCHES_PER_SERVICE 20
+
+static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
+{
+    unsigned long delay = 1;
+    u32 batches;
+
+    (void)work;
+    for (batches = 0; batches < NV_RS_UVM_FAULT_BATCHES_PER_SERVICE; batches++) {
+        if (!atomic_read(&nv_rs_uvm_fault_poll_active))
+            return;
+        if (!nv_rs_uvm_fault_service_batch())
+            break;
+    }
+    if (batches == NV_RS_UVM_FAULT_BATCHES_PER_SERVICE)
+        delay = 0;
     if (atomic_read(&nv_rs_uvm_fault_poll_active))
-        queue_delayed_work(system_unbound_wq, &nv_rs_uvm_fault_work, 1);
+        queue_delayed_work(system_unbound_wq, &nv_rs_uvm_fault_work, delay);
 }
 
 void nv_rs_uvm_fault_poll_start(void)
@@ -1265,7 +1287,7 @@ static void nv_rs_uvm_deferred_pass(u32 count)
         d->mig = NULL;
     }
     if (done)
-        pr_info("nvidia_rs: UVM deferred faults serviced: faults=%u mapped=%u replays=%u\n",
+        pr_info_ratelimited("nvidia_rs: UVM deferred faults serviced: faults=%u mapped=%u replays=%u\n",
                 count, mapped, replays);
 }
 
