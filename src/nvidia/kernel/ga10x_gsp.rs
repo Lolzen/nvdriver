@@ -4899,9 +4899,28 @@ impl Ga10xGsp {
                 }
             }
             // `gmcapiMmuFaultQueued` (kernel_gsp.c:1172-1182): only queues UVM's non-replayable pass; the fault worker
-            // drains the shadow buffer on its next poll (`ga10x_faults::drain_shadow`)
+            // drains the shadow buffer on its next poll (`ga10x_faults::drain_shadow`). The note shows whether GSP-RM
+            // queued anything (PUT past GET), which the drain's own notes cannot when nothing comes.
             Ok(gsp_gmc::GmcEvent::Kernel(e))
-                if e.id == nv_rs_core::gpu::gsp_rpc::gmcapi_cmd::MMU_FAULT_QUEUED => {}
+                if e.id == nv_rs_core::gpu::gsp_rpc::gmcapi_cmd::MMU_FAULT_QUEUED =>
+            {
+                match crate::ga10x_faults::shadow_indices(self.pci) {
+                    Some((get, put, reported)) => self.note(
+                        b"gmc: MMU_FAULT_QUEUED (shadow GET, PUT, reported so far)\0",
+                        get,
+                        put,
+                        reported,
+                        0,
+                    ),
+                    None => self.note(
+                        b"gmc: MMU_FAULT_QUEUED without a shadow buffer\0",
+                        0,
+                        0,
+                        0,
+                        0,
+                    ),
+                }
+            }
             Ok(gsp_gmc::GmcEvent::Kernel(e)) => self.note(
                 b"gmc: GMCAPI event not handled in boot-only mode (command, size)\0",
                 u64::from(e.id),
