@@ -629,3 +629,17 @@ For 3b, from [OGKM 615] `uvm_migrate.c:985-995` [S]: on a CDMM span (a discrete 
 **Stock run (2026-12-15, `nvd27`, `WIP_EVIDENCE.md`):** all three prefetches answer 0, and the pages are not migrated (1 CPU fault reading back after a prefetch to the GPU and a kernel). That is stock's default, `uvm_disable_sam_migration=1` ([OGKM 615] `uvm_va_space.c:50-54`), which also explains why stock does not migrate on a GPU fault (`uvm_hmm.c:4027`).
 
 **3b part 1 built (2026-12-15).** `uvm_node.c` checks the span before the RM API lock and `nv_rs_uvm_lock`, under the bound mm's `mmap_lock`, as stock takes `mmap_lock` before the VA space lock (`uvm_migrate.c:879`). The span is valid when VMAs cover it without a gap and each passes `nv_rs_hmm_vma_check` (`uvm_is_valid_vma_range`, `uvm_policy.c:40-58`; `uvm_hmm_vma_is_valid` via `hmm_va_block_find_create`, `uvm_hmm.c:605-627`). Without a bound mm the span is invalid. `KernelUvmBackend::hmm_migrate` answers from that check: 0, or `NV_ERR_INVALID_ADDRESS`. The pages stay where they are, which is stock's default behaviour. Host fixture: `test_hmm_migrate_span`. Part 2, the eager move with `uvm_hmm_migration=1`, follows the card test of part 1.
+
+## 15. Replayable fault batching on GA10x (2026-12-15)
+
+`nvt27` matched stock but took about 36 s against stock's 3 s, with about 14,200 fault batches in the kernel log (`WIP_EVIDENCE.md` 2026-12-15). Three differences from stock's servicer ([OGKM 615] `uvm_gpu_replayable_faults.c`) [S] explain it:
+
+| | stock | nvidia_rs before |
+|---|---|---|
+| entries per batch | `uvm_perf_fault_batch_count` 256 (:72-77) | up to 32 distinct faults (`SCRATCH`), the rest left in the buffer |
+| after servicing a batch | `BATCH_FLUSH` (:80, :2984-2998): the buffer is flushed (`fault_buffer_flush_locked` :600-658, UPDATE_PUT past 50 % duplicates), then the replay | replay only; the stale duplicates left in the buffer were serviced again in the next batch |
+| batches per run | up to `uvm_perf_fault_max_batches_per_service` 20 (:103-108) | one per run of the poll worker, then a jiffy's wait |
+
+Change: `ReplayableFaultRing::batch_flush` (on for the GA10x ring) fetches up to `r620_faults::MAX_BATCH` entries and flushes the buffer before the replay of a batch without cancels, through the existing port of stock's flush (`r620_faults::Ring::flush`, `FlushHw` adapter; bounded wait for an entry's VALID bit). The GA10x scratch is `MAX_BATCH`. The fault worker services up to 20 batches per run and runs again at once when it hit the limit. A deferred-queue overflow leaves the fault to the replay instead of cancelling it (a capacity limit, not stock's). The two per-batch `pr_info` lines are rate-limited. The V100 ring keeps its old batching (`batch_flush` off) until it is measured on that card. Host test: `batch_flush_discards_what_the_batch_left_before_the_replay`.
+
+Not ported yet: stock's per-block service of all faults of a 2 MiB block in one `hmm_range_fault` and its prefetch (`uvm_perf_prefetch`, threshold 51 %). Whether they are needed follows from the next `nvt27` run.

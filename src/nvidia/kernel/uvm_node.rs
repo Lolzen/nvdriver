@@ -3004,7 +3004,9 @@ impl DeferredFault {
     }
 }
 
-/// A full batch of 32 faults on each of eight GPUs: each ring holds at most one batch.
+/// One full batch ([`nv_rs_core::uvm::r620_faults::MAX_BATCH`]) of pageable faults; each ring
+/// holds at most one batch, and a fault that finds the queue full waits for the next replay
+/// ([`defer_pageable`]).
 const MAX_DEFERRED: usize = 256;
 static mut DEFERRED: [Option<DeferredFault>; MAX_DEFERRED] = [None; MAX_DEFERRED];
 
@@ -3042,8 +3044,12 @@ fn defer_pageable(faulting_gpu_id: u32, fault: &CoalescedFault) -> FaultMapResul
     }) else {
         return FaultMapResult::Cancel;
     };
+    // A capacity limit, not stock's (its batch services every fault before the replay): the
+    // fault is left to the replay, which brings it back while its page is still not mapped.
     let Some(slot) = deferred().iter_mut().find(|slot| slot.is_none()) else {
-        return FaultMapResult::Cancel;
+        return FaultMapResult::AlreadyMapped {
+            pdb_phys: tree.root_phys,
+        };
     };
     *slot = Some(DeferredFault {
         owner: tree.owner,

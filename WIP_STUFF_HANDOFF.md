@@ -409,6 +409,12 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-15
+- **Fault-Batching wie Stock gemergt** (`pr/uvm-hmm-h4` `48ea87fc`, Gate auf `review/uvm-hmm-h4` `9c3443b5` läuft
+  noch; auf Wunsch des Nutzers vorab gemergt): GA10x-Ring holt bis zu 256 Einträge pro Batch, leert den Puffer vor dem
+  Replay (`BATCH_FLUSH`, über `r620_faults::Ring::flush`), der Fault-Worker bedient bis zu 20 Batches am Stück, volle
+  Deferred-Queue bricht nicht mehr ab, die zwei Batch-Logzeilen sind gedrosselt (nvdiag 26 zählt sie: nur noch
+  Untergrenze). V100-Ring unverändert. `reports/hmm-rea` §15. **Nächster Kartentest:** `nvt27` (TTY), erwartet PASS und
+  deutlich kürzer als 36 s.
 - **`nvt27` auf `7d457379` gleich Stock** (`WIP_EVIDENCE.md` 2026-12-15): HMM Schritt 3a + 3b Teil 1 auf der Karte
   belegt. Offen: Teil 2 (sofortiges Verschieben mit `uvm_hmm_migration=1`, Test `nvt27m`) und die Fault-Rate (36 s
   gegen 3 s bei Stock, sehr viele kleine Fault-Durchgänge; Stock bedient pro 2-MiB-Block mit Prefetch).
