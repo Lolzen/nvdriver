@@ -55,6 +55,13 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-15
+- **[HW] nvdiag 27 unter nvidia_rs (`nvt27`, TTY, Repo `7d457379`, `uvm_hmm_migration=N`):** `hmm_prefetch_check`
+  RESULT PASS, Taint 12288 vorher/nachher, keine Xid, kein WARN, kein `rt UVM`-Fehler. **Gleich Stock** (`nvd27`):
+  alle drei Prefetches `status 0, sync 0`, nach Prefetch zur GPU 1 CPU-Fault beim Rücklesen (nicht migriert), alle
+  Werte stimmen. Damit ist HMM Schritt 3a + 3b Teil 1 auf der Karte belegt. Beobachtung: der Lauf dauerte etwa 36 s
+  (Stock etwa 3 s); im Fenster stehen 14210 Zeilen `replayable fault batch serviced` und 14208 `deferred faults
+  serviced`, also bedient nvidia_rs die Faults auf `malloc()`-Speicher in sehr vielen kleinen Durchgängen.
+  Quelle: `nvrs-diag27-nomig.tar.gz`.
 - **[OFF/CI] HMM Schritt 3a + 3b Teil 1** (`pr/uvm-hmm-h4` `ba2b0b8f`, hier gemergt): Host-Tests
   `migrate_takes_an_uncovered_span_to_hmm` (Cargo) und `test_hmm_migrate_span` (HMM-Fixture) im Gate grün
   (Runs 49432088076, 49433513621, beide vollständig grün). Noch kein Kartenlauf.

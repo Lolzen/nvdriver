@@ -409,6 +409,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-15
+- **`nvt27` auf `7d457379` gleich Stock** (`WIP_EVIDENCE.md` 2026-12-15): HMM Schritt 3a + 3b Teil 1 auf der Karte
+  belegt. Offen: Teil 2 (sofortiges Verschieben mit `uvm_hmm_migration=1`, Test `nvt27m`) und die Fault-Rate (36 s
+  gegen 3 s bei Stock, sehr viele kleine Fault-Durchgänge; Stock bedient pro 2-MiB-Block mit Prefetch).
 - **HMM Schritt 3a + 3b Teil 1 gemergt** (`pr/uvm-hmm-h4` `ba2b0b8f`; Gate 3a Run 49432088076 grün, Gate 3b
   Run 49433513621 grün, inkl. `validate_all --offline`): `UVM_MIGRATE` auf einem HMM-Bereich prüft
   dessen VMAs unter `mmap_lock` vor den Treiber-Locks (wie Stock, `uvm_migrate.c:879`) und antwortet 0 bzw.
