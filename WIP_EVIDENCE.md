@@ -55,6 +55,10 @@ für `wip-stuff2`.
 ## 2. Log (neueste oben)
 
 ### 2026-12-15
+- **[HW] `nvt27` auf `ed320e22` (Stock-Batching, TTY, `uvm_hmm_migration` aus):** RESULT PASS, alle drei Prefetches
+  `status 0, sync 0`, nach Prefetch zur GPU 1 CPU-Fault (nicht migriert), alle Werte stimmen, gleich Stock. Quelle:
+  `nvrs-tty27.tar.gz` (nur `tty.log`); Laufzeit und Kernel-Log stehen in `nvrs-diag27-nomig.tar.gz`, noch nicht
+  ausgewertet.
 - **[HW] nvdiag 27 unter nvidia_rs (`nvt27`, TTY, Repo `7d457379`, `uvm_hmm_migration=N`):** `hmm_prefetch_check`
   RESULT PASS, Taint 12288 vorher/nachher, keine Xid, kein WARN, kein `rt UVM`-Fehler. **Gleich Stock** (`nvd27`):
   alle drei Prefetches `status 0, sync 0`, nach Prefetch zur GPU 1 CPU-Fault beim Rücklesen (nicht migriert), alle
