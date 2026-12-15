@@ -39,6 +39,7 @@ struct nv_rs_external_map_diagnostic {
 
 #define NV_RS_UVM_INITIALIZE 0x30000001
 #define NV_RS_UVM_MM_INITIALIZE 0x4b
+#define NV_RS_UVM_MIGRATE 0x33
 
 extern size_t nv_rs_uvm_file_size(void);
 extern void nv_rs_uvm_set_module_config(u32 bits);
@@ -816,6 +817,41 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
     return block;
 }
 
+/* HMM step 3b: UVM_MIGRATE on a span no UVM VA range overlaps. Stock takes the VA space's mm and its mmap_lock before
+ * the VA space lock (uvm_va_space_mm_or_current_retain_lock, [OGKM 615] uvm_migrate.c:879) and then accepts the span
+ * only when VMAs cover it without a gap (uvm_is_valid_vma_range, uvm_policy.c:40-58) and each is one HMM serves
+ * (hmm_va_block_find_create -> uvm_hmm_vma_is_valid, uvm_hmm.c:605-627); otherwise NV_ERR_INVALID_ADDRESS. Here the
+ * check runs before the RM API lock and nv_rs_uvm_lock (mmap_lock comes first, as in a page fault on a UVM mapping),
+ * and the Rust side reads its result under nv_rs_uvm_lock. A span without a bound mm is invalid, as in stock (no mm). */
+static bool nv_rs_uvm_migrate_span;
+
+static bool nv_rs_uvm_hmm_span_valid(struct nv_rs_uvm_handle *va, u64 base, u64 length)
+{
+    struct mm_struct *mm;
+    u64 addr = base, end = base + length, vm_start = 0, vm_end = end;
+    bool writable, io, ok = true;
+
+    if (!length || end < base)
+        return false;
+    mm = nv_rs_uvm_mm_retain(va);
+    if (!mm)
+        return false;
+    mmap_read_lock(mm);
+    while (ok && addr < end) {
+        ok = !nv_rs_hmm_vma_check(mm, addr, &vm_start, &vm_end, &writable, &io);
+        addr = vm_end;
+    }
+    mmap_read_unlock(mm);
+    nv_rs_uvm_mm_release(va);
+    return ok;
+}
+
+/* Under nv_rs_uvm_lock, from the Rust side's Backend::hmm_migrate. */
+bool nv_rs_uvm_hmm_migrate_span_valid(void)
+{
+    return nv_rs_uvm_migrate_span;
+}
+
 /* HMM H4c: migration to the GPU on a GPU fault (uvm_hmm_va_block_service_locked). Off until the CPU side (H4d,
  * migrate_to_ram) and the teardown of device pages (H4e) exist: before H4d a CPU access to a migrated page would get
  * SIGBUS. Pageable faults then keep H3's remote mapping of the system page. */
@@ -1404,6 +1440,7 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
     size_t size = 0;
     u8 *buf = NULL;
     int route, rc;
+    bool span_valid = false;
     struct nv_rs_external_map_diagnostic diagnostic = { 0 };
 
     if (!handle)
@@ -1436,6 +1473,13 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
             }
         }
     }
+    if (cmd == NV_RS_UVM_MIGRATE && size >= 16) {
+        u64 base, length;
+
+        memcpy(&base, buf, sizeof(base));
+        memcpy(&length, buf + 8, sizeof(length));
+        span_valid = nv_rs_uvm_hmm_span_valid(handle, base, length);
+    }
     nv_rs_rmapi_node_lock();
     if (mutex_lock_interruptible(&nv_rs_uvm_lock)) {
         nv_rs_rmapi_node_unlock();
@@ -1444,6 +1488,7 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
         kvfree(buf);
         return -ERESTARTSYS;
     }
+    nv_rs_uvm_migrate_span = span_valid;
     if (other_handle && other_handle->mm) {
         /* uvm_api_mm_initialize: a user reference on the VA space's mm, kept only if the call binds it */
         mm_live = mmget_not_zero(other_handle->mm);

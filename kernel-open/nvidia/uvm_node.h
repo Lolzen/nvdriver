@@ -17,4 +17,6 @@ struct mm_struct *nv_rs_uvm_mm_retain(struct nv_rs_uvm_handle *va);
 void nv_rs_uvm_mm_release(struct nv_rs_uvm_handle *va);
 bool nv_rs_uvm_vma_is_managed(struct vm_area_struct *vma);
 void nv_rs_uvm_hmm_tree_gone(u32 gpu_id, u64 root_phys);
+/* HMM step 3b (uvm_node.c): whether the UVM_MIGRATE call in progress names an HMM span its mm covers */
+bool nv_rs_uvm_hmm_migrate_span_valid(void);
 #endif
