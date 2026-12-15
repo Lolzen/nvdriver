@@ -6,10 +6,10 @@ Einstieg für jeden Agenten, der hier weiterarbeitet. Sie geht nie in einen Upst
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-14 (master `ea6208e6` in `wip-stuff2` gemergt, `095e2d66`; master danach `a7f991b7`, Gate `71777ac4` Run 49302482985 grün; alle [HW]-Belege neu zu belegen) |
+| Zuletzt aktualisiert | 2026-12-15 (eine Session übernimmt ab jetzt alles, auch HMM; `wip-stuff2` `d1327560`: Fault-Batching wie Stock gemergt, Gate Run 49438425252 grün; PR-Evidenz-Report `reports/pr-evidence-2026-12-14-rtx4090.md` `a6e49904`) |
 | Basis | `master` `ea6208e6` (Upstream, Stand 2026-12-14: u. a. #1355 BAR1-Rebind, #1217 FB-Flush, #1441 vGPU, #1526, eigene #1409/#1418) |
 | Aufbau | nur `master`; die eigenen Änderungen werden als neue `pr/*-v2`-Branches von `master` neu geschnitten (Abschnitt 2) und danach hier integriert |
-| Nächster Schritt | **Nutzer:** nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), 20 (Entladen), 21/22 (Suspend), Fall 10 erneut (CUDA+GL parallel), Spur-A2-Benchmarks. **Agent:** 615-2 Heap-Lücke (unten Zero-FB-Fix, oben CPU-RM-Reserve `728ce40d`; offen: Regionsende, Plan im Logbuch 2026-12-14), Xid-31-Zahl beim HMM-Abbruch (Stock 1, wir 54–106), glmark2-Vsync, Spur-A2-Skripte auf 615-Userspace, modeset-bridge bis zur CodeRabbit-Freigabe; H4 liegt bei der anderen Session |
+| Nächster Schritt | **Nutzer:** PR-Evidenz-Texte (im Chat, Link auf den Report) in den acht offenen PRs posten; `nvrs-diag27-nomig.tar.gz` vom Lauf auf `ed320e22` hochladen (Laufzeit, Batch-Zahl); später nvdiag 19/23 (Hotplug mit `gsp_route_trace=1`), Fall 10, Spur-A2-Benchmarks. **Agent:** `nvt27` auf `ed320e22` auswerten (Laufzeit gegen Stock 3 s; reicht das Batching oder braucht es Stocks Bedienung je 2-MiB-Block mit Prefetch, `reports/hmm-rea` §15); HMM Schritt 3b Teil 2 erst nach dem `hmm-ce`-Kanalfehler aus `nvt26` (Status 0x63 in Schritt d); Suspend mit Erhalt der Client-Objekte (615-4, nvdiag 21/22 2026-12-14: GPU übersteht S3, Objekte nicht); 615-2 Heap-Regionsende; nach dem Merge von #1589 die gestapelten Branches rebasen (Force-Push nur mit OK) |
 
 ## 0. Pflege dieser Datei (Pflicht)
 
@@ -212,7 +212,7 @@ Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Owner: A = 
 | 615-2 | Compute-Lücken | A, dann N | ◐ Heap-Lücke: Reserve-Heap = Stock (`fb-heap…`), Konsolenregion (`console-mem-size`), CPU-RM-Reserve oben (#1567) und Zero-FB-Region (#1568) upstream gemergt; offen: Regionsende (Plan im Logbuch 2026-12-14); `cuInit` 999 im Desktop |
 | 615-H | HMM (Pflicht für 6xx) | A, dann N | ◐ H0 ☑ [HW]; H1 ☑ offline; H2 ☑ [HW] (nvdiag 12, 2026-12-13); H3 ☑ [HW] (`nvt24`, 2026-12-14) + Host-Fixture [OFF]; H4 ◐ (`pr/uvm-hmm-h4` `1615fe44`, in `wip-stuff2` gemergt; `reports/hmm-rea` §12: H4a–H4e gebaut, Gate grün, Schalter `uvm_hmm_migration` Standard aus; Kartentest nvdiag 26 offen); H5 offen |
 | 615-3 | Display 615: 3a Bridge, 3b GMCAPI-Display | A, dann N | ☑ [HW] |
-| 615-4 | Desktop Spur A | A, dann N | ◐ [HW] A1 Bild auf allen Ausgängen ☑ (nvdiag 18, `02504067`); **Befund: DP-2 bleibt nach Monitor-aus/DPMS dunkel; nvdiag 19 (Teil): Abziehen kommt bei NVKMS nicht an** (Hotplug-Zustellung, Trace fehlt); offen: Hotplug, Entladen, Suspend (nvdiag 19–22); A3 verschoben (Stage 2 nur 580, bis Stage 2 je Release) |
+| 615-4 | Desktop Spur A | A, dann N | ◐ [HW] A1 Bild auf allen Ausgängen ☑ (nvdiag 18, `02504067`); **Befund: DP-2 bleibt nach Monitor-aus/DPMS dunkel; nvdiag 19 (Teil): Abziehen kommt bei NVKMS nicht an** (Hotplug-Zustellung, Trace fehlt); Entladen ☑ (nvdiag 20, 2026-12-14); Suspend: GPU übersteht S3, Client-Objekte (nvidia-modeset, Xorg) nicht, fbdev-WARN (nvdiag 21/22, 2026-12-14); offen: Hotplug (nvdiag 19); A3 verschoben (Stage 2 nur 580, bis Stage 2 je Release) |
 | 615-5 | Spielen Spur A2 | N | ◐ [HW] Vulkan/Proton, CUDA, mpv-Vulkan, VDPAU, NVDEC ☑ (2026-12-13; NVDEC zero-copy fehlt nur dem Void-mpv-Build); offen: Spur-A2-Benchmarks |
 
 #### 615-2: offene Compute-Lücken
@@ -409,6 +409,14 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 ## 9. Logbuch (neueste oben)
 
 ### 2026-12-15
+- **Übernahme:** Die HMM-Session ist beendet; ab jetzt führt eine Session alles (PRs, Evidenz, HMM). Stand der HMM-Arbeit
+  wie in den Einträgen darunter und `reports/hmm-rea` §13–§15. Offene HMM-Punkte: Auswertung `nvt27` auf `ed320e22`
+  (Archiv `nvrs-diag27-nomig.tar.gz` fehlt noch), `nvt26`-Fehler (`hmm-ce`-Kanal, Schritt d, Status 0x63, nur mit
+  `uvm_hmm_migration=1`), Schritt 3b Teil 2, 2b-3, REA-Punkt `OS_ERROR_LOG` (§13.4).
+- **PR-Evidenz [HW]:** englischer Report `reports/pr-evidence-2026-12-14-rtx4090.md` (`a6e49904`, UUIDs maskiert) aus
+  den Läufen auf `83b9dfe2`; die PR-Texte (je PR ein Link auf den passenden Abschnitt) stehen im Chat, der Nutzer postet
+  sie. Suspend (nvdiag 21/22) ausgewertet: kein Hänger (Lauf 21 endete durch den Einschaltknopf), GPU übersteht S3,
+  Client-Objekte nicht (`WIP_EVIDENCE.md` 2026-12-14).
 - **Fault-Batching wie Stock gemergt** (`pr/uvm-hmm-h4` `48ea87fc`; Gate `9c3443b5` rot: der größere Ring machte die
   GV100-Kopien zu `memcpy`-Aufrufen, `a186c5ed` reichte nicht (lokaler Build: `memcpy` noch da); Ursache waren die Kopien
   selbst, behoben in `b1b7e358` (GV100-Ring wird über `IrqCheckedIo` an Ort und Stelle bedient, lokaler
