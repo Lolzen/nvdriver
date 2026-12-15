@@ -593,3 +593,31 @@ ACCESS_TYPE_VIRT_WRITE", which no CPU-RM print in the open tree produces); under
 Candidates to check with REA: the condition around GSP-RM's `nvErrorLog`/OS_ERROR_LOG send, and the packed registry
 CPU-RM passes at boot (`osPackageRegistry`, `kernel_gsp.c:5284-5292`) against what nvidia_rs passes. Functional parity
 holds meanwhile (one RC, CUDA 700, no extra Xid lines).
+
+## 14. Step 3: `UVM_MIGRATE` on HMM ranges, plan
+
+### 14.1 What nvidia_rs does now
+
+`VaSpace::migrate` (`src/nvidia/src/uvm/va_space.rs`) answers `NV_ERR_INVALID_ADDRESS` for any range that is not a
+managed range (`is_managed_range`), so `cudaMemPrefetchAsync` on `malloc()` memory fails although the same memory is
+GPU-accessible through H3.
+
+### 14.2 What stock does ([S] OGKM 615.71.09 `kernel-open/nvidia-uvm/`)
+
+- `uvm_api_migrate` (`uvm_migrate.c:839`) -> `uvm_migrate_ranges` (`:541-557`): without a managed range at `base`,
+  `uvm_hmm_migrate_ranges` (`uvm_hmm.c`), which returns `NV_ERR_INVALID_ADDRESS` only when HMM is off for the VA space.
+  It walks the range block by block (`hmm_va_block_find_create`, no VMA: `NV_ERR_INVALID_ADDRESS`), clips each to its
+  VMA and calls `hmm_migrate_range` (`:749`) -> `uvm_hmm_va_block_migrate_locked` (`:3319`).
+- `uvm_hmm_va_block_migrate_locked`: to a GPU, a VMA that must stay in system memory (`uvm_hmm_must_use_sysmem`) is made
+  resident on the CPU and mapped (`hmm_make_resident_cpu`); otherwise the destination chunks are pre-allocated
+  (`uvm_va_block_populate_pages_gpu`), `migrate_vma_setup`, copy, `migrate_vma_pages`, mappings, `migrate_vma_finalize`
+  (the H4c sequence). To the CPU, device pages are migrated back (the H4d copy). HMM always takes a single pass
+  (`uvm_migrate.c:649`).
+
+### 14.3 Steps (each its own gate)
+
+| Step | Content |
+|---|---|
+| 3a | `VaSpace::migrate`: a range outside the managed ranges goes to a new `Backend::hmm_migrate(base, length, dest)` when the VA space has HMM (`va_space_mm` registered, pageable access on), else `NV_ERR_INVALID_ADDRESS` as now; the semaphore release and flag checks stay as they are. Host test. |
+| 3b | Kernel backend, under the same locks as the deferred pass: to a GPU, each page is faulted in and mapped (H3, `hmm_range_fault`) or, with `uvm_hmm_migration=1`, migrated with the H4c helpers; to the CPU, device pages in the range come back (H4e's evict helper). No VMA: `NV_ERR_INVALID_ADDRESS`. |
+| 3c | Card test (`wip-tools` case 27): `cuMemPrefetchAsync` on `malloc()` memory to the GPU and back, status and CPU-fault count, against stock first (whether stock migrates on an explicit prefetch here, given it did not on a fault). |
