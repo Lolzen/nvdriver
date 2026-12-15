@@ -535,8 +535,9 @@ impl LiveIrqContext {
 static LIVE_IRQ_CONTEXTS: [LiveIrqContext; MAX_LIVE_GPUS] =
     [const { LiveIrqContext::new() }; MAX_LIVE_GPUS];
 
-/// Checked `RegisterIo` adapter over a raw PCI handle used by `LiveIrqContext::thread_service`
-/// without borrowing `LiveEngine`.
+/// Checked `RegisterIo` adapter over a raw PCI handle used without borrowing `LiveEngine`
+/// (`LiveIrqContext::thread_service`, and the fault ring's service in place, which a by-value copy
+/// of the ring would turn into `memcpy` calls).
 struct IrqCheckedIo(*mut c_void);
 
 impl RegisterIo for IrqCheckedIo {
@@ -1953,17 +1954,15 @@ impl LiveEngine {
             return None;
         }
         let entries = self.fault_ring_slice()?;
-        let mut ring = self.fault_ring;
-        let pending = matches!(ring.has_pending_faults(self, entries), Ok(true));
-        if !pending {
-            self.fault_ring = ring;
+        let mut io = IrqCheckedIo(self.pci);
+        if !matches!(self.fault_ring.has_pending_faults(&mut io, entries), Ok(true)) {
             return None;
         }
         let scratch = unsafe { &mut *core::ptr::addr_of_mut!(FAULT_BATCH_SCRATCH) };
         mapper.set_faulting_gpu(self.gpu_id);
-        let res = ring.service_batch(self, entries, scratch, mapper).ok();
-        self.fault_ring = ring;
-        res
+        self.fault_ring
+            .service_batch(&mut io, entries, scratch, mapper)
+            .ok()
     }
 
     /// Arms storm-guarded PGRAPH-only (`0x1000`) PCI interrupts when `live_pci_irq=1`.
@@ -10998,10 +10997,12 @@ impl LiveEnginePool {
             if !eng.active || eng.fault_ring.held_batch.is_none() {
                 continue;
             }
-            let mut ring = eng.fault_ring;
             let entries = eng.fault_ring_slice().unwrap_or_default();
-            let result = ring.complete_deferred(eng, entries, &resolved(eng.gpu_id));
-            eng.fault_ring = ring;
+            let result = eng.fault_ring.complete_deferred(
+                &mut IrqCheckedIo(eng.pci),
+                entries,
+                &resolved(eng.gpu_id),
+            );
             if let Ok(result) = result {
                 done.add(eng.gpu_id, result);
             }
