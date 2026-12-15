@@ -587,7 +587,6 @@ pub struct BatchTally {
     /// More than [`REPLAY_UPDATE_PUT_RATIO`] percent of the batch's entries merged into another
     /// (`num_duplicate_faults` against `num_cached_faults`): the [`ReplayableFaultRing::batch_flush`]
     /// flush reads PUT again (`UVM_GPU_BUFFER_FLUSH_MODE_UPDATE_PUT`, uvm_gpu_replayable_faults.c:2985-2990).
-    /// A `bool`, so the ring keeps its size and its copies stay plain moves.
     ///
     /// [`REPLAY_UPDATE_PUT_RATIO`]: super::r620_service::REPLAY_UPDATE_PUT_RATIO
     pub flush_update_put: bool,
@@ -810,9 +809,8 @@ impl ReplayableFaultRing {
     /// (`fault_buffer_flush_locked`, :600-658, from the service loop at :2984-2998), so stale
     /// duplicates of serviced faults are not serviced again; a fault still unresolved comes back
     /// with the replay. The GV100 ring keeps a batch of `8 * scratch.len()` entries without a
-    /// flush until it is measured on that card. Derived from [`Self::regs`] rather than kept in a
-    /// field: the ring is copied by value on the GV100 path, and a larger ring makes those copies
-    /// `memcpy` calls, which the kernel object must not make.
+    /// flush until it is measured on that card. Derived from [`Self::regs`]: the GSP-owned VF
+    /// ring is the GA10x one.
     ///
     /// [`r620_faults::MAX_BATCH`]: super::r620_faults::MAX_BATCH
     pub const fn batch_flush(&self) -> bool {
