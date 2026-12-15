@@ -91,6 +91,9 @@ pub(crate) struct KernelCeChannel {
     /// both 0 after a build ([`copy_wait`]).
     pub last_put: u32,
     pub payload: u32,
+    /// The errno of a failed [`build`] of an on-demand channel ([`hmm_copy`]), 0 = none: later copies return it
+    /// instead of building again on every fault. Cleared when the GPU's GSP-RM goes (`Ga10xGpu` teardown).
+    pub build_error: i32,
 }
 
 impl KernelCeChannel {
@@ -438,11 +441,12 @@ fn take_ids(g: &mut Ga10xGpu, cfg: &KchanConfig) -> Result<(), Fail> {
         .ok_or(Fail::status(Step::Ids, ST_NO_FREE_FIFOS))?;
     g.objs.chid_set(chid as usize, true);
     ch(g, cfg).chid = chid;
+    // the id comes from the TSG id space of the channel's runlist, which GSP-RM's user TSGs share (`choose_ce` set it)
+    let runlist = ch(g, cfg).runlist;
     let tsg = g
         .objs
-        .free_tsg_id()
+        .take_tsg_id(runlist)
         .ok_or(Fail::status(Step::Ids, ST_NO_FREE_FIFOS))?;
-    g.objs.tsg_id_set(tsg, true);
     ch(g, cfg).tsg = tsg;
     Ok(())
 }
@@ -804,12 +808,12 @@ fn release_with(g: &mut Ga10xGpu, cfg: &KchanConfig, idle: bool, drain: Option<f
         drain();
     }
     let s = ch(g, cfg);
-    let (chid, tsg, inst) = (s.chid, s.tsg, s.inst);
+    let (chid, tsg, runlist, inst) = (s.chid, s.tsg, s.runlist, s.inst);
     // ChID 0 and TSG id 0 are GSP-RM's, never ours.
     if chid != 0 {
         g.objs.chid_set(chid as usize, false);
     }
-    g.objs.tsg_id_set(tsg, false);
+    g.objs.tsg_id_set(runlist, tsg, false);
     g.mem.free(inst, 0x1000);
     let s = ch(g, cfg);
     s.chid = 0;
@@ -933,7 +937,8 @@ pub(crate) fn copy_wait(
 
 /// One copy for HMM migration (`reports/hmm-rea` §12.6): builds [`HMM_CE`] on first use (stock UVM sets its channels
 /// up with the GPU, nvdriver when the first migration needs one), then [`copy_wait`] with the GPU's copy class.
-/// `-EOPNOTSUPP` for a copy class [`CopyClass`] does not encode; a failed build is its errno, else `-EIO`.
+/// `-EOPNOTSUPP` for a copy class [`CopyClass`] does not encode; a failed build is its errno, else `-EIO`, and is
+/// kept: the channel is not built again until the GPU's GSP-RM goes (each fault would otherwise ask GSP-RM again).
 pub(crate) fn hmm_copy(
     g: &mut Ga10xGpu,
     dst: PhysAddress,
@@ -944,8 +949,15 @@ pub(crate) fn hmm_copy(
         .ce_classes()
         .and_then(|c| CopyClass::from_class(c.copy))
         .ok_or(EOPNOTSUPP)?;
+    if g.hmm_ce.build_error != 0 {
+        return Err(g.hmm_ce.build_error);
+    }
     if !g.hmm_ce.build.channel {
-        build(g, &HMM_CE).map_err(|f| if f.errno != 0 { f.errno } else { EIO })?;
+        if let Err(f) = build(g, &HMM_CE) {
+            let errno = if f.errno != 0 { f.errno } else { EIO };
+            g.hmm_ce.build_error = errno;
+            return Err(errno);
+        }
     }
     copy_wait(g, &HMM_CE, class, dst, src, size)
 }
