@@ -10,7 +10,7 @@ Sie geht nie in einen Upstream-PR.
 | Zuletzt aktualisiert | 2026-12-16 (Neuaufbau v3 begonnen; v3-1a–d geschnitten und gepusht, Gates angestoßen) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
 | Aufbau | `master` + `wip-tools` (`3697581d`); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün v3-1 und v3-2a hier mergen, dann v3-2b (Decoder + Vergleich erstes Profil, 2.5) |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün v3-1 und v3-2a hier mergen, dann v3-2c (RC über Instanzblock) und v3-2h (POST_EVENT-Ziel), danach Vergleich erstes Profil (2.5) |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -180,12 +180,12 @@ Befund: `EVENT_POST_EVENT` 0x1003, `RC_TRIGGERED` 0x1004, `OS_ERROR_LOG` 0x1006 
 | Stück | Inhalt | Vorher in master prüfen |
 |---|---|---|
 | v3-2a | ◐ `pr/gsp-rpc-profile-v3` `548c60c0`, Gate angestoßen: Generator + Daten je Release (neu aus den OGKM-Tags extrahiert, byte-gleich mit v2), Typen `gsp_event` ohne Decoder, Report Abschnitt 8; Tests prüfen die Handtabellen gegen die Extraktion und fanden 2 Fehler in master (Codec: `TRIGGER_BUGCHECK` als 580 markiert, Fkt. 58 `RESERVED_58` statt `RESET_CURRENT_GR_CONTEXT`), behoben | erledigt: Handtabellen bleiben, durch Tests an die Extraktion gebunden |
-| v3-2b | Event-Decoder `gpu/gsp_event.rs` je Release, nach Namen; `gsp_xid.rs` nutzt ihn statt eigener Offsets | `gsp_xid::RcTriggered`/`OsErrorLog` |
+| v3-2b | ◐ `pr/gsp-event-decode-v3` `823bfef5` (gestapelt auf v3-2a), Gate angestoßen: Decoder `gsp_event::decode` (Namen, je Release), `gsp_xid`-Parser als Wrapper darüber; `Ga10xGsp::event` dekodiert alles, master-Pfade unverändert; **v3-2f und v3-2g hier mit drin**: ECC-Ack (asynchron, 8 Retries), PMU_HALTED/FORCED_DRIVER_SHUTDOWN → `fatal` (kein Senden, kein GSP_SUSPEND), TRIGGER_BUGCHECK → `panic` wie Stock, RECOVERY_ACTION-Flags, FECS/Trace, Absent einmal notiert | `gsp_xid` (dedupliziert), `send_gmc_until`/`rpc_gmc` (Sperre), Suspend |
 | v3-2c | RC_TRIGGERED ab 615: Kanal über `rcChannelInfoType`/Instanzblock (für Xid-Zeile und Notifier) | `gsp_xid`-Kanalsuche |
 | v3-2d | RC an Clients: TSG-Error-Notifier ab 615, Context-DMA/Kanal-RC-Events, `NV2080_NOTIFIERS_RC_ERROR`; über `set_error_notifier` (#1205) | #1205 `set_error_notifier_with` |
 | v3-2e | Notification-Action-Fenster je Änderung (`rmapi::notify_action`) | #1626 |
-| v3-2f | ECC-Fast-Path: `ECC_NOTIFIER_WRITE_ACK` | — |
-| v3-2g | `PMU_HALTED`/`FORCED_DRIVER_SHUTDOWN` → GSP fatal; `TRIGGER_BUGCHECK` (0x1023 ab 615) | was master heute mit 0x1023 auf 615 tut |
+| v3-2f | → in v3-2b | | |
+| v3-2g | → in v3-2b | | |
 | v3-2h | `POST_EVENT` nach `bNotifyList` | master hat `notify_list` schon: vermutlich entfällt das meiste |
 | v3-2i | `GPU_EXEC_REG_OPS` (0x20800122) host-seitig (User-Pointer) | eigenes Thema (Plan-PR 6 Regops) |
 
@@ -199,6 +199,12 @@ Bei v3-2a festgestellt:
 - **`references.json` in master veraltet:** master zitiert 48 Stock-Funktionen, die nicht in `references.json` stehen
   (aus anderen PRs). v3-2a nimmt nur die eigene neue Referenz (`osBugCheck`) auf. Kandidat für einen eigenen kleinen PR
   („references.json neu erzeugen“), braucht die vollen OGKM-Bäume (im Container vorhanden).
+- **Vergleich „erstes Profil gegen 580“ (#1597)** kommt erst nach v3-2c und v3-2h: zwei seiner 37 Punkte
+  (RC_TRIGGERED: Kanal über Instanzblock; POST_EVENT: Ziel nach Notifier-Klasse ab 615) sind erst dann wahrheitsgemäß
+  zu schließen.
+- **Bei v3-2b:** Decoder toleriert abschließende Byte-Arrays bis zu ihrem Offset (POST_EVENT `eventData` bei 29,
+  `sizeof` 32; OS_ERROR_LOG mit gekürztem `errString`), wie master vorher las; ob GSP-RM gekürzt schickt, ist ohne REA
+  offen [ANN]. TRIGGER_BUGCHECK löst wie Stock einen Kernel-`panic` aus (auf der Karte des Nutzers: Neustart).
 - **Eigene kleine Themen aus #1589, nicht in v3-2a:** `tools/check_kernel_module.py` erkennt GOT-Relokationen über den
   Relokationstyp statt über den Namen; Doku `gsp_abi` gegenüber Profilen (`docs/DRIVER_PROFILES.md`).
 
@@ -276,6 +282,8 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 - **v3-1a–d geschnitten** (2.1), Gates angestoßen; v2-Fehler in 2.2, Zurückgestelltes in 2.3.
 - **Regel Nutzer:** thematisch Zusammengehöriges darf zusammengelegt werden (Strategie). Angewandt: v3-1b + v3-1c →
   `pr/ga10x-gmcapi-boot-v3` (`abebdcb6`), Gate angestoßen. v3-2b nimmt den Vergleich des ersten Profils (#1597) mit auf.
+- **v3-2b geschnitten** (`pr/gsp-event-decode-v3`, 2 Commits `291c8984` Core, `823bfef5` Kernel), v3-2f/g
+  hineingenommen; Gate angestoßen.
 - **v3-2a geschnitten** (`pr/gsp-rpc-profile-v3` `548c60c0`), Gate angestoßen; Befunde in 2.5.
 - **Entscheidung Nutzer:** bei einem verlorenen RPC während der optionalen Boot-Controls läuft der Boot wie Stock weiter;
   v2 `81847695` wird nicht übernommen.
