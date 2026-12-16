@@ -246,6 +246,23 @@ Profil), 7b H1+H2, 7c H3, 7d H4 auf `managed`, 7e Non-Replayable auf `r620_nonre
 Kernelseite (Adapter, Locks, [HW]-Erfahrungen). Offen: Entscheidung Nutzer (Abstimmung mit den Autoren des
 S4–S7-Stacks?).
 
+#### 7a: was die master-Modelle von der Kernelseite verlangen (Analyse 2026-12-16)
+
+`r620_service` (S3) verlangt per `ServiceIo` Replay, Cancel-VA und Cancel-Global als **Pushes auf dem
+UVM-Kernel-Channel** (Stock: `uvm_hal_turing_replay_faults` / `cancel_faults_va` = `C46F MEM_OP` TLB-Invalidate,
+`cancel_faults_global` = `C076 FAULT_CANCEL` mit Instanzzeiger, uvm_turing_host.c:494-650 [OGKM 615]);
+`may_register` wartet auf „channel ready“, `lock_order` beschreibt einen Kernel-Stack (`uvm_r620::poll`,
+`nv_rs_uvm_kchan_mutex`, `managed_sem`), den master nicht hat. master hat `ga10x_kchan.rs` (CE-Channel-Builder,
+ungebunden). Zwei Wege:
+
+- **A, Kernel-Channel (Stock-genau):** `ga10x_kchan` binden, Push/Wait, dann `r620_service` anschließen. Groß und
+  genau das Gebiet des unveröffentlichten S4–S7-Stacks.
+- **B, VF-Register (Abweichung, v2-H0 auf der Karte belegt):** `ServiceIo` über `NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE`
+  (`0x30b0` im VF-Fenster): Replay START/START_ACK_ALL und Cancel-VA-Global haben ein Registeräquivalent zum
+  `MEM_OP`-Push (gleiche TLB-Invalidate-Operation); **Cancel-Global mit Instanzzeiger hat keins** – nur
+  `REPLAY_CANCEL_GLOBAL` (alle Faults) oder `CANCEL_TARGETED` (Client/GPC), so wie CPU-RM selbst cancelt
+  (`kgmmuFaultCancelIssueInvalidate_GP100`, kern_gmmu_gp100.c:236-290). Service-Lock = RM-API-Node-Lock (wie v2).
+
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
 
 Noch nicht beginnen. Reihenfolge: erst die eigenen PRs (Schluss-Review 2.6), dann
