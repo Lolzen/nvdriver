@@ -39,7 +39,8 @@ fn lookups_by_name_and_number() {
     }
     assert_eq!(BASE.function("FREE"), Some(10));
     assert!(BASE.layout("rpc_rc_triggered_v17_02").is_some());
-    assert!(BASE.request("rpc_ecc_notifier_write_ack").is_some());
+    // the newest version of a request nvidia_rs encodes (ECC_NOTIFIER_WRITE_ACK has no payload structure)
+    assert!(BASE.request("rpc_set_guest_system_info").is_some());
     assert!(name_eq("RC_TRIGGERED", "RC_TRIGGERED") && !name_eq("RC_TRIGGERED", "RC_TRIGGERE"));
 }
 
