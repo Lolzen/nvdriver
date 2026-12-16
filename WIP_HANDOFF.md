@@ -10,7 +10,7 @@ Sie geht nie in einen Upstream-PR.
 | Zuletzt aktualisiert | 2026-12-16 (v3-1, v3-2a–e grün und in `wip-rebase3` gemergt; nächster Schritt auf Ansage des Nutzers) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
 | Aufbau | `master` + `wip-tools` (`3697581d`) + v3-1 (`59f86d1b`, `d4af9600`, `f15169c9`) + v3-2a–c (`c91517b9`, `6a060d64`, `d785a75b`) + v3-2d/e (`ee0bd93a`); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün v3-2h mergen, dann Vergleich erstes Profil (#1597, 2.5) als letztes Event-Stück; **Nutzer:** Kartentest der Event-Zustellung (siehe Logbuch); danach v3-2h (POST_EVENT-Ziel ab 615), Vergleich erstes Profil (2.5) |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün von v3-2h und `wip/hotplug-trace-v3` diesen mergen (bringt 2h mit), dann Vergleich erstes Profil (#1597, 2.5) als letztes Event-Stück; **Nutzer:** Kartentest der Event-Zustellung (siehe Logbuch); danach v3-2h (POST_EVENT-Ziel ab 615), Vergleich erstes Profil (2.5) |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -317,6 +317,14 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 - **Gates (Nutzer):** v3-1a, `pr/ga10x-gmcapi-boot-v3` (und seine Einzel-Branches), v3-1d grün → in `wip-rebase3`
   gemergt. v3-2a/2b rot nur durch eine falsche Zusicherung in meinem v3-2a-Test (ECC-Ack hat keine Nutzdaten-Struktur);
   Fix `99f08ed0`, per Merge nach 2b (`fc66b518`) und 2c (`7e626693`), Gates neu.
+- **Hotplug-Trace neu auf v3** (Nutzer: „hol den Trace-Commit nach wip-rebase3“): `wip-stuff2` `8883b2e3` ließ sich
+  nicht picken (sitzt auf dem v2-Zustellcode aus #1589). Dieselben Trace-Zeilen auf v3 neu gebaut:
+  `wip/hotplug-trace-v3` `a9b320c8` (auf v3-2h, kein PR, nur `gsp_route_trace=1`), Gate angestoßen. Kommt **zusammen mit
+  v3-2h** nach `wip-rebase3`, sobald beide Gates grün sind (Merge von `wip/hotplug-trace-v3` bringt 2h mit). Danach
+  Kartentest nvdiag 19/23 mit `gsp_route_trace=1`: Anlass nvdiag 19 (Abziehen kommt nicht an) und nvdiag 22
+  („SET_NOTIFICATION not routed (no GSP-RM object)“ für das nvidia-modeset-Subdevice `10002`/`c1d00000`, danach
+  „Failed to disable hotplug notifications (error 0x1)“). Vermutung [ANN]: Ursache liegt vor der Zustellung (GSP-RM wird
+  für Hotplug nicht scharfgeschaltet, weil das Subdevice keinen GSP-RM-Mirror hat).
 - **v3-2h geschnitten** (`pr/gsp-post-event-target-v3` `3402611e`), Gate angestoßen. **Kartentest nötig** [HW]: die
   Zustellung von GSP-Events an Clients ändert sich (Display/Hotplug: `nvd18`, `nvd19`; Vsync: `nvd18`; CUDA: `nvd12`),
   weil `bNotifyList`-Posts jetzt an alle Subdevices mit Action gehen und hEvent-0-Records verworfen werden. Testlücke
