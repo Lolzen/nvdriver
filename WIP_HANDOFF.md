@@ -7,10 +7,10 @@ Sie geht nie in einen Upstream-PR.
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-16 (v3-1 grün und in `wip-rebase3` gemergt; v3-2a–c Gates neu nach Testfix) |
+| Zuletzt aktualisiert | 2026-12-16 (v3-1 und v3-2a–c grün und in `wip-rebase3` gemergt; v3-2d+e in Analyse) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
-| Aufbau | `master` + `wip-tools` (`3697581d`) + v3-1 (`59f86d1b`, `d4af9600`, `f15169c9`); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün v3-1 und v3-2a hier mergen, dann v3-2d (`krcErrorNotifyClients`, mit 2e Action-Fenster) und v3-2h (POST_EVENT-Ziel), danach Vergleich erstes Profil (2.5) |
+| Aufbau | `master` + `wip-tools` (`3697581d`) + v3-1 (`59f86d1b`, `d4af9600`, `f15169c9`) + v3-2a–c (`c91517b9`, `6a060d64`, `d785a75b`); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** v3-2d+e (RC an Clients, CPU-seitige Actions), dann v3-2h (POST_EVENT-Ziel), danach Vergleich erstes Profil (2.5) |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -183,10 +183,10 @@ Befund: `EVENT_POST_EVENT` 0x1003, `RC_TRIGGERED` 0x1004, `OS_ERROR_LOG` 0x1006 
 
 | Stück | Inhalt | Vorher in master prüfen |
 |---|---|---|
-| v3-2a | ◐ `pr/gsp-rpc-profile-v3` `99f08ed0` (Gate 49836979749 rot: eigene Testzusicherung `request("rpc_ecc_notifier_write_ack")`, die Struktur gibt es in keinem Release; Fix `99f08ed0`, per Merge an 2b/2c weitergegeben), Gate neu: Generator + Daten je Release (neu aus den OGKM-Tags extrahiert, byte-gleich mit v2), Typen `gsp_event` ohne Decoder, Report Abschnitt 8; Tests prüfen die Handtabellen gegen die Extraktion und fanden 2 Fehler in master (Codec: `TRIGGER_BUGCHECK` als 580 markiert, Fkt. 58 `RESERVED_58` statt `RESET_CURRENT_GR_CONTEXT`), behoben | erledigt: Handtabellen bleiben, durch Tests an die Extraktion gebunden |
-| v3-2b | ◐ `pr/gsp-event-decode-v3` `fc66b518` (gestapelt auf v3-2a; Gate 49840577682 rot nur durch den 2a-Test), Gate neu: Decoder `gsp_event::decode` (Namen, je Release), `gsp_xid`-Parser als Wrapper darüber; `Ga10xGsp::event` dekodiert alles, master-Pfade unverändert; **v3-2f und v3-2g hier mit drin**: ECC-Ack (asynchron, 8 Retries), PMU_HALTED/FORCED_DRIVER_SHUTDOWN → `fatal` (kein Senden, kein GSP_SUSPEND), TRIGGER_BUGCHECK → `panic` wie Stock, RECOVERY_ACTION-Flags, FECS/Trace, Absent einmal notiert | `gsp_xid` (dedupliziert), `send_gmc_until`/`rpc_gmc` (Sperre), Suspend |
-| v3-2c | ◐ `pr/gsp-rc-notifier-v3` `7e626693` (auf v3-2b), Gate neu: ab 615 schreibt CPU-RM den Error-Notifier des PF-Kanals (Kanal über chid oder Instanzblock, CHID-Manager-Prüfung wie Stock 615:734-744), über den #1205-Schreiber (`write_error_notifiers`, gemeinsam mit SET_ERROR_NOTIFIER) | #1205 (genutzt, nicht dupliziert) |
-| v3-2d | RC an Clients: TSG-Error-Notifier ab 615, Context-DMA/Kanal-RC-Events, `NV2080_NOTIFIERS_RC_ERROR`; über `set_error_notifier` (#1205) | #1205 `set_error_notifier_with` |
+| v3-2a | ☑ `pr/gsp-rpc-profile-v3` `99f08ed0` (Gate 49836979749 rot: eigene Testzusicherung `request("rpc_ecc_notifier_write_ack")`, die Struktur gibt es in keinem Release; Fix `99f08ed0`, per Merge an 2b/2c weitergegeben), Gate ☑ grün (Run 49842669946), in `wip-rebase3` gemergt (`c91517b9`): Generator + Daten je Release (neu aus den OGKM-Tags extrahiert, byte-gleich mit v2), Typen `gsp_event` ohne Decoder, Report Abschnitt 8; Tests prüfen die Handtabellen gegen die Extraktion und fanden 2 Fehler in master (Codec: `TRIGGER_BUGCHECK` als 580 markiert, Fkt. 58 `RESERVED_58` statt `RESET_CURRENT_GR_CONTEXT`), behoben | erledigt: Handtabellen bleiben, durch Tests an die Extraktion gebunden |
+| v3-2b | ☑ `pr/gsp-event-decode-v3` `fc66b518` (gestapelt auf v3-2a; Gate 49840577682 rot nur durch den 2a-Test), Gate ☑ grün (Run 49842675895), in `wip-rebase3` gemergt (`6a060d64`): Decoder `gsp_event::decode` (Namen, je Release), `gsp_xid`-Parser als Wrapper darüber; `Ga10xGsp::event` dekodiert alles, master-Pfade unverändert; **v3-2f und v3-2g hier mit drin**: ECC-Ack (asynchron, 8 Retries), PMU_HALTED/FORCED_DRIVER_SHUTDOWN → `fatal` (kein Senden, kein GSP_SUSPEND), TRIGGER_BUGCHECK → `panic` wie Stock, RECOVERY_ACTION-Flags, FECS/Trace, Absent einmal notiert | `gsp_xid` (dedupliziert), `send_gmc_until`/`rpc_gmc` (Sperre), Suspend |
+| v3-2c | ☑ `pr/gsp-rc-notifier-v3` `7e626693` (auf v3-2b), Gate ☑ grün (Run 49842683917), in `wip-rebase3` gemergt (`d785a75b`): ab 615 schreibt CPU-RM den Error-Notifier des PF-Kanals (Kanal über chid oder Instanzblock, CHID-Manager-Prüfung wie Stock 615:734-744), über den #1205-Schreiber (`write_error_notifiers`, gemeinsam mit SET_ERROR_NOTIFIER) | #1205 (genutzt, nicht dupliziert) |
+| v3-2d | ◐ **mit v3-2e zusammen** (Befund unten): `krcErrorNotifyClients` + CPU-seitige Notification-Actions je Subdevice | master `NONSTALL_ACTIONS` (nur Non-Stall-Indizes), #1626 |
 | v3-2e | Notification-Action-Fenster je Änderung (`rmapi::notify_action`) | #1626 |
 | v3-2f | → in v3-2b | | |
 | v3-2g | → in v3-2b | | |
@@ -300,6 +300,18 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 - **Gates (Nutzer):** v3-1a, `pr/ga10x-gmcapi-boot-v3` (und seine Einzel-Branches), v3-1d grün → in `wip-rebase3`
   gemergt. v3-2a/2b rot nur durch eine falsche Zusicherung in meinem v3-2a-Test (ECC-Ack hat keine Nutzdaten-Struktur);
   Fix `99f08ed0`, per Merge nach 2b (`fc66b518`) und 2c (`7e626693`), Gates neu.
+- **v3-2a–c grün** (Runs 49842669946/49842675895/49842683917) und in `wip-rebase3` gemergt (`c91517b9`, `6a060d64`,
+  `d785a75b`); Gate `wip-rebase3` `e32c5e4b` (v3-1) grün (Run 49842787947).
+- **v3-2d Befund [OGKM 615/580]:** `krcErrorNotifyClients_KERNEL` = je Kanal im Scope (Kanal/TSG): Events des
+  Error-Context-DMA (`notifyEvents`, Index 0), sonst (erst ab 615) `kchannelNotifyEvent(rcNotifierIndex)` der Kanalklasse;
+  dann `gpuNotifySubDeviceEvent(NV2080_NOTIFIERS_RC_ERROR, info32 = exceptType, info16 = partitionAttributionId)`.
+  Letzteres prüft die **CPU-seitigen** `pSubdevice->notifyActions` (DISABLE/SINGLE/REPEAT; SINGLE wird zurückgesetzt).
+  Stock `subdeviceCtrlCmdEventSetNotification_IMPL` leitet SET_NOTIFICATION als FW-Client an GSP-RM weiter **und**
+  führt die Action selbst (Übergang nur aus DISABLE, sonst `INVALID_STATE`). master hält Actions nur für
+  Non-Stall-Engine-Indizes (`NONSTALL_ACTIONS`) und reicht alle anderen nur durch: für RC_ERROR fehlt die CPU-Seite.
+  Deshalb v3-2d und v3-2e (Action-Tabelle je Subdevice, v2 `rmapi::notify_action`) **zusammen** in einem Branch.
+  Abweichung durch die verzögerte Bearbeitung (RC im Event-Pass statt im Drain): eine Action-Änderung dazwischen
+  wirkt schon; v2 hielt dafür Fenster je Änderung, das prüfe ich beim Umsetzen gegen Stock.
 - **v3-2c geschnitten** (`pr/gsp-rc-notifier-v3` `a257accc`): Befund [OGKM]: 615 `_kgspRpcRCTriggered` schreibt den
   Error-Notifier in der CPU-RM selbst (580 nur mit CC); ohne das bekommt ein 615-Client einen Kanalfehler evtl. nie
   mit. `krcErrorNotifyClients` (RC-Events an Kanal/Subdevice) bleibt v3-2d.

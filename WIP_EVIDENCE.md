@@ -28,7 +28,7 @@ Spalte nennt den alten Stand als Verweis.
 
 | Meilenstein | Letzter Beleg | Stand des Belegs | Status auf `wip-rebase3` |
 |---|---|---|---|
-| 615-0 Gate `wip-rebase3` (bis v3-1 in Arbeit; Zeile bis zum ersten Gate auf `wip-rebase3`: alter Stand) | [OFF] Run 49302482985 grün | `71777ac4` (2026-12-14, master `a7f991b7`) | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt) |
+| 615-0 Gate `wip-rebase3` (erster Lauf: [OFF] Run 49842787947 grün auf `e32c5e4b`; Spalten rechts: alter Stand) | [OFF] Run 49302482985 grün | `71777ac4` (2026-12-14, master `a7f991b7`) | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt) |
 | 615-1 Compute-Trial (GSP-RM 615 bootet, Parity-Digests = Stock, Leistung) | [HW] `run-20261209-135225` | `wip-stuff` `af04a89a` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (Teilbeleg: `cuda_basic` im Desktop, nvdiag 12, s. u.; Parity-Suite und Leistung nicht)) |
 | 615-H H0 Replayable Faults | [HW] nvdiag 24 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`ga10x_replayable_faults=Y`, ~4700 Fault-Batches bedient, GPU-Zugriffe auf Pageable-Speicher korrekt)) |
 | 615-H H2 `va_space_mm` | [HW] nvdiag 12 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`uvm_mm_check` PASS 10/10)) |
@@ -62,6 +62,9 @@ Spalte nennt den alten Stand als Verweis.
   `kernel_gsp.c:3405-3407`); `clientFreeResource` löscht nach `serverFreeResourceRpcUnderLock` unabhängig vom Status (615
   `rs_client.c:842-849`, 620 entsprechend). Linux: `kernel_read_file_from_path_initns` v7.2 `file_open_root` auf
   `init_task.fs`, v7.3 `scoped_with_init_fs()`, `userspace_init_fs` `EXPORT_SYMBOL_GPL` (v7.3 `fs/fs_struct.c:229`).
+- **[OFF] Gates v3-2a–c grün** (gemeldet vom Nutzer, Runs geprüft): `pr/gsp-rpc-profile-v3` `99f08ed0` Run 49842669946,
+  `pr/gsp-event-decode-v3` `fc66b518` Run 49842675895, `pr/gsp-rc-notifier-v3` `7e626693` Run 49842683917; in
+  `wip-rebase3` gemergt. **[OFF] Gate `wip-rebase3`** `e32c5e4b` (master + wip-tools + v3-1) grün, Run 49842787947.
 - **[OFF] Gates v3-1 grün** (gemeldet vom Nutzer, Runs geprüft): `pr/ga10x-firmware-initfs-v3` `55325492` Run
   49832370624, `pr/ga10x-gmcapi-boot-v3` `abebdcb6` Run 49838338628, `pr/gsp-route-binapi-v3` `e18368cd` Run 49833901019
   (ersetzte Einzel-Branches 49833095551, 49833595713 ebenfalls grün). In `wip-rebase3` gemergt. **[OFF] rot:**
