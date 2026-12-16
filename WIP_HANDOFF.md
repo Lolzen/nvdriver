@@ -170,7 +170,7 @@ Die Einzel-Branches `pr/ga10x-hs-binary-deadline-v3` und `pr/ga10x-boot-refusals
 | v3-2 | GSP-RPC je Release, zerlegt (siehe 2.5) | #1589 (13.600 Z., davon ~9.000 generiert), #1596, #1597 | #1205, #1536 (Xid, `gsp_xid.rs`), #1542, #1626; `gsp_rpc_codec.rs` |
 | v3-3 | ☑ `pr/disp-event-actions-v3` `6a0b4130` (auf v3-2-Abschluss), Gate ☑ grün (Run 49923198791), in `wip-rebase3` gemergt: `0xc3700901` CPU-seitig wie `dispapiCtrlCmdEventSetNotification_IMPL` (Prüfreihenfolge, Bindung), RG_SEM/WIN_SEM nur an Display-APIs mit Action, SINGLE verbraucht (`notify_by_actions`, gemeinsam mit Subdevices); **Kartentest Vsync** (`nvd18`) nötig | v3-2 |
 | v3-4 | ✔ `pr/modeset-bridge-615-v3` `7f60a012` (von master), Gate grün, in `wip-rebase3` gemergt: Bridge zur Stock-`nvidia-modeset.ko` 615 (v2 `d3f95f79`, `0c967d6b`, `0aba6d48`, `fdc866cf`, `a25541e1` gepickt, Konflikte: master-Felder/Exporte behalten, `remove_gpu_id`/`nv_rs_rmapi_lock_acquire`) + Fix `void`-Deklaration in `pci_driver.c` (#1564). Stock geprüft: `nv-modeset-interface.h` 580↔615 nur `reset_aware`, 615=620=621; `is_soc_disp` Offset 13; `nvidia_dev_get/put` | master-Desktopskripte (#1571) verlangen schon `NV_RS_MODESET_RELEASE=615.71.09`, das master-Bridge-Build kannte es nicht |
-| v3-5 | NV9010-Vblank-Callback | `gmc-vblank-v2` | #1641 |
+| v3-5 | ◐ in drei Branches (Kette, je auf dem vorigen), Gates angestoßen: 5a `pr/rmapi-free-no-alloc-v3` `0ff34ebe` (Free braucht keine Allokation, Client-Free räumt Reste), 5b `pr/rmapi-internal-children-v3` `0e2f463e` (interne Kinder alles oder nichts; Legacy-Shares bleiben wie Stock 615 `kchangrpapiSetLegacyMode`), 5c `pr/gmc-vblank-v3` `75016286` (NV9010-Objekt, Drain, Edge-Zählung) | `gmc-vblank-v2` (22 Commits gesquasht, `32b066d1` nicht: master braucht ihn nicht mehr) | #1641 |
 | v3-6 | hwmon über RUSD | #1570 (offen) | — |
 | v3-7 | HMM H0–H4, je ein Branch, auf #1232/#1556/#1230 aufgesetzt | `uvm-hmm-v2`…`h4` | master hat keine HMM-Anbindung (`Environment::PROPRIETARY_BUILD` in `uvm_node.rs`), nur Bausteine |
 | v3-8 | Rest: RM-Share-Trace (fremder #1206), Dubletten, MMU v1 (Maxwell) | diverse | — |
@@ -240,7 +240,11 @@ Noch nicht beginnen. Reihenfolge: erst die eigenen PRs (Schluss-Review 2.6), dan
   „RC_TRIGGERED: CPU-RM-Hälfte wie Stock“ oder 2c vor 2d belassen (CodeRabbit-Größe abwägen).
 - **master-Bereinigung (gefunden):** Codec `TRIGGER_BUGCHECK` als 580 markiert, Funktion 58 falsch benannt (in v3-2a
   behoben); `references.json` veraltet (48 zitierte Funktionen fehlen); 580-RCs wurden an keinen Client zugestellt
-  (in v3-2d); Actions für Nicht-Non-Stall-Indizes fehlten CPU-seitig (in v3-2d).
+  (in v3-2d); Actions für Nicht-Non-Stall-Indizes fehlten CPU-seitig (in v3-2d); Free konnte mangels Speicher
+  Ressourcen auslassen und interne Kinder wurden still übersprungen (v3-5a/5b); `slab::free_slots_capped` ist nach 5b
+  ungenutzt (entfernen).
+- v3-5c ist mit ~1000 Zeilen ohne Tests groß; Edge-Zählung (ga10x_events + `seen_edge`) wäre als 5d abtrennbar, wenn
+  CodeRabbit es verlangt.
 
 Offene Upstream-PRs #1589/#1596/#1597: Vorschlag, durch die v3-2-Stücke zu ersetzen; #1570 behalten (Nutzer
 entscheidet).
@@ -323,6 +327,13 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   `git commit -a` trotzdem committet und gepusht (`160d7138` mit Konfliktmarkern in `gsp_route.rs`). Ohne Force-Push mit
   `c1c3b43b` aufgelöst (beide Blöcke behalten), Gate neu. **Regel:** nach `git merge` den Rückgabewert prüfen und bei
   Konflikt abbrechen; nie `commit -a` im selben Schritt wie ein Merge.
+- **v3-5 geschnitten** (5a/5b/5c, siehe 2.4), Gates angestoßen. Stock geprüft [OGKM]: `resource_list.h` NV9010
+  615=620 (Parents Device/Subdevice, kernel-privilegiert); `vblcbConstruct/Destruct_IMPL` 615=620, nur
+  `vblcbCtrlSetVBlankNotification` ändert sich in 620 (Interrupt-Zustand neu einlesen) – Control ist nicht
+  implementiert (nvidia-modeset ruft ihn nicht). Edge-Filter begründet mit `PERSISTENT | SPECIFIED_VBLANK_NEXT` und
+  ISR-Bearbeitung (`kernel_head.c:145`). Eine Abweichung, im Code genannt: unter NV9010 keine Kinder. §4-Fund in v2
+  behoben (`copy_from_slice` in `refuse_forward_onto_reservation`, jetzt `set_word`). `pr/modeset-bridge-615-v3` grün und
+  gemergt; `wip-rebase3` grün (Nutzer).
 - **v3-4 geschnitten** (`pr/modeset-bridge-615-v3`, 6 Commits), Gate angestoßen. Nicht darin (eigene Themen, später):
   native nvidia-modeset/nvidia-drm aus v2 (`68ff943e`, `6059f7fa`, `b8a26f39`, `5287ae56`, `b9d81efb`, `03728262`,
   `4ef7ac6d`, `2a8bd408`, `dd25e196`; Überschneidung mit master #1566) – für Stage 1 (Stock-Module) nicht benutzt.
