@@ -10,7 +10,7 @@ Sie geht nie in einen Upstream-PR.
 | Zuletzt aktualisiert | 2026-12-16 (v3-1 und v3-2a–c grün und in `wip-rebase3` gemergt; v3-2d+e in Analyse) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
 | Aufbau | `master` + `wip-tools` (`3697581d`) + v3-1 (`59f86d1b`, `d4af9600`, `f15169c9`) + v3-2a–c (`c91517b9`, `6a060d64`, `d785a75b`); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** v3-2d+e (RC an Clients, CPU-seitige Actions), dann v3-2h (POST_EVENT-Ziel), danach Vergleich erstes Profil (2.5) |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** v3-2h (POST_EVENT-Ziel ab 615), danach Vergleich erstes Profil (2.5) |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -26,7 +26,8 @@ Sie geht nie in einen Upstream-PR.
 - **Umstrukturieren am Schluss (Nutzer, 2026-12-16):** Die v3-Branches dürfen jederzeit nachträglich umgeschichtet
   werden; vorgehen wie bisher und **am Ende ein Review-Durchgang**, der daraus geordnete, aktuelle PR-Branches macht
   (auf dem dann aktuellen `master`, linear, Fixes in die Commits gefaltet, die sie betreffen), die der Nutzer einreicht.
-  Kandidaten werden in 2.6 gesammelt.
+  Kandidaten werden in 2.6 gesammelt. Dazu gehört auch die **Bereinigung von master** (Nutzer, 2026-12-16): was bei
+  der Stock-Prüfung an Fehlern in master auffiel, wird als eigene kleine PRs eingereicht, getrennt von unseren Themen.
 - **Stock-Quelle:** OGKM 615.71.09, 620.85.02, 621.73.03 von `github.com/NVIDIA/open-gpu-kernel-modules` (Tags; im
   Container als Sparse-Checkout geholt). Ohne REA MCP ist das der Beleg [OGKM], und das wird offen gesagt.
 
@@ -186,8 +187,8 @@ Befund: `EVENT_POST_EVENT` 0x1003, `RC_TRIGGERED` 0x1004, `OS_ERROR_LOG` 0x1006 
 | v3-2a | ☑ `pr/gsp-rpc-profile-v3` `99f08ed0` (Gate 49836979749 rot: eigene Testzusicherung `request("rpc_ecc_notifier_write_ack")`, die Struktur gibt es in keinem Release; Fix `99f08ed0`, per Merge an 2b/2c weitergegeben), Gate ☑ grün (Run 49842669946), in `wip-rebase3` gemergt (`c91517b9`): Generator + Daten je Release (neu aus den OGKM-Tags extrahiert, byte-gleich mit v2), Typen `gsp_event` ohne Decoder, Report Abschnitt 8; Tests prüfen die Handtabellen gegen die Extraktion und fanden 2 Fehler in master (Codec: `TRIGGER_BUGCHECK` als 580 markiert, Fkt. 58 `RESERVED_58` statt `RESET_CURRENT_GR_CONTEXT`), behoben | erledigt: Handtabellen bleiben, durch Tests an die Extraktion gebunden |
 | v3-2b | ☑ `pr/gsp-event-decode-v3` `fc66b518` (gestapelt auf v3-2a; Gate 49840577682 rot nur durch den 2a-Test), Gate ☑ grün (Run 49842675895), in `wip-rebase3` gemergt (`6a060d64`): Decoder `gsp_event::decode` (Namen, je Release), `gsp_xid`-Parser als Wrapper darüber; `Ga10xGsp::event` dekodiert alles, master-Pfade unverändert; **v3-2f und v3-2g hier mit drin**: ECC-Ack (asynchron, 8 Retries), PMU_HALTED/FORCED_DRIVER_SHUTDOWN → `fatal` (kein Senden, kein GSP_SUSPEND), TRIGGER_BUGCHECK → `panic` wie Stock, RECOVERY_ACTION-Flags, FECS/Trace, Absent einmal notiert | `gsp_xid` (dedupliziert), `send_gmc_until`/`rpc_gmc` (Sperre), Suspend |
 | v3-2c | ☑ `pr/gsp-rc-notifier-v3` `7e626693` (auf v3-2b), Gate ☑ grün (Run 49842683917), in `wip-rebase3` gemergt (`d785a75b`): ab 615 schreibt CPU-RM den Error-Notifier des PF-Kanals (Kanal über chid oder Instanzblock, CHID-Manager-Prüfung wie Stock 615:734-744), über den #1205-Schreiber (`write_error_notifiers`, gemeinsam mit SET_ERROR_NOTIFIER) | #1205 (genutzt, nicht dupliziert) |
-| v3-2d | ◐ **mit v3-2e zusammen** (Befund unten): `krcErrorNotifyClients` + CPU-seitige Notification-Actions je Subdevice | master `NONSTALL_ACTIONS` (nur Non-Stall-Indizes), #1626 |
-| v3-2e | Notification-Action-Fenster je Änderung (`rmapi::notify_action`) | #1626 |
+| v3-2d | ◐ **mit v3-2e** `pr/gsp-rc-clients-v3` `2e06117d` (auf v3-2c), Gate angestoßen: `krcErrorNotifyClients` in 580- und 615-Form (Context-DMA, ab 615 Kanal-RC-Event, dann `NV2080_NOTIFIERS_RC_ERROR` an Subdevices mit Action-Prüfung, SINGLE → DISABLE); CPU-seitige Actions nach weitergeleitetem SET_NOTIFICATION (Übergangsregel wie Stock), beim Freigeben des Subdevice gelöscht; 580-RCs werden jetzt auch zugestellt | master `NONSTALL_ACTIONS` (eine Tabelle für beide), #1626 |
+| v3-2e | → in v3-2d | | |
 | v3-2f | → in v3-2b | | |
 | v3-2g | → in v3-2b | | |
 | v3-2h | `POST_EVENT` nach `bNotifyList` | master hat `notify_list` schon: vermutlich entfällt das meiste |
@@ -222,6 +223,11 @@ Bei v3-2a festgestellt:
 - Kleine Themen aus #1589 (GOT-Prüfung in `check_kernel_module.py`, Doku `gsp_abi`) und das Nachziehen von
   `references.json` in master: je eigener kleiner PR oder zu einem passenden Branch.
 - Vergleich „erstes Profil gegen 580“ (#1597): mit dem letzten Event-Stück (nach 2d/2e/2h) zusammen.
+- v3-2c/2d: 2d baut `rc_set_error_notifier` (2c) zu `rc_triggered` um; im Schluss-Review eventuell als ein PR
+  „RC_TRIGGERED: CPU-RM-Hälfte wie Stock“ oder 2c vor 2d belassen (CodeRabbit-Größe abwägen).
+- **master-Bereinigung (gefunden):** Codec `TRIGGER_BUGCHECK` als 580 markiert, Funktion 58 falsch benannt (in v3-2a
+  behoben); `references.json` veraltet (48 zitierte Funktionen fehlen); 580-RCs wurden an keinen Client zugestellt
+  (in v3-2d); Actions für Nicht-Non-Stall-Indizes fehlten CPU-seitig (in v3-2d).
 
 Offene Upstream-PRs #1589/#1596/#1597: Vorschlag, durch die v3-2-Stücke zu ersetzen; #1570 behalten (Nutzer
 entscheidet).
@@ -300,6 +306,8 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 - **Gates (Nutzer):** v3-1a, `pr/ga10x-gmcapi-boot-v3` (und seine Einzel-Branches), v3-1d grün → in `wip-rebase3`
   gemergt. v3-2a/2b rot nur durch eine falsche Zusicherung in meinem v3-2a-Test (ECC-Ack hat keine Nutzdaten-Struktur);
   Fix `99f08ed0`, per Merge nach 2b (`fc66b518`) und 2c (`7e626693`), Gates neu.
+- **v3-2d+e geschnitten** (`pr/gsp-rc-clients-v3` `2e06117d`), Gate angestoßen. Offen/abweichend: Notifier-Speicher des
+  Subdevice (`SET_MEMORY_NOTIFIES`) wird bei RC_ERROR nicht gefüllt; Bearbeitung im nächsten Event-Pass statt im Drain.
 - **v3-2a–c grün** (Runs 49842669946/49842675895/49842683917) und in `wip-rebase3` gemergt (`c91517b9`, `6a060d64`,
   `d785a75b`); Gate `wip-rebase3` `e32c5e4b` (v3-1) grün (Run 49842787947).
 - **v3-2d Befund [OGKM 615/580]:** `krcErrorNotifyClients_KERNEL` = je Kanal im Scope (Kanal/TSG): Events des
