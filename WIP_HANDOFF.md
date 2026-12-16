@@ -10,7 +10,7 @@ Sie geht nie in einen Upstream-PR.
 | Zuletzt aktualisiert | 2026-12-16 (v3-1, v3-2a–e, v3-2h und Hotplug-Trace grün und in `wip-rebase3` gemergt; Kartentest steht an) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
 | Aufbau | `master` + `wip-tools` (`3697581d`) + v3-1 (`59f86d1b`, `d4af9600`, `f15169c9`) + v3-2a–c (`c91517b9`, `6a060d64`, `d785a75b`) + v3-2d/e (`ee0bd93a`) + v3-2h (`d7c5ce9c`) + Hotplug-Trace (`e8857adb`, Diagnose); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Nutzer:** Kartentest `nvr12`, `nvd18`, `nvd19`, `nvd23` auf `wip-rebase3` `e8857adb`. **Agent:** v3-3 (NvDispApi) auf Ansage; Kartentest auswerten, dann Vergleich erstes Profil (#1597, 2.5) als letztes Event-Stück; **Nutzer:** Kartentest der Event-Zustellung (siehe Logbuch); danach v3-2h (POST_EVENT-Ziel ab 615), Vergleich erstes Profil (2.5) |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Nutzer:** Kartentest `nvr12`, `nvd18`, `nvd19`, `nvd23` auf `wip-rebase3` `e8857adb`. **Agent:** nach Grün v3-2-Abschluss und v3-3 mergen; dann v3-4 (Modeset-Bridge) auf Ansage; Kartentest auswerten, dann Vergleich erstes Profil (#1597, 2.5) als letztes Event-Stück; **Nutzer:** Kartentest der Event-Zustellung (siehe Logbuch); danach v3-2h (POST_EVENT-Ziel ab 615), Vergleich erstes Profil (2.5) |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -168,7 +168,7 @@ Die Einzel-Branches `pr/ga10x-hs-binary-deadline-v3` und `pr/ga10x-boot-refusals
 | # | Thema | Quelle v2 | Abhängigkeit in master |
 |---|---|---|---|
 | v3-2 | GSP-RPC je Release, zerlegt (siehe 2.5) | #1589 (13.600 Z., davon ~9.000 generiert), #1596, #1597 | #1205, #1536 (Xid, `gsp_xid.rs`), #1542, #1626; `gsp_rpc_codec.rs` |
-| v3-3 | NvDispApi `0xc3700901` CPU-seitig | `disp-event-actions-v2` | auf v3-2 |
+| v3-3 | ◐ `pr/disp-event-actions-v3` `6a0b4130` (auf v3-2-Abschluss), Gate angestoßen: `0xc3700901` CPU-seitig wie `dispapiCtrlCmdEventSetNotification_IMPL` (Prüfreihenfolge, Bindung), RG_SEM/WIN_SEM nur an Display-APIs mit Action, SINGLE verbraucht (`notify_by_actions`, gemeinsam mit Subdevices); **Kartentest Vsync** (`nvd18`) nötig | v3-2 |
 | v3-4 | Modeset-Bridge 615 (ABI/Release-Wahl; Entfernen wartet auf Opens) | `modeset-bridge-615-v2` | #1566, #1727, #1726, #1704 |
 | v3-5 | NV9010-Vblank-Callback | `gmc-vblank-v2` | #1641 |
 | v3-6 | hwmon über RUSD | #1570 (offen) | — |
@@ -319,6 +319,8 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 - **Gates (Nutzer):** v3-1a, `pr/ga10x-gmcapi-boot-v3` (und seine Einzel-Branches), v3-1d grün → in `wip-rebase3`
   gemergt. v3-2a/2b rot nur durch eine falsche Zusicherung in meinem v3-2a-Test (ECC-Ack hat keine Nutzdaten-Struktur);
   Fix `99f08ed0`, per Merge nach 2b (`fc66b518`) und 2c (`7e626693`), Gates neu.
+- **v3-3 geschnitten** (`pr/disp-event-actions-v3` `6a0b4130`), Gate angestoßen. Änderung für den Kartentest: RG_SEM
+  (Vblank von nvidia-drm über NVKMS) und WIN_SEM gehen nur noch an Display-APIs, deren Action NVKMS gesetzt hat.
 - **v3-2 abgeschlossen** (bis auf Gate): `pr/gsp-rpc-first-profile-v3` `2fc24e7f`. Die v3-2-Serie ersetzt #1589, #1596,
   #1597 vollständig (2a Profile, 2b Decoder + Aktionen, 2c RC-Notifier, 2d/e RC an Clients + Actions, 2h POST_EVENT,
   erstes Profil). Nächstes Code-Stück laut 2.4: v3-3 (NvDispApi `0xc3700901`, auf v3-2).
