@@ -62,6 +62,9 @@ Spalte nennt den alten Stand als Verweis.
   `kernel_gsp.c:3405-3407`); `clientFreeResource` löscht nach `serverFreeResourceRpcUnderLock` unabhängig vom Status (615
   `rs_client.c:842-849`, 620 entsprechend). Linux: `kernel_read_file_from_path_initns` v7.2 `file_open_root` auf
   `init_task.fs`, v7.3 `scoped_with_init_fs()`, `userspace_init_fs` `EXPORT_SYMBOL_GPL` (v7.3 `fs/fs_struct.c:229`).
+- **[OFF] Gates grün** (gemeldet vom Nutzer, Runs geprüft): `pr/gsp-rpc-first-profile-v3` `2fc24e7f` Run 49922579293,
+  `pr/disp-event-actions-v3` `6a0b4130` Run 49923198791, `wip/hotplug-trace-v3` `a9b320c8` Run 49921340633,
+  `wip-rebase3` `5e3ec9a5` Run 49922258978; alle in `wip-rebase3` gemergt.
 - **[OFF] Gate v3-2h grün** (gemeldet vom Nutzer, Run geprüft): `pr/gsp-post-event-target-v3` `3402611e` Run
   49920396896; in `wip-rebase3` gemergt. **[OFF] Gate `wip-rebase3`** `fa2e9ff5` (bis v3-2d/e) grün, Run 49846529463.
 - **[OFF] Gate v3-2d/e grün** (gemeldet vom Nutzer, Run geprüft): `pr/gsp-rc-clients-v3` `2e06117d` Run 49845413723; in
