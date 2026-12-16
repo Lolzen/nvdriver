@@ -215,6 +215,37 @@ Bei v3-2a festgestellt:
 - **Eigene kleine Themen aus #1589, nicht in v3-2a:** `tools/check_kernel_module.py` erkennt GOT-Relokationen über den
   Relokationstyp statt über den Namen; Doku `gsp_abi` gegenüber Profilen (`docs/DRIVER_PROFILES.md`).
 
+### 2.8 v3-7 HMM: Abgleich mit master (2026-12-16)
+
+master (`48190952`, upstream 13 Commits weiter, nichts davon UVM-Fault) hat **reine Modelle ohne Kernel-Anbindung**
+(11,7 kLoC, kein Aufrufer in `kernel/` oder `kernel-open/`): `r620_faults` (Probe, GMMU-Static-Info,
+REGISTER/UNREGISTER `0x20800a9b/9c`, VF-Register, Ada-Paketdecoder, Ring), `r620_service` (Registrierung mit Seiten,
+Instanztabelle, Service-Pass, Batch-Pipeline #1556), `r620_nonreplay` (Shadow-Puffer = unser 2b), `r620_irq`,
+`r620_poll`, `managed` (S1–S6, CE-Migration, #1232), `lock_order`, `hmm.rs` (Skelett). Stock-Bezug dort 620.73.04.
+#1556 nennt einen „pending S4–S7 managed/KChan kernel stack“ anderer Leute; öffentlich nicht auffindbar (PR-Köpfe
+≥1550 und Branches geprüft).
+
+| v2-Stück | Inhalt | in master |
+|---|---|---|
+| H0 `6c1ed2da` | AD10x-Replayable-Faults: Registrierung, VF-Ring, Replay, Poll; Kernel `ga10x_faults.rs` | **parallel als Modell** (`r620_faults`/`r620_service`), Kernelseite fehlt; v2-Kern (`replayable_faults.rs` +300) dupliziert es |
+| H1 `8b2ba459` | `Environment` aus Profil/Kernel | `Environment` da, nur `PROPRIETARY_BUILD` |
+| H2 `e45541df` | VA-Space hält mm, Shutdown | `mm_initialize`-Modell da, mm-Lebensdauer nicht |
+| H3a–d | Pageable Faults (`hmm_range_fault`, Notifier, Deferred-Pass) | nur `hmm.rs`-Skelett |
+| H4a–e | Device-Private-Pages, CE-Kopie, Migration | `managed` S5 CE-Migration als Modell; Kernel fehlt |
+| 2b `89eb0123` | Non-Replayable-Shadow | **parallel als Modell** (`r620_nonreplay`) |
+| `48ea87fc` | Stock-Batching (256, BATCH_FLUSH) | teils in `r620_service` (#1556) |
+| `abf37edf`, `efca9498` | TSG-ID je Runlist; kein eigenes RC bei Cancel | nein |
+
+Stock 615↔620 [OGKM]: `uvm_turing/ampere_fault_buffer.c`, `uvm_va_space_mm.c`, `kern_gmmu_tu102.c` gleich;
+`uvm_gpu_replayable_faults.c` (620: Prefetch-Faults nie fatal, ATS-PTE-Fixup), `uvm_hmm.c` (263 Zeilen),
+`kern_gmmu.c` (Sysmem-Faultpuffer immer uncached), `nv_gpu_ops.c` (250) unterschiedlich.
+
+**Vorschlag:** v3-7 baut die Kernelseite auf die master-Modelle (keine zweite Implementierung, AGENTS §4), je
+Schritt ein Branch: 7a H0 = Kernel-Anbindung `r620_faults`/`r620_service` für 615 und 620 (Unterschiede aus dem
+Profil), 7b H1+H2, 7c H3, 7d H4 auf `managed`, 7e Non-Replayable auf `r620_nonreplay`. v2 bleibt Referenz für die
+Kernelseite (Adapter, Locks, [HW]-Erfahrungen). Offen: Entscheidung Nutzer (Abstimmung mit den Autoren des
+S4–S7-Stacks?).
+
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
 
 Noch nicht beginnen. Reihenfolge: erst die eigenen PRs (Schluss-Review 2.6), dann
