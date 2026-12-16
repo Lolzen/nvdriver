@@ -165,6 +165,13 @@ pub trait Objects {
     fn client_control(&mut self, _client: u32, _cmd: u32, _params: &mut [u8]) -> NvStatus {
         status::NOT_SUPPORTED
     }
+    /// After a constructor failed: whether `child`, an internal child it was granted, still exists. Stock allocates
+    /// internal children through `pRmApi->Alloc`, so they are RM objects of their own, and one under an object that
+    /// outlives the failed constructor stays (the SYNC and ASYNC shares `kchangrpapiSetLegacyMode` adds to an
+    /// existing channel group, which stays in legacy mode whatever happens to the channel afterwards).
+    fn keeps_internal_child(&self, _child: &ObjectRef) -> bool {
+        false
+    }
 }
 
 /// No class other than the client is available: constructors and controls answer
@@ -1522,6 +1529,11 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let Some(slot) = self.alloc_resource_slot() else {
             return status::INSUFFICIENT_RESOURCES;
         };
+        // The constructor's internal children (`Scope::internal`) are granted only while an empty table slot and its
+        // pending-free-list entry are already held for each one: both are taken here, before the constructor runs,
+        // so every child it is granted can be inserted once it has succeeded. Without room for all it may ask for it is
+        // refused its first child, as for a full table.
+        let child_room = self.reserve_internal_children();
         let resource = Resource {
             instance_id: 0,
             client: request.root,
@@ -1565,10 +1577,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let count = core::cell::Cell::new(0usize);
         let resources = &self.resources;
         let res_index = &self.res_index;
-        let free_slots = resources.free_slots_capped(INTERNAL_PER_REQUEST + 1);
         let max_tries = resources.len() + INTERNAL_PER_REQUEST + 1;
         let internal = |parent: u32, class: u32| {
-            if count.get() >= INTERNAL_PER_REQUEST || count.get() + 1 >= free_slots {
+            if count.get() >= child_room {
                 return None;
             }
             let mut tries = 0;
@@ -1615,23 +1626,40 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             entry.generator = generator;
         }
         if constructed != status::OK {
-            return constructed;
-        }
-        self.insert_resource_at(slot, resource);
-        for (handle, parent, class) in pending.iter().take(count) {
-            let Some(descriptor) = resources::lookup(*class) else {
-                continue;
-            };
-            if let Some(child_slot) = self.alloc_resource_slot() {
+            // An internal child the failed constructor left in place under an object that exists (not the failed
+            // object, nor a child of it) is recorded as on success: its handle stays taken and its parent frees it.
+            for (child, parent, class) in pending.iter().take(count) {
+                let Some(descriptor) = resources::lookup(*class) else {
+                    continue;
+                };
+                let child = ObjectRef {
+                    client: request.root,
+                    handle: *child,
+                    parent: *parent,
+                    class: *class,
+                    internal_class: descriptor.internal_class,
+                };
+                if *parent == handle
+                    || !self.object_exists(request.root, *parent)
+                    || !objects.keeps_internal_child(&child)
+                {
+                    continue;
+                }
+                // Room was held for every granted child, so a slot is free; without one the child is destroyed
+                // rather than left without a record.
+                let Some(child_slot) = self.resources.iter().position(Option::is_none) else {
+                    objects.destruct(&child);
+                    continue;
+                };
                 self.insert_resource_at(
                     child_slot,
                     Resource {
                         instance_id: 0,
                         client: request.root,
-                        handle: *handle,
-                        parent: *parent,
-                        class: *class,
-                        internal_class: descriptor.internal_class,
+                        handle: child.handle,
+                        parent: child.parent,
+                        class: child.class,
+                        internal_class: child.internal_class,
                         high_priority: descriptor.free_priority != 0,
                         invalidated: false,
                         shared_all: false,
@@ -1640,8 +1668,63 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                     },
                 );
             }
+            return constructed;
+        }
+        self.insert_resource_at(slot, resource);
+        for (handle, parent, class) in pending.iter().take(count) {
+            // Room was held for every granted child; a class without a record (no constructor asks for one) or a
+            // slot gone missing is not skipped: the new object and the children inserted so far are freed again,
+            // its destructor undoing what the constructor did, and the allocation fails.
+            let child =
+                resources::lookup(*class).zip(self.resources.iter().position(Option::is_none));
+            let Some((descriptor, child_slot)) = child else {
+                self.build_free_order(request.root, Some(slot), objects);
+                self.destroy_listed(Some(slot), objects);
+                return status::INSUFFICIENT_RESOURCES;
+            };
+            self.insert_resource_at(
+                child_slot,
+                Resource {
+                    instance_id: 0,
+                    client: request.root,
+                    handle: *handle,
+                    parent: *parent,
+                    class: *class,
+                    internal_class: descriptor.internal_class,
+                    high_priority: descriptor.free_priority != 0,
+                    invalidated: false,
+                    shared_all: false,
+                    shared_pid: 0,
+                    child_count: 0,
+                },
+            );
         }
         status::OK
+    }
+
+    /// Holds room for the internal children of the constructor about to run, the new object's own slot (taken, still
+    /// empty) aside: empty table slots, and the pending-free list for as many entries as the table then has slots
+    /// (the invariant of [`Self::alloc_resource_slot`]). All or nothing: [`INTERNAL_PER_REQUEST`] children (the most
+    /// one constructor asks for) when that room is held, else 0. A constructor is therefore either granted every
+    /// child it asks for or refused at its first request, before it has changed any existing object on the strength
+    /// of an earlier grant (a channel that turned an existing group legacy with two shares and was then refused its
+    /// physical channel would leave the group holding shares nobody recorded).
+    fn reserve_internal_children(&mut self) -> usize {
+        // Best effort: a capped or exhausted table keeps the empty slots it has.
+        let _ = self.resources.reserve_extra(INTERNAL_PER_REQUEST + 1);
+        if !self.order.reserve_total(self.resources.len()) {
+            return 0;
+        }
+        let empty = self
+            .resources
+            .iter()
+            .filter(|entry| entry.is_none())
+            .count();
+        if empty > INTERNAL_PER_REQUEST {
+            INTERNAL_PER_REQUEST
+        } else {
+            0
+        }
     }
 
     /// Inserts a lightweight mirror `Resource` for an object that GSP-RM already allocated
