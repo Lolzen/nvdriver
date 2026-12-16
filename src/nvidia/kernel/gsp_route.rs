@@ -377,11 +377,28 @@ fn deliver_gsp_post<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
     let on_subdevice = classes
         .find(ev.client, ev.source)
         .is_some_and(|en| en.kind == nv_rs_core::rmapi::gpu::Kind::Subdevice);
+    // Diagnostic (615-4 hotplug): the list target of GSP-RM's post (1: the subdevices, 2: the notifier's list)
+    trace(
+        b"GSP POST_EVENT list target (index, target, source, CPU-RM subdevice actions on)\0",
+        idx,
+        if on_subdevice || nv_rs_core::profile::active().is_none() { 1 } else { 2 },
+        ev.source,
+        subdevice_actions_on(gpu, idx),
+    );
     if on_subdevice || nv_rs_core::profile::active().is_none() {
         notify_subdevices(g, gpu, classes, idx, &d, kcb_ring_full);
     } else {
         let _ = notify_object_events(g, gpu, classes, ev.client, ev.source, idx, &d, kcb_ring_full);
     }
+}
+
+/// Diagnostic: how many subdevice actions on `gpu` are not DISABLE for `index` (CPU-RM's, [`notify_subdevices`]).
+fn subdevice_actions_on(gpu: u32, index: u32) -> u32 {
+    let table = unsafe { &*core::ptr::addr_of!(NONSTALL_ACTIONS) };
+    table
+        .iter()
+        .filter(|a| a.used && a.gpu == gpu && a.ev_idx == index && a.action != NOTIFY_ACTION_DISABLE)
+        .count() as u32
 }
 
 /// `NV2080_NOTIFIERS_RC_ERROR` (`cl2080_notification.h`).
@@ -2334,6 +2351,25 @@ pub(crate) fn pre(
             return Some(0);
         }
     }
+    if cmd == 0x2080_0301 && params.len() >= 8 {
+        // Diagnostic (615-4 hotplug): which subdevice events a client turns on, and whether GSP-RM is told.
+        trace(
+            b"SET_NOTIFICATION (object, event, action, client)\0",
+            object,
+            rd(params, 0),
+            rd(params, 4),
+            client,
+        );
+        if find_slot(client, object).is_none() {
+            trace(
+                b"SET_NOTIFICATION not routed (no GSP-RM object): nvdriver's (object, client)\0",
+                object,
+                client,
+                0,
+                0,
+            );
+        }
+    }
     let m_slot = find_slot(client, object)?;
     let m = table()[m_slot];
     // the caller must own the client (nvdriver's server answers otherwise)
@@ -2898,6 +2934,13 @@ pub(crate) fn pre(
                 } else {
                     ST_INVALID_ARGUMENT
                 };
+                trace(
+                    b"SET_NOTIFICATION non-stall, kept by CPU-RM (object, event, action, status)\0",
+                    object,
+                    ev_idx,
+                    action,
+                    st,
+                );
                 wr(top, 28, st);
                 return Some(0);
             }
@@ -6728,6 +6771,17 @@ fn post_alloc(
                 eff_class,
                 err(r),
             );
+            if is_event && params.len() >= 0x10 {
+                // Diagnostic (615-4 hotplug): what the event listens to, as the caller asked (NV0005: hSrcResource
+                // +4, notifyIndex +12)
+                trace(
+                    b"alloc event params (object, parent, source, notify index)\0",
+                    object,
+                    parent,
+                    rd(params, 4),
+                    rd(params, 12),
+                );
+            }
             if r != Ok(0) {
                 return Some(if is_event { 0 } else { status(r) });
             }

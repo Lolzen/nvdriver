@@ -814,12 +814,22 @@ fn dispatch_modeset_masks(
 #[inline(never)]
 pub(crate) fn dispatch_one_modeset(pm: PendingModeset) {
     dispatch_modeset_masks(pm, |kind, head_or_dpy, unplug_mask| {
-        unsafe {
+        let callbacks = unsafe {
             crate::modeset_ffi::nv_rs_modeset_dispatch_irq(
                 kind as u32,
                 pm.gpu_id,
                 head_or_dpy,
                 unplug_mask,
+            )
+        };
+        // Diagnostic (615-4 hotplug): the masks handed to nvidia-modeset's own IRQ callbacks.
+        if matches!(kind, DispIrqEventKind::Hotplug) {
+            crate::gsp_route::trace(
+                b"hotplug -> modeset IRQ callbacks (gpu, plug mask, unplug mask, callbacks)\0",
+                pm.gpu_id,
+                head_or_dpy,
+                unplug_mask,
+                callbacks,
             );
         }
         true
