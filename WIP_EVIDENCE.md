@@ -1,0 +1,67 @@
+# `wip-rebase3`: Evidenz der Meilensteine
+
+Gilt nur für den Branch `wip-rebase3` im Fork `Lolzen/nvdriver` und geht nie in einen Upstream-PR. Hier steht, **womit**
+ein Meilenstein belegt ist: Lauf, Build, Quelle, Ergebnis, Datum. `WIP_HANDOFF.md` sagt, was zu tun ist; diese Datei
+sagt, was bewiesen ist. Ältere Belege (`wip-stuff2`, `wip-stuff`): `git show origin/wip-stuff2:WIP_EVIDENCE.md`.
+
+## 0. Regeln
+
+- **Kategorien** (AGENTS.md §1.3, wie im Handoff): **[HW]** auf der Karte des Nutzers gelaufen; **[OFF]** offline
+  (Build gate, Unit-Tests, Review-Gate); **[OGKM]** aus dem Stock-Quellcode abgeleitet; **[ANN]** Annahme. Nicht mischen:
+  ein [OFF]-Beleg ersetzt keinen [HW]-Beleg.
+- **Ein Eintrag** im Log (Abschnitt 2) hat: Datum, Meilenstein, Kategorie, **Build** (Commit des geladenen Moduls, bei
+  [HW] auch `srcversion`, wenn bekannt; sonst ausdrücklich „nicht festgehalten“), **Quelle** (Trial-Tarball,
+  `nvdiag`-Fall und Tarball, Gate-Run-ID), **Ergebnis** (Zahlen, Status, was fehlte) und, wenn es eine gibt, die
+  Abweichung von Stock.
+- **Gültigkeit** (Abschnitt 1): je Meilenstein der letzte Beleg und sein Stand. „belegt“ heißt: auf dem heutigen
+  Aufbau von `wip-rebase3` gelaufen. „neu zu belegen“: der letzte Beleg stammt von einem Stand vor einer strukturellen
+  Änderung (Neuaufbau, Neuschnitt, Release-Wechsel). „offen“: nie belegt.
+- Trial- und Diagnose-Tarballs enthalten die GPU-UUID: hier nur Dateinamen, nie Inhalte mit UUID.
+- Falsches wird korrigiert, nicht gelöscht: alter Eintrag bleibt, mit „ersetzt durch <Datum>“.
+
+## 1. Gültigkeit je Meilenstein (Stand 2026-12-16)
+
+Struktureller Bruch zuletzt: **Neuaufbau `wip-stuff2` → `wip-rebase3` am 2026-12-16** (von `master` `48190952`, 133
+Upstream-Commits nach der letzten master-Basis von `wip-stuff2`; die eigenen Änderungen werden als kleine `pr/*-v3`
+neu geschnitten und einzeln integriert). Jeder Beleg von `wip-stuff2` ist daher neu zu belegen; die letzte
+Spalte nennt den alten Stand als Verweis.
+
+| Meilenstein | Letzter Beleg | Stand des Belegs | Status auf `wip-rebase3` |
+|---|---|---|---|
+| 615-0 Gate `wip-stuff2` | [OFF] Run 49302482985 grün | `71777ac4` (2026-12-14, master `a7f991b7`) | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt) |
+| 615-1 Compute-Trial (GSP-RM 615 bootet, Parity-Digests = Stock, Leistung) | [HW] `run-20261209-135225` | `wip-stuff` `af04a89a` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (Teilbeleg: `cuda_basic` im Desktop, nvdiag 12, s. u.; Parity-Suite und Leistung nicht)) |
+| 615-H H0 Replayable Faults | [HW] nvdiag 24 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`ga10x_replayable_faults=Y`, ~4700 Fault-Batches bedient, GPU-Zugriffe auf Pageable-Speicher korrekt)) |
+| 615-H H2 `va_space_mm` | [HW] nvdiag 12 (`nvtall`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`uvm_mm_check` PASS 10/10)) |
+| 615-H H3e HMM (CUDA auf `mmap()`-Speicher) | [HW] nvdiag 24 (`nvt24`, 2026-12-14 00:13, korrigierter Test) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`hmm_check` PASS: Zugriff auf CPU-beschriebenen und unberührten privaten Speicher, Invalidierung nach `MADV_DONTNEED`, 10 Runden, read-only → 700 wie Stock und Speicher unverändert). **Abweichung:** Stock schreibt beim read-only-Abbruch 1 Xid-31-Zeile (Text von GSP-RM über `OS_ERROR_LOG`), nvdriver 54 bzw. 106 eigene (s. Log, Stock-Lauf nvdiag 24)) |
+| hwmon über RUSD | [HW] nvdiag 13 (2026-12-14 23:54) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt) |
+| CUDA im Desktop-Betrieb | [HW] nvdiag 12 (`nvd12`, 2026-12-14 23:56) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt (H2 PASS, 9× `cuda_basic`)) |
+| mpv-Vulkan (libplacebo) | [HW] nvdiag 11 (`nvtrest`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (`gpu-next`/Vulkan, Vulkan-Gerät erstellt, Wiedergabe bis Dateiende)) |
+| VDPAU, NVDEC-Dekodierung | [HW] nvdiag 17 mit ffmpeg (2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` (im Archiv festgehalten) | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: NVDEC belegt (`-hwaccel cuda` und `h264_cuvid`: 300 Bilder bitgleich mit Software; Transcode NVDEC → hevc_nvenc 300 Bilder). VDPAU belegt (nvdiag 14/11 `nvtrest`: `vdpauinfo` NVIDIA VDPAU 615.71.09, `mpv --hwdec=vdpau-copy` auf der GPU)) |
+| NVENC h264/hevc/av1 | [HW] nvdiag 17 (2026-12-14 23:55) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt (PSNR und Größen = Stock)) |
+| Stage-1-Desktop: X, 3 Monitore | [HW] nvdiag 18 (2026-12-14 23:53) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt) |
+| Vsync 144 Hz (NV9010) | [HW] nvdiag 18 (2026-12-14 23:53) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt (`glxgears` 144,16 / 143,81 FPS)) |
+| OpenGL ohne root (#1206) | [HW] nvdiag 18 (2026-12-14 23:53) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt (`glxinfo`, `vulkaninfo`, `vkcube` 10 s)) |
+| Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 (`nvtrest`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (Parity-Suite = Stock außer `total_mem`/`pageable_memory_access`, glmark2 26078/26064, vkcube 20 s, 10 X-Neustarts). CUDA+glmark2 gleichzeitig nicht gelaufen (Skriptfehler, behoben)) |
+| Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers (2026-12-14) | `wip-stuff2` `b81865c4` (Zuordnung über die Zeit: Desktop-Sitzung seit `nvt24`, kein Log) | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (zwei Sitzungen, ~15 und ~30 min, ohne gemeldeten Fehler)) |
+| 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 (2026-12-14 23:53) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt für die 3 DP-Ausgänge; HDMI nicht angeschlossen) |
+| 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
+| 615-4 Sauberes Entladen | [HW] nvdiag 20 (2026-12-14 23:56) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt (Teardown, WPR2 frei, Neu-Attach, Desktop wieder da)) |
+| 615-4 Suspend ohne / mit Desktop | [HW] 21: GPU zurück, Konsole; 22: GPU zurück, X-Sitzung verloren | — | **nicht erfüllt**: nach Resume kalt gebooteter GSP-RM ohne die Objekte der laufenden Clients (nvidia-modeset, Xorg); fbdev-WARN (Taint +512) |
+| 615-4 A3 (Stage 2) | — | — | verschoben (Stage 2 nur 580) |
+| 615-5 Spur-A2-Benchmarks | — | — | offen |
+
+## 2. Log (neueste oben)
+
+### 2026-12-16
+- **Struktureller Bruch: Neuaufbau v3.** `wip-rebase3` = `master` `48190952` + `wip-tools` (`3697581d`); noch kein
+  v3-Branch integriert. Alle Meilensteine in §1 auf „neu zu belegen“ gesetzt (außer den nie erfüllten/offenen). Letzter
+  Stand je Meilenstein: `git show origin/wip-stuff2:WIP_EVIDENCE.md` §1 (Stand 2026-12-14/15).
+- **[OGKM] Belege für v3-1** (aus den Tags von `NVIDIA/open-gpu-kernel-modules`): NV2082 `RS_FLAGS_ALLOC_RPC_TO_PHYS_RM`,
+  `RS_OPTIONAL` (615 `resource_list.h:525-536`, 620 `:535-546`); `kgspLoadAndExecuteHsBinary_GA102` je Wait eigenes
+  `GPU_TIMEOUT_DEFAULT` (615 = 620, `kernel_gsp_falcon_ga102.c:311-414`); RPC-Timeout „soldier on“ (615
+  `kernel_gsp.c:3405-3407`); `clientFreeResource` löscht nach `serverFreeResourceRpcUnderLock` unabhängig vom Status (615
+  `rs_client.c:842-849`, 620 entsprechend). Linux: `kernel_read_file_from_path_initns` v7.2 `file_open_root` auf
+  `init_task.fs`, v7.3 `scoped_with_init_fs()`, `userspace_init_fs` `EXPORT_SYMBOL_GPL` (v7.3 `fs/fs_struct.c:229`).
+- **[OFF] Gates angestoßen** (Ergebnis meldet der Nutzer): `pr/ga10x-firmware-initfs-v3` `55325492`,
+  `pr/ga10x-hs-binary-deadline-v3` `0c1a56e9`, `pr/ga10x-boot-refusals-v3` `ec84bee5`, `pr/gsp-route-binapi-v3`
+  `e18368cd`.

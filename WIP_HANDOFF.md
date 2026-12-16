@@ -1,0 +1,238 @@
+# `wip-rebase3`: Neuaufbau v3, Stand und Plan
+
+Gilt **nur für den Branch `wip-rebase3`** im Fork `Lolzen/nvdriver`. Er ersetzt `wip-stuff2` (dort: Geschichte,
+v2-Branches und das vollständige Logbuch bis 2026-12-15, `git show origin/wip-stuff2:WIP_STUFF_HANDOFF.md` und
+`git show origin/wip-stuff2:WIP_EVIDENCE.md`). Diese Datei ist der Einstieg für jeden Agenten, der hier weiterarbeitet.
+Sie geht nie in einen Upstream-PR.
+
+| | |
+|---|---|
+| Zuletzt aktualisiert | 2026-12-16 (Neuaufbau v3 begonnen; v3-1a–d geschnitten und gepusht, Gates angestoßen) |
+| Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
+| Aufbau | `master` + `wip-tools` (`3697581d`); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; Entscheidung „verlorener RPC stoppt den Boot“ (2.3). **Agent:** nach Grün v3-1 hier mergen, dann v3-2 (GSP-RPC je Release) zerlegen |
+
+## Strategie v3 (Nutzer, 2026-12-16)
+
+- **Kleine, thematisch saubere Branches**, je einer pro Thema; lieber mehrere PR-Phasen als ein großer PR (CodeRabbit
+  braucht für große Reviews sehr lange, Sammelmerges nehmen sie seltener mit).
+- **v2 ist nur Referenz.** Jede Änderung wird einzeln geprüft: steckt sie (auch teilweise oder anders gelöst) schon in
+  `master`? Stimmt sie mit Stock überein? Doppelt sie Code (AGENTS.md §4)?
+- **615 umsetzen, immer gegen 620 vergleichen** (dort wird parallel gemergt), 621 nachziehen, wenn nötig.
+- **Reihenfolge:** wichtigste Bausteine zuerst, eins nach dem anderen.
+- **Stock-Quelle:** OGKM 615.71.09, 620.85.02, 621.73.03 von `github.com/NVIDIA/open-gpu-kernel-modules` (Tags; im
+  Container als Sparse-Checkout geholt). Ohne REA MCP ist das der Beleg [OGKM], und das wird offen gesagt.
+
+## 0. Pflege dieser Datei (Pflicht)
+
+- Nach jedem Arbeitsschritt im selben Commit: Kopfblock, Tabellen in Abschnitt 2 und 4 und das Logbuch (Abschnitt 7).
+  Erledigtes abhaken, Falsches korrigieren statt danebenschreiben, Veraltetes löschen.
+- **Evidenz getrennt halten** (AGENTS.md §1.3): **[HW]** auf der Karte des Nutzers gelaufen; **[OFF]** offline geprüft
+  (Build, Gate, Unit-Tests); **[OGKM]** aus dem Quellcode der Open-GPU-Kernel-Module abgeleitet; **[ANN]** Annahme.
+- **Evidenz-Pflicht (Regel des Nutzers, 2026-12-13):** Belege stehen in `WIP_EVIDENCE.md`, nicht nur hier.
+  - Jeder Meilenstein-Beleg (Lauf auf der Karte, `nvdiag`-Fall, Trial, Gate auf `wip-rebase3`, Review-Gate, das einen
+    PR-Stand freigibt) bekommt dort im selben Commit einen Eintrag mit Datum, Kategorie, Build (Commit, bei [HW] auch
+    `srcversion`, sonst „nicht festgehalten“), Quelle (Tarball, Fall, Run-ID) und Ergebnis, und die Tabelle
+    „Gültigkeit“ wird nachgeführt.
+  - Ein ☑ in Abschnitt 2 oder 4 ohne Beleg in `WIP_EVIDENCE.md` gilt nicht. Fehlt der Beleg, steht dort „☐ Evidenz
+    fehlt“, und der Kopfblock nennt den Lauf, der ihn liefert.
+  - **Strukturelle Änderungen** (Neuaufbau oder Rebase dieses Branches wie `wip-stuff2` → `wip-rebase3`, Neuschnitt der
+    PR-Branches, Upstream-Merge, der einen belegten Pfad berührt, Wechsel des Treiber-Release, Umbau eines belegten
+    Subsystems): im selben Commit in `WIP_EVIDENCE.md` den Bruch ins Log schreiben und jeden betroffenen Meilenstein
+    auf „neu zu belegen“ setzen, mit Verweis auf den letzten Beleg. Erst ein neuer Lauf auf dem neuen Stand macht ihn
+    wieder „belegt“. Der Umbau gilt erst als abgeschlossen, wenn die Gültigkeitstabelle vollständig ist.
+
+## 1. Schnellstart und Arbeitsregeln
+
+```bash
+cd /home/user/nvdriver
+git fetch -q origin
+git fetch -q https://github.com/nvdriver/nvdriver master:refs/remotes/upstream/master   # kein Remote „upstream“
+git rev-list --count origin/wip-rebase3..upstream/master   # >0: master ist weiter
+```
+
+Der Container klont flach: vor Vergleichen mit `master` (Merge-Base, `rev-list`) erst `git fetch --unshallow origin`,
+sonst stimmen Zahlen und Merge-Basen nicht (2026-12-16 so passiert).
+
+Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, `WIP_EVIDENCE.md`, dann `HANDOFF.md`, `docs/PARITY_AND_UNLOCKS.md`,
+`docs/DRIVER_PROFILES.md`, `docs/GSP_EVENTS.md`. PR-Plan im Detail: `git show
+origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
+
+- **Sprache:** Antworten an den Nutzer auf Deutsch.
+- **Diagnose-Skripte und Aliase (Regel des Nutzers, 2026-12-13):**
+  - **Ort:** Branch `wip-tools` (nur `wip/`: `nvdiag.sh`, `aliases`, Hilfsskripte `*.py`). Jede Änderung dort
+    committen und pushen, dann `wip-tools` nach `wip-rebase3` mergen und pushen. Der Nutzer macht nur `git pull` in
+    `/home/gee/nvdriver` (auf `wip-rebase3`); `~/.bashrc` bindet `wip/aliases` ein. Nie Skripte als Datei in den Chat,
+    nie in einen Upstream-PR. `nvhelp` zeigt die Übersicht (Fall `help` in `nvdiag.sh`, bei jeder Änderung nachführen).
+  - **Kurze Aliase:** jeder Test ist ein einziger Alias, der alles selbst macht (Laden, Prüfen, Test, Archiv mit
+    maskierten UUIDs unter `/home/gee/nvrs-diagNN[-stock].tar.gz`). Mehrschrittige Abläufe nie als Anleitung, sondern
+    als neuer Alias bzw. Fall.
+  - **Konsolen-Tests (TTY):** Alias `nvtNN` → `nvdiag.sh tty NN [hmm]`. Lädt Stage 1 selbst, prüft das Laden (Modul,
+    `/dev/nvidia-uvm`, bei `hmm` `ga10x_replayable_faults=Y`, kein „lost RPCs“), läuft den Fall, schreibt das Archiv
+    (bei Fehler mit vollem `dmesg`) und **startet danach immer neu**, ob der Test gelang oder nicht. Neustart normal
+    mit 15 s Wartezeit; hängt ein Treiber-Task im D-Zustand, über `tools/emergency_reboot.sh --confirm` (sysrq).
+    Mehrere Konsolen-Fälle nie mit `&&` verketten (jeder startet neu), sondern als Liste in einem Lauf:
+    `nvdiag.sh tty "12 24" hmm` (Alias `nvtall`): einmal laden, Fälle nacheinander, je Fall ein Archiv plus
+    `/home/gee/nvrs-ttyNN-MM.tar.gz` mit allen, ein Neustart.
+  - **Neu laden aus der laufenden nvdriver-Sitzung:** Alias `nvrNN` → `nvdiag.sh reload NN [hmm]`, abgekoppelt. Wie
+    `tty`, aber ohne `sv stop sddm` und **ohne Neustart** (X-Sitzung endet mit dem Reload, Login kommt wieder). Nur
+    für Fälle ohne eigenes X: 12, 13, 24. Gewünscht vom Nutzer, wenn er auf nvdriver ist und X erhalten bleibt.
+  - **X11-Tests (laufende Sitzung):** Alias `nvdNN`, kein Neustart. Je Test in Alias-Kommentar und `nvhelp` angeben:
+    „nur nvdriver“ oder „nvdriver oder Stock“. Unter Stock (`nv_preflight any`) heißt das Archiv `…-stock` und dient
+    als Vergleichsbasis; Trace-Schalter von `nvidia_rs` entfallen dort (`nv_trace`). Stand: 17, 18, 19, 22, 23,
+    24 (`nvd24`; unter nvdriver nur mit Replayable Faults geladen) nvdriver oder Stock; 12, 13, 20 nur nvdriver.
+  - **Hilfsskripte** (`uvm_mm_check.py`, `uuid_check.py`, `uuid_check_running.py`, `hmm_check.py`, `nvrs-perf.py`,
+    `ffmpeg_check.sh`)
+    liegen in `wip/` auf `wip-tools`; `nv_helper` nimmt sie von dort (Rückfall `/home/gee`). Neue Hilfsskripte ebenso.
+- **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
+  der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
+  -f ref=<branch>` (`build.yml` läuft per Push nur auf `master`; die PR-Branches bleiben ohne Workflow-Änderung).
+  Ergebnis: `gh api "repos/Lolzen/nvdriver/actions/workflows/build.yml/runs?event=workflow_dispatch&per_page=5"`,
+  Fehler in den Job-Logs (`.../actions/jobs/<id>/logs`). Keine lokalen Testsuiten (`cargo test`, `validate_all.sh`,
+  `tools/test_kernel_unit.sh` und die anderen `tools/test_*.sh`-Fixtures usw.; vom Nutzer am 2026-12-13 erneut
+  eingeschärft: "wir haben github tests"). Auch zum reinen Kompilieren nach einem Fix: pushen und Gate starten. Lokal nur, was der Gate nicht liefert und zur Diagnose nötig ist, z. B. `make -C src/nvidia` und
+  `objdump -dr kernel-open/nvidia/nv-rust.o_binary`, um den Aufrufer eines `memcpy` zu finden (der Gate meldet nur
+  den Namen und lädt das Objekt nicht hoch), sowie `cargo fmt --all` und `python3 tools/driver_profile.py generate`
+  zum Erzeugen. Eine Basis ohne `workflow_dispatch` (alte Upstream-PR-Basis, HTTP 422) erst auf `master` heben.
+- **Review-Fixes an offenen PRs (Freigabe des Nutzers, 2026-12-12):** auf `review/<pr-branch>` pushen, dort den Build
+  gate anstoßen, und sobald er grün ist, den PR-Branch per Fast-Forward darauf vorspulen (`git push origin
+  <sha>:refs/heads/<pr-branch>`, kein Force-Push), ohne erneut zu fragen. Abgelehnte Befunde bekommen eine
+  Antwort mit Beleg (Stock-OGKM), die der Nutzer postet. `review/*`-Branches löscht der Nutzer.
+- **Gate-Ergebnis meldet der Nutzer (2026-12-12):** Nach dem Anstoßen nicht selbst auf das Ergebnis warten oder es
+  abfragen, außer der Nutzer bittet darum. Er meldet „grün“ oder „rot“, dann geht es weiter (Vorspulen, Merge).
+  Ausnahme: Den Gate auf `review/*`-Branches darf der Agent selbst prüfen und bei Grün den PR-Branch vorspulen.
+- **`review/general` (2026-12-12):** eigener Branch auf `master` mit zusätzlicher Gate-Abdeckung: Kernel-Unit-Tests
+  (`tools/test_kernel_unit.sh`, sonst nur in `validate_all.sh`) als Schritt in `build.yml` und Lifecycle-Tests des
+  GMCAPI-Bootversuchs (`src/nvidia/kernel/ga10x_boot_tests.rs`). Jeder `review/<pr-branch>` bekommt nach den Fix-Commits
+  einen Merge von `review/general` obendrauf, dann den Gate. Bei Grün wird der PR-Branch nur auf den letzten
+  Fix-Commit vorgespult (nicht auf den Merge), damit weder die Workflow-Änderung noch die Tests im PR landen. Neue
+  allgemeine Tests kommen auf `review/general`.
+- **Hardware:** keine Aktion durch den Agenten (kein Neustart, kein GPU-Reset, kein mmiotrace). Alle Läufe macht der
+  Nutzer.
+- **Treiberlogik nie raten:** ohne REA MCP ist der Stock-OGKM-Quellcode (615: `kernel-open/`, `src/nvidia/`) der Beleg,
+  und das wird offen gesagt.
+- **Pushen:** nie Force-Push ohne ausdrückliches OK (dann nur `--force-with-lease`); nie auf Branches, die der Nutzer
+  für „clean für CodeRabbit“ erklärt hat. **PRs:** keiner ohne Auftrag; der Agent kann auf `nvdriver/nvdriver` keine
+  anlegen (GitHub-Zugriff nur auf den Fork). Kein Merge ohne CodeRabbit-Freigabe (AGENTS.md §3).
+- **Commit-Trailer:** `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` und `Claude-Session: <eigene
+  Session-URL>`. Keine Modell-IDs; die E-Mail des Nutzers bleibt privat.
+- **Captures und Trial-Tarballs enthalten die GPU-UUID:** nie in PRs anhängen, UUIDs maskieren.
+- **Upstream squash-mergt** mit „(#N)“ im Titel: Enthaltensein über `git log upstream/master --grep "(#N)"` und je Hunk
+  (`git apply -R --check` gegen `master`) prüfen, nicht über Vorfahren.
+
+## 2. v3-Branches
+
+Status: ☐ offen · ◐ in Arbeit · ☑ erledigt · ⛔ blockiert. Gate = `build.yml` per `workflow_dispatch`, Ergebnis meldet
+der Nutzer.
+
+### 2.1 v3-1: Boot-Grundlagen (aus `pr/ga10x-gmcapi-boot-v2`)
+
+| Branch | Kopf | Inhalt | Stock / 620 | Gate | In `wip-rebase3` |
+|---|---|---|---|---|---|
+| `pr/ga10x-firmware-initfs-v3` | `55325492` | Firmware-Suche für `ga10x_gsp_rm=auto` wie der Lader des Kernels (≤7.2 `init_task.fs`, ab 7.3 `scoped_with_init_fs()`/`userspace_init_fs`), `live_control_test.py` mit `openat2(RESOLVE_IN_ROOT)` | Kernel-Kompat (Linux `fs/kernel_read_file.c` v7.2/v7.3), kein RM-Code | angestoßen | ☐ |
+| `pr/ga10x-hs-binary-deadline-v3` | `0c1a56e9` | EXEC_HS_BINARY-Wartezeiten und Core-Resume auf die Frist des Drains gedeckelt | **Abweichung** (Stock: jeder Wait eigenes `GPU_TIMEOUT_DEFAULT`, `kernel_gsp_falcon_ga102.c:311-414`, 615 = 620), Begründung im Commit | angestoßen | ☐ |
+| `pr/ga10x-boot-refusals-v3` | `ec84bee5` | GMCAPI-Profil nur AD10x, abgelehnt vor DMA/Bus-Master (`gmc_family_check`, ein Helfer für `boot`/`init`); Signatur-Patch vor `launch_reached` (`run_prepare`, gemeinsames Prädikat `runs_hs` mit `run`) | nvidia_rs-intern; Fixture-Test neu | angestoßen | ☐ |
+| `pr/gsp-route-binapi-v3` | `e18368cd` | NV2082 in GSP-RM (auch über 0x28), Parent-Mirror nur vom eigenen Owner auf der GPU des Objekts (`find_parent`), Rollback als `post_alloc_or_drop` | `resource_list.h` 615 = 620; Profile 615/620/621 gleich (Flags `0xa273`) | angestoßen | ☐ |
+
+### 2.2 Bei v3-1 gefundene Fehler in v2 (nicht übernommen)
+
+- `pr/ga10x-gmcapi-boot-v2` `491924ba` (master-Merge 2026-12-16) definiert `fn transport_running` in `ga10x.rs` zweimal
+  (master hat sie seit #1161): baut so nicht.
+- `run_prepare` prüfte `turing()`, `run` aber `tu_falcons()`: auf GA100 hätte `run_prepare(3)` den Booter über
+  `hs_patch` gepatcht, obwohl `run(3)` dort den Turing-Falcon-Weg nimmt. In v3 ein gemeinsames Prädikat.
+- AD10x-Prüfung und Rollback-Block je zweimal (AGENTS.md §4): in v3 je ein Helfer.
+
+### 2.3 Zurückgestellt / entfallen
+
+- **Verlorener RPC stoppt den Boot** (v2 `81847695`, `rpc_failures`): ⛔ Entscheidung des Nutzers. Stock „soldiers on“
+  bei RPC-Timeouts (`kernel_gsp.c:3405-3407` 615) und macht nur mit Stall-Erkennung einen fatalen Timeout daraus
+  (`_kgspHandleFatalTimeout`, `bFatalError`). v2 bricht den Boot bei jedem verlorenen RPC der optionalen Controls ab.
+- **RM_FREE meldet GSP-RM-Status** (v2 `ae1a016b`): entfällt. master gibt den Status von GSP-RM schon zurück (`err(r)`
+  bei `Ok(st)`); übrig wäre nur die Abbildung eines Transportfehlers (`0x8000_00xx` → `INVALID_STATE`), und Stock
+  meldet dort `NV_ERR_RESET_REQUIRED`/`NV_ERR_GPU_IS_LOST` (`kernel_gsp.c:366-397`): keine Variante = Stock.
+- **`desktop-boot-615-v2`**: entfällt, als #1571 gemergt (Rest in master weiterentwickelt).
+
+### 2.4 Plan danach (Reihenfolge)
+
+| # | Thema | Quelle v2 | Abhängigkeit in master |
+|---|---|---|---|
+| v3-2 | GSP-RPC je Release, zerlegt: (a) RPC-Profildaten + Generator; (b) Event-Decoder je Release; (c) RC-Notifier über `set_error_notifier` (#1205); (d) Action-Tabellen | #1589 (13.600 Z.), #1596, #1597 | #1205, #1536 (Xid, `OS_ERROR_LOG`), #1542 (`CLIENT_RM`), #1626 |
+| v3-3 | NvDispApi `0xc3700901` CPU-seitig | `disp-event-actions-v2` | auf v3-2 |
+| v3-4 | Modeset-Bridge 615 (ABI/Release-Wahl; Entfernen wartet auf Opens) | `modeset-bridge-615-v2` | #1566, #1727, #1726, #1704 |
+| v3-5 | NV9010-Vblank-Callback | `gmc-vblank-v2` | #1641 |
+| v3-6 | hwmon über RUSD | #1570 (offen) | — |
+| v3-7 | HMM H0–H4, je ein Branch, auf #1232/#1556/#1230 aufgesetzt | `uvm-hmm-v2`…`h4` | master hat keine HMM-Anbindung (`Environment::PROPRIETARY_BUILD` in `uvm_node.rs`), nur Bausteine |
+| v3-8 | Rest: RM-Share-Trace (fremder #1206), Dubletten, MMU v1 (Maxwell) | diverse | — |
+
+Offene Upstream-PRs #1589/#1596/#1597: Vorschlag, durch die v3-2-Stücke zu ersetzen; #1570 behalten (Nutzer
+entscheidet).
+
+## 3. Was auf der Karte läuft [HW]
+
+Stand und Belege: `WIP_EVIDENCE.md` §1. Mit dem Neuaufbau ist jeder [HW]-Beleg **neu zu belegen**; vorher belegt auf
+`wip-stuff2` (Compute 615, H0/H2/H3e, Stage-1-Desktop, Vsync, OpenGL ohne root, CUDA im Desktop, mpv-Vulkan,
+VDPAU/NVDEC/NVENC, hwmon, Entladen).
+
+## 4. Phasen bis zum Spielen
+
+Unverändert gegenüber `wip-stuff2` §5 (615 komplett, dann 620, dann 621; alles je Profil). Stand je Stufe dort; auf
+`wip-rebase3` ist bis zu den ersten [HW]-Läufen alles „neu zu belegen“.
+
+## 5. Fakten für die Arbeit am Code
+
+- Neue `#[no_mangle] nv_rs_*`-Exports in die `-u`-Liste in `src/nvidia/Makefile`.
+- Kernel-Code: Stack ≤ 1024 B, kein Floating Point, kein `memcpy`/`memset`/`memmove`/`memcmp` (String-`==`/`match`
+  erzeugt `memcmp` über die GOT, `copy_within` `memmove`; stattdessen `le::idx::{copy, zero, fill, eq, copy_within}`
+  bzw. `gsp_event::name_eq`). Große `Copy`-Structs per Wert erzeugen `memcpy` (Beispiel #1206: `Resource` mit zwei
+  16er-Listen).
+- Profile `src/nvidia/src/profile/v*.rs` und der Block `// BEGIN profiles` … `// END profiles` sind generiert; neue
+  Fakten in `tools/gmc_facts.py`, Review-Entscheidungen in `analysis/driver-profiles/<rel>/reviewed.json`.
+  Release-Unterscheidung nur über Profildaten oder Tabellenzeilen.
+- Stock-Status: INVALID_ARGUMENT 0x1f, INSUFFICIENT_PERMISSIONS 0x1b, INVALID_PARAM_STRUCT 0x3a, INVALID_STATE 0x40,
+  NOT_SUPPORTED 0x56, STATE_IN_USE 0x63.
+- Maschine des Nutzers: RTX 4090 (AD102, `0000:0d:00.0`), einzige GPU und Anzeige; Void Linux, Kernel 7.3.1, IBT an,
+  `CONFIG_MODVERSIONS` aus, X11; installiert 615.71.09. Kernel 7.x: Firmware-Prüfung über `userspace_init_fs`, nicht
+  `init_task.fs` (Fix im #863-Branch).
+
+## 6. Nebenprojekt: Bring-up-Testsuite (Idee des Nutzers, 2026-12-14)
+
+Ziel: aus `wip/nvdiag.sh` und den Hilfsskripten eine Testsuite machen, die die Prüfungen nach und nach selbst
+durchgeht, **möglichst ohne Neustarts**, und am Ende ein maskiertes Sammelarchiv mit einer Übersicht liefert. Gedacht
+auch für andere Leute beim Bring-up auf ihrer Karte (nicht nur RTX 4090/Void). Noch nicht begonnen; bis dahin gilt
+weiter `nvdiag.sh` mit den Aliasen (§1).
+
+- **Reihenfolge nach Kosten:** (1) im laufenden Desktop ohne Neuladen (heute 13, 17, 18, 19, 23, 24 und 12 unter
+  nvdriver; 17, 18, 19, 22, 23, 24 auch unter Stock als Vergleich); (2) Neuladen aus dem Desktop ohne Neustart
+  (`reload`, heute 12, 13, 24); (3) Konsole mit **einem** Neustart am Ende für alle Konsolen-Fälle zusammen (heute
+  `tty "<Liste>"`, z. B. 10, 11, 14, 15, 21); Suspend und Entladen (20, 21, 22) zuletzt.
+- **Fortsetzen nach Neustart/Reload:** Zustandsdatei (welche Stufe, welche Fälle erledigt, Build/srcversion), damit
+  ein Aufruf nach dem Neustart dort weitermacht; jeder Fall prüft vorher, dass das geladene Modul der erwartete Build
+  ist (`nv_env`-Warnung heute).
+- **Werkzeuge erkennen, Ersatz wählen:** je Prüfung die verfügbaren Programme feststellen und SKIP statt FAIL, wenn
+  eines fehlt; Ersatzwege wie heute in Fall 17 (ffmpeg, sonst mpv; `nvd17 mpv` zusätzlich). Ebenso `vdpauinfo`,
+  `vulkaninfo`, `glxinfo`, `glmark2`, Python-ctypes für CUDA.
+- **Ergebnisformat:** jede Prüfung `OK/FAIL/SKIP/INFO` mit Messwert und Sollwert, Ergebnis je Fall `RESULT`; eine
+  Gesamtübersicht (Fall, Treiber, Build, Ergebnis). Stock-Lauf derselben Suite als Vergleichsbasis.
+- **Prüfungen messen, nicht nur laufen lassen:** bitgleich wo möglich (NVDEC gegen Software, CUDA-Rundlauf),
+  sonst mit Schwelle (PSNR nach Bildindex, Vsync-FPS). Messmethode vorher mit einem bekannten Fall prüfen (Lehre aus
+  der ersten PSNR-Messung, s. Logbuch 2026-12-14).
+- **Sicherheit:** UUID-Maskierung vor jeder Ausgabe und im Archiv (beide Formen, mit und ohne Bindestriche);
+  Gesundheitsprüfung (Taint, D-Prozesse) vor und nach jedem Fall, Abbruch statt Weitermachen bei einem D-Prozess;
+  Neustart nur über den bestehenden Weg (`nv_reboot`, bei hängendem Treiber sysrq).
+- **Entschieden (Nutzer, 2026-12-14; vorerst nur Notizen, nichts bauen):**
+  - **Ort:** upstream unter `tools/`.
+  - **Keine Konfigurationsdatei:** nichts Maschinenspezifisches fest einbauen (heute `/home/gee`, PCI-Adresse,
+    sddm/runit), sondern selbst ermitteln: Benutzer und Sitzung (`DISPLAY`/`XAUTHORITY` aus der laufenden Sitzung),
+    GPU über sysfs/`lspci`, Pfade relativ zum Repo. Möglichst allgemeine Werkzeuge ohne feste Anbindung; wo etwas
+    unbedingt eine Abhängigkeit braucht, mehrere Fälle abdecken (z. B. Init-System: systemd, runit, OpenRC, sysvinit;
+    Display-Manager: sddm, gdm, lightdm, keiner).
+  - **Ausgabe:** Englisch.
+
+## 7. Logbuch (neueste oben)
+
+### 2026-12-16
+- **Neuaufbau v3 begonnen.** `wip-rebase3` von `master` `48190952`, `wip-tools` gemergt (`3697581d`). Inhaltsprüfung aller
+  v2-Branches gegen master (je Hunk und je Thema): nur `desktop-boot` ganz in master (#1571); GSP-RPC-Stapel überschneidet
+  sich mit #1205/#1536/#1542/#1626; HMM ist in master nicht angebunden (nur `uvm/hmm.rs`-Modell von 2026-11-30, #1232,
+  #1556, #1230 als Bausteine).
+- **v3-1a–d geschnitten** (2.1), Gates angestoßen; v2-Fehler in 2.2, Zurückgestelltes in 2.3.
