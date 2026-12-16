@@ -2658,6 +2658,21 @@ impl Ga10xGsp {
             }
             Event::MmuFaultQueued => self.error(b"GSP-RM: MMU fault queued\0", 0, 0, 0, 0),
             Event::PostEvent(pe) => {
+                // Diagnostic (615-4 hotplug): every post GSP-RM sends.
+                crate::gsp_route::trace(
+                    b"GSP POST_EVENT (client, event, notify index, data)\0",
+                    pe.client,
+                    pe.event,
+                    pe.notify_index,
+                    pe.data,
+                );
+                crate::gsp_route::trace(
+                    b"GSP POST_EVENT (notify list, status, info16, event data bytes)\0",
+                    u32::from(pe.notify_list),
+                    pe.status,
+                    u32::from(pe.info16),
+                    pe.event_data.len() as u32,
+                );
                 // `_kgspRpcPostEvent`; the first two words of eventData (`Nv2080HotplugNotification`'s plug and
                 // unplug masks for NV2080_NOTIFIERS_HOTPLUG, passed through as event data for other indices)
                 let (plug_mask, unplug_mask) = if pe.event_data.len() >= 8 {
