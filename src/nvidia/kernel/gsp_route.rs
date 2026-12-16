@@ -401,7 +401,6 @@ fn deliver_gsp_post<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
     }
 }
 
-<<<<<<< HEAD
 /// Diagnostic: how many subdevice actions on `gpu` are not DISABLE for `index` (CPU-RM's, [`notify_subdevices`]).
 fn subdevice_actions_on(gpu: u32, index: u32) -> u32 {
     let table = unsafe { &*core::ptr::addr_of!(NONSTALL_ACTIONS) };
@@ -410,13 +409,12 @@ fn subdevice_actions_on(gpu: u32, index: u32) -> u32 {
         .filter(|a| a.used && a.gpu == gpu && a.ev_idx == index && a.action != NOTIFY_ACTION_DISABLE)
         .count() as u32
 }
-=======
+
 /// `NVC370_NOTIFIERS_RG_SEM_NOTIFICATION`, `NVC370_NOTIFIERS_WIN_SEM_NOTIFICATION`, `NVC370_NOTIFIERS_MAXCOUNT`
 /// (`clc370_notification.h`: after `NV5070_NOTIFIERS_SW` 0).
 const NVC370_NOTIFIERS_RG_SEM: u32 = 1;
 const NVC370_NOTIFIERS_WIN_SEM: u32 = 2;
 const NVC370_NOTIFIERS_MAXCOUNT: u32 = 3;
->>>>>>> origin/pr/disp-event-actions-v3
 
 /// `NV2080_NOTIFIERS_RC_ERROR` (`cl2080_notification.h`).
 const NV2080_NOTIFIERS_RC_ERROR: u32 = 37;
