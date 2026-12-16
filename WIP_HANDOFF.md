@@ -319,6 +319,10 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 - **Gates (Nutzer):** v3-1a, `pr/ga10x-gmcapi-boot-v3` (und seine Einzel-Branches), v3-1d grün → in `wip-rebase3`
   gemergt. v3-2a/2b rot nur durch eine falsche Zusicherung in meinem v3-2a-Test (ECC-Ack hat keine Nutzdaten-Struktur);
   Fix `99f08ed0`, per Merge nach 2b (`fc66b518`) und 2c (`7e626693`), Gates neu.
+- **Vorfall (Agent):** Der Merge von v3-3 nach `wip-rebase3` hatte einen Konflikt; mein Skript hat danach mit
+  `git commit -a` trotzdem committet und gepusht (`160d7138` mit Konfliktmarkern in `gsp_route.rs`). Ohne Force-Push mit
+  `c1c3b43b` aufgelöst (beide Blöcke behalten), Gate neu. **Regel:** nach `git merge` den Rückgabewert prüfen und bei
+  Konflikt abbrechen; nie `commit -a` im selben Schritt wie ein Merge.
 - **v3-4 geschnitten** (`pr/modeset-bridge-615-v3`, 6 Commits), Gate angestoßen. Nicht darin (eigene Themen, später):
   native nvidia-modeset/nvidia-drm aus v2 (`68ff943e`, `6059f7fa`, `b8a26f39`, `5287ae56`, `b9d81efb`, `03728262`,
   `4ef7ac6d`, `2a8bd408`, `dd25e196`; Überschneidung mit master #1566) – für Stage 1 (Stock-Module) nicht benutzt.
