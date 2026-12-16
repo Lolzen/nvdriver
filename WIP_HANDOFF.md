@@ -7,10 +7,10 @@ Sie geht nie in einen Upstream-PR.
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-16 (v3-1, v3-2a–e und v3-2h grün und in `wip-rebase3` gemergt; Hotplug-Trace-Gate läuft) |
+| Zuletzt aktualisiert | 2026-12-16 (v3-1, v3-2a–e, v3-2h und Hotplug-Trace grün und in `wip-rebase3` gemergt; Kartentest steht an) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
-| Aufbau | `master` + `wip-tools` (`3697581d`) + v3-1 (`59f86d1b`, `d4af9600`, `f15169c9`) + v3-2a–c (`c91517b9`, `6a060d64`, `d785a75b`) + v3-2d/e (`ee0bd93a`) + v3-2h; die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün `wip/hotplug-trace-v3` mergen, dann Vergleich erstes Profil (#1597, 2.5) als letztes Event-Stück; **Nutzer:** Kartentest der Event-Zustellung (siehe Logbuch); danach v3-2h (POST_EVENT-Ziel ab 615), Vergleich erstes Profil (2.5) |
+| Aufbau | `master` + `wip-tools` (`3697581d`) + v3-1 (`59f86d1b`, `d4af9600`, `f15169c9`) + v3-2a–c (`c91517b9`, `6a060d64`, `d785a75b`) + v3-2d/e (`ee0bd93a`) + v3-2h (`d7c5ce9c`) + Hotplug-Trace (`e8857adb`, Diagnose); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Nutzer:** Kartentest `nvr12`, `nvd18`, `nvd19`, `nvd23` auf `wip-rebase3` `e8857adb`. **Agent:** danach auswerten, dann Vergleich erstes Profil (#1597, 2.5) als letztes Event-Stück; **Nutzer:** Kartentest der Event-Zustellung (siehe Logbuch); danach v3-2h (POST_EVENT-Ziel ab 615), Vergleich erstes Profil (2.5) |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -317,6 +317,10 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 - **Gates (Nutzer):** v3-1a, `pr/ga10x-gmcapi-boot-v3` (und seine Einzel-Branches), v3-1d grün → in `wip-rebase3`
   gemergt. v3-2a/2b rot nur durch eine falsche Zusicherung in meinem v3-2a-Test (ECC-Ack hat keine Nutzdaten-Struktur);
   Fix `99f08ed0`, per Merge nach 2b (`fc66b518`) und 2c (`7e626693`), Gates neu.
+- **`wip/hotplug-trace-v3` grün** (Run 49921340633) und in `wip-rebase3` gemergt (`e8857adb`; Diagnose, kein PR).
+  **Nächster Kartentest (Nutzer)** auf `wip-rebase3`: Repo umstellen (`git fetch && git checkout wip-rebase3`, bisher
+  `wip-stuff2`), `nvbuild`, laden (`nvr12` aus dem Desktop: Reload + CUDA), dann `nvd18` (Display, Vsync), `nvd19`
+  (Hotplug, Trace schaltet der Fall selbst ein), `nvd23` (DP-2 nach Monitor-aus). Erster [HW]-Lauf auf dem v3-Stand.
 - **Gates grün:** `pr/gsp-post-event-target-v3` Run 49920396896 → in `wip-rebase3` gemergt; `wip-rebase3` `fa2e9ff5`
   (bis v3-2d/e) Run 49846529463. `wip/hotplug-trace-v3` läuft noch (Run 49921340633), Merge folgt bei Grün.
 - **Hotplug-Trace neu auf v3** (Nutzer: „hol den Trace-Commit nach wip-rebase3“): `wip-stuff2` `8883b2e3` ließ sich
