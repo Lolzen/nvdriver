@@ -10,7 +10,7 @@ Sie geht nie in einen Upstream-PR.
 | Zuletzt aktualisiert | 2026-12-16 (Neuaufbau v3 begonnen; v3-1a–d geschnitten und gepusht, Gates angestoßen) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
 | Aufbau | `master` + `wip-tools` (`3697581d`); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; Entscheidung „verlorener RPC stoppt den Boot“ (2.3). **Agent:** nach Grün v3-1 hier mergen, dann v3-2 (GSP-RPC je Release) zerlegen |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün v3-1 hier mergen, dann v3-2 (GSP-RPC je Release) zerlegen |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -144,9 +144,10 @@ der Nutzer.
 
 ### 2.3 Zurückgestellt / entfallen
 
-- **Verlorener RPC stoppt den Boot** (v2 `81847695`, `rpc_failures`): ⛔ Entscheidung des Nutzers. Stock „soldiers on“
-  bei RPC-Timeouts (`kernel_gsp.c:3405-3407` 615) und macht nur mit Stall-Erkennung einen fatalen Timeout daraus
-  (`_kgspHandleFatalTimeout`, `bFatalError`). v2 bricht den Boot bei jedem verlorenen RPC der optionalen Controls ab.
+- **Verlorener RPC stoppt den Boot** (v2 `81847695`, `rpc_failures`): entfällt (Entscheidung des Nutzers 2026-12-16:
+  „wie Stock weiter“). Stock „soldiers on“ bei RPC-Timeouts (`kernel_gsp.c:3405-3407` 615) und macht nur mit
+  Stall-Erkennung einen fatalen Timeout daraus (`_kgspHandleFatalTimeout`, `bFatalError`); master bleibt bei seiner
+  Prüfung, ob der Transport noch läuft (`boot_transport_check`).
 - **RM_FREE meldet GSP-RM-Status** (v2 `ae1a016b`): entfällt. master gibt den Status von GSP-RM schon zurück (`err(r)`
   bei `Ok(st)`); übrig wäre nur die Abbildung eines Transportfehlers (`0x8000_00xx` → `INVALID_STATE`), und Stock
   meldet dort `NV_ERR_RESET_REQUIRED`/`NV_ERR_GPU_IS_LOST` (`kernel_gsp.c:366-397`): keine Variante = Stock.
@@ -236,3 +237,5 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   sich mit #1205/#1536/#1542/#1626; HMM ist in master nicht angebunden (nur `uvm/hmm.rs`-Modell von 2026-11-30, #1232,
   #1556, #1230 als Bausteine).
 - **v3-1a–d geschnitten** (2.1), Gates angestoßen; v2-Fehler in 2.2, Zurückgestelltes in 2.3.
+- **Entscheidung Nutzer:** bei einem verlorenen RPC während der optionalen Boot-Controls läuft der Boot wie Stock weiter;
+  v2 `81847695` wird nicht übernommen.
