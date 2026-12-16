@@ -10,7 +10,7 @@ Sie geht nie in einen Upstream-PR.
 | Zuletzt aktualisiert | 2026-12-16 (v3-1, v3-2a–e, v3-2h und Hotplug-Trace grün und in `wip-rebase3` gemergt; Kartentest steht an) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
 | Aufbau | `master` + `wip-tools` (`3697581d`) + v3-1 (`59f86d1b`, `d4af9600`, `f15169c9`) + v3-2a–c (`c91517b9`, `6a060d64`, `d785a75b`) + v3-2d/e (`ee0bd93a`) + v3-2h (`d7c5ce9c`) + Hotplug-Trace (`e8857adb`, Diagnose); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Nutzer:** Kartentest `nvr12`, `nvd18`, `nvd19`, `nvd23` auf `wip-rebase3` `e8857adb`. **Agent:** danach auswerten, dann Vergleich erstes Profil (#1597, 2.5) als letztes Event-Stück; **Nutzer:** Kartentest der Event-Zustellung (siehe Logbuch); danach v3-2h (POST_EVENT-Ziel ab 615), Vergleich erstes Profil (2.5) |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Nutzer:** Kartentest `nvr12`, `nvd18`, `nvd19`, `nvd23` auf `wip-rebase3` `e8857adb`. **Agent:** v3-3 (NvDispApi) auf Ansage; Kartentest auswerten, dann Vergleich erstes Profil (#1597, 2.5) als letztes Event-Stück; **Nutzer:** Kartentest der Event-Zustellung (siehe Logbuch); danach v3-2h (POST_EVENT-Ziel ab 615), Vergleich erstes Profil (2.5) |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -196,6 +196,8 @@ Befund: `EVENT_POST_EVENT` 0x1003, `RC_TRIGGERED` 0x1004, `OS_ERROR_LOG` 0x1006 
 
 Fixes aus #1596 und der Profil-Review aus #1597 gehen in das jeweils passende Stück.
 
+| v3-2-Abschluss | ◐ `pr/gsp-rpc-first-profile-v3` `2fc24e7f` (auf v3-2h), Gate angestoßen: Vergleich erstes Profil (615) gegen die 580-RPC-Schnittstelle, 37 Punkte in `615.71.09/reviewed.json` (Digests = #1597, jede Begründung gegen v3-Code geprüft, 5 auf v3-Namen umgeschrieben); alle Profile `open_items 0` | — |
+
 Bei v3-2a festgestellt:
 - **Kopplung Daten ↔ Reviews:** `profile_tests.rs:50`/`abi_tests.rs:503` verlangen `open_items == 0`. Der Vergleich
   „erstes Profil (615) gegen 580“ aus #1597 erzeugt 37 Punkte, deren Begründungen fast alle Decoder-Code nennen
@@ -317,6 +319,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
 - **Gates (Nutzer):** v3-1a, `pr/ga10x-gmcapi-boot-v3` (und seine Einzel-Branches), v3-1d grün → in `wip-rebase3`
   gemergt. v3-2a/2b rot nur durch eine falsche Zusicherung in meinem v3-2a-Test (ECC-Ack hat keine Nutzdaten-Struktur);
   Fix `99f08ed0`, per Merge nach 2b (`fc66b518`) und 2c (`7e626693`), Gates neu.
+- **v3-2 abgeschlossen** (bis auf Gate): `pr/gsp-rpc-first-profile-v3` `2fc24e7f`. Die v3-2-Serie ersetzt #1589, #1596,
+  #1597 vollständig (2a Profile, 2b Decoder + Aktionen, 2c RC-Notifier, 2d/e RC an Clients + Actions, 2h POST_EVENT,
+  erstes Profil). Nächstes Code-Stück laut 2.4: v3-3 (NvDispApi `0xc3700901`, auf v3-2).
 - **`wip/hotplug-trace-v3` grün** (Run 49921340633) und in `wip-rebase3` gemergt (`e8857adb`; Diagnose, kein PR).
   **Nächster Kartentest (Nutzer)** auf `wip-rebase3`: Repo umstellen (`git fetch && git checkout wip-rebase3`, bisher
   `wip-stuff2`), `nvbuild`, laden (`nvr12` aus dem Desktop: Reload + CUDA), dann `nvd18` (Display, Vsync), `nvd19`
