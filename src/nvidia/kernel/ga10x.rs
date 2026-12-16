@@ -631,6 +631,20 @@ impl Ga10xGpu {
         !self.gsp.is_null() && unsafe { (*self.gsp).has_posted_events() }
     }
 
+    /// The oldest `RC_TRIGGERED` whose channel's error notifier CPU-RM writes (`Ga10xGsp::take_rc_notify`).
+    pub(crate) fn take_rc_notify(&mut self) -> Option<crate::ga10x_gsp::RcNotify> {
+        if self.gsp.is_null() {
+            None
+        } else {
+            unsafe { (*self.gsp).take_rc_notify() }
+        }
+    }
+
+    /// True while RC records wait for [`Self::take_rc_notify`].
+    pub(crate) fn has_rc_notify(&self) -> bool {
+        !self.gsp.is_null() && unsafe { (*self.gsp).has_rc_notify() }
+    }
+
     /// An `ECC_NOTIFIER_WRITE_ACK` is still owed to GSP-RM (`Ga10xGsp::ecc_ack_owed`): a deferred pass sends it.
     pub(crate) fn ecc_ack_owed(&self) -> bool {
         !self.gsp.is_null() && unsafe { (*self.gsp).ecc_ack_owed() }
