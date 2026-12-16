@@ -10,7 +10,7 @@ Sie geht nie in einen Upstream-PR.
 | Zuletzt aktualisiert | 2026-12-16 (Neuaufbau v3 begonnen; v3-1a–d geschnitten und gepusht, Gates angestoßen) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
 | Aufbau | `master` + `wip-tools` (`3697581d`); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün v3-1 hier mergen, dann v3-2a (2.5) |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün v3-1 und v3-2a hier mergen, dann v3-2b (Decoder + Vergleich erstes Profil, 2.5) |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -174,7 +174,7 @@ Befund: `EVENT_POST_EVENT` 0x1003, `RC_TRIGGERED` 0x1004, `OS_ERROR_LOG` 0x1006 
 
 | Stück | Inhalt | Vorher in master prüfen |
 |---|---|---|
-| v3-2a | Generator `tools/gsp_rpc_profile.py` + RPC-Profildaten je Release (`rpc.json`, `profile/v*/rpc.rs`, 580-Basis), Report in `driver_profile.py`; kein Verhalten | Doppelung mit `gsp_rpc.rs`/`gsp_rpc_codec.rs` (Nummern nur einmal) |
+| v3-2a | ◐ `pr/gsp-rpc-profile-v3` `548c60c0`, Gate angestoßen: Generator + Daten je Release (neu aus den OGKM-Tags extrahiert, byte-gleich mit v2), Typen `gsp_event` ohne Decoder, Report Abschnitt 8; Tests prüfen die Handtabellen gegen die Extraktion und fanden 2 Fehler in master (Codec: `TRIGGER_BUGCHECK` als 580 markiert, Fkt. 58 `RESERVED_58` statt `RESET_CURRENT_GR_CONTEXT`), behoben | erledigt: Handtabellen bleiben, durch Tests an die Extraktion gebunden |
 | v3-2b | Event-Decoder `gpu/gsp_event.rs` je Release, nach Namen; `gsp_xid.rs` nutzt ihn statt eigener Offsets | `gsp_xid::RcTriggered`/`OsErrorLog` |
 | v3-2c | RC_TRIGGERED ab 615: Kanal über `rcChannelInfoType`/Instanzblock (für Xid-Zeile und Notifier) | `gsp_xid`-Kanalsuche |
 | v3-2d | RC an Clients: TSG-Error-Notifier ab 615, Context-DMA/Kanal-RC-Events, `NV2080_NOTIFIERS_RC_ERROR`; über `set_error_notifier` (#1205) | #1205 `set_error_notifier_with` |
@@ -185,6 +185,17 @@ Befund: `EVENT_POST_EVENT` 0x1003, `RC_TRIGGERED` 0x1004, `OS_ERROR_LOG` 0x1006 
 | v3-2i | `GPU_EXEC_REG_OPS` (0x20800122) host-seitig (User-Pointer) | eigenes Thema (Plan-PR 6 Regops) |
 
 Fixes aus #1596 und der Profil-Review aus #1597 gehen in das jeweils passende Stück.
+
+Bei v3-2a festgestellt:
+- **Kopplung Daten ↔ Reviews:** `profile_tests.rs:50`/`abi_tests.rs:503` verlangen `open_items == 0`. Der Vergleich
+  „erstes Profil (615) gegen 580“ aus #1597 erzeugt 37 Punkte, deren Begründungen fast alle Decoder-Code nennen
+  (`Event::…`, `gsp_event::ABSENT`). Er kommt deshalb erst mit v3-2b, zusammen mit den Begründungen, die dann stimmen;
+  jedes weitere Stück schließt seine Punkte.
+- **`references.json` in master veraltet:** master zitiert 48 Stock-Funktionen, die nicht in `references.json` stehen
+  (aus anderen PRs). v3-2a nimmt nur die eigene neue Referenz (`osBugCheck`) auf. Kandidat für einen eigenen kleinen PR
+  („references.json neu erzeugen“), braucht die vollen OGKM-Bäume (im Container vorhanden).
+- **Eigene kleine Themen aus #1589, nicht in v3-2a:** `tools/check_kernel_module.py` erkennt GOT-Relokationen über den
+  Relokationstyp statt über den Namen; Doku `gsp_abi` gegenüber Profilen (`docs/DRIVER_PROFILES.md`).
 
 Offene Upstream-PRs #1589/#1596/#1597: Vorschlag, durch die v3-2-Stücke zu ersetzen; #1570 behalten (Nutzer
 entscheidet).
@@ -258,5 +269,6 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   sich mit #1205/#1536/#1542/#1626; HMM ist in master nicht angebunden (nur `uvm/hmm.rs`-Modell von 2026-11-30, #1232,
   #1556, #1230 als Bausteine).
 - **v3-1a–d geschnitten** (2.1), Gates angestoßen; v2-Fehler in 2.2, Zurückgestelltes in 2.3.
+- **v3-2a geschnitten** (`pr/gsp-rpc-profile-v3` `548c60c0`), Gate angestoßen; Befunde in 2.5.
 - **Entscheidung Nutzer:** bei einem verlorenen RPC während der optionalen Boot-Controls läuft der Boot wie Stock weiter;
   v2 `81847695` wird nicht übernommen.
