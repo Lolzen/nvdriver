@@ -1,0 +1,69 @@
+# nvdriver: Aliase fürs Bauen, Laden und die Diagnose (wip/nvdiag.sh) auf der Maschine des Nutzers.
+# Gepflegt auf dem Branch wip-tools, nach wip-stuff2 gemergt: auf der Maschine nur `git pull` in /home/gee/nvdriver.
+# Nie in einen Upstream-PR. Einbinden in ~/.bashrc (statt eigener Alias-Zeilen):
+#   [ -f /home/gee/nvdriver/wip/aliases ] && . /home/gee/nvdriver/wip/aliases
+# Übersicht aller Tests: nvhelp
+
+NVR=/home/gee/nvdriver
+NVDIAG="$NVR/wip/nvdiag.sh"
+
+alias nvhelp='bash "$NVDIAG" help'
+
+# --- Bauen und Laden -----------------------------------------------------------------------------------------------
+# nvidia_rs und die Bridge für die installierte Stock-Version 615.71.09
+alias nvbuild='cd /home/gee/nvdriver && make modules && make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09; cd - >/dev/null'
+# Stage 1 laden (nvidia_rs + Bridge + Stock-nvidia-modeset/-drm), Desktop startet wieder
+alias stage1='NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 sudo -E bash /home/gee/nvdriver/tools/reload_stage1.sh'
+# Stage 1 mit Replayable Faults (HMM), danach sddm aus
+alias nv1hmm='NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 NV_RS_EXTRA_ARGS="ga10x_replayable_faults=1" sudo -E bash /home/gee/nvdriver/tools/reload_stage1.sh; sudo sv stop sddm'
+alias nvstart='sudo sv start sddm'
+# Compute-Trial (startet per sysrq neu, außer mit NO_REBOOT=1)
+alias gputest='sudo GSP_RM=615 SKIP_PERF=1 EXTRA_INSMOD="ga10x_replayable_faults=1" bash /home/gee/nvdriver/tools/ada_single_gpu_trial.sh run'
+
+# --- Konsole (TTY, Strg-Alt-F2): laden Stage 1 selbst, packen das Archiv und starten danach IMMER neu -------------------
+# Nur unter nvdriver. Ergebnis /home/gee/nvrs-diagNN.tar.gz, Konsolen-Log /home/gee/nvrs-ttyNN.log.
+alias nvt10='sudo bash "$NVDIAG" tty 10'        # Stress: CUDA-Parity, glmark2, vkcube, mpv, 10 X-Neustarts
+alias nvt11='sudo bash "$NVDIAG" tty 11'        # CUDA/VDPAU/mpv-Vulkan mit strace
+alias nvt12='sudo bash "$NVDIAG" tty 12'        # CUDA und H2
+alias nvt14='sudo bash "$NVDIAG" tty 14'        # VDPAU/NVDEC
+alias nvt15='sudo bash "$NVDIAG" tty 15'        # NVDEC-Interop
+alias nvt16='sudo bash "$NVDIAG" tty 16'        # NVDEC zero-copy, UUID
+alias nvt21='sudo bash "$NVDIAG" tty 21'        # Suspend ohne Desktop
+alias nvt24='sudo bash "$NVDIAG" tty 24 hmm'    # HMM H3e (lädt mit ga10x_replayable_faults=1)
+alias nvt26='sudo bash "$NVDIAG" tty 26 hmmmig'  # HMM H4: Migration (lädt mit Replayable Faults + uvm_hmm_migration=1)
+alias nvt26n='sudo bash "$NVDIAG" tty 26 hmm'    # HMM H4 Gegenprobe ohne Migration -> nvrs-diag26-nomig
+alias nvt27='sudo bash "$NVDIAG" tty 27 hmm'     # HMM Schritt 3: Prefetch auf malloc()-Speicher
+alias nvt27m='sudo bash "$NVDIAG" tty 27 hmmmig' # dasselbe mit uvm_hmm_migration=1
+alias nvtall='sudo bash "$NVDIAG" tty "12 24" hmm' # 12 und 24, ein Laden, ein Neustart -> nvrs-tty12-24.tar.gz
+alias nvtrest='sudo bash "$NVDIAG" tty "11 14 10"' # mpv-Vulkan, VDPAU, Stress; ein Neustart -> nvrs-tty11-14-10.tar.gz
+
+# --- Aus der laufenden nvdriver-Sitzung: Stage 1 neu laden (X-Sitzung endet, Login kommt wieder), Test, Archiv ------
+# Kein Neustart. Nur nvdriver. Läuft abgekoppelt; Fortschritt in /home/gee/nvrs-ttyNN.log.
+alias nvr12='sync; sudo setsid -f bash "$NVDIAG" reload 12 </dev/null >/dev/null 2>&1'
+alias nvr13='sync; sudo setsid -f bash "$NVDIAG" reload 13 </dev/null >/dev/null 2>&1'
+alias nvr26='sync; sudo setsid -f bash "$NVDIAG" reload 26 hmmmig </dev/null >/dev/null 2>&1'
+alias nvr24='sync; sudo setsid -f bash "$NVDIAG" reload 24 hmm </dev/null >/dev/null 2>&1'
+
+# --- Laufende X11-Sitzung (Terminal im Desktop), kein Neustart, testet das gerade geladene Modul ---------------------------------------------------------
+alias nvd12='sudo bash "$NVDIAG" 12'            # nur nvdriver: CUDA und H2
+alias nvd13='sudo bash "$NVDIAG" 13'            # nur nvdriver: hwmon
+alias nvd17='sudo bash "$NVDIAG" 17 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"'   # nvdriver oder Stock; "nvd17 mpv": mpv zusätzlich
+alias nvd18='sudo bash "$NVDIAG" 18 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"'   # nvdriver oder Stock
+# nvdriver (nur mit Replayable Faults geladen) oder Stock; unter Stock der Vergleichslauf -> nvrs-diag24-stock.tar.gz
+alias nvd24='sudo bash "$NVDIAG" 24'
+alias nvd26='sudo bash "$NVDIAG" 26'            # HMM H4 auf dem geladenen Modul; unter Stock der Vergleichslauf
+alias nvd27='sudo bash "$NVDIAG" 27'            # HMM Schritt 3 auf dem geladenen Modul; unter Stock der Vergleichslauf
+alias nvd25='sudo bash "$NVDIAG" 25'            # nvdriver oder Stock: Heap-Lücke (615-2), Sekunden
+alias nvd19='sudo bash "$NVDIAG" 19 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}"'   # nvdriver oder Stock
+# nur nvdriver; Desktop geht weg und kommt mit dem Login wieder (abgekoppelt, Ergebnis danach im Archiv)
+alias nvd20='sync; sudo setsid -f bash "$NVDIAG" 20 </dev/null >/home/gee/nvdiag20.out 2>&1'
+# nvdriver oder Stock; Desktop geht in den Suspend (abgekoppelt)
+alias nvd22='sync; sudo setsid -f bash "$NVDIAG" 22 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" </dev/null >/home/gee/nvdiag22.out 2>&1'
+# nvdriver oder Stock; optional Ausgang und Position: nvd23 DP-2 3840x0
+nvd23() { sudo bash "$NVDIAG" 23 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" "${1:-DP-2}" "${2:-3840x0}"; }
+
+# --- Alt: frühe Stage-1-Fehlersuche (Fälle 1-9) ---------------------------------------------------------------------
+alias nv1='sudo bash "$NVDIAG" 1'
+alias nv2='sudo bash "$NVDIAG" 2'
+alias nvcheck='cat /sys/module/nvidia/initstate'
+alias nvstartx='nv1 && nvstart'
