@@ -20,6 +20,9 @@ Sie geht nie in einen Upstream-PR.
   `master`? Stimmt sie mit Stock überein? Doppelt sie Code (AGENTS.md §4)?
 - **615 umsetzen, immer gegen 620 vergleichen** (dort wird parallel gemergt), 621 nachziehen, wenn nötig.
 - **Reihenfolge:** wichtigste Bausteine zuerst, eins nach dem anderen.
+- **Zusammenlegen erlaubt (Nutzer, 2026-12-16):** Passt etwas aus einer späteren Analyse oder einem späteren Branch
+  thematisch zu einem früheren, kommt es dorthin; nicht alles muss gesplittet sein. Frische Branches sind dafür in
+  Ordnung (statt Force-Push).
 - **Stock-Quelle:** OGKM 615.71.09, 620.85.02, 621.73.03 von `github.com/NVIDIA/open-gpu-kernel-modules` (Tags; im
   Container als Sparse-Checkout geholt). Ohne REA MCP ist das der Beleg [OGKM], und das wird offen gesagt.
 
@@ -130,9 +133,11 @@ der Nutzer.
 | Branch | Kopf | Inhalt | Stock / 620 | Gate | In `wip-rebase3` |
 |---|---|---|---|---|---|
 | `pr/ga10x-firmware-initfs-v3` | `55325492` | Firmware-Suche für `ga10x_gsp_rm=auto` wie der Lader des Kernels (≤7.2 `init_task.fs`, ab 7.3 `scoped_with_init_fs()`/`userspace_init_fs`), `live_control_test.py` mit `openat2(RESOLVE_IN_ROOT)` | Kernel-Kompat (Linux `fs/kernel_read_file.c` v7.2/v7.3), kein RM-Code | angestoßen | ☐ |
-| `pr/ga10x-hs-binary-deadline-v3` | `0c1a56e9` | EXEC_HS_BINARY-Wartezeiten und Core-Resume auf die Frist des Drains gedeckelt | **Abweichung** (Stock: jeder Wait eigenes `GPU_TIMEOUT_DEFAULT`, `kernel_gsp_falcon_ga102.c:311-414`, 615 = 620), Begründung im Commit | angestoßen | ☐ |
-| `pr/ga10x-boot-refusals-v3` | `ec84bee5` | GMCAPI-Profil nur AD10x, abgelehnt vor DMA/Bus-Master (`gmc_family_check`, ein Helfer für `boot`/`init`); Signatur-Patch vor `launch_reached` (`run_prepare`, gemeinsames Prädikat `runs_hs` mit `run`) | nvidia_rs-intern; Fixture-Test neu | angestoßen | ☐ |
+| `pr/ga10x-gmcapi-boot-v3` | `abebdcb6` | **zusammengelegt aus** `pr/ga10x-hs-binary-deadline-v3` (`0c1a56e9`) und `pr/ga10x-boot-refusals-v3` (`ec84bee5`), beide GMCAPI-Boot in `ga10x_gsp.rs`: EXEC_HS_BINARY-Waits und Core-Resume auf die Drain-Frist gedeckelt; GMCAPI-Profil nur AD10x, abgelehnt vor DMA/Bus-Master (`gmc_family_check`); Signatur-Patch vor `launch_reached` (`runs_hs`) | Fristen: **Abweichung** (Stock: jeder Wait eigenes `GPU_TIMEOUT_DEFAULT`, `kernel_gsp_falcon_ga102.c:311-414`, 615 = 620), Begründung im Commit; Rest nvidia_rs-intern, Fixture-Test neu | angestoßen | ☐ |
 | `pr/gsp-route-binapi-v3` | `e18368cd` | NV2082 in GSP-RM (auch über 0x28), Parent-Mirror nur vom eigenen Owner auf der GPU des Objekts (`find_parent`), Rollback als `post_alloc_or_drop` | `resource_list.h` 615 = 620; Profile 615/620/621 gleich (Flags `0xa273`) | angestoßen | ☐ |
+
+Die Einzel-Branches `pr/ga10x-hs-binary-deadline-v3` und `pr/ga10x-boot-refusals-v3` sind durch
+`pr/ga10x-gmcapi-boot-v3` ersetzt (Löschen: Nutzer).
 
 ### 2.2 Bei v3-1 gefundene Fehler in v2 (nicht übernommen)
 
@@ -269,6 +274,8 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   sich mit #1205/#1536/#1542/#1626; HMM ist in master nicht angebunden (nur `uvm/hmm.rs`-Modell von 2026-11-30, #1232,
   #1556, #1230 als Bausteine).
 - **v3-1a–d geschnitten** (2.1), Gates angestoßen; v2-Fehler in 2.2, Zurückgestelltes in 2.3.
+- **Regel Nutzer:** thematisch Zusammengehöriges darf zusammengelegt werden (Strategie). Angewandt: v3-1b + v3-1c →
+  `pr/ga10x-gmcapi-boot-v3` (`abebdcb6`), Gate angestoßen. v3-2b nimmt den Vergleich des ersten Profils (#1597) mit auf.
 - **v3-2a geschnitten** (`pr/gsp-rpc-profile-v3` `548c60c0`), Gate angestoßen; Befunde in 2.5.
 - **Entscheidung Nutzer:** bei einem verlorenen RPC während der optionalen Boot-Controls läuft der Boot wie Stock weiter;
   v2 `81847695` wird nicht übernommen.
