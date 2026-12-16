@@ -23,6 +23,10 @@ Sie geht nie in einen Upstream-PR.
 - **Zusammenlegen erlaubt (Nutzer, 2026-12-16):** Passt etwas aus einer späteren Analyse oder einem späteren Branch
   thematisch zu einem früheren, kommt es dorthin; nicht alles muss gesplittet sein. Frische Branches sind dafür in
   Ordnung (statt Force-Push).
+- **Umstrukturieren am Schluss (Nutzer, 2026-12-16):** Die v3-Branches dürfen jederzeit nachträglich umgeschichtet
+  werden; vorgehen wie bisher und **am Ende ein Review-Durchgang**, der daraus geordnete, aktuelle PR-Branches macht
+  (auf dem dann aktuellen `master`, linear, Fixes in die Commits gefaltet, die sie betreffen), die der Nutzer einreicht.
+  Kandidaten werden in 2.6 gesammelt.
 - **Stock-Quelle:** OGKM 615.71.09, 620.85.02, 621.73.03 von `github.com/NVIDIA/open-gpu-kernel-modules` (Tags; im
   Container als Sparse-Checkout geholt). Ohne REA MCP ist das der Beleg [OGKM], und das wird offen gesagt.
 
@@ -207,6 +211,17 @@ Bei v3-2a festgestellt:
   offen [ANN]. TRIGGER_BUGCHECK löst wie Stock einen Kernel-`panic` aus (auf der Karte des Nutzers: Neustart).
 - **Eigene kleine Themen aus #1589, nicht in v3-2a:** `tools/check_kernel_module.py` erkennt GOT-Relokationen über den
   Relokationstyp statt über den Namen; Doku `gsp_abi` gegenüber Profilen (`docs/DRIVER_PROFILES.md`).
+
+### 2.6 Kandidaten für den Schluss-Review (Umstrukturierung)
+
+- v3-2a: Testfix `99f08ed0` in den 2a-Commit falten; die beiden Codec-Korrekturen (`TRIGGER_BUGCHECK`-Markierung,
+  Funktion 58) eventuell als eigener kleiner PR vor 2a.
+- v3-2b/2c: die Merge-Commits (2a → 2b → 2c) linearisieren; je PR auf den dann gemergten Vorgänger rebasen.
+- v3-1: `pr/ga10x-hs-binary-deadline-v3` und `pr/ga10x-boot-refusals-v3` sind durch `pr/ga10x-gmcapi-boot-v3` ersetzt
+  (löschen).
+- Kleine Themen aus #1589 (GOT-Prüfung in `check_kernel_module.py`, Doku `gsp_abi`) und das Nachziehen von
+  `references.json` in master: je eigener kleiner PR oder zu einem passenden Branch.
+- Vergleich „erstes Profil gegen 580“ (#1597): mit dem letzten Event-Stück (nach 2d/2e/2h) zusammen.
 
 Offene Upstream-PRs #1589/#1596/#1597: Vorschlag, durch die v3-2-Stücke zu ersetzen; #1570 behalten (Nutzer
 entscheidet).
