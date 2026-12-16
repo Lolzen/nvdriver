@@ -171,7 +171,7 @@ Die Einzel-Branches `pr/ga10x-hs-binary-deadline-v3` und `pr/ga10x-boot-refusals
 | v3-3 | ☑ `pr/disp-event-actions-v3` `6a0b4130` (auf v3-2-Abschluss), Gate ☑ grün (Run 49923198791), in `wip-rebase3` gemergt: `0xc3700901` CPU-seitig wie `dispapiCtrlCmdEventSetNotification_IMPL` (Prüfreihenfolge, Bindung), RG_SEM/WIN_SEM nur an Display-APIs mit Action, SINGLE verbraucht (`notify_by_actions`, gemeinsam mit Subdevices); **Kartentest Vsync** (`nvd18`) nötig | v3-2 |
 | v3-4 | ✔ `pr/modeset-bridge-615-v3` `7f60a012` (von master), Gate grün, in `wip-rebase3` gemergt: Bridge zur Stock-`nvidia-modeset.ko` 615 (v2 `d3f95f79`, `0c967d6b`, `0aba6d48`, `fdc866cf`, `a25541e1` gepickt, Konflikte: master-Felder/Exporte behalten, `remove_gpu_id`/`nv_rs_rmapi_lock_acquire`) + Fix `void`-Deklaration in `pci_driver.c` (#1564). Stock geprüft: `nv-modeset-interface.h` 580↔615 nur `reset_aware`, 615=620=621; `is_soc_disp` Offset 13; `nvidia_dev_get/put` | master-Desktopskripte (#1571) verlangen schon `NV_RS_MODESET_RELEASE=615.71.09`, das master-Bridge-Build kannte es nicht |
 | v3-5 | ✔ in drei Branches (Kette, je auf dem vorigen), alle Gates grün, `pr/gmc-vblank-v3` (mit 5a/5b) in `wip-rebase3` gemergt: 5a `pr/rmapi-free-no-alloc-v3` `0ff34ebe` (Free braucht keine Allokation, Client-Free räumt Reste), 5b `pr/rmapi-internal-children-v3` `0e2f463e` (interne Kinder alles oder nichts; Legacy-Shares bleiben wie Stock 615 `kchangrpapiSetLegacyMode`), 5c `pr/gmc-vblank-v3` `75016286` (NV9010-Objekt, Drain, Edge-Zählung) | `gmc-vblank-v2` (22 Commits gesquasht, `32b066d1` nicht: master braucht ihn nicht mehr) | #1641 |
-| v3-6 | hwmon über RUSD | #1570 (offen) | — |
+| v3-6 | ◐ `pr/gmc-hwmon-v3` `1ffbc76c` (von master), Gate angestoßen: #1570 (`pr/gmc-hwmon-v2`, 7 Commits) auf master gepickt und zu einem Commit gefasst; einziger Konflikt die `-u`-Liste (`ga10x_hwmon_session` ergänzt). Stock geprüft: RUSD-Sektionsoffsets per `gmc_facts.py --emit` aus 615/620 identisch, `NV00DE_SHARED_DATA` 615=620, `RusdReadData` 10 Versuche, Kernelmaske an der Stelle der `permanentPolledDataMask` | #1570 (offen) | master hat nur pre-GSP-hwmon (#1488), nichts aus RUSD |
 | v3-7 | HMM H0–H4, je ein Branch, auf #1232/#1556/#1230 aufgesetzt | `uvm-hmm-v2`…`h4` | master hat keine HMM-Anbindung (`Environment::PROPRIETARY_BUILD` in `uvm_node.rs`), nur Bausteine |
 | v3-8 | Rest: RM-Share-Trace (fremder #1206), Dubletten, MMU v1 (Maxwell) | diverse | — |
 
@@ -327,6 +327,9 @@ weiter `nvdiag.sh` mit den Aliasen (§1).
   `git commit -a` trotzdem committet und gepusht (`160d7138` mit Konfliktmarkern in `gsp_route.rs`). Ohne Force-Push mit
   `c1c3b43b` aufgelöst (beide Blöcke behalten), Gate neu. **Regel:** nach `git merge` den Rückgabewert prüfen und bei
   Konflikt abbrechen; nie `commit -a` im selben Schritt wie ein Merge.
+- **v3-6 geschnitten** (`pr/gmc-hwmon-v3`), Gate angestoßen. Ersetzt #1570 (Nutzer entscheidet, ob #1570
+  aktualisiert oder durch den v3-Branch ersetzt wird). [HW]-Beleg (nvdiag 13 auf `wip-stuff2`) ist neu zu erbringen.
+  v3-5 grün (alle drei) und in `wip-rebase3` gemergt (`07ef6c19`), Gate angestoßen.
 - **v3-5 geschnitten** (5a/5b/5c, siehe 2.4), Gates angestoßen. Stock geprüft [OGKM]: `resource_list.h` NV9010
   615=620 (Parents Device/Subdevice, kernel-privilegiert); `vblcbConstruct/Destruct_IMPL` 615=620, nur
   `vblcbCtrlSetVBlankNotification` ändert sich in 620 (Interrupt-Zustand neu einlesen) – Control ist nicht
