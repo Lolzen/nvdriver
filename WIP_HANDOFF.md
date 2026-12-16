@@ -10,7 +10,7 @@ Sie geht nie in einen Upstream-PR.
 | Zuletzt aktualisiert | 2026-12-16 (v3-1 und v3-2a–c grün und in `wip-rebase3` gemergt; v3-2d+e in Analyse) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
 | Aufbau | `master` + `wip-tools` (`3697581d`) + v3-1 (`59f86d1b`, `d4af9600`, `f15169c9`) + v3-2a–c (`c91517b9`, `6a060d64`, `d785a75b`); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** v3-2h (POST_EVENT-Ziel ab 615), danach Vergleich erstes Profil (2.5) |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** wartet auf den Nutzer (Gate `pr/gsp-rc-clients-v3`, Start v3-2h kommt vom Nutzer); danach v3-2h (POST_EVENT-Ziel ab 615), Vergleich erstes Profil (2.5) |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -212,6 +212,17 @@ Bei v3-2a festgestellt:
   offen [ANN]. TRIGGER_BUGCHECK löst wie Stock einen Kernel-`panic` aus (auf der Karte des Nutzers: Neustart).
 - **Eigene kleine Themen aus #1589, nicht in v3-2a:** `tools/check_kernel_module.py` erkennt GOT-Relokationen über den
   Relokationstyp statt über den Namen; Doku `gsp_abi` gegenüber Profilen (`docs/DRIVER_PROFILES.md`).
+
+### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
+
+Noch nicht beginnen. Reihenfolge: erst die eigenen PRs (Schluss-Review 2.6), dann
+1. **Strukturierte Arbeitsweise / Revision von AGENTS.md:** Regeln, die das Pflegen von schnell änderndem Code
+   erleichtern (zuerst für uns selbst, später eventuell als Vorschlag upstream). Anknüpfungspunkte aus v3: Stock-Fakten
+   aus extrahierten Daten statt Handtabellen (RPC-Profile + Konsistenztests), Release-Unterschiede über Profildaten bzw.
+   Record-Form statt Versionsvergleich, ein gemeinsamer Helfer statt Zweitkopie (§4), Belege [OGKM] mit Release und
+   Zeile im Commit.
+2. **Komplettscan des Codes** gegen Stock und diese Regeln.
+3. Daraus eine **Cleanup-Serie** in thematischen Teilbereichen (je klein genug für CodeRabbit).
 
 ### 2.6 Kandidaten für den Schluss-Review (Umstrukturierung)
 
