@@ -10,7 +10,7 @@ Sie geht nie in einen Upstream-PR.
 | Zuletzt aktualisiert | 2026-12-16 (Neuaufbau v3 begonnen; v3-1a–d geschnitten und gepusht, Gates angestoßen) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
 | Aufbau | `master` + `wip-tools` (`3697581d`); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün v3-1 hier mergen, dann v3-2 (GSP-RPC je Release) zerlegen |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Agent:** nach Grün v3-1 hier mergen, dann v3-2a (2.5) |
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
@@ -157,13 +157,34 @@ der Nutzer.
 
 | # | Thema | Quelle v2 | Abhängigkeit in master |
 |---|---|---|---|
-| v3-2 | GSP-RPC je Release, zerlegt: (a) RPC-Profildaten + Generator; (b) Event-Decoder je Release; (c) RC-Notifier über `set_error_notifier` (#1205); (d) Action-Tabellen | #1589 (13.600 Z.), #1596, #1597 | #1205, #1536 (Xid, `OS_ERROR_LOG`), #1542 (`CLIENT_RM`), #1626 |
+| v3-2 | GSP-RPC je Release, zerlegt (siehe 2.5) | #1589 (13.600 Z., davon ~9.000 generiert), #1596, #1597 | #1205, #1536 (Xid, `gsp_xid.rs`), #1542, #1626; `gsp_rpc_codec.rs` |
 | v3-3 | NvDispApi `0xc3700901` CPU-seitig | `disp-event-actions-v2` | auf v3-2 |
 | v3-4 | Modeset-Bridge 615 (ABI/Release-Wahl; Entfernen wartet auf Opens) | `modeset-bridge-615-v2` | #1566, #1727, #1726, #1704 |
 | v3-5 | NV9010-Vblank-Callback | `gmc-vblank-v2` | #1641 |
 | v3-6 | hwmon über RUSD | #1570 (offen) | — |
 | v3-7 | HMM H0–H4, je ein Branch, auf #1232/#1556/#1230 aufgesetzt | `uvm-hmm-v2`…`h4` | master hat keine HMM-Anbindung (`Environment::PROPRIETARY_BUILD` in `uvm_node.rs`), nur Bausteine |
 | v3-8 | Rest: RM-Share-Trace (fremder #1206), Dubletten, MMU v1 (Maxwell) | diverse | — |
+
+### 2.5 Zerlegung v3-2 (Analyse 2026-12-16, [OGKM] 580.178.04/615.71.09/620.85.02)
+
+Befund: `EVENT_POST_EVENT` 0x1003, `RC_TRIGGERED` 0x1004, `OS_ERROR_LOG` 0x1006 in allen drei gleich; neu ab 615:
+`TRIGGER_BUGCHECK` 0x1023 (580: andere Belegung), `PMU_HALTED` 0x1029. `rpc_rc_triggered_v17_02` ist bis
+`mmuFaultAddrHi` gleich (master `gsp_xid.rs` dekodiert 615/620 also richtig), ab 615 folgen `rcChannelInfoType`,
+`instblkAddrLo/Hi` statt `rcJournalBuffer`: der Kanal kommt dann über den Instanzblock, das fehlt in master.
+
+| Stück | Inhalt | Vorher in master prüfen |
+|---|---|---|
+| v3-2a | Generator `tools/gsp_rpc_profile.py` + RPC-Profildaten je Release (`rpc.json`, `profile/v*/rpc.rs`, 580-Basis), Report in `driver_profile.py`; kein Verhalten | Doppelung mit `gsp_rpc.rs`/`gsp_rpc_codec.rs` (Nummern nur einmal) |
+| v3-2b | Event-Decoder `gpu/gsp_event.rs` je Release, nach Namen; `gsp_xid.rs` nutzt ihn statt eigener Offsets | `gsp_xid::RcTriggered`/`OsErrorLog` |
+| v3-2c | RC_TRIGGERED ab 615: Kanal über `rcChannelInfoType`/Instanzblock (für Xid-Zeile und Notifier) | `gsp_xid`-Kanalsuche |
+| v3-2d | RC an Clients: TSG-Error-Notifier ab 615, Context-DMA/Kanal-RC-Events, `NV2080_NOTIFIERS_RC_ERROR`; über `set_error_notifier` (#1205) | #1205 `set_error_notifier_with` |
+| v3-2e | Notification-Action-Fenster je Änderung (`rmapi::notify_action`) | #1626 |
+| v3-2f | ECC-Fast-Path: `ECC_NOTIFIER_WRITE_ACK` | — |
+| v3-2g | `PMU_HALTED`/`FORCED_DRIVER_SHUTDOWN` → GSP fatal; `TRIGGER_BUGCHECK` (0x1023 ab 615) | was master heute mit 0x1023 auf 615 tut |
+| v3-2h | `POST_EVENT` nach `bNotifyList` | master hat `notify_list` schon: vermutlich entfällt das meiste |
+| v3-2i | `GPU_EXEC_REG_OPS` (0x20800122) host-seitig (User-Pointer) | eigenes Thema (Plan-PR 6 Regops) |
+
+Fixes aus #1596 und der Profil-Review aus #1597 gehen in das jeweils passende Stück.
 
 Offene Upstream-PRs #1589/#1596/#1597: Vorschlag, durch die v3-2-Stücke zu ersetzen; #1570 behalten (Nutzer
 entscheidet).
