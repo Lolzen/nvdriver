@@ -277,6 +277,8 @@ ungebunden). Zwei Wege:
 - **Prefetch-Fatalität per Profil (Nutzer: „wie 615“)** `0c3ee529` auf 7a-2: `gmc_facts.py` `PROFILE_SOURCE_CHOICE`
   liest `uvm_faults.prefetch_fatal` aus der Codeform (615 true, 620/621 false; 580 true = Fall ohne Profil);
   `DecodeCtx::prefetch_fatal`; Profile + 620-Report neu (informativ, open_items 0). Gate angestoßen.
+- **7a-1/7a-2 grün** und in `wip-rebase3` gemergt (Konflikte nur in Profildaten/`driver_profile.py`: telemetry +
+  uvm_faults vereint, Profile neu erzeugt, `--check` sauber, `libnv_rs_kernel.a` baut). Kartentest steht aus.
 - **Kartentest (Nutzer), wenn grün:** Laden mit `uvm_kchan=1` (erwartet klog „uvm kchan: built …“ und „init push
   (errno 0 …)“), dann zusätzlich `uvm_r620_faults=2` („replayable buffer registered …“); ein CUDA-Zugriff auf eine
   ungültige Adresse muss mit Cancel enden statt zu hängen.
