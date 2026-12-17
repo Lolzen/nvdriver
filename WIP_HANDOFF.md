@@ -123,6 +123,10 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   CUDA/X wieder ok, `fault_check` PASS (Fault noch von GSP-RM bedient, Xid 31). Init-Push Timeout (Semaphore 0): Doorbell
   falsch (0xB80090 statt Usermode VF+0x30000 = 0xBB0090, wie Scrubber). Fix `pr/uvm-kchan-v3` (Konstante des Scrubbers),
   nach `pr/uvm-r620-faults-v3` und `wip-rebase3` (`f75e7dff`) gemergt, Gates angestoßen.
+  **`nvr28` (2026-12-17 ~20:10, Repo `f0ec094d`) ☑ [HW]:** Kanal gebaut, Init-Push errno 0, Replayable-Puffer
+  registriert (0x54000 B, 0x2a00 Faults), Fault auf 0x103000 von `uvm_r620` gecancelt (global per Instanz, 7a-3 fehlt
+  noch), danach GSP-RM-RC/Xid 31 wie bei Stock-Cancel; `fault_check` PASS, `cuda_basic` rc 0. v3-7a-1/2 auf der Karte
+  belegt.
   Schluss-Review: die Nachfolger von 2h (`pr/gsp-rpc-first-profile-v3`, Trace) auf den neuen 2h-Kopf heben.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
