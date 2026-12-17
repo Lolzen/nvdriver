@@ -119,6 +119,10 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   `e0e4d76c` auf #1848 (Scrubber nimmt seine ID aus der Tabelle), in `check/` und `wip-rebase3` (`10be1ac6`) gemergt,
   Gates angestoßen. CUDA im selben Lauf: `cuCtxCreate` 210 (vor dem Fix, Ursache offen; nach neuem Lauf prüfen).
   **#1848 vor „ready for review“:** Summary um den Scrubber ergänzen, Evidenz-Zeile mit `nvr28`-Ergebnis, Draft weg.
+  `nvr28` (2026-12-17 ~20:00, Repo `6a1ac5c8`): TSG-Fix wirkt [HW]: Kanal gebaut (chid 1, TSG 2), kein neues `0x63`,
+  CUDA/X wieder ok, `fault_check` PASS (Fault noch von GSP-RM bedient, Xid 31). Init-Push Timeout (Semaphore 0): Doorbell
+  falsch (0xB80090 statt Usermode VF+0x30000 = 0xBB0090, wie Scrubber). Fix `pr/uvm-kchan-v3` (Konstante des Scrubbers),
+  nach `pr/uvm-r620-faults-v3` und `wip-rebase3` (`f75e7dff`) gemergt, Gates angestoßen.
   Schluss-Review: die Nachfolger von 2h (`pr/gsp-rpc-first-profile-v3`, Trace) auf den neuen 2h-Kopf heben.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
