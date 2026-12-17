@@ -277,6 +277,10 @@ ungebunden). Zwei Wege:
 - **Prefetch-Fatalität per Profil (Nutzer: „wie 615“)** `0c3ee529` auf 7a-2: `gmc_facts.py` `PROFILE_SOURCE_CHOICE`
   liest `uvm_faults.prefetch_fatal` aus der Codeform (615 true, 620/621 false; 580 true = Fall ohne Profil);
   `DecodeCtx::prefetch_fatal`; Profile + 620-Report neu (informativ, open_items 0). Gate angestoßen.
+- **Fehler aus v3-4 (Nutzer beim Laden, 2026-12-17):** `reload_stage1.sh` lehnte die korrekte 615-Bridge ab
+  („built for 615…, not a 580 release“): die aus v2 `0aba6d48` übernommene Prüfung war für den alten 580-only-Helper
+  geschrieben, master (#1571) lädt auch 615. Behoben auf `pr/modeset-bridge-615-v3` `e9920064` (Prüfung nur bei
+  `NV_RS_FORM=580`), nach `wip-rebase3` gemergt (`fdd5f32e`), Gate angestoßen.
 - **Kartentest-Plan (2026-12-17, Nutzer baut `wip-rebase3`):** `nvr12` (CUDA, Standardlast ohne neue Parameter),
   `nvr13` (hwmon über RUSD, v3-6), `nvd18` (Display/Vsync, v3-5 NV9010), `nvd19` (Hotplug, Trace), `nvd23` (DP-2
   nach Monitor-aus), dann `nvr28` (v3-7a, neuer Fall 28: lädt mit `uvm_kchan=1 uvm_r620_faults=2`, `fault_check.py`).
