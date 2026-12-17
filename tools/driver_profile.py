@@ -902,7 +902,7 @@ def render_class_db(version: str, data: dict) -> str:
 
 STRUCTS = {"layout": "Layout", "layout.queue": "QueueParams", "layout.rm_args": "RmArgs", "layout.gmc": "Gmc",
            "layout.hs": "HsParams", "layout.rm": "RmLayout", "layout.rm.channel_alloc": "ChannelAlloc",
-           "rusd": "Rusd", "defaults": "Defaults"}
+           "rusd": "Rusd", "defaults": "Defaults", "uvm_faults": "UvmFaults"}
 
 
 def nest(values: dict) -> dict:
@@ -926,6 +926,8 @@ def render_struct(prefix: str, node: dict, indent: int) -> list:
             out.append(f"{pad}{key}: {STRUCTS[path]} {{")
             out += render_struct(path, v, indent + 4)
             out.append(f"{pad}}},")
+        elif isinstance(v, bool):
+            out.append(f"{pad}{key}: {str(v).lower()},")
         else:
             out.append(f"{pad}{key}: {v:#x},")
     return out
@@ -990,7 +992,7 @@ def render_profile(version: str) -> str:
     ident = facts["identity"]
     if ident["version"] != version:
         die(f"{version}: facts.json is for {ident['version']}")
-    values = nest({k: v for k, v in facts["profile"].items() if k.split(".")[0] in ("layout", "rusd", "defaults")})
+    values = nest({k: v for k, v in facts["profile"].items() if k.split(".")[0] in ("layout", "rusd", "defaults", "uvm_faults")})
     items = open_items(version)
     lines = [
         GENERATED.format(version),
@@ -1038,6 +1040,8 @@ def render_profile(version: str) -> str:
     lines += render_struct("rusd", values["rusd"], 8)
     lines += ["    },", "    defaults: Defaults {"]
     lines += render_struct("defaults", values["defaults"], 8)
+    lines += ["    },", "    uvm_faults: UvmFaults {"]
+    lines += render_struct("uvm_faults", values["uvm_faults"], 8)
     lines += ["    },", f"    open_items: {len(items)},", "};", ""]
     return "\n".join(lines)
 
