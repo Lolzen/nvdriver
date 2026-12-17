@@ -12,7 +12,7 @@ fn the_layout_fits_and_keeps_its_parts_apart() {
     assert_eq!(SEMAPHORE_OFFSET, (USERD_PAGE + 1) * 0x1000);
     assert_eq!(g.channel_size, SEMAPHORE_OFFSET + 0x1000);
     assert_eq!(g.zero_word, Some(SEMAPHORE_OFFSET));
-    assert!(SPEC.uvm_owned);
+    const { assert!(SPEC.uvm_owned) };
     assert_eq!(
         SPEC.extra.map(|e| e.class),
         Some(crate::gpu::kchan::CLASS_UVM_SW)
