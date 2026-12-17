@@ -277,6 +277,18 @@ ungebunden). Zwei Wege:
 - **Prefetch-Fatalität per Profil (Nutzer: „wie 615“)** `0c3ee529` auf 7a-2: `gmc_facts.py` `PROFILE_SOURCE_CHOICE`
   liest `uvm_faults.prefetch_fatal` aus der Codeform (615 true, 620/621 false; 580 true = Fall ohne Profil);
   `DecodeCtx::prefetch_fatal`; Profile + 620-Report neu (informativ, open_items 0). Gate angestoßen.
+- **Schwarzer Bildschirm nach `nvstartx` (2026-12-17):** bekannt aus `wip-stuff2`: ohne #1206 scheitert der
+  sddm-Greeter (`X_GLXMakeCurrent`/`BadAlloc`). #1206 v3: `pr/rm-share-v3` `f16774f8` (v2-Stand auf master gesquasht;
+  `may_dup_from` mit Ziel-Client auch für masters `debugger_target` und die Modeset-Dup-Prüfung), Gate angestoßen,
+  in `wip-rebase3` gemergt (`01d45203`). Außerdem fehlte `NV_RS_EXTRA_ARGS` in `reload_stage1.sh` (v2
+  `fix/stage1-extra-args` `ca3ac437`): `pr/stage1-extra-args-v3` `0314e2b6`, gemergt (`5be57e06`); ohne das reicht
+  `nvdiag` seine Modus-Parameter (z. B. `r620`) nicht weiter.
+- **Noch nicht in v3 (Stand 2026-12-17):** HMM H1–H4 und 7a-3; `pr/guideline-cleanliness-v2` (Cleanup, für die
+  Cleanup-Serie); `pr/uvm-map-confirmed-v2` (Maxwell MMU v1, nicht für die 4090); native nvidia-modeset/drm aus v2
+  (bewusst nicht, Stage 1 braucht sie nicht). In master (über Fork-master) schon: #1409 Konsolengröße, #1567
+  CPU-RM-Reserve, #1568 ZERO_FB_REGION. Fork-master 34 hinter upstream.
+- **#1570 Upstream-Merge (Nutzer):** `review/gmc-hwmon-v2-up` `1807bf22` (upstream `c25c91a1` gemergt, Konflikt nur
+  `-u`-Liste: upstream + `ga10x_hwmon_session`), Gate angestoßen; bei Grün `pr/gmc-hwmon-v2` vorspulen.
 - **Fehler aus v3-4 (Nutzer beim Laden, 2026-12-17):** `reload_stage1.sh` lehnte die korrekte 615-Bridge ab
   („built for 615…, not a 580 release“): die aus v2 `0aba6d48` übernommene Prüfung war für den alten 580-only-Helper
   geschrieben, master (#1571) lädt auch 615. Behoben auf `pr/modeset-bridge-615-v3` `e9920064` (Prüfung nur bei
