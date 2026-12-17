@@ -130,6 +130,11 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   `objdump -dr kernel-open/nvidia/nv-rust.o_binary`, um den Aufrufer eines `memcpy` zu finden (der Gate meldet nur
   den Namen und lädt das Objekt nicht hoch), sowie `cargo fmt --all` und `python3 tools/driver_profile.py generate`
   zum Erzeugen. Eine Basis ohne `workflow_dispatch` (alte Upstream-PR-Basis, HTTP 422) erst auf `master` heben.
+- **Jeder Fix an einem Branch mit offenem PR (auch Draft) läuft über `review/<pr-branch>` (Nutzer, nachgeschärft
+  2026-12-17, nach einem Direkt-Push von `e0e4d76c` auf `pr/ga10x-tsg-ids-v3`):** `review/<name>` = PR-Kopf + Fix
+  (vorspulbar), dazu `check/<name>` = `review/<name>` + `origin/review/general` für den vollen Gate; bei Grün
+  `pr/<name>` per Fast-Forward auf `review/<name>` (nie auf `check/`, das trägt `.github`). Nie direkt auf einen
+  `pr/*`-Branch mit offenem PR committen. Ohne offenen PR darf direkt auf `pr/*` gearbeitet werden.
 - **Review-Fixes an offenen PRs (Freigabe des Nutzers, 2026-12-12):** auf `review/<pr-branch>` pushen, dort den Build
   gate anstoßen, und sobald er grün ist, den PR-Branch per Fast-Forward darauf vorspulen (`git push origin
   <sha>:refs/heads/<pr-branch>`, kein Force-Push), ohne erneut zu fragen. Abgelehnte Befunde bekommen eine
