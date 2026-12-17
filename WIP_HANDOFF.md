@@ -272,8 +272,11 @@ ungebunden). Zwei Wege:
   (Register/Unregister, VF-GET/PUT, Pakete, Replay/Cancel als Pushes, Pass im Fault-Poll-Worker), Parameter
   `uvm_r620_faults` (Standard 0, 2 = cancel-only). Instanztabelle noch leer → jeder Fault Cancel-Global per Instanz.
   Gate angestoßen. Lokal: Kern `cargo check` und `libnv_rs_kernel.a` sauber; C nur im Gate.
-- **Offen, Nutzerentscheidung:** master-Decoder folgt 620 (Prefetch-Fault nie fatal); 615 cancelt Prefetch-Faults
-  fataler Typen (`uvm_gpu_replayable_faults.c`, 615↔620-Diff). Vorschlag: Profilschalter in `DecodeCtx`.
+- **Gates rot (Clippy `assertions_on_constants` im 7a-1-Test)**, behoben `e4472596`, nach 7a-2 gemergt (`842ef528`);
+  Modulbau war grün. Gates neu.
+- **Prefetch-Fatalität per Profil (Nutzer: „wie 615“)** `0c3ee529` auf 7a-2: `gmc_facts.py` `PROFILE_SOURCE_CHOICE`
+  liest `uvm_faults.prefetch_fatal` aus der Codeform (615 true, 620/621 false; 580 true = Fall ohne Profil);
+  `DecodeCtx::prefetch_fatal`; Profile + 620-Report neu (informativ, open_items 0). Gate angestoßen.
 - **Kartentest (Nutzer), wenn grün:** Laden mit `uvm_kchan=1` (erwartet klog „uvm kchan: built …“ und „init push
   (errno 0 …)“), dann zusätzlich `uvm_r620_faults=2` („replayable buffer registered …“); ein CUDA-Zugriff auf eine
   ungültige Adresse muss mit Cancel enden statt zu hängen.
