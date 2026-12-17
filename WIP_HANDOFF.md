@@ -282,7 +282,16 @@ ungebunden). Zwei Wege:
 - **Kartentest (Nutzer), wenn grün:** Laden mit `uvm_kchan=1` (erwartet klog „uvm kchan: built …“ und „init push
   (errno 0 …)“), dann zusätzlich `uvm_r620_faults=2` („replayable buffer registered …“); ein CUDA-Zugriff auf eine
   ungültige Adresse muss mit Cancel enden statt zu hängen.
-- **Nächste Schritte:** 7a-3 Instanztabelle aus UVM-Channel-Retain (präziser Cancel-VA), dann Modus 3 / H1–H3.
+- **7a-3 Analyse (Instanztabelle, 2026-12-17):** Ein Eintrag (`r620_faults::InstanceEntry`) braucht Instanzblock
+  + Apertur, Runlist, TSG, Subcontext (`in_subctx`, `subctx_id`, `tsg_max_subctx`), ChID und „va_space“ = PDB des
+  Baums für Cancel-VA. GA10x hat: `Chan.inst` (Kernel-VRAM, Apertur Vid), `chid`, TSG, Runlist
+  (`objs::channel_info`), `Chan.vas`; **kein** VEID/Subcontext je Channel (nur `Tsg.subctx`). PDB: UVM-Baum
+  (`find_tree(gpu_va_space)`), dessen Wurzel **standardmäßig im VRAM** liegt (`uvm_page_table_location` unset = vid),
+  das master-Modell hat aber `PDB_APERTURE = Sys` fest. Nötig: (a) Modelländerung – PDB-Apertur je Eintrag (z. B.
+  `Phys` statt `u64` als VA-Space-Schlüssel), (b) VEID je Channel aus `hContextShare` mitführen, (c) Einfügen bei
+  UVM_REGISTER_CHANNEL / Entfernen bei Unregister, VA-Space-Ende, Client-Ende, vorher `buffer_flush` wie Stock
+  (`uvm_deferred_free_object_channel`). Ohne 7a-3 bleibt Cancel-Global je Instanz (funktional, gröber).
+- **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
 
