@@ -263,6 +263,22 @@ ungebunden). Zwei Wege:
   `REPLAY_CANCEL_GLOBAL` (alle Faults) oder `CANCEL_TARGETED` (Client/GPC), so wie CPU-RM selbst cancelt
   (`kgmmuFaultCancelIssueInvalidate_GP100`, kern_gmmu_gp100.c:236-290). Service-Lock = RM-API-Node-Lock (wie v2).
 
+#### 7a: Stand (2026-12-17, Weg A gewählt)
+
+- **7a-1** `pr/uvm-kchan-v3` `3039a1f4` (von master): UVM-Kernel-Channel auf `ga10x_kchan` + `uvm_push`
+  (`channel_init`, Tracking-Semaphore, GPFIFO, GP_PUT, Doorbell `0xb80090`), Parameter `uvm_kchan` (Standard 0).
+  Kern-Test `uvm_kchan_tests`. Gate angestoßen.
+- **7a-2** `pr/uvm-r620-faults-v3` `378d4444` (auf 7a-1): `kernel/uvm_r620.rs` = Kernelseite von `r620_service`
+  (Register/Unregister, VF-GET/PUT, Pakete, Replay/Cancel als Pushes, Pass im Fault-Poll-Worker), Parameter
+  `uvm_r620_faults` (Standard 0, 2 = cancel-only). Instanztabelle noch leer → jeder Fault Cancel-Global per Instanz.
+  Gate angestoßen. Lokal: Kern `cargo check` und `libnv_rs_kernel.a` sauber; C nur im Gate.
+- **Offen, Nutzerentscheidung:** master-Decoder folgt 620 (Prefetch-Fault nie fatal); 615 cancelt Prefetch-Faults
+  fataler Typen (`uvm_gpu_replayable_faults.c`, 615↔620-Diff). Vorschlag: Profilschalter in `DecodeCtx`.
+- **Kartentest (Nutzer), wenn grün:** Laden mit `uvm_kchan=1` (erwartet klog „uvm kchan: built …“ und „init push
+  (errno 0 …)“), dann zusätzlich `uvm_r620_faults=2` („replayable buffer registered …“); ein CUDA-Zugriff auf eine
+  ungültige Adresse muss mit Cancel enden statt zu hängen.
+- **Nächste Schritte:** 7a-3 Instanztabelle aus UVM-Channel-Retain (präziser Cancel-VA), dann Modus 3 / H1–H3.
+
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
 
 Noch nicht beginnen. Reihenfolge: erst die eigenen PRs (Schluss-Review 2.6), dann
