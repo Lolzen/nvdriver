@@ -106,6 +106,8 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   upstream (#1772, `285e9789`), in `wip-rebase3` und `check/*` gepickt; (2) Kernel-Test
   `gsp_posts_wake_only_events_on_the_posting_gpu` rot = mein Testfehler aus v3-2h (zählte nur Plain-Posts, Zustellung
   ist seit 2h ein Datenpost): behoben auf `pr/gsp-post-event-target-v3` `39446382`, nach `wip-rebase3` gemergt.
+  `check/ga10x-tsg-ids-v3` `48c49e33` voll grün (Run 50119436601: Modul, actionlint/ruff, Offline-Python, validate
+  --offline, Cargo/Kernel-Unit, QEMU EDU beide): #1848 Checkliste komplett bis auf Sign-off; [HW] noch `nvr28`.
   Schluss-Review: die Nachfolger von 2h (`pr/gsp-rpc-first-profile-v3`, Trace) auf den neuen 2h-Kopf heben.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
