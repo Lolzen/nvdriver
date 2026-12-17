@@ -121,6 +121,11 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   gate anstoßen, und sobald er grün ist, den PR-Branch per Fast-Forward darauf vorspulen (`git push origin
   <sha>:refs/heads/<pr-branch>`, kein Force-Push), ohne erneut zu fragen. Abgelehnte Befunde bekommen eine
   Antwort mit Beleg (Stock-OGKM), die der Nutzer postet. `review/*`-Branches löscht der Nutzer.
+- **Überholte Gate-Läufe abbrechen (Regel des Nutzers, 2026-12-17):** Sobald für einen Branch ein neuerer Gate
+  angestoßen ist, die älteren laufenden/wartenden Läufe desselben Branches gleich abbrechen
+  (`gh api -X POST repos/Lolzen/nvdriver/actions/runs/<id>/cancel`), ohne zu fragen. Ausnahme: Läufe, die der Nutzer
+  oder der Agent ausdrücklich weiterlaufen lässt (dann im Logbuch nennen). Ein Lauf gilt als überholt, wenn der neuere
+  denselben Code plus mehr prüft (reine Handoff-Commits zählen nicht als neuer Code).
 - **Gate-Ergebnis meldet der Nutzer (2026-12-12):** Nach dem Anstoßen nicht selbst auf das Ergebnis warten oder es
   abfragen, außer der Nutzer bittet darum. Er meldet „grün“ oder „rot“, dann geht es weiter (Vorspulen, Merge).
   Ausnahme: Den Gate auf `review/*`-Branches darf der Agent selbst prüfen und bei Grün den PR-Branch vorspulen.
