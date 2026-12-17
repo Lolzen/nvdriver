@@ -67,6 +67,10 @@ Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, `WIP_EVIDENCE.md`, dann `HANDOFF.m
 origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
 
 - **Sprache:** Antworten an den Nutzer auf Deutsch.
+- **Sign-off für den Nutzer (Erlaubnis des Nutzers, 2026-12-17):** Commits auf PR-Branches bekommen
+  `Signed-off-by: Lolzen <327588+Lolzen@users.noreply.github.com>` (`git commit -s` geht nicht: die Session-Identität
+  ist Claude; Zeile selbst anhängen, vor den Co-Authored-By-/Claude-Session-Zeilen). Autor und SSH-Signatur bleiben die
+  der Session (GitHub „Verified“); die Zeile ändert daran nichts. Nur die noreply-Adresse, nie eine private.
 - **PR-Titel mit Tag (Regel des Nutzers, 2026-12-17):** jeder vorgeschlagene PR-Titel beginnt mit einem Tag in
   eckigen Klammern, dann Bereich und Satz wie upstream: `[FIX] ga10x: …`. Tags: `[FIX]` (Fehler, auch Parität zu
   Stock), `[FEATURE]` (neue Funktion/Unterstützung), `[REFACTOR]` (Umbau ohne Verhaltensänderung, Dubletten),
