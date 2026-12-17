@@ -425,11 +425,12 @@ fn take_ids(g: &mut Ga10xGpu, cfg: &KchanConfig) -> Result<(), Fail> {
         .ok_or(Fail::status(Step::Ids, ST_NO_FREE_FIFOS))?;
     g.objs.chid_set(chid as usize, true);
     ch(g, cfg).chid = chid;
+    // the id comes from the TSG id space of the channel's runlist, which GSP-RM's user TSGs share (`choose_ce` set it)
+    let runlist = ch(g, cfg).runlist;
     let tsg = g
         .objs
-        .free_tsg_id()
+        .take_tsg_id(runlist)
         .ok_or(Fail::status(Step::Ids, ST_NO_FREE_FIFOS))?;
-    g.objs.tsg_id_set(tsg, true);
     ch(g, cfg).tsg = tsg;
     Ok(())
 }
@@ -791,12 +792,12 @@ fn release_with(g: &mut Ga10xGpu, cfg: &KchanConfig, idle: bool, drain: Option<f
         drain();
     }
     let s = ch(g, cfg);
-    let (chid, tsg, inst) = (s.chid, s.tsg, s.inst);
+    let (chid, tsg, runlist, inst) = (s.chid, s.tsg, s.runlist, s.inst);
     // ChID 0 and TSG id 0 are GSP-RM's, never ours.
     if chid != 0 {
         g.objs.chid_set(chid as usize, false);
     }
-    g.objs.tsg_id_set(tsg, false);
+    g.objs.tsg_id_set(runlist, tsg, false);
     g.mem.free(inst, 0x1000);
     let s = ch(g, cfg);
     s.chid = 0;
