@@ -288,7 +288,8 @@ ungebunden). Zwei Wege:
   (bewusst nicht, Stage 1 braucht sie nicht). In master (über Fork-master) schon: #1409 Konsolengröße, #1567
   CPU-RM-Reserve, #1568 ZERO_FB_REGION. Fork-master 34 hinter upstream.
 - **#1570 Upstream-Merge (Nutzer):** `review/gmc-hwmon-v2-up` `1807bf22` (upstream `c25c91a1` gemergt, Konflikt nur
-  `-u`-Liste: upstream + `ga10x_hwmon_session`), Gate angestoßen; bei Grün `pr/gmc-hwmon-v2` vorspulen.
+  `-u`-Liste: upstream + `ga10x_hwmon_session`), Gate grün, `pr/gmc-hwmon-v2` per Fast-Forward auf `1807bf22`
+  vorgespult (Nutzer). `review/gmc-hwmon-v2-up` kann der Nutzer löschen.
 - **Fehler aus v3-4 (Nutzer beim Laden, 2026-12-17):** `reload_stage1.sh` lehnte die korrekte 615-Bridge ab
   („built for 615…, not a 580 release“): die aus v2 `0aba6d48` übernommene Prüfung war für den alten 580-only-Helper
   geschrieben, master (#1571) lädt auch 615. Behoben auf `pr/modeset-bridge-615-v3` `e9920064` (Prüfung nur bei
