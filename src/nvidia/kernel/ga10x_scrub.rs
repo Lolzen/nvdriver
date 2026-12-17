@@ -95,6 +95,9 @@ pub(crate) struct CeScrubber {
     copy_class: u32,
     work_token: u32,
     chid: u32,
+    /// The TSG id nvdriver picked for the channel's internal TSG on a GMCAPI GSP-RM, and its runlist (0: none).
+    tsg_runlist: u32,
+    tsg_id: u32,
     inst_pa: u64,
     userd_pa: u64,
     mthd_pa: u64,
@@ -148,6 +151,12 @@ fn release_resources(g: &mut Ga10xGpu) {
         let chid = g.scrub.chid;
         g.scrub.chid = 0;
         g.objs.free_internal_chid(chid);
+    }
+    if g.scrub.tsg_id != 0 {
+        let (runlist, id) = (g.scrub.tsg_runlist, g.scrub.tsg_id);
+        g.scrub.tsg_id = 0;
+        g.scrub.tsg_runlist = 0;
+        g.objs.tsg_id_set(runlist, id, false);
     }
 }
 
@@ -334,6 +343,14 @@ fn init_inner(g: &mut Ga10xGpu) -> Result<(), i32> {
     g.scrub.engine = engine;
     g.scrub.copy_class = copy_class;
     g.scrub.work_token = objs::work_submit_token_for(g, runlist, chid);
+    // The channel's internal TSG: on a GMCAPI GSP-RM nvdriver picks its id on the CE's runlist, as CPU-RM does for every
+    // Device-parented channel ([OGKM 615] `kernel_channel.c:2781-2798`); left to GSP-RM it takes an id nvdriver later
+    // hands to another kernel channel on that runlist (`NV_ERR_STATE_IN_USE`, `kernel_fifo.c:1443-1447`).
+    if g.gmc() {
+        let id = g.objs.take_tsg_id(u32::from(runlist)).ok_or(ENOSPC)?;
+        g.scrub.tsg_runlist = u32::from(runlist);
+        g.scrub.tsg_id = id;
+    }
 
     g.scrub.inst_pa = g.mem.alloc(0x1000, 0x1000).ok_or(ENOMEM)?;
     g.scrub.userd_pa = g.mem.alloc(0x1000, 0x1000).ok_or(ENOMEM)?;
@@ -407,7 +424,13 @@ fn init_inner(g: &mut Ga10xGpu) -> Result<(), i32> {
         objs::put_memdesc(p, l.ramfc_mem, g.scrub.inst_pa, 0x200, 2, 1)?;
         objs::put_memdesc(p, l.mthdbuf_mem, g.scrub.mthd_pa, mthd_size, 1, 0)?;
         fw::wr32(p, l.h_phys_channel_group, SCRUB_GROUP).map_err(e)?;
-        fw::wr32(p, l.internal_flags, 0x16).map_err(e)?; // PRIVILEGE KERNEL, notifiers NONE
+        // PRIVILEGE KERNEL, notifiers NONE, and on a GMCAPI GSP-RM the picked internal TSG id
+        let mut internal = 0x16u32;
+        if g.scrub.tsg_id != 0 {
+            use nv_rs_core::gpu::kchan::{INTERNAL_TSG_ID_SHIFT, INTERNAL_TSG_ID_VALID};
+            internal |= (g.scrub.tsg_id << INTERNAL_TSG_ID_SHIFT) | INTERNAL_TSG_ID_VALID;
+        }
+        fw::wr32(p, l.internal_flags, internal).map_err(e)?;
         fw::wr32(p, l.process_id, unsafe { objs::nv_rs_os_tgid() }).map_err(e)?;
         let st = g.rm_alloc(SCRUB_CLIENT, SCRUB_DEVICE, SCRUB_CHAN, chan_class, p)?;
         if st != 0 {
