@@ -338,6 +338,16 @@ ungebunden). Zwei Wege:
     Gate angestoßen, in `wip-rebase3` gemergt (`5e3b15f5`, baut, 0 memcpy). Fault ohne r620 von GSP-RM bedient (Xid
     31, ILLEGAL_ADDRESS in 0,01 s); `fault_check` Schritt 3 war ein Testfehler (Sticky-Fehler im selben Prozess),
     jetzt in neuem Prozess (`wip-tools` `2b2c3d0a`). Nächster Lauf: `nvr28`.
+- **Hotplug/DPMS DP-2 (2026-12-17, Analyse nvdiag 23 [HW]):** DP-2 (VG249Q5A, die anderen beiden VG249 kommen
+  wieder) bleibt nach DPMS/Strom-aus dunkel, auch nach langer Abwesenheit (Nutzer). Das Hotplug-POST_EVENT (Index 1)
+  kommt an und trifft die CPU-RM-Subdevice-Action („actions on 1“), aber NVKMS ruft danach nie
+  `NV0073_CTRL_CMD_SYSTEM_GET_HOTPLUG_UNPLUG_STATE` (0x73012c) und macht kein Link-Training (`DP_CTRL` 0x731343) –
+  erst `xrandr --off/--auto`. Also läuft `ReceiveHotplugEvent` (NVKMS 615 `nvkms-rm.c:1805`, CALLBACK_EX auf dem
+  Subdevice, Action REPEAT) nicht. Diagnose-Trace `wip/hotplug-trace-v3` `4a64dc93` (Ziel-Prüfung je Action, Treffer
+  im Ereignis-Table, CALLBACK_EX-Ausführung), in `wip-rebase3`. Nächster Lauf: `nvd23` (und `nvd19`).
+  Gate `wip-rebase3` `f75e7dff` war rot nur in `ac_unplug_helpers` (`validate_all --offline`), ohne Bezug zu den
+  Änderungen (nur `ga10x_scrub.rs`, `uvm_kchan.rs`, Handoff seit dem grünen `c9c51e02`); Re-Run zugunsten des neuen
+  Laufs abgebrochen.
 - **Schwarzer Bildschirm nach `nvstartx` (2026-12-17):** bekannt aus `wip-stuff2`: ohne #1206 scheitert der
   sddm-Greeter (`X_GLXMakeCurrent`/`BadAlloc`). #1206 v3: `pr/rm-share-v3` `f16774f8` (v2-Stand auf master gesquasht;
   `may_dup_from` mit Ziel-Client auch für masters `debugger_target` und die Modeset-Dup-Prüfung), Gate angestoßen,
