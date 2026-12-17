@@ -1,5 +1,5 @@
 #!/bin/bash
-# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help   (Fälle 1-27, Kommentare je Fall)
+# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|help   (Fälle 1-28, Kommentare je Fall)
 # Gepflegt auf dem Branch wip-tools (nur wip/), nach wip-stuff2 gemergt; der Nutzer macht nur git pull. Nie in einen
 # Upstream-PR. Aliase: wip/aliases; Übersicht: nvhelp. Hilfsskripte (*.py) liegen in wip/, sonst unter /home/gee.
 
@@ -977,6 +977,51 @@ case "$1" in
     echo "fertig: /home/gee/nvrs-diag27$NV_SFX.tar.gz"
     ;;
 
+28)
+    # v3-7a: the UVM kernel channel (uvm_kchan=1) and the replayable fault buffer serviced on it (uvm_r620_faults=2):
+    # klog lines of the build, the init push and the registration, then fault_check.py (a valid kernel, a kernel on an
+    # invalid address that must end with ILLEGAL_ADDRESS instead of hanging, a fresh context afterwards). Under nvidia_rs
+    # it must be loaded with both parameters (nvt28/nvr28 do that); under the stock driver (nvd28) it is the comparison.
+    nv_preflight any
+    if [ "$NV_DRV" = nvdriver ]; then
+        [ -e /dev/nvidia-uvm ] || { echo "/dev/nvidia-uvm fehlt"; exit 1; }
+        KC=$(cat /sys/module/nvidia_rs/parameters/uvm_kchan 2>/dev/null || echo fehlt)
+        RF=$(cat /sys/module/nvidia_rs/parameters/uvm_r620_faults 2>/dev/null || echo fehlt)
+        [ "$KC" = fehlt ] && { echo "nvidia_rs ohne Parameter uvm_kchan: Build ohne v3-7a"; exit 1; }
+        if [ "$KC" != Y ] || [ "$RF" != 2 ]; then
+            echo "nvidia_rs laeuft mit uvm_kchan=$KC uvm_r620_faults=$RF: nvt28 oder nvr28 nehmen"; exit 1
+        fi
+    fi
+    D=/home/gee/nvrs-diag28$NV_SFX; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    { cat /proc/sys/kernel/tainted; ps -eo stat,comm | grep -E '^D' ; } > "$D/health-before.txt" 2>&1
+    dmesg > "$D/dmesg-boot.txt" 2>&1
+    dmesg -w > "$D/dmesg.txt" 2>&1 & DPID=$!
+    sleep 1
+    echo "nvdiag28 start" > /dev/kmsg
+    sudo -u gee timeout 120 python3 -I "$(nv_helper fault_check.py)" > "$D/fault_check.txt" 2>&1
+    echo "fault_check rc=$?" >> "$D/rc.txt"
+    echo "nvdiag28 cuda_basic" > /dev/kmsg
+    sudo -u gee timeout 60 python3 /home/gee/nvdriver/tools/ioctl_capture/cuda_basic.py > "$D/cuda_basic.txt" 2>&1
+    echo "cuda_basic rc=$?" >> "$D/rc.txt"
+    echo "nvdiag28 end" > /dev/kmsg
+    sleep 1
+    kill "$DPID" 2>/dev/null
+    { cat /proc/sys/kernel/tainted; ps -eo stat,comm | grep -E '^D' ; } > "$D/health-after.txt" 2>&1
+    cat "$D/dmesg-boot.txt" "$D/dmesg.txt" | grep -E "nvidia_rs|NVRM|nvidia-uvm|Xid|BUG|WARNING|Oops|uvm kchan|uvm r620" \
+        > "$D/dmesg-nvrs.txt"
+    {
+        echo "Treiber: $NV_DRV"
+        echo "uvm kchan-Zeilen:"; grep 'uvm kchan' "$D/dmesg-nvrs.txt" | head -12
+        echo "uvm r620-Zeilen: $(grep -c 'uvm r620' "$D/dmesg-nvrs.txt")"; grep 'uvm r620' "$D/dmesg-nvrs.txt" | head -12
+        echo "Xid-Zeilen nach 'nvdiag28 start': $(sed -n '/nvdiag28 start/,$p' "$D/dmesg.txt" | grep -c 'Xid')"
+        grep 'Xid' "$D/dmesg.txt" | head -4
+    } > "$D/summary.txt" 2>&1
+    nv_pack "28$NV_SFX"
+    cat "$D/rc.txt"; grep -E "^(OK|FAIL|RESULT)" "$D/fault_check.txt"; head -20 "$D/summary.txt"
+    echo "fertig: /home/gee/nvrs-diag28$NV_SFX.tar.gz"
+    ;;
+
 tty|reload)
     # tty CASE [hmm|hmmmig]: a console test (no desktop). Loads Stage 1 (with ga10x_replayable_faults=1 for "hmm", and
     # uvm_hmm_migration=1 as well for "hmmmig") and stops
@@ -991,7 +1036,7 @@ tty|reload)
     [ -n "$LIST" ] || { echo "Aufruf: nvdiag.sh tty|reload <Fall>|\"<Fall> <Fall>...\" [hmm]"; exit 2; }
     if [ "$KIND" = reload ]; then
         for N in $LIST; do
-            case "$N" in 12|13|24|26|27) ;; *) echo "reload nur für die Fälle 12, 13, 24, 26, 27"; exit 2 ;; esac
+            case "$N" in 12|13|24|26|27|28) ;; *) echo "reload nur für die Fälle 12, 13, 24, 26, 27, 28"; exit 2 ;; esac
         done
     fi
     TAG=$(echo $LIST | tr ' ' '-'); L=/home/gee/nvrs-tty$TAG.log
@@ -1006,6 +1051,7 @@ tty|reload)
         extra=""
         [ "$MODE" = hmm ] && extra="ga10x_replayable_faults=1"
         [ "$MODE" = hmmmig ] && extra="ga10x_replayable_faults=1 uvm_hmm_migration=1"
+        [ "$MODE" = r620 ] && extra="uvm_kchan=1 uvm_r620_faults=2"
         echo "== Stage 1 laden (NV_RS_EXTRA_ARGS='$extra')"
         if NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 NV_RS_EXTRA_ARGS="$extra" \
             timeout 600 bash "$NVR/tools/reload_stage1.sh"; then
@@ -1022,6 +1068,10 @@ tty|reload)
         fi
         if [ "$MODE" = hmmmig ] && [ "$(cat /sys/module/nvidia_rs/parameters/uvm_hmm_migration 2>/dev/null)" != Y ]; then
             fail "uvm_hmm_migration ist nicht Y (Build ohne HMM H4?)"
+        fi
+        if [ "$MODE" = r620 ] && { [ "$(cat /sys/module/nvidia_rs/parameters/uvm_kchan 2>/dev/null)" != Y ] ||
+            [ "$(cat /sys/module/nvidia_rs/parameters/uvm_r620_faults 2>/dev/null)" != 2 ]; }; then
+            fail "uvm_kchan/uvm_r620_faults nicht gesetzt (Build ohne v3-7a?)"
         fi
         dmesg | grep -q "lost RPCs" && fail "GSP-RM hat beim Setup RPCs verloren (dmesg: lost RPCs)"
         echo "srcversion: $(cat /sys/module/nvidia_rs/srcversion 2>/dev/null)"
@@ -1072,6 +1122,8 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
          Replayable Faults und uvm_hmm_migration=1                        nur nvdriver
   nvt26n dasselbe ohne Migration (Gegenprobe, Archiv ...26-nomig)         nur nvdriver
   nvt27  HMM Schritt 3: cuMemPrefetchAsync auf malloc()-Speicher          nur nvdriver
+  nvt28  v3-7a: UVM-Kernel-Channel + Replayable Faults (Cancel), lädt mit
+         uvm_kchan=1 uvm_r620_faults=2                                     nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
          alles in /home/gee/nvrs-tty12-24.tar.gz                           nur nvdriver
   nvtrest 11, 14 und 10 nacheinander (mpv-Vulkan, VDPAU, Stress), ein Neustart;
@@ -1082,6 +1134,8 @@ Aus der laufenden nvdriver-Sitzung, lädt Stage 1 neu (X-Sitzung endet, Login ko
   nvr13  hwmon auf dem neu gebauten Modul                                 nur nvdriver
   nvr24  HMM H3e, lädt mit Replayable Faults                              nur nvdriver
   nvr26  HMM H4 (Migration), lädt mit Replayable Faults und Migration     nur nvdriver
+  nvr28  v3-7a: UVM-Kernel-Channel + Replayable Faults, lädt mit
+         uvm_kchan=1 uvm_r620_faults=2                                     nur nvdriver
   Konsolen-Log /home/gee/nvrs-ttyNN.log, Archiv wie unten.
 
 In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das geladene Modul:
@@ -1093,6 +1147,7 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd24  HMM-Test ohne Neuladen; unter Stock der Vergleichslauf (Xid-Zahl) nvdriver (mit Replayable Faults) oder Stock
   nvd26  HMM H4 ohne Neuladen; unter Stock der Vergleichslauf              nvdriver (mit Replayable Faults) oder Stock
   nvd27  HMM Schritt 3 (Prefetch); unter Stock der Vergleichslauf          nvdriver (mit Replayable Faults) oder Stock
+  nvd28  v3-7a: Fault auf ungültiger Adresse muss enden; Vergleichslauf    nvdriver (mit uvm_kchan/r620) oder Stock
   nvd25  Heap-Lücke: FB-Region und CUDA-Heap gegen Stock (Sekunden)        nvdriver oder Stock
   nvd19  Hotplug je Ausgang, Cold-Plug, DPMS (fragt nach)                 nvdriver oder Stock
   nvd20  Entladen und Neuladen (Desktop geht weg, Login kommt wieder)     nur nvdriver
