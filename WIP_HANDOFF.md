@@ -114,6 +114,11 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   --offline, Cargo/Kernel-Unit, QEMU EDU beide): #1848 Checkliste komplett bis auf Sign-off; [HW] noch `nvr28`.
   Nutzer hat signiert (`d5789cf9`, Inhalt = `863b0284`), Gate auf den neuen Kopf angestoßen. `wip-rebase3` `c9c51e02`
   voller Gate grün (Nutzer). Nächster Kartentest: `nvr28` (mit TSG-Fix).
+  `nvr28` (2026-12-17 19:19) wieder `0x63`: der CE-Scrubber legt seinen Kanal mit `internalFlags 0x16` ohne
+  `INTERNAL_TSG_ID` an, GSP-RM nimmt TSG 1 der CE-Runlist, unsere Tabelle gibt dem UVM-Kanal dann ebenfalls 1. Fix
+  `e0e4d76c` auf #1848 (Scrubber nimmt seine ID aus der Tabelle), in `check/` und `wip-rebase3` (`10be1ac6`) gemergt,
+  Gates angestoßen. CUDA im selben Lauf: `cuCtxCreate` 210 (vor dem Fix, Ursache offen; nach neuem Lauf prüfen).
+  **#1848 vor „ready for review“:** Summary um den Scrubber ergänzen, Evidenz-Zeile mit `nvr28`-Ergebnis, Draft weg.
   Schluss-Review: die Nachfolger von 2h (`pr/gsp-rpc-first-profile-v3`, Trace) auf den neuen 2h-Kopf heben.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
