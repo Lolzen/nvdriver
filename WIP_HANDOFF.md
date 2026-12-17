@@ -277,6 +277,21 @@ ungebunden). Zwei Wege:
 - **Prefetch-Fatalität per Profil (Nutzer: „wie 615“)** `0c3ee529` auf 7a-2: `gmc_facts.py` `PROFILE_SOURCE_CHOICE`
   liest `uvm_faults.prefetch_fatal` aus der Codeform (615 true, 620/621 false; 580 true = Fall ohne Profil);
   `DecodeCtx::prefetch_fatal`; Profile + 620-Report neu (informativ, open_items 0). Gate angestoßen.
+- **Kartentest `wip-rebase3` `4860b181` (Nutzer 2026-12-17, srcversion `69334553CB906B5AC674779`) [HW]:**
+  - Desktop mit #1206 wieder da (sddm, 3 Monitore). Taint unverändert (12288) in allen Fällen.
+  - nvdiag 12: CUDA 5× seriell, 3× parallel rc 0; `uvm_mm_check` 6 FAIL = erwartet (H2 fehlt in v3, `0x10006`).
+  - nvdiag 13: hwmon über RUSD liest Temperatur, Leistung, 500-W-Cap, GPC/MEM-Takt, P-State; temp max/crit, in0
+    `-ENODATA` (wie `wip-stuff2`); erste Ablesung direkt nach dem Laden noch ganz `-ENODATA`.
+  - nvdiag 18: alle Monitore, glxgears 144 Hz mit Vsync (NV9010 v3-5 ☑), vkcube 10 s, direct rendering.
+  - nvdiag 19: Hotplug-Ereignisse kommen jetzt von GSP-RM an (POST_EVENT Index 1 an Subdevice `10002`, CPU-RM-Action
+    an), Masken unplug `0x3000`/plug `0x1000`; DP-2 aber „ab nach Timeout (connected)“, Bild nach Wiedereinstecken
+    nicht ok; später kamen alle Monitore zurück (Nutzer). Offen: was NVKMS mit dem Ereignis macht.
+  - nvdiag 23: DP-2 bleibt nach Strom-aus und DPMS dunkel bis `xrandr` (wie `wip-stuff2`), offen.
+  - nvdiag 28: UVM-Kernel-Channel **nicht gebaut**: GSP-RM lehnt den Channel mit `0x63` NV_ERR_STATE_IN_USE ab (feste
+    TSG-ID kollidiert, master-Fehler im Builder). Fix `pr/ga10x-tsg-ids-v3` `863b0284` (v2 `abf37edf` ohne HMM-Teile),
+    Gate angestoßen, in `wip-rebase3` gemergt (`5e3b15f5`, baut, 0 memcpy). Fault ohne r620 von GSP-RM bedient (Xid
+    31, ILLEGAL_ADDRESS in 0,01 s); `fault_check` Schritt 3 war ein Testfehler (Sticky-Fehler im selben Prozess),
+    jetzt in neuem Prozess (`wip-tools` `2b2c3d0a`). Nächster Lauf: `nvr28`.
 - **Schwarzer Bildschirm nach `nvstartx` (2026-12-17):** bekannt aus `wip-stuff2`: ohne #1206 scheitert der
   sddm-Greeter (`X_GLXMakeCurrent`/`BadAlloc`). #1206 v3: `pr/rm-share-v3` `f16774f8` (v2-Stand auf master gesquasht;
   `may_dup_from` mit Ziel-Client auch für masters `debugger_target` und die Modeset-Dup-Prüfung), Gate angestoßen,
