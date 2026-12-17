@@ -154,9 +154,13 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   denselben Code plus mehr prüft (reine Handoff-Commits zählen nicht als neuer Code).
 - **Kein lokales Bauen/Prüfen, was der Gate ohnehin tut (Nutzer, 2026-12-17, „Gate bauen lassen“; Tokens):** keine
   lokalen `make -C src/nvidia`, `cargo check/clippy/test`, `objdump`-Läufe zur Kontrolle; pushen, Gate anstoßen,
-  Ergebnis vom Nutzer. Lokal nur, was der Gate nicht liefert: `cargo fmt --all`, Generatoren (`driver_profile.py
-  generate`, `gmc_facts.py`), und gezielte Diagnose, wenn ein Gate-Fehler sonst nicht zu verorten ist (z. B. der
-  Aufrufer eines `memcpy`). Kartentest-Anleitungen beginnen mit „Gate grün abwarten“.
+  Ergebnis vom Nutzer. Lokal nur, was der Gate nicht liefert: Generatoren (`driver_profile.py generate`,
+  `gmc_facts.py`) und gezielte Diagnose, wenn ein Gate-Fehler sonst nicht zu verorten ist (z. B. der Aufrufer eines
+  `memcpy`). Auch `cargo fmt` prüft der Gate (`--check`): kein eigener Lauf, ein roter fmt-Job wird dann behoben.
+  Kartentest-Anleitungen beginnen mit „Gate grün abwarten“.
+- **`validate_all.sh --offline` (Nutzer, 2026-12-17):** nur für PR-Branches, die geöffnet sind oder geöffnet werden
+  sollen, muss dieser Job grün sein (damit alle Boxen im PR-Text stimmen). Für Zwischenschritte (wip, Trace,
+  Kartentest-Stände) reicht der Rest des Gates; auf diesen Job wird dort nicht gewartet.
 - **Gate-Ergebnis meldet der Nutzer (2026-12-12):** Nach dem Anstoßen nicht selbst auf das Ergebnis warten oder es
   abfragen, außer der Nutzer bittet darum. Er meldet „grün“ oder „rot“, dann geht es weiter (Vorspulen, Merge).
   Ausnahme: Den Gate auf `review/*`-Branches darf der Agent selbst prüfen und bei Grün den PR-Branch vorspulen.
