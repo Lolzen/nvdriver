@@ -92,6 +92,11 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   - **Hilfsskripte** (`uvm_mm_check.py`, `uuid_check.py`, `uuid_check_running.py`, `hmm_check.py`, `nvrs-perf.py`,
     `ffmpeg_check.sh`)
     liegen in `wip/` auf `wip-tools`; `nv_helper` nimmt sie von dort (Rückfall `/home/gee`). Neue Hilfsskripte ebenso.
+- **Voller Prüflauf für PR-Branches (Nutzer, 2026-12-17):** Der erweiterte Gate (`review/general`: Codegen-Audit,
+  Kernel-Archiv-Tests, QEMU-EDU-Gäste, IBT, `validate_all.sh --offline`, Bubblewrap-Offline-Tests) steckt in
+  `.github/workflows/build.yml`, das ein PR nicht ändern darf (AGENTS §3 Do-not-touch). Daher je PR-Branch einen
+  Prüf-Branch `check/<name>` = PR-Kopf + `origin/review/general` gemergt, dort den Gate anstoßen; der PR-Branch bleibt
+  ohne `.github`-Änderung. `wip-rebase3` hat `review/general` gemergt.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
   -f ref=<branch>` (`build.yml` läuft per Push nur auf `master`; die PR-Branches bleiben ohne Workflow-Änderung).
