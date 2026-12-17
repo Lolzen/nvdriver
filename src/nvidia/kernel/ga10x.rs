@@ -276,6 +276,8 @@ pub(crate) struct Ga10xGpu {
     pub sys: SysPool,
     pub objs: Objects,
     pub scrub: crate::ga10x_scrub::CeScrubber,
+    /// The UVM kernel channel (`uvm_kchan`): replays and cancels of the replayable fault servicer.
+    pub uvm_kchan: crate::uvm_kchan::UvmKchan,
     pub ev: Events,
     pub mem_mapper_next_slot: usize,
     /// One RPC's parameters and reply (`fw::MAX_RPC_PAYLOAD` + header room).
@@ -2484,6 +2486,7 @@ impl Ga10xGpu {
                 self.internal_control(nv_rs_core::rmapi::rusd::cmd_init_user_shared_data(), &mut p);
             self.rusd_linked = false;
         }
+        crate::uvm_kchan::tear_down(self);
         crate::ga10x_events::stop(self, true);
         let down = crate::ga10x_scrub::teardown(self);
         self.apply_scrub_release(down);
@@ -3055,6 +3058,7 @@ fn publish_facts(gpu_id: u32) {
     publish_heap_locked(gpu_id);
     if let Some(g) = get(gpu_id) {
         unsafe { crate::rmapi_node::ga10x_rusd_link(g) };
+        crate::uvm_kchan::bring_up(g);
         g.apply_boot_clock_offsets_locked();
         g.poll_telemetry_locked(true);
     }
