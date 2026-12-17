@@ -97,6 +97,11 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   `.github/workflows/build.yml`, das ein PR nicht ändern darf (AGENTS §3 Do-not-touch). Daher je PR-Branch einen
   Prüf-Branch `check/<name>` = PR-Kopf + `origin/review/general` gemergt, dort den Gate anstoßen; der PR-Branch bleibt
   ohne `.github`-Änderung. `wip-rebase3` hat `review/general` gemergt.
+  Erster voller Lauf (2026-12-17): (1) `tests/kernel-unit/ffi.c` doppeltes `nv_rs_pci_gpu_id` = Fork-master hinter
+  upstream (#1772, `285e9789`), in `wip-rebase3` und `check/*` gepickt; (2) Kernel-Test
+  `gsp_posts_wake_only_events_on_the_posting_gpu` rot = mein Testfehler aus v3-2h (zählte nur Plain-Posts, Zustellung
+  ist seit 2h ein Datenpost): behoben auf `pr/gsp-post-event-target-v3` `39446382`, nach `wip-rebase3` gemergt.
+  Schluss-Review: die Nachfolger von 2h (`pr/gsp-rpc-first-profile-v3`, Trace) auf den neuen 2h-Kopf heben.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
   -f ref=<branch>` (`build.yml` läuft per Push nur auf `master`; die PR-Branches bleiben ohne Workflow-Änderung).
