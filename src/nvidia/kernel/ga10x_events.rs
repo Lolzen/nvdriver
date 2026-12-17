@@ -925,6 +925,15 @@ impl<const N: usize> KcbQueue<N> {
                             core::mem::transmute(cb.callback_fn as usize);
                         f(cb.callback_arg as usize as *mut c_void);
                     } else if cb.class == nv_rs_core::rmapi::event::CLASS_KERNEL_CALLBACK_EX {
+                        // Diagnostic (615-4 hotplug): a CALLBACK_EX run (client, event, event data words, first word)
+                        #[cfg(not(nv_rs_edu_guest))]
+                        crate::gsp_route::trace(
+                            b"kcb run EX (client, event, data words, word 0)\0",
+                            cb.client,
+                            cb.h_event,
+                            u32::from(cb.ev_data_words),
+                            cb.ev_data[0],
+                        );
                         let f: extern "C" fn(*mut c_void, *mut c_void, u32, u32, u32) =
                             core::mem::transmute(cb.callback_fn as usize);
                         // never NULL: stock passes the RPC record's `eventData` whatever its size (`_kgspRpcPostEvent`

@@ -420,18 +420,34 @@ fn notify_object_events<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
 ) -> u32 {
     let events = &classes.events;
     let (mut queued_kcb, mut all_delivered) = (false, true);
+    // Diagnostic (615-4 hotplug): events on the object with this index (any GPU), and how many carry a kernel callback
+    let (mut same_index, mut on_gpu, mut with_cb) = (0u32, 0u32, 0u32);
     for e in events.events.iter().flatten() {
         if e.client != client
             || e.source != source
-            || e.gpu_id != gpu
             || (e.notify_index & nv_rs_core::rmapi::event::NOTIFY_INDEX_MASK) != index
         {
             continue;
+        }
+        same_index += 1;
+        if e.gpu_id != gpu {
+            continue;
+        }
+        on_gpu += 1;
+        if e.callback_fn != 0 {
+            with_cb += 1;
         }
         if !deliver_matched_event(g, gpu, events, e, d, kcb_ring_full, &mut queued_kcb) {
             all_delivered = false;
         }
     }
+    trace(
+        b"notify object events (source, index, same index | on gpu << 16, kernel callbacks | queued << 16)\0",
+        source,
+        index,
+        same_index | on_gpu << 16,
+        with_cb | u32::from(queued_kcb) << 16,
+    );
     if queued_kcb || *kcb_ring_full {
         schedule_events_later();
     }
@@ -475,6 +491,14 @@ fn notify_by_actions<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
         if !a.used || a.gpu != gpu || a.ev_idx != index || a.action == NOTIFY_ACTION_DISABLE {
             continue;
         }
+        // Diagnostic (615-4 hotplug): every action of the index, and whether its object is a target here
+        trace(
+            b"notify action (client, source, action, target)\0",
+            a.client,
+            a.source,
+            a.action,
+            u32::from(is_target(a.client, a.source)),
+        );
         if !is_target(a.client, a.source) {
             continue;
         }
