@@ -112,6 +112,8 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   ist seit 2h ein Datenpost): behoben auf `pr/gsp-post-event-target-v3` `39446382`, nach `wip-rebase3` gemergt.
   `check/ga10x-tsg-ids-v3` `48c49e33` voll grün (Run 50119436601: Modul, actionlint/ruff, Offline-Python, validate
   --offline, Cargo/Kernel-Unit, QEMU EDU beide): #1848 Checkliste komplett bis auf Sign-off; [HW] noch `nvr28`.
+  Nutzer hat signiert (`d5789cf9`, Inhalt = `863b0284`), Gate auf den neuen Kopf angestoßen. `wip-rebase3` `c9c51e02`
+  voller Gate grün (Nutzer). Nächster Kartentest: `nvr28` (mit TSG-Fix).
   Schluss-Review: die Nachfolger von 2h (`pr/gsp-rpc-first-profile-v3`, Trace) auf den neuen 2h-Kopf heben.
 - **Tests IMMER über den Build gate (Regel des Nutzers, 2026-12-12):** Geprüft wird ein Stand, indem er gepusht und
   der Build gate dafür angestoßen wird: `gh api -X POST repos/Lolzen/nvdriver/actions/workflows/build.yml/dispatches
