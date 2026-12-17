@@ -282,7 +282,8 @@ ungebunden). Zwei Wege:
   `may_dup_from` mit Ziel-Client auch für masters `debugger_target` und die Modeset-Dup-Prüfung), Gate angestoßen,
   in `wip-rebase3` gemergt (`01d45203`). Außerdem fehlte `NV_RS_EXTRA_ARGS` in `reload_stage1.sh` (v2
   `fix/stage1-extra-args` `ca3ac437`): `pr/stage1-extra-args-v3` `0314e2b6`, gemergt (`5be57e06`); ohne das reicht
-  `nvdiag` seine Modus-Parameter (z. B. `r620`) nicht weiter.
+  `nvdiag` seine Modus-Parameter (z. B. `r620`) nicht weiter. **Gates grün** (`pr/rm-share-v3`, `pr/stage1-extra-args-v3`, `wip-rebase3`
+  `5be57e06`, Nutzer 2026-12-17). Nächstes: Kartentest-Plan oben, beginnend mit `nvstartx`.
 - **Noch nicht in v3 (Stand 2026-12-17):** HMM H1–H4 und 7a-3; `pr/guideline-cleanliness-v2` (Cleanup, für die
   Cleanup-Serie); `pr/uvm-map-confirmed-v2` (Maxwell MMU v1, nicht für die 4090); native nvidia-modeset/drm aus v2
   (bewusst nicht, Stage 1 braucht sie nicht). In master (über Fork-master) schon: #1409 Konsolengröße, #1567
