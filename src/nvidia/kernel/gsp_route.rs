@@ -14343,10 +14343,6 @@ mod tests {
     #[test]
     fn gsp_posts_wake_only_events_on_the_posting_gpu() {
         use nv_rs_core::rmapi::event::{Event, OsEvent, CLASS_OS_EVENT};
-        unsafe extern "C" {
-            fn nv_rs_test_fast_nonstall_clear_posts();
-            fn nv_rs_test_fast_nonstall_posted_count(owner: u64) -> u32;
-        }
         let gpu = 0x0007_000au32;
         let other_gpu = 0x0007_000bu32;
         let client = 0xc1e0_000au32;
@@ -14378,7 +14374,7 @@ mod tests {
                 gpu_id,
             });
         }
-        unsafe { nv_rs_test_fast_nonstall_clear_posts() };
+        let _ = (take_posted_files(), take_posted_event_data());
         crate::ga10x_gsp::with_test_rm_replies(&[], |gsp| {
             // by handle; a record with hEvent 0 names no event (`CliGetEventInfo` fails): dropped, as stock
             for e in [stale, live, 0] {
@@ -14390,15 +14386,10 @@ mod tests {
                 assert!(!ga10x::get(gpu).unwrap().has_posted_events());
             });
         });
-        let posted = unsafe {
-            [
-                nv_rs_test_fast_nonstall_posted_count(file_other),
-                nv_rs_test_fast_nonstall_posted_count(file_ours),
-            ]
-        };
-        unsafe { nv_rs_test_fast_nonstall_clear_posts() };
-        // `gpu`'s records never reach the event on `other_gpu`; the one on `gpu` gets its own only
-        assert_eq!(posted, [0, 1]);
+        // a record without a notify list goes to its event with the event data (`osNotifyEvent`): one data post for
+        // `gpu`'s event, none for `other_gpu`'s, and none for the hEvent-0 record
+        assert!(take_posted_files().is_empty());
+        assert_eq!(take_posted_event_data(), [(file_ours, live, 0, 0, 0)]);
     }
 
     #[test]
