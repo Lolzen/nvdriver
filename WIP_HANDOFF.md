@@ -152,6 +152,9 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   (`gh api -X POST repos/Lolzen/nvdriver/actions/runs/<id>/cancel`), ohne zu fragen. Ausnahme: Läufe, die der Nutzer
   oder der Agent ausdrücklich weiterlaufen lässt (dann im Logbuch nennen). Ein Lauf gilt als überholt, wenn der neuere
   denselben Code plus mehr prüft (reine Handoff-Commits zählen nicht als neuer Code).
+- **Kartentest-Anleitungen (Nutzer, 2026-12-17):** erster Schritt immer „Gate bauen lassen“ (der Agent stößt ihn an,
+  der Nutzer wartet auf Grün), erst danach `git pull && nvbuild` und der Alias. Nie einen Build/Test vor dem grünen
+  Gate vorschlagen.
 - **Gate-Ergebnis meldet der Nutzer (2026-12-12):** Nach dem Anstoßen nicht selbst auf das Ergebnis warten oder es
   abfragen, außer der Nutzer bittet darum. Er meldet „grün“ oder „rot“, dann geht es weiter (Vorspulen, Merge).
   Ausnahme: Den Gate auf `review/*`-Branches darf der Agent selbst prüfen und bei Grün den PR-Branch vorspulen.
