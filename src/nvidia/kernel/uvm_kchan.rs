@@ -178,8 +178,7 @@ pub(crate) fn push_wait(
     // `mb()` before GP_PUT, `wmb()` before the doorbell
     fence(Ordering::SeqCst);
     if userd_sysmem {
-        u.ch
-            .pb_write(uk::USERD_PAGE * 0x1000 + USERD_GP_PUT as u32, s.new_put)?;
+        u.ch.pb_write(uk::USERD_PAGE * 0x1000 + USERD_GP_PUT as u32, s.new_put)?;
     }
     u.queued = payload;
     u.cpu_put = s.new_put;
