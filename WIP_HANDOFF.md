@@ -67,6 +67,11 @@ Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, `WIP_EVIDENCE.md`, dann `HANDOFF.m
 origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
 
 - **Sprache:** Antworten an den Nutzer auf Deutsch.
+- **PR-Titel mit Tag (Regel des Nutzers, 2026-12-17):** jeder vorgeschlagene PR-Titel beginnt mit einem Tag in
+  eckigen Klammern, dann Bereich und Satz wie upstream: `[FIX] ga10x: …`. Tags: `[FIX]` (Fehler, auch Parität zu
+  Stock), `[FEATURE]` (neue Funktion/Unterstützung), `[REFACTOR]` (Umbau ohne Verhaltensänderung, Dubletten),
+  `[TEST]` (nur Tests/Fixtures), `[TOOLS]` (Skripte unter `tools/`), `[DOCS]`, `[CI]` (nur nach Nennung, `.github` ist
+  Do-not-touch). Mehrere nur, wenn der PR wirklich beides ist (`[FIX][TEST]`). Commit-Betreffzeilen bleiben ohne Tag.
 - **Diagnose-Skripte und Aliase (Regel des Nutzers, 2026-12-13):**
   - **Ort:** Branch `wip-tools` (nur `wip/`: `nvdiag.sh`, `aliases`, Hilfsskripte `*.py`). Jede Änderung dort
     committen und pushen, dann `wip-tools` nach `wip-rebase3` mergen und pushen. Der Nutzer macht nur `git pull` in
