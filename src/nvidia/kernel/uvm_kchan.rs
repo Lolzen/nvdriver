@@ -9,7 +9,7 @@
 //! `uvm_channel_tracking_semaphore_release`, `:1053-1063`); `internal_channel_submit_work` (`:984-1015`) writes the
 //! GPFIFO entry, `mb()`, then `uvm_hal_turing_host_write_gpu_put` (`uvm_turing_host.c:222-235`) writes GP_PUT,
 //! `wmb()`, and the work-submit token to `NVC361_NOTIFY_CHANNEL_PENDING` of the usermode region (`nv_gpu_ops.c:5727`,
-//! BAR0 `NV_VIRTUAL_FUNCTION` on Turing through Ada, `kern_gpu_tu102.c:284-296`). The deviations of the layout are
+//! BAR0 VF + 0x30000 on Turing through Ada, `kern_gpu_tu102.c:284-296`). The deviations of the layout are
 //! listed in `nv_rs_core::gpu::uvm_kchan`.
 //!
 //! Off by default (`uvm_kchan=0`). Turing through Ada only (`!mem.v3`): Hopper and later ring the doorbell elsewhere.
@@ -23,14 +23,11 @@ use crate::ga10x_kchan::{self as kc, KchanConfig, KchanNotes, KernelCeChannel};
 use nv_rs_core::fifo::USERD_GP_PUT;
 use nv_rs_core::gpu::uvm_kchan as uk;
 use nv_rs_core::gpu::uvm_push::{self, GpfifoSync, Push, PushError, Sink};
-use nv_rs_core::uvm::r620_faults::VF_BASE;
 
 unsafe extern "C" {
     fn nv_rs_uvm_kchan_enabled() -> bool;
 }
 
-/// `NVC361_NOTIFY_CHANNEL_PENDING` (clc361.h:33) in the usermode region at `NV_VIRTUAL_FUNCTION`.
-const VF_NOTIFY_CHANNEL_PENDING: u32 = VF_BASE + 0x90;
 /// How long a push may take: `GPU_TIMEOUT_DEFAULT` in graphics mode (`osGetTimeoutParams`, `os.c`), the bound stock's
 /// `uvm_push_wait` would report a channel error after (`uvm_channel_check_errors`).
 const PUSH_TIMEOUT_US: u64 = 4_000_000;
@@ -186,7 +183,9 @@ pub(crate) fn push_wait(
         g.mem.wr32(userd + USERD_GP_PUT, s.new_put);
     }
     fence(Ordering::SeqCst);
-    g.mem.regs.wr(VF_NOTIFY_CHANNEL_PENDING, token);
+    // `NVC361_NOTIFY_CHANNEL_PENDING` in the usermode region, which Turing through Ada place at `NV_VIRTUAL_FUNCTION`
+    // (VF + 0x30000, `kern_gpu_tu102.c:284-296`; `NV_VIRTUAL_FUNCTION_DOORBELL` 0x30090, `dev_vm.h`): the scrubber's
+    g.mem.regs.wr(crate::ga10x_scrub::VF_DOORBELL, token);
     let u = &mut g.uvm_kchan;
     let mut completed = u.completed;
     let mut lost = false;
