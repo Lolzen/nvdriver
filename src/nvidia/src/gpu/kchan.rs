@@ -83,6 +83,13 @@ pub const INTERNAL_FLAGS_UVM_OWNED: u32 = 1 << 7;
 pub const INTERNAL_TSG_ID_SHIFT: u32 = 8;
 pub const INTERNAL_TSG_ID_VALID: u32 = 1 << 24;
 
+/// `NV_KERNELCHANNELGROUP_ALLOC_INTERNALFLAGS` (`g_kernel_channel_group_nvoc.h:123-129` of 615.71.09, `:128-129`
+/// of 620.85.02/621.73.03): `TSG_ID` 15:0, `TSG_ID_VALID` 16, `GSP_OWNED` 17. CPU-RM clears the client's
+/// `internalFlags` (`kernel_channel_group_api.c:125-126`) and, as a GSP client, sets the id it picked
+/// (`:437-455`), which GSP-RM then takes as fixed (`:273-286`).
+pub const TSG_ALLOC_TSG_ID_MASK: u32 = 0xffff;
+pub const TSG_ALLOC_TSG_ID_VALID: u32 = 1 << 16;
+
 /// `NV_MEMORY_DESC_PARAMS::addressSpace` (`ADDR_SYSMEM = 1`, `ADDR_FBMEM = 2`).
 pub const ADDR_SYSMEM: u32 = 1;
 pub const ADDR_FBMEM: u32 = 2;

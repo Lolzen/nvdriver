@@ -51,10 +51,16 @@ fn chan_mem_bucket(client: u32, memory: u32) -> usize {
     let h = client.wrapping_mul(0x9e37_79b1) ^ memory.wrapping_mul(0x85eb_ca77);
     ((h ^ (h >> 11)) as usize) & (CHAN_MEM_BUCKETS - 1)
 }
+/// Runlists with a TSG id space of their own: on GA10x and later each runlist has its own channel RAM and so its own
+/// `CHID_MGR` (`kfifoIsPerRunlistChramEnabled`, [OGKM 615] `kernel_fifo.c:122-159`); `Ga10xGpu::runlist` holds ids
+/// below 0x40.
+const TSG_RUNLISTS: usize = 0x40;
 
 const ST_INSERT_DUPLICATE_NAME: u32 = nv_rs_core::rmapi::status::INSERT_DUPLICATE_NAME.0;
 const ST_NO_MEMORY: u32 = 0x51;
 const ST_INSUFFICIENT_RESOURCES: u32 = 0x1a;
+/// `NV_ERR_NO_FREE_FIFOS`: no TSG id left on the runlist (`kernel_fifo.c:1475`).
+const ST_NO_FREE_FIFOS: u32 = 0x4f;
 const ST_INSUFFICIENT_PERMISSIONS: u32 = 0x1b;
 const ST_INVALID_ARGUMENT: u32 = 0x1f;
 const ST_INVALID_STATE: u32 = 0x40;
@@ -95,6 +101,9 @@ struct Tsg {
     ctx_map_len: [u64; 3],
     /// The 64 subcontext ids in use.
     subctx: u64,
+    /// The TSG id nvdriver picked for GSP-RM and its runlist ([`Objects::take_tsg_id`]); id 0 = none.
+    hw_id: u32,
+    hw_runlist: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -153,6 +162,10 @@ struct Chan {
     /// backing memory stays retained until `client_free`/`release_all`, while the entry is no
     /// longer eligible for host-side control lookup or TSG error-notifier fan-out.
     host_retired: bool,
+    /// The id nvdriver picked for the internal TSG GSP-RM wraps a Device-parented channel in (`INTERNAL_TSG_ID`), and
+    /// its runlist; 0 = none picked.
+    hw_tsg_id: u32,
+    hw_tsg_runlist: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -224,7 +237,9 @@ pub(crate) struct Objects {
     /// forces global TLB invalidation on retry.
     unretired_vas_oom: bool,
     chids: [u64; CHIDS / 64],
-    tsg_ids: [u64; TSG_IDS / 64],
+    /// TSG ids in use, per runlist: every TSG GSP-RM holds for nvdriver, the client's ones included (stock CPU-RM picks
+    /// every id itself and hands it to GSP-RM, [`Objects::take_tsg_id`]).
+    tsg_ids: [[u64; TSG_IDS / 64]; TSG_RUNLISTS],
     next_chan_seq: u64,
     /// Cached `NV2080_CTRL_CMD_GPU_GET_CONSTRUCTED_FALCON_INFO` (`engDesc`, `ctxBufferSize`).
     flcn_loaded: bool,
@@ -412,29 +427,35 @@ impl Objects {
         }
     }
 
-    fn tsg_id_used(&self, i: u32) -> bool {
-        let i = i as usize;
-        i < TSG_IDS && self.tsg_ids[i / 64] >> (i % 64) & 1 != 0
+    fn tsg_id_used(&self, runlist: u32, i: u32) -> bool {
+        let (rl, i) = (runlist as usize, i as usize);
+        rl < TSG_RUNLISTS && i < TSG_IDS && self.tsg_ids[rl][i / 64] >> (i % 64) & 1 != 0
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn tsg_id_set(&mut self, i: u32, on: bool) {
-        let i = i as usize;
-        if i == 0 || i >= TSG_IDS {
+    /// Marks TSG id `i` of `runlist` in use or free; ids out of range and TSG 0 (GSP-RM's) are ignored.
+    pub(crate) fn tsg_id_set(&mut self, runlist: u32, i: u32, on: bool) {
+        let (rl, i) = (runlist as usize, i as usize);
+        if rl >= TSG_RUNLISTS || i == 0 || i >= TSG_IDS {
             return;
         }
         if on {
-            self.tsg_ids[i / 64] |= 1 << (i % 64);
+            self.tsg_ids[rl][i / 64] |= 1 << (i % 64);
         } else {
-            self.tsg_ids[i / 64] &= !(1 << (i % 64));
+            self.tsg_ids[rl][i / 64] &= !(1 << (i % 64));
         }
     }
 
-    /// Lowest free TSG id from `GSP_RESERVED_TSGS` (TSG 0 is GSP-RM's).
-    #[allow(dead_code)]
-    pub(crate) fn free_tsg_id(&self) -> Option<u32> {
-        (nv_rs_core::gpu::kchan::GSP_RESERVED_TSGS..TSG_IDS as u32)
-            .find(|&id| !self.tsg_id_used(id))
+    /// `kfifoChidMgrAllocChannelGroupHwID_IMPL` on CPU-RM, not fixed ([OGKM 615] `kernel_fifo.c:1397-1470`): the
+    /// lowest free id of `runlist`'s channel group space from `KFIFO_NUM_GSP_RESERVED_TSGS` (TSG 0 is GSP-RM's,
+    /// `:1424-1436`), marked in use. `None` when the runlist has no id space here or every id is taken.
+    pub(crate) fn take_tsg_id(&mut self, runlist: u32) -> Option<u32> {
+        if runlist as usize >= TSG_RUNLISTS {
+            return None;
+        }
+        let id = (nv_rs_core::gpu::kchan::GSP_RESERVED_TSGS..TSG_IDS as u32)
+            .find(|&id| !self.tsg_id_used(runlist, id))?;
+        self.tsg_id_set(runlist, id, true);
+        Some(id)
     }
 
     fn free_chid(&self, from: usize) -> Option<usize> {
@@ -1272,6 +1293,8 @@ fn chan_release(g: &mut Ga10xGpu, i: usize) {
     let c = g.objs.chan[i];
     g.xid_channel_freed(c.chid, c.process);
     g.objs.chid_set(c.chid as usize, false);
+    // the internal TSG went with the channel in GSP-RM
+    g.objs.tsg_id_set(c.hw_tsg_runlist, c.hw_tsg_id, false);
     if c.own_mthd != 0 && c.own_mthd_size != 0 {
         g.sys.free(c.own_mthd, u64::from(c.own_mthd_size));
     }
@@ -1315,6 +1338,8 @@ fn chan_release(g: &mut Ga10xGpu, i: usize) {
     c.alloc_seq = 0;
     c.privileged = false;
     c.host_retired = false;
+    c.hw_tsg_id = 0;
+    c.hw_tsg_runlist = 0;
     c.userd_mem = 0;
     c.err_mem = 0;
     c.process = ChannelProcess::NONE;
@@ -1350,6 +1375,8 @@ fn unmap_ctx_bufs(g: &mut Ga10xGpu, root: u64, vas: &[u64; 3], lens: &[u64; 3]) 
 }
 
 fn tsg_release(g: &mut Ga10xGpu, i: usize) {
+    let (hw_runlist, hw_id) = (g.objs.tsg[i].hw_runlist, g.objs.tsg[i].hw_id);
+    g.objs.tsg_id_set(hw_runlist, hw_id, false);
     let mthd_size = u64::from(g.objs.tsg[i].mthd_size);
     let m0 = g.objs.tsg[i].mthd[0];
     let m1 = g.objs.tsg[i].mthd[1];
@@ -1374,6 +1401,8 @@ fn tsg_release(g: &mut Ga10xGpu, i: usize) {
     let t = &mut g.objs.tsg[i];
     t.handle = 0;
     t.client = 0;
+    t.hw_id = 0;
+    t.hw_runlist = 0;
     t.implicit = false;
     t.privileged = false;
     t.ctx_promoted = false;
@@ -1420,6 +1449,38 @@ pub(crate) fn put_memdesc(
     fw::wr32(p, off + 20, cache).map_err(e)
 }
 
+/// The runlist of `NV2080_ENGINE_TYPE` `engine` (`gpuGetRmEngineType`, then the device info table's runlist, as
+/// `kfifoEngineInfoXlate_HAL` with `ENGINE_INFO_TYPE_RUNLIST`); `None` for an engine GSP-RM did not report.
+fn nv2080_runlist(g: &Ga10xGpu, engine: u32) -> Option<u32> {
+    let e = fw::nv2080_to_rm_engine_type(engine)?;
+    (e < g.runlist.len() && g.runlist_valid[e]).then(|| u32::from(g.runlist[e]))
+}
+
+/// The TSG id of a client's `KEPLER_CHANNEL_GROUP_A` on a GMCAPI GSP-RM, as CPU-RM sets it as a GSP client
+/// ([OGKM 615] `kernel_channel_group_api.c`): the client's `internalFlags` cleared (`:125-126`), an id picked on the
+/// runlist of the group's engine (`kchangrpInit_IMPL`, `kernel_channel_group.c:155-185`) and handed over as
+/// `TSG_ID | TSG_ID_VALID` (`:437-455`), which GSP-RM allocates as fixed (`:273-286`). Without it GSP-RM picks its own
+/// id, which nvdriver does not know: a kernel channel it builds later with a picked id on the same runlist is refused
+/// with `NV_ERR_STATE_IN_USE` (`kfifoChidMgrAllocChannelGroupHwID_IMPL`, `kernel_fifo.c:1443-1447`). Returns
+/// `(runlist, id)`, `(0, 0)` where nothing was picked: a release without the field (580), or an engine GSP-RM did not
+/// report, where stock's translation fails and nvdriver leaves the choice to GSP-RM as before. `Err` is the status
+/// for the client: `NV_ERR_NO_FREE_FIFOS` when the runlist has no id left (`kernel_fifo.c:1462-1475`).
+fn tsg_hw_id(g: &mut Ga10xGpu, params: &mut [u8]) -> Result<(u32, u32), u32> {
+    use nv_rs_core::gpu::kchan::TSG_ALLOC_TSG_ID_VALID;
+    let off = match nv_rs_core::gpu::gsp_gmc::rm_layout::channel_group_internal_flags() {
+        Some(off) if g.gmc() && params.len() >= off + 4 => off,
+        _ => return Ok((0, 0)),
+    };
+    let _ = fw::wr32(params, off, 0);
+    let engine = fw::rd32(params, 12).unwrap_or(0);
+    let Some(runlist) = nv2080_runlist(g, engine) else {
+        return Ok((0, 0));
+    };
+    let id = g.objs.take_tsg_id(runlist).ok_or(ST_NO_FREE_FIFOS)?;
+    let _ = fw::wr32(params, off, id | TSG_ALLOC_TSG_ID_VALID);
+    Ok((runlist, id))
+}
+
 /// `KEPLER_CHANNEL_GROUP_A`: `NV2080_CTRL_CMD_CE_GET_FAULT_METHOD_BUFFER_SIZE` (0x20802a08) on GSP-RM's internal
 /// subdevice, the alloc with the user's parameters, then the two method buffers (system memory, zeroed) through
 /// `NVA06C_CTRL_CMD_INTERNAL_PROMOTE_FAULT_METHOD_BUFFERS` (0xa06c010a: `methodBufferMemdesc[2]` of { base, size,
@@ -1464,7 +1525,17 @@ pub(crate) fn tsg_alloc(
         let _ = fw::wr32(params, 0, 0);
         let _ = fw::wr32(params, 4, 0);
     }
-    let st = g.rm_alloc(client, parent, object, 0xa06c, params)?;
+    let (hw_runlist, hw_id) = match tsg_hw_id(g, params) {
+        Ok(hw) => hw,
+        Err(st) => return Ok(st),
+    };
+    let st = match g.rm_alloc(client, parent, object, 0xa06c, params) {
+        Ok(st) => st,
+        Err(e) => {
+            g.objs.tsg_id_set(hw_runlist, hw_id, false);
+            return Err(e);
+        }
+    };
     crate::gsp_route::trace(
         b"tsg: GSP-RM alloc (object, status, params bytes, engineType)\0",
         object,
@@ -1473,6 +1544,7 @@ pub(crate) fn tsg_alloc(
         fw::rd32(params, 12).unwrap_or(0),
     );
     if st != 0 {
+        g.objs.tsg_id_set(hw_runlist, hw_id, false);
         return Ok(st);
     }
     let vas = if params.len() >= 12 {
@@ -1499,6 +1571,8 @@ pub(crate) fn tsg_alloc(
         t.ctx_promoted = false;
         t.ctx = [0; 3];
         t.subctx = 0;
+        t.hw_id = hw_id;
+        t.hw_runlist = hw_runlist;
     }
     g.objs.note_tsg_used(slot);
     let mut p = [0u8; 0x58];
@@ -1724,12 +1798,26 @@ pub(crate) fn channel_alloc(
         put_memdesc(p, l.error_notifier_mem, err_pa, desc_sz, ap, cache)?;
     }
     let notifier = if err_pa != 0 { 3u32 } else { 1 };
-    fw::wr32(
-        p,
-        l.internal_flags,
-        u32::from(admin) | notifier << 2 | 1 << 4,
-    )
-    .map_err(e)?;
+    let mut internal = u32::from(admin) | notifier << 2 | 1 << 4;
+    // A Device-parented channel gets an internal TSG; CPU-RM as a GSP client picks its id on the channel's runlist and
+    // hands it over as `INTERNAL_TSG_ID | INTERNAL_TSG_ID_VALID` ([OGKM 615] `kernel_channel.c:2781-2798`), as it does
+    // for client TSGs (`tsg_hw_id`), so ids nvdriver picks for its own kernel channels do not collide with ones
+    // GSP-RM picked.
+    let (hw_runlist, hw_id) = match nv2080_runlist(g, chan_engine) {
+        Some(rl) if g.gmc() && tsg_idx.is_none() => match g.objs.take_tsg_id(rl) {
+            Some(id) => (rl, id),
+            None => {
+                channel_alloc_undo(g, inst, own_mthd, mthd_size, (0, 0));
+                return Ok(ST_NO_FREE_FIFOS);
+            }
+        },
+        _ => (0, 0),
+    };
+    if hw_id != 0 {
+        use nv_rs_core::gpu::kchan::{INTERNAL_TSG_ID_SHIFT, INTERNAL_TSG_ID_VALID};
+        internal |= (hw_id << INTERNAL_TSG_ID_SHIFT) | INTERNAL_TSG_ID_VALID;
+    }
+    fw::wr32(p, l.internal_flags, internal).map_err(e)?;
     // the name is kept with the pid, as stock prints the name its RM client stored when it was made
     // (`rmclientConstruct`, `client.c:118`), not one looked up by a pid the process may have given up since
     let mut process = ChannelProcess::NONE;
@@ -1739,18 +1827,12 @@ pub(crate) fn channel_alloc(
     let st = match g.rm_alloc(client, parent, object, class, p) {
         Ok(st) => st,
         Err(err) => {
-            g.mem.free(inst, 0x1000);
-            if own_mthd != 0 {
-                g.sys.free(own_mthd, u64::from(mthd_size));
-            }
+            channel_alloc_undo(g, inst, own_mthd, mthd_size, (hw_runlist, hw_id));
             return Err(err);
         }
     };
     if st != 0 {
-        g.mem.free(inst, 0x1000);
-        if own_mthd != 0 {
-            g.sys.free(own_mthd, u64::from(mthd_size));
-        }
+        channel_alloc_undo(g, inst, own_mthd, mthd_size, (hw_runlist, hw_id));
         return Ok(st);
     }
     {
@@ -1815,6 +1897,8 @@ pub(crate) fn channel_alloc(
         c.privileged = admin;
         c.process = process;
         c.host_retired = false;
+        c.hw_tsg_id = hw_id;
+        c.hw_tsg_runlist = hw_runlist;
         g.objs.chan_mem_add(client, userd_mem);
         g.objs.chan_mem_add(client, bound_err_mem);
     }
@@ -1826,6 +1910,16 @@ pub(crate) fn channel_alloc(
         fw::wr32(user, l.cid, chid).map_err(e)?;
     }
     Ok(0)
+}
+
+/// What [`channel_alloc`] took before GSP-RM refused the channel: the instance block, a Device-parented channel's
+/// method buffer (`own_mthd`, 0 = none) and its internal TSG id (`(runlist, id)`, id 0 = none).
+fn channel_alloc_undo(g: &mut Ga10xGpu, inst: u64, own_mthd: u64, mthd_size: u32, tsg: (u32, u32)) {
+    g.objs.tsg_id_set(tsg.0, tsg.1, false);
+    g.mem.free(inst, 0x1000);
+    if own_mthd != 0 {
+        g.sys.free(own_mthd, u64::from(mthd_size));
+    }
 }
 
 /// The `NV_CHANNEL_ALLOC_PARAMS` layout GSP-RM speaks (and the client sent): 615.71.09's with `ga10x_gsp_rm=615`.
