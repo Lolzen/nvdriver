@@ -277,6 +277,11 @@ ungebunden). Zwei Wege:
 - **Prefetch-Fatalität per Profil (Nutzer: „wie 615“)** `0c3ee529` auf 7a-2: `gmc_facts.py` `PROFILE_SOURCE_CHOICE`
   liest `uvm_faults.prefetch_fatal` aus der Codeform (615 true, 620/621 false; 580 true = Fall ohne Profil);
   `DecodeCtx::prefetch_fatal`; Profile + 620-Report neu (informativ, open_items 0). Gate angestoßen.
+- **Kartentest-Plan (2026-12-17, Nutzer baut `wip-rebase3`):** `nvr12` (CUDA, Standardlast ohne neue Parameter),
+  `nvr13` (hwmon über RUSD, v3-6), `nvd18` (Display/Vsync, v3-5 NV9010), `nvd19` (Hotplug, Trace), `nvd23` (DP-2
+  nach Monitor-aus), dann `nvr28` (v3-7a, neuer Fall 28: lädt mit `uvm_kchan=1 uvm_r620_faults=2`, `fault_check.py`).
+  Optional `nvd28` unter Stock als Vergleich. **Nicht** `nvt24/26/27`, `nvr24/26`, `nv1hmm`, `gputest`: die setzen den
+  v2-Parameter `ga10x_replayable_faults`, den v3 nicht hat (insmod lehnt unbekannte Parameter ab).
 - **7a-1/7a-2 grün** und in `wip-rebase3` gemergt (Konflikte nur in Profildaten/`driver_profile.py`: telemetry +
   uvm_faults vereint, Profile neu erzeugt, `--check` sauber, `libnv_rs_kernel.a` baut). Kartentest steht aus.
 - **Kartentest (Nutzer), wenn grün:** Laden mit `uvm_kchan=1` (erwartet klog „uvm kchan: built …“ und „init push
