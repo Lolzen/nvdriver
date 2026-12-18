@@ -527,6 +527,12 @@ ungebunden). Zwei Wege:
   `review/…` `c7fcd3dc`, Gates laufen, Wächter FF. **Folge für wip-rebase3/7a:** nvdiag nutzt
   `uvm_kchan=1 uvm_r620_faults=2` über NV_RS_EXTRA_ARGS → 7a-Branches müssen ihre Schalter in RS_EXTRA_ALLOWED
   eintragen, bevor dieser Stand nach wip-rebase3 kommt. PR-Titel Nr. 6 geändert.
+- **free-no-alloc Runde 2 (Nutzer: Nr. 5 selbst reparieren):** `reserve_internal_children()` (Slab-Plätze +
+  Listenplatz, sonst 0 Kinder, nie Ablehnung der ganzen Allokation) von Nr. 7 nach Nr. 5 verschoben; Pflaster
+  `ef5a0d5a` ersetzt. `review/rmapi-free-no-alloc-v3` `527a4090`; Nr. 7 darauf gemergt `3ed6ec0a` (behält Rollback
+  bei nicht einfügbarem Kind + `keeps_internal_child`). Gates laufen, Wächter FF für beide.
+  `mirror_gsp_placeholder` hat in master keinen Produktionsaufrufer (nur gpu_tests) → Antwort entsprechend.
+  firmware-initfs: initialer PID-Namespace per Inode (`c1bc8e59`), Wächter läuft.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
