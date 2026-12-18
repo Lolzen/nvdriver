@@ -486,6 +486,10 @@ ungebunden). Zwei Wege:
   `781dd0ee`, gsp-route-binapi `8cd4d9de`, rmapi-free-no-alloc `12963999`, rmapi-internal-children `92737330`,
   stage1-extra-args `486353eb` (Delta zu den Checks: nur 3 CI/Doku-Commits von upstream). Test-Fix-PR auf `d10d79c3`.
   Bereit zum Öffnen (Nutzer), Texte `wip/pr-texts-group1.md`.
+- **PRs geöffnet (Nutzer, 2026-12-18):** Test-Fix = **#1919** (security-scan rot: Dependency-Review 403 Forbidden bei
+  Fork-PRs, Upstream-Workflow #1855, advisory; Kommentartext dem Nutzer gegeben). CodeRabbit zu boot-refusals:
+  Scrubber-Image bei fehlgeschlagenem `run` nicht freigeben (wie `fwsec_frts`, `free_all` bei `fini`) → Fix
+  `review/ga10x-boot-refusals-v3` `da32f939`, Gates review + `check/…` `da6e…` laufen; nach Grün FF.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
