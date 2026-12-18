@@ -435,6 +435,14 @@ ungebunden). Zwei Wege:
   frei zuerst), Baum-Ende (`remove_pdb`); bei GR danach `buffer_flush` (uvm_va_space.c:2043-2068). Modell:
   `PDB_APERTURE` fest Sys ersetzt durch `va_space_key`/`va_space_pdb`, `remove_pdb` → `(n, gr)`. Gates angestoßen.
   **Kartentest ☑ (nvr28, 2026-12-18):** Cancel-VA im VRAM-PDB 0x5ea208000, `fault_check` PASS (WIP_EVIDENCE).
+- **Modus 3, Analyse (2026-12-18):** master-Modell verlangt für `uvm_r620_faults=3` (`r620_faults::service_mode`)
+  `uvm_managed` 1..=4 (Block-Tabelle des `managed`-Modells, 10 kLoC, S1/S4b/S5/S6, **ohne Kernelanbindung**) und
+  `uvm_r620_kchan=2` (master-Name; unser 7a-1 heißt `uvm_kchan`, bool → angleichen?). nvdrivers heutiges Managed =
+  „Modus 0“ (`MANAGED_RANGES`, eager 4-KiB-Seiten im Sysmem, on-demand nur auf Volta über
+  `is_replayable_fault_buffer_enabled`); das Modell schließt Modus 0 ausdrücklich vom Servicing aus. Bausteine für
+  den Kernel sind da: `uvm_push::tlb_invalidate_va` (Stock `tlb_batch_flush_invalidate_per_va`, depth 4 für 4 KiB,
+  Membar NONE), `map_page_4k_in`, Volta-`ManagedFaultMapper`. Entscheidung Nutzer: A) master-treu `managed`-Modell
+  anbinden (Modus 1 eager-Blöcke, dann S4b lazy + Modus 3), B) Abkürzung auf `MANAGED_RANGES` (widerspricht dem Modell).
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
