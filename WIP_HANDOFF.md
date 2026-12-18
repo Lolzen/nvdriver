@@ -538,6 +538,11 @@ ungebunden). Zwei Wege:
   (Kinderplatz nach Slab-Hinweis, Listenplatz vor Wachstum), internal-children `61465922`, gsp-route-binapi
   unverändert, hs-binary-deadline wird geschlossen. Offen: `ac_unplug_helpers` flackert wiederholt (5×) →
   master-Fix: `validate_all.sh` soll bei FAIL das Schritt-Log ausgeben.
+- **#1848 vs. upstream #1911 (2026-12-18):** Upstream hat `ad128cba` (#1911, ChrisMythos) gemergt: dasselbe 0x63
+  anders gelöst – GSP-RM vergibt TSG-IDs selbst (internalFlags 0, `tsg_ids`-Bitmap entfernt, kchan TSG 0). Stock 615
+  (`kernel_channel_group_api.c:124` löscht, `:445-455` setzt für GSP-Client TSG_ID|VALID mit CPU-RM-grpID) = #1848.
+  Upstream-Merge in #1848 nicht gemacht (Konflikte = gegensätzliche Ansätze). Entscheidung Nutzer: #1848 schließen
+  (+ Issue zur Stock-Abweichung) oder auf master neu (kehrt #1911 um, Abstimmung nötig).
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
