@@ -493,6 +493,9 @@ ungebunden). Zwei Wege:
 - **CodeRabbit hs-binary-deadline (2026-12-18):** (a) Waits mit absolutem Ende (`poll_sleep_until`), (b) gestarteter
   Handoff behält eigene GPU_TIMEOUT_US (kein Transportverlust durch Drain-Deadline). Fix `review/ga10x-hs-binary-deadline-v3`
   `09fa3d79`, `check/…` `81b1e87e`, Gates laufen; PR-Text Nr. 3 angepasst (Nutzer muss ihn im PR ersetzen).
+- **CodeRabbit stage1-extra-args (2026-12-18):** Zeilenumbrüche als Trenner; Extras vor dem Abbau gelesen, Namen der
+  festen Parameter/Release-Selektoren abgelehnt (`-`/`_` gleich). Fix `review/stage1-extra-args-v3` `e310803b`,
+  `check/…` `48b4aff3`, Gates laufen; PR-Text Nr. 6 angepasst.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)

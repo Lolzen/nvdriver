@@ -204,7 +204,9 @@ model-family: Claude
 ```markdown
 ## Summary
 
-`tools/reload_stage1.sh` passes `NV_RS_EXTRA_ARGS` (split on whitespace) to the `insmod` of `nvidia_rs.ko`. For example `NV_RS_EXTRA_ARGS="gsp_route_trace=1"` loads the module with the GSP route trace on from the first open, which a later write to the parameter cannot capture. The diagnostic scripts pass their test parameters this way.
+`tools/reload_stage1.sh` passes `NV_RS_EXTRA_ARGS` (split at blanks and newlines) to the `insmod` of `nvidia_rs.ko`. For example `NV_RS_EXTRA_ARGS="gsp_route_trace=1"` loads the module with the GSP route trace on from the first open, which a later write to the parameter cannot capture. The diagnostic scripts pass their test parameters this way.
+
+The kernel applies a repeated module parameter again, so an extra could replace a value the script sets (`pci_target=` would make the bind fail with the display manager already stopped). The extras are therefore read before anything is torn down, and one naming a parameter the script sets itself (the fixed ones and the release selectors; `-` and `_` alike) ends the script there with an error.
 
 ## Provenance & Clean-Room Parity
 
