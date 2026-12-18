@@ -543,6 +543,9 @@ ungebunden). Zwei Wege:
   (`kernel_channel_group_api.c:124` löscht, `:445-455` setzt für GSP-Client TSG_ID|VALID mit CPU-RM-grpID) = #1848.
   Upstream-Merge in #1848 nicht gemacht (Konflikte = gegensätzliche Ansätze). Entscheidung Nutzer: #1848 schließen
   (+ Issue zur Stock-Abweichung) oder auf master neu (kehrt #1911 um, Abstimmung nötig).
+- **Nutzer (2026-12-18): #1848 schließen.** Abschlusskommentar + Issue-Text (Stock-Abweichung von #1911) gegeben.
+  Folge: 7a-Branches (`uvm-kchan`, `uvm-r620-*`) nutzen `take_tsg_id` aus #1848 → beim nächsten Nachziehen auf den
+  master-Ansatz (TSG 0, GSP-RM vergibt) umstellen. `wip-rebase3` behält vorerst #1848.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
