@@ -365,7 +365,7 @@
   {
    "section": "functions",
    "id": "function:_issueRpcLarge",
-   "text": "`_issueRpcLarge` body changed (src/nvidia/src/kernel/vgpu/rpc.c); cited in src/nvidia/kernel/ga10x_gsp.rs, src/nvidia/src/gpu/ga10x_gsp.rs, src/nvidia/src/gpu/gsp_rpc.rs, src/nvidia/src/vgpu_mediator.rs",
+   "text": "`_issueRpcLarge` body changed (src/nvidia/src/kernel/vgpu/rpc.c); cited in src/nvidia/kernel/ga10x_gsp.rs, src/nvidia/src/gpu/fake_gsp/tests.rs, src/nvidia/src/gpu/ga10x_gsp.rs, src/nvidia/src/gpu/gsp_rpc.rs, src/nvidia/src/gpu/gsp_transport.rs",
    "blocking": true,
    "detail": "",
    "evidence": "7066a82f278f7f41"
