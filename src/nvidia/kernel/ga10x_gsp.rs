@@ -682,6 +682,10 @@ pub(crate) struct PostedEvent {
     pub notify_list: bool,
     pub plug_mask: u32,
     pub unplug_mask: u32,
+    /// The first words of `eventData` (at most two) and how many the record holds: what a kernel callback gets as
+    /// its event data (`Nv2080HotplugNotification` for HOTPLUG, `Nv2080DpIrqNotification` for DP_IRQ, ...).
+    pub event_data: [u32; 2],
+    pub event_words: u8,
 }
 
 const POSTED_EVENT_RING: usize = 256;
@@ -2645,6 +2649,11 @@ impl Ga10xGsp {
                 } else {
                     (0, 0)
                 };
+                let mut event_data = [0u32; 2];
+                let event_words = (pe.event_data.len() / 4).min(2);
+                for (i, w) in event_data.iter_mut().enumerate().take(event_words) {
+                    *w = nv_rs_core::le::idx::u32(pe.event_data, i * 4);
+                }
                 let ev = PostedEvent {
                     client: pe.client,
                     event: pe.event,
@@ -2655,6 +2664,8 @@ impl Ga10xGsp {
                     notify_list: pe.notify_list,
                     plug_mask,
                     unplug_mask,
+                    event_data,
+                    event_words: event_words as u8,
                 };
                 if !self.push_posted_event(ev) {
                     self.error(
@@ -2993,6 +3004,9 @@ impl Ga10xGsp {
                 && cur.info16 == ev.info16
                 && cur.status == ev.status
                 && cur.notify_list == ev.notify_list
+                && cur.event_words == ev.event_words
+                && cur.event_data[0] == ev.event_data[0]
+                && cur.event_data[1] == ev.event_data[1]
             {
                 cur.plug_mask |= ev.plug_mask;
                 cur.unplug_mask |= ev.unplug_mask;
