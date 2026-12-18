@@ -466,6 +466,11 @@ ungebunden). Zwei Wege:
   Fix-PR ist und #1206 noch offen, als Stack auf #1206 (Draft) einreichen, sobald #1206 gemergt ist; Autor Will Sparks
   dann wiederherstellen. (3) `pr/ga10x-gmcapi-boot-v3` verworfen. PR-Texte: `wip/pr-texts-group1.md`
   (Reihenfolge: 1–6 unabhängig, 7 internal-children nach 5). Gates `check/*-v3` laufen (rm-share abgebrochen).
+- **Gates Gruppe 1 rot (2026-12-18), nur Job „offline python tests (py3.12)“**, alle anderen grün (fmt/clippy/tests,
+  Modulbau, QEMU EDU ±IOMMU, validate_all --offline). Ursache upstream: #502 (`a818b1ff`) lässt `install.sh`
+  `tools/stage_ad102_firmware.sh` einbinden, der bwrap-Test `test_install_pre_gsp_firmware.py` kopiert es nicht → 14
+  Fälle. Master-Bug: Fix `pr/test-install-stage-ad102-stub` `649efb54` (Stub wie für extract_gv100), Gate
+  `check/test-install-stage-ad102-stub` angestoßen; PR-Text als Nr. 8 in `wip/pr-texts-group1.md`.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)

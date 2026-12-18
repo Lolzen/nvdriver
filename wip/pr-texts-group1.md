@@ -216,3 +216,36 @@ model-family: Claude
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ```
+
+---
+
+## 8. `pr/test-install-stage-ad102-stub` (master-Bug, unabhängig; gefunden im Gate von Gruppe 1)
+
+**Titel:** `[TEST] tests: stub the AD102 firmware stager in the pre-GSP install test`
+
+```markdown
+## Summary
+
+`install.sh` sources `tools/stage_ad102_firmware.sh` since #502, but the bubblewrap sandbox of `tests/offline/test_install_pre_gsp_firmware.py` holds only `install.sh`. Under `set -euo pipefail` the missing file ends every install there, and 14 cases fail with `tools/stage_ad102_firmware.sh: No such file or directory`. The sandbox now gets a stub of the stager, as it already has one of `extract_gv100_firmware.py`; the stager has its own test (`tests/offline/test_stage_ad102.py`).
+
+## Provenance & Clean-Room Parity
+
+- Test-only change; no driver logic.
+- Evidence category: `[ ] Static REA / disassembly` | `[x] Offline unit / oracle tests` | `[ ] QEMU EDU / --iommu` | `[ ] Physical silicon`
+
+## Validation Checklist
+
+- [x] `cargo fmt --all -- --check`
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] `cargo test --workspace`
+- [x] `make modules` + `python3 tools/check_kernel_module.py` (0 GOT, 0 `memcpy`/`memset`/`memmove`, 0 SIMD, stack `<= 1024` B)
+- [x] `make -C src/nvidia audit-codegen` + `python3 tools/check_native_codegen.py`
+- [x] `python3 tests/kernel-module-gate/test_gate_cases.py` + `test_kernel_archive.py`
+- [ ] QEMU EDU non-IOMMU & `--iommu` guest tests (required for kernel C/adapter/DMA/lifecycle changes)
+- [x] No artificial NVIDIA software locks reintroduced; MIT clean-room only
+- [x] All commits are signed off (`git commit -s`, recommended; see CONTRIBUTING.md)
+
+model-family: Claude
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+```
