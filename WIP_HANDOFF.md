@@ -369,6 +369,11 @@ ungebunden). Zwei Wege:
   Fix `pr/gsp-rc-clients-v3` `8a74a3e6`: Eintrag in `pre()` nach `route_control_copyback` (Stock-Reihenfolge,
   `subdeviceCtrlCmdEventSetNotification_IMPL`), `d694ab7c`/`subdevice_gpu` zurückgenommen; in `wip-rebase3` `ac55ab11`.
   Gates: `pr/gsp-rc-clients-v3` 50200860201 **grün**, `wip-rebase3` 50200863123 **grün**. nvd23 von 02:16 lief noch auf `dab85271` (Modul 02:14, ohne Fix): unverändert, nur Action `10013`; „atomic“-Fehler beim startx nicht im dmesg (Xorg-seitig, Text vom Nutzer erfragt).
+- **nvd23 Stock-Referenz (2026-12-18, [T] Stock 615.71.09):** DP-2 bei „strom-aus“ `disconnected`, bei „strom-an“
+  wieder `connected` und Bild da; DPMS ebenso ohne xrandr. Unter nvdriver (alter Build) blieb DP-2 bei Strom aus
+  `connected` – NVKMS bekam das Unplug nie, passt zur fehlenden Subdevice-Action. EDID des VG249Q5A (DP, 1.4, CTA-Ext.)
+  unauffällig. Offen: nvd23 unter nvdriver mit `8a74a3e6` (Hinweis: `srcversion` deckt nur die C-Quellen ab, sagt
+  nichts über den Rust-Teil). Atomic-Meldung beim startx: nicht in Xorg-/sddm-Logs, nächster Start mit `tee`.
 - **#1848 CodeRabbit (2026-12-18):** „TSG-ID nach unbestätigter Alloc (Timeout) behalten“. Stock 615 tut das nicht:
   `kchangrpapiConstruct_IMPL` gibt bei jedem RPC-Fehler über `failed:` → `kchangrpDestroy` →
   `kfifoChidMgrFreeChannelGroupHwID` die grpID frei; ein NVOC-Ctor-Fehler ruft kein `serverFreeResourceRpcUnderLock`
