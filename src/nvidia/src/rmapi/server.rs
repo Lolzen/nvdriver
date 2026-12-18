@@ -1705,10 +1705,11 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
     /// Holds room for the internal children of the constructor about to run, the new object's own slot (taken, still
     /// empty) aside: empty table slots, and the pending-free list for as many entries as the table then has slots
     /// (the invariant of [`Self::alloc_resource_slot`]). All or nothing: [`INTERNAL_PER_REQUEST`] children (the most
-    /// one constructor asks for) when that room is held, else 0. A constructor is therefore either granted every
-    /// child it asks for or refused at its first request, before it has changed any existing object on the strength
-    /// of an earlier grant (a channel that turned an existing group legacy with two shares and was then refused its
-    /// physical channel would leave the group holding shares nobody recorded).
+    /// one constructor asks for) when that room is held, else 0, so a constructor that needs none is never refused for
+    /// want of it. A constructor is therefore either granted every child it asks for or refused at its first request,
+    /// before it has changed any existing object on the strength of an earlier grant (a channel that turned an
+    /// existing group legacy with two shares and was then refused its physical channel would leave the group holding
+    /// shares nobody recorded).
     fn reserve_internal_children(&mut self) -> usize {
         // Best effort: a capped or exhausted table keeps the empty slots it has.
         let _ = self.resources.reserve_extra(INTERNAL_PER_REQUEST + 1);
