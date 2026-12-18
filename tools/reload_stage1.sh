@@ -10,8 +10,9 @@
 # unless a published boot entry that loads the installed modules enforces signatures on its command line.
 # NV_RS_EXTRA_ARGS adds module parameters to the nvidia_rs load, split at blanks and newlines (for example
 # NV_RS_EXTRA_ARGS="gsp_route_trace=1" for the GSP route trace from the first open). A parameter this script sets
-# itself (the PCI target, the release selectors, ...) is refused before anything is torn down: the kernel applies a
-# repeated parameter again, so the later value would replace the script's.
+# itself (the PCI target, ...) or a release selector (gsp_abi, ga10x_gsp_rm, driver_version, in every form) is refused
+# before anything is torn down, as is a quoted or escaped word: the kernel applies a repeated parameter again, so the
+# later value would replace the script's.
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -157,12 +158,24 @@ read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "${NV_RS_FORM}" "${DRIVER_VER}
 RS_FIXED_ARGS=(compat_chardev_major=1 uvm_sysfs_compat=1 "pci_target=${PCI_BDF}" runtime_engines=1 "${RELEASE_ARGS[@]}")
 _extra_args="${NV_RS_EXTRA_ARGS:-}"
 read -r -a EXTRA_ARGS <<< "${_extra_args//$'\n'/ }"
+# Refused names: the fixed ones and every release selector, whatever the form, so the release the module loads with
+# stays the one the preflight checked (a 580 run must not pick a driver profile).
+RS_GUARDED_ARGS=("${RS_FIXED_ARGS[@]}" gsp_abi= ga10x_gsp_rm= driver_version=)
 for _extra in "${EXTRA_ARGS[@]}"; do
+    # insmod passes quotes through and the kernel's parser removes them: a quoted or escaped word would get past the
+    # name check below, so only plain words are taken
+    case "${_extra}" in
+        *\"*|*\'*|*\\*)
+            echo "error: NV_RS_EXTRA_ARGS word ${_extra} is quoted or escaped; give plain name=value words;" \
+                "refusing to reload" >&2
+            exit 1
+            ;;
+    esac
     _name="${_extra%%=*}"
-    for _fixed in "${RS_FIXED_ARGS[@]}"; do
+    for _fixed in "${RS_GUARDED_ARGS[@]}"; do
         # the kernel's parameter names treat '-' and '_' alike
         if [ "${_name//-/_}" = "${_fixed%%=*}" ]; then
-            echo "error: NV_RS_EXTRA_ARGS sets ${_name}, which this script sets itself (${_fixed});" \
+            echo "error: NV_RS_EXTRA_ARGS sets ${_name}, which this script sets or guards itself (${_fixed});" \
                 "refusing to reload" >&2
             exit 1
         fi
