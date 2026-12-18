@@ -70,3 +70,4 @@ alias nv1='sudo bash "$NVDIAG" 1'
 alias nv2='sudo bash "$NVDIAG" 2'
 alias nvcheck='cat /sys/module/nvidia/initstate'
 alias nvstartx='nv1 && nvstart'
+alias nvstartxl='{ nv1 && nvstart; } 2>&1 | tee ~/nvstartx.log'   # wie nvstartx, Ausgabe zusätzlich in ~/nvstartx.log
