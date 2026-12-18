@@ -471,6 +471,11 @@ ungebunden). Zwei Wege:
   `tools/stage_ad102_firmware.sh` einbinden, der bwrap-Test `test_install_pre_gsp_firmware.py` kopiert es nicht → 14
   Fälle. Master-Bug: Fix `pr/test-install-stage-ad102-stub` `649efb54` (Stub wie für extract_gv100), Gate
   `check/test-install-stage-ad102-stub` angestoßen; PR-Text als Nr. 8 in `wip/pr-texts-group1.md`.
+- **Upstream master `0ec167a0` (2026-12-18, +3 CI-Commits, u. a. #1909 Workflow-Security-Policy):**
+  `review/general` daran angepasst (`0ec21cb5`, Konflikt nur `build.yml`: Bubblewrap-Schritt + Policy-Check beide
+  behalten), Gate angestoßen. Test-Fix-PR: `review/test-install-stage-ad102-stub` `d10d79c3` (master gemergt,
+  Sign-off im Merge), `check/…` `11825bcd`; nach Grün FF von `pr/test-install-stage-ad102-stub`. Gruppe-1-Checks
+  liefen noch auf `5f5be83e`; beim Öffnen ggf. derselbe master-Merge über `review/`.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
