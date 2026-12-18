@@ -16,18 +16,20 @@ struct pci_dev;
 #define NV_RS_HWMON_VALID_VOLT      (1u << 5)
 #define NV_RS_HWMON_VALID_GPC_CLK   (1u << 6)
 #define NV_RS_HWMON_VALID_MEM_CLK   (1u << 7)
-#define NV_RS_HWMON_VALID_GPU_UTIL  (1u << 8)
-#define NV_RS_HWMON_VALID_MEM_UTIL  (1u << 9)
-#define NV_RS_HWMON_VALID_PSTATE    (1u << 10)
+#define NV_RS_HWMON_VALID_GPU_UTIL     (1u << 8)
+#define NV_RS_HWMON_VALID_MEM_UTIL     (1u << 9)
+#define NV_RS_HWMON_VALID_PSTATE       (1u << 10)
+#define NV_RS_HWMON_VALID_TEMP_HOTSPOT (1u << 11)
+#define NV_RS_HWMON_VALID_TEMP_MEM     (1u << 12)
 /* Not a channel: the provider measures the limits at every poll, so a limit bit it
  * leaves out of a successful sample means there is no current value. */
-#define NV_RS_HWMON_VALID_LIMITS_LIVE (1u << 11)
+#define NV_RS_HWMON_VALID_LIMITS_LIVE  (1u << 13)
 /* Not a channel: source_time_ns and source_deadline_ns date the sample's values
  * from their measurement (the RUSD provider); without it they are dated at the
  * poll. */
-#define NV_RS_HWMON_VALID_SOURCE_AGE (1u << 12)
+#define NV_RS_HWMON_VALID_SOURCE_AGE   (1u << 14)
 
-/* Layout-identical to Rust `nv_rs_core::gpu::hwmon_telemetry::HwmonSample` (72 bytes). */
+/* Layout-identical to Rust `nv_rs_core::gpu::hwmon_telemetry::HwmonSample` (80 bytes). */
 struct nv_rs_hwmon_sample {
     u32 valid_mask;
     s32 temp_mc;
@@ -41,6 +43,8 @@ struct nv_rs_hwmon_sample {
     u32 gpu_util_pct;
     u32 mem_util_pct;
     u32 pstate;
+    s32 temp_hotspot_mc;
+    s32 temp_mem_mc;
     /* With NV_RS_HWMON_VALID_SOURCE_AGE, on CLOCK_MONOTONIC (ktime_get_ns): when
      * the oldest value was measured, and the time after which the source serves
      * none of the values. Absolute, so a delay between the provider and the
