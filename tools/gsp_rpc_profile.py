@@ -140,12 +140,12 @@ class Layouts:
     def define(self, name: str) -> int:
         if self.defs is None:
             self.defs = {}
-            # every definition the tree has, not the first: the scan does not evaluate `#if`, so a name defined to
-            # two values (one of them in a branch the compiler skips) cannot be resolved here and is refused
+            # every object-like definition the tree has, not the first and not only the numeric ones: the scan does
+            # not evaluate `#if`, so a name defined to two values, or to an expression or alias it cannot evaluate
+            # (None; one of them in a branch the compiler skips), cannot be resolved here and is refused
             for d in ("src/common/sdk/nvidia/inc", "src/nvidia/inc", "src/nvidia/generated", "src/common/inc"):
                 for h in sorted((self.tree / d).rglob("*.h")):
-                    for m in re.finditer(r"(?m)^\s*#\s*define\s+(\w+)\s+"
-                                         r"(\(?\s*(?:0[xX][0-9a-fA-F]+|\d+)[uU]?[lL]*\s*\)?)[ \t]*$",
+                    for m in re.finditer(r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)(?![\w(])(.*)$",
                                          strip_comments(h.read_text(errors="replace"))):
                         try:
                             v = c_int(m.group(2))

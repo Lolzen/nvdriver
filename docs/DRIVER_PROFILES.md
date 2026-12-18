@@ -98,6 +98,10 @@ configuration, e.g. debug-only classes) and are not compared with the tree.
 `facts.json` carries a generation record: the sha256 of every data file and oracle vector one `add` wrote. It is
 written last, and `releases()` (so `generate` and `report`) refuses a release whose files do not match it, as an
 interrupted or overlapping `add` leaves them; run `add` for that release again.
+The record lists the data files of nvdriver's own generation (`GENERATION_DATA` in `tools/driver_profile.py`), so a
+release that a checkout of an earlier nvdriver extracted (before `rpc.json`, say) is refused the same way, and with
+it every `generate` and `report` that reads it. `add` of one release does not refresh the others: re-`add` each such
+release from its own clean tree (the inputs of a completed `add` are reused, see above) before the next `generate`.
 In a checkout without the Rust profile module the vectors may be absent; the report then lists each one as
 not compared, and a key or control change whose use in nvdriver's code cannot be looked up there as blocking.
 

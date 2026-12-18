@@ -159,7 +159,7 @@ def check_generation(version: str):
             bad.append(name)
     if bad:
         die(f"{version}: {', '.join(bad)} are not the generation facts.json records (an interrupted or "
-            f"overlapping `add`); run `add` for it again")
+            f"overlapping `add`, or one by an earlier nvdriver that did not write them); run `add` for it again")
 
 
 def generation_signature(version: str) -> dict:
@@ -1494,25 +1494,35 @@ def rpc_items(version: str, base: str) -> list:
             # events, and functions looked up by name, take the profile's number: informational. A function sent with
             # the number compiled into `gsp_rpc::func` still sends the old one (or one the release no longer has).
             sent = kind == "functions" and name in a and name in fixed
+            # bound to the numbers compared, not to the text: "removed" reads the same for any base or old number
             items.append(item("rpc", f"rpc:{kind}:{name}", f"`NV_VGPU_MSG_{kind[:-1].upper()}_{name}` {what}"
-                              + (" (nvidia_rs sends it with a fixed number: port it)" if sent else ""), sent))
+                              + (" (nvidia_rs sends it with a fixed number: port it)" if sent else ""), sent,
+                              evidence={"base": [base, a.get(name)], "release": [version, b.get(name)]}))
     od = {d["event"]: d for d in old["dispatch"]}
     nd = {d["event"]: d for d in new["dispatch"]}
+
+    def structure(rpc, d):
+        # the layout of the structure the handler reads: a decision on the handler is bound to it as well, and a
+        # layout change under an unchanged handler is an item of its own
+        return rpc["layouts"].get(d["structure"]) if d and d["structure"] else None
+
     for name in sorted(set(od) | set(nd)):
         a, b = od.get(name), nd.get(name)
-        if a == b:
+        la, lb = structure(old, a), structure(new, b)
+        if a == b and la == lb:
             continue
+        evidence = {"base": [base, a, la], "release": [b, lb]}
         if b is None:
             items.append(item("rpc", f"rpc:dispatch:{name}", f"`_kgspProcessRpcEvent` no longer dispatches `{name}`",
-                              False, evidence={"base": [base, a], "release": b}))
+                              False, evidence=evidence))
             continue
         known = handled is None or name in handled
         what = ("newly dispatched" if a is None else
                 f"handler `{b['handler']}` body changed" if a["body_sha256"] != b["body_sha256"] else
-                f"handler or structure changed ({a['handler']}/{a['structure']} -> {b['handler']}/{b['structure']})")
+                f"handler or structure changed ({a['handler']}/{a['structure']} -> {b['handler']}/{b['structure']})"
+                if a != b else f"structure `{b['structure']}` layout changed")
         note = "" if known else " (not in gsp_event::HANDLED: port it)"
-        items.append(item("rpc", f"rpc:dispatch:{name}", f"`{name}`: {what}{note}", True,
-                          evidence={"base": [base, a], "release": b}))
+        items.append(item("rpc", f"rpc:dispatch:{name}", f"`{name}`: {what}{note}", True, evidence=evidence))
     for name, fields in sorted(required.items()):
         d = nd.get(name)
         if not d:

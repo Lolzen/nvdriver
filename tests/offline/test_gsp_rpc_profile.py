@@ -74,6 +74,30 @@ class LayoutBounds(unittest.TestCase):
                 headers={"src/nvidia/inc/a.h": "#define N_SAME 4\n", "src/nvidia/inc/b.h": "#define N_SAME 0x4\n"}))
             self.assertEqual(layouts.layout("rpc_s_v01_00")["bytes"], 16)
 
+    def test_a_bound_also_defined_as_an_expression_is_refused(self):
+        # the active definition may be the one it cannot evaluate: reading 4 here would put `tail` at 4, not 16
+        with tempfile.TemporaryDirectory() as tmp:
+            layouts = profile.Layouts(tree(Path(tmp), structures=(
+                "typedef struct rpc_e_v01_00 {\n    NvU8 values[N_EXPR];\n    NvU8 tail;\n} rpc_e_v01_00;\n"),
+                headers={"src/nvidia/inc/bounds.h": "#if 0\n#define N_EXPR 4\n#else\n#define N_EXPR (8 + 8)\n#endif\n"}))
+            with self.assertRaises(KeyError):
+                layouts.layout("rpc_e_v01_00")
+
+    def test_a_bound_defined_as_an_alias_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            layouts = profile.Layouts(tree(Path(tmp), structures=(
+                "typedef struct rpc_a_v01_00 {\n    NvU8 values[N_ALIAS];\n} rpc_a_v01_00;\n"),
+                headers={"src/nvidia/inc/bounds.h": "#define N_REAL 8\n#define N_ALIAS N_REAL\n"}))
+            with self.assertRaises(KeyError):
+                layouts.layout("rpc_a_v01_00")
+
+    def test_a_function_like_macro_of_the_same_name_is_not_a_definition_of_the_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            layouts = profile.Layouts(tree(Path(tmp), structures=(
+                "typedef struct rpc_f_v01_00 {\n    NvU8 values[N_FN];\n} rpc_f_v01_00;\n"),
+                headers={"src/nvidia/inc/a.h": "#define N_FN 8\n", "src/nvidia/inc/b.h": "#define N_FN(x) ((x) + 1)\n"}))
+            self.assertEqual(layouts.layout("rpc_f_v01_00")["bytes"], 8)
+
 
 HANDLERS = """
 static void
