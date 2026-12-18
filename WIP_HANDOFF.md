@@ -517,6 +517,11 @@ ungebunden). Zwei Wege:
   `review/rmapi-free-no-alloc-v3` `ef5a0d5a`, `check/…` `efa63f2e`, Gates laufen. Zweites (unverifiziertes) Finding
   zur Abbau-Reihenfolge über Tiefe 16: keine Regression (Nachfahren blieben vorher in der Tabelle), Antworttext.
   Achtung: Nr. 7 (internal-children) danach auf neuen Kopf ziehen (Überschneidung erwartet).
+- **Stand 2026-12-18 nachmittags:** FF erledigt: boot-refusals `da32f939`, hs-binary-deadline `09fa3d79` (PR wird
+  geschlossen), stage1-extra-args `e310803b`, firmware-initfs `2f03ec98`. Neue Runden: free-no-alloc rustfmt
+  `fb39deed`; stage1 Release-Selektoren immer geschützt + Anführungszeichen/Backslash abgelehnt `35965a5e`;
+  firmware-initfs O_NONBLOCK, `firmware_class.path` nur von sysfs (SYSFS_MAGIC, Rückfall auf Aufrufer-/sys), Python
+  „unbekannt“ statt Aufrufer-Wert `601da347`. Ein Wächter (`ffwatch.sh`) setzt alle drei FFs bei Grün.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
