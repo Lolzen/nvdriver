@@ -490,6 +490,9 @@ ungebunden). Zwei Wege:
   Fork-PRs, Upstream-Workflow #1855, advisory; Kommentartext dem Nutzer gegeben). CodeRabbit zu boot-refusals:
   Scrubber-Image bei fehlgeschlagenem `run` nicht freigeben (wie `fwsec_frts`, `free_all` bei `fini`) → Fix
   `review/ga10x-boot-refusals-v3` `da32f939`, Gates review + `check/…` `b41682ad` laufen; nach Grün FF.
+- **CodeRabbit hs-binary-deadline (2026-12-18):** (a) Waits mit absolutem Ende (`poll_sleep_until`), (b) gestarteter
+  Handoff behält eigene GPU_TIMEOUT_US (kein Transportverlust durch Drain-Deadline). Fix `review/ga10x-hs-binary-deadline-v3`
+  `09fa3d79`, `check/…` `81b1e87e`, Gates laufen; PR-Text Nr. 3 angepasst (Nutzer muss ihn im PR ersetzen).
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)

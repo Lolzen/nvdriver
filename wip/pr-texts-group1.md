@@ -97,11 +97,11 @@ model-family: Claude
 
 GSP-RM 615 (GMCAPI) asks the CPU to run an HS binary on its falcon as a status-queue record (`EXEC_HS_BINARY`). nvidia_rs handles it inside the drain that read it, which may be the wait of an RPC under `nv_rs_rmapi_lock`. Each of the binary's waits had its own `GPU_TIMEOUT_US`, so one record could keep that wait, and the lock, several timeouts past the RPC's own deadline.
 
-The drain now passes its absolute deadline to `gmc_event_gmc()` and `GspHs`. Processor suspend, poll, halt and the core-resume handoff wait get `GPU_TIMEOUT_US` capped to what is left until that deadline, and a step that starts after it fails as `NV_ERR_TIMEOUT` on the existing failure path. The falcon resets keep their fixed HAL waits once started (about 80 ms and 20 ms). The event drain outside an RPC wait and the boot's own CoreResume pass no deadline (`u64::MAX`) and behave as before.
+The drain now passes its absolute deadline to `gmc_event_gmc()` and `GspHs`. Processor suspend, poll and halt wait until `GPU_TIMEOUT_US` from their start, capped to that deadline, as an absolute end (`poll_sleep_until`); past the deadline they still check their condition once. A step that starts something (the GSP reset, the core resume) does not begin after the deadline and fails as `NV_ERR_TIMEOUT` on the existing failure path. Once SEC2 is started, the core-resume handoff wait keeps its own `GPU_TIMEOUT_US`, as stock's: abandoning a started handoff would end the transport though GSP-RM may complete it. The falcon resets keep their fixed HAL waits once started (about 80 ms and 20 ms). The event drain outside an RPC wait and the boot's own CoreResume behave as before.
 
 ## Provenance & Clean-Room Parity
 
-- Deviation from stock, stated: `kgspLoadAndExecuteHsBinary_GA102` (`kernel_gsp_falcon_ga102.c:311-414`, identical in 615.71.09 and 620.85.02) gives each wait `GPU_TIMEOUT_DEFAULT` on its own. Stock bounds the whole by its RPC timeout and GPU recovery handling, which nvidia_rs does not have; without the cap a stuck binary would hold the RM API lock for every later request.
+- Deviation from stock, stated: `kgspLoadAndExecuteHsBinary_GA102` (`kernel_gsp_falcon_ga102.c:311-414`, identical in 615.71.09 and 620.85.02) gives each wait `GPU_TIMEOUT_DEFAULT` on its own. Stock bounds the whole by its RPC timeout and GPU recovery handling, which nvidia_rs does not have; without the cap a stuck binary would hold the RM API lock for every later request. The started handoff is the exception: it keeps stock's per-step wait.
 - Evidence category: `[x] Static REA / disassembly` | `[x] Offline unit / oracle tests` | `[ ] QEMU EDU / --iommu` | `[x] Physical silicon (RTX 4090, GSP-RM 615: part of the integration branch in daily use)`
 
 ## Validation Checklist
