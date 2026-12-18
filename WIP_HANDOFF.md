@@ -354,6 +354,13 @@ ungebunden). Zwei Wege:
   erst `xrandr --off/--auto`. Also läuft `ReceiveHotplugEvent` (NVKMS 615 `nvkms-rm.c:1805`, CALLBACK_EX auf dem
   Subdevice, Action REPEAT) nicht. Diagnose-Trace `wip/hotplug-trace-v3` `4a64dc93` (Ziel-Prüfung je Action, Treffer
   im Ereignis-Table, CALLBACK_EX-Ausführung), in `wip-rebase3`. Nächster Lauf: `nvd23` (und `nvd19`).
+  **nvd23 mit Trace (2026-12-18, Repo `b968941f`):** einzige Action für Index 1 ist `(c1d00000, 0x10013)` =
+  NVKMS' Display-Objekt (RG_SEM, Index 1 im Display-Namensraum), „target 0“; die Subdevice-Action für HOTPLUG fehlt.
+  Ursache: die CPU-RM-Action nach weitergeleitetem SET_NOTIFICATION wurde nur bei vorhandenem GSP-Route-Mirror
+  eingetragen; nvidia-modesets Subdevice (Kernel-Client) hat keinen. Fix auf `pr/gsp-rc-clients-v3` (v3-2d, kein PR)
+  `subdevice_gpu`: Mirror, sonst `node.classes` (Kind Subdevice), gemergt in `wip-rebase3` (`41451921`), Gates
+  angestoßen. Nebenbei: die Trace-Zeile „subdevice actions on“ zählt auch Display-Actions (irreführend, aufräumen).
+  Nächster Lauf nach grünem Gate: bauen, `nvstartx`, `nvd23`.
   Gate `wip-rebase3` `f75e7dff` war rot nur in `ac_unplug_helpers` (`validate_all --offline`), ohne Bezug zu den
   Änderungen (nur `ga10x_scrub.rs`, `uvm_kchan.rs`, Handoff seit dem grünen `c9c51e02`); Re-Run zugunsten des neuen
   Laufs abgebrochen.
