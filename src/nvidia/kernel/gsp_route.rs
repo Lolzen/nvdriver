@@ -375,12 +375,12 @@ fn deliver_gsp_post<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
         }
         return;
     }
-    // the list paths pass `eventData` (for NV2080_NOTIFIERS_HOTPLUG the plug and unplug masks)
-    let words = if pe.plug_mask != 0 || pe.unplug_mask != 0 { 2 } else { 0 };
+    // the list paths pass `eventData` (for NV2080_NOTIFIERS_HOTPLUG the plug and unplug masks, for
+    // NV2080_NOTIFIERS_DP_IRQ the display id)
     let d = Delivery {
         kcb: (0, 0),
         info: (pe.data, pe.info16),
-        ev_data: ([pe.plug_mask, pe.unplug_mask], words),
+        ev_data: (pe.event_data, pe.event_words),
         growable: false,
     };
     let on_subdevice = classes
