@@ -427,6 +427,14 @@ ungebunden). Zwei Wege:
   `Phys` statt `u64` als VA-Space-Schlüssel), (b) VEID je Channel aus `hContextShare` mitführen, (c) Einfügen bei
   UVM_REGISTER_CHANNEL / Entfernen bei Unregister, VA-Space-Ende, Client-Ende, vorher `buffer_flush` wie Stock
   (`uvm_deferred_free_object_channel`). Ohne 7a-3 bleibt Cancel-Global je Instanz (funktional, gröber).
+- **7a-3 umgesetzt (2026-12-18):** `pr/uvm-r620-instances-v3` `1dbb0bd7` (auf 7a-2), in `wip-rebase3` (`adca1731`).
+  Rein: UVM_REGISTER_CHANNEL eines GA10x-Kanals → `uvm_r620::channel_retained` mit `objs::uvm_instance`
+  (Instanzblock Vid, Runlist, TSG-Slot, ChID; Subcontext nur GR + eigener Context-Share, `subctx` = Share-ID,
+  `tsg_max_subctx` = `gr_max_subctx`, SMC-Offset 0; Stock nv_gpu_ops.c:10179-10346 [OGKM 615]); Schlüssel =
+  `va_space_key` der UVM-Baumwurzel (Adresse | Bit 0 = Vid). Raus: `release_channel` (UVM), `chan_release` (RM
+  frei zuerst), Baum-Ende (`remove_pdb`); bei GR danach `buffer_flush` (uvm_va_space.c:2043-2068). Modell:
+  `PDB_APERTURE` fest Sys ersetzt durch `va_space_key`/`va_space_pdb`, `remove_pdb` → `(n, gr)`. Gates angestoßen.
+  Kartentest danach: `nvr28` (erwartet: Fault-Cancel jetzt „Va“ statt „Global“ im klog, `fault_check` PASS).
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
