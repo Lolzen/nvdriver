@@ -1626,8 +1626,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             let Some(descriptor) = resources::lookup(*class) else {
                 continue;
             };
-            // room was held for every granted child: an empty slot whose list entry already exists
-            if let Some(child_slot) = self.resources.iter().position(Option::is_none) {
+            // room was held for every granted child: the next empty slot after the hint, whose list entry exists
+            if let Some(child_slot) = self.resources.alloc_slot() {
                 self.insert_resource_at(
                     child_slot,
                     Resource {
@@ -1649,27 +1649,22 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         status::OK
     }
 
-    /// Holds room for the internal children of the constructor about to run, the new object's own slot (taken, still
-    /// empty) aside: empty table slots, and the pending-free list for as many entries as the table then has slots
-    /// (the invariant of [`Self::alloc_resource_slot`]). All or nothing: [`INTERNAL_PER_REQUEST`] children (the most
-    /// one constructor asks for) when that room is held, else 0, so a constructor that needs none is never refused for
-    /// want of it.
+    /// Holds room for the internal children of the constructor about to run: [`INTERNAL_PER_REQUEST`] empty table slots
+    /// after the slab's free hint (the ones `alloc_slot` takes next, without growing), and the pending-free list for as
+    /// many entries as the table then has slots (the invariant of [`Self::alloc_resource_slot`]). The list room for the
+    /// table as it will be is taken first, so the table grows only with its list room held and a failure changes
+    /// nothing later allocations depend on. All or nothing: `INTERNAL_PER_REQUEST` children (the most one constructor
+    /// asks for) when that room is held, else 0, so a constructor that needs none is never refused for want of it.
     fn reserve_internal_children(&mut self) -> usize {
-        // Best effort: a capped or exhausted table keeps the empty slots it has.
-        let _ = self.resources.reserve_extra(INTERNAL_PER_REQUEST + 1);
-        if !self.order.reserve_total(self.resources.len()) {
+        let need = INTERNAL_PER_REQUEST;
+        let grow = need - self.resources.free_after_hint(need);
+        if !self.order.reserve_total(self.resources.len() + grow) {
             return 0;
         }
-        let empty = self
-            .resources
-            .iter()
-            .filter(|entry| entry.is_none())
-            .count();
-        if empty > INTERNAL_PER_REQUEST {
-            INTERNAL_PER_REQUEST
-        } else {
-            0
+        if !self.resources.grow_after_hint(need) {
+            return 0;
         }
+        need
     }
 
     /// Inserts a lightweight mirror `Resource` for an object that GSP-RM already allocated
