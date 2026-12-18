@@ -437,11 +437,13 @@ fn deliver_gsp_post<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
         }
         return;
     }
-    // the list paths pass `eventData`: the words that arrived (`posted_event_words`)
+    // the list paths pass `eventData`, the words that arrived (`posted_event_words`). It is the record's flexible
+    // array (`rpc_post_event_v17_00`), so the callee's `pEventData` is never NULL, even for an `eventDataSize` of 0:
+    // at least one (zero) word.
     let d = Delivery {
         kcb: (0, 0),
         info: (pe.data, pe.info16),
-        ev_data: (pe.ev_data, pe.ev_data_words),
+        ev_data: (pe.ev_data, pe.ev_data_words.max(1)),
         growable: false,
     };
     let on_subdevice = classes
@@ -15970,9 +15972,10 @@ mod tests {
             p.extend(data.iter().flat_map(|w| w.to_le_bytes()));
             p
         };
-        // LPWR_DIFR_PREFETCH_REQUEST (162) carries one word, which stock nvkms reads unchecked. A post without
-        // bNotifyList is `osNotifyEvent` on the one event: no event data. A HOTPLUG list post reaches only the
-        // subdevice's index-1 events (none here) but still hands its masks to nvidia-modeset.
+        // LPWR_DIFR_PREFETCH_REQUEST (162) carries one word, which stock nvkms reads unchecked; a list post without
+        // event data still points at the record's (empty) eventData. A post without bNotifyList is `osNotifyEvent`
+        // on the one event: NULL. A HOTPLUG list post reaches only the subdevice's index-1 events (none here) but
+        // still hands its masks to nvidia-modeset.
         let posts = [
             post(162, true, &[0x40_0000]),
             post(162, true, &[0]),
@@ -15997,7 +16000,7 @@ mod tests {
             });
         });
         clear_subdevice_actions(gpu, client, sub);
-        assert_eq!(got, [Some([0x40_0000, 0]), Some([0, 0]), None, None]);
+        assert_eq!(got, [Some([0x40_0000, 0]), Some([0, 0]), Some([0, 0]), None]);
     }
 
     #[test]
