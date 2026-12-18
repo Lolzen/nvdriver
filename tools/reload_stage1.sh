@@ -8,8 +8,10 @@
 # The replacements must be signed with a MOK key (MOK_KEY/MOK_CERT or the usual locations, tools/sign_modules.sh).
 # On a machine without Secure Boot, module.sig_enforce or lockdown, NV_RS_ALLOW_UNSIGNED=1 accepts unsigned modules,
 # unless a published boot entry that loads the installed modules enforces signatures on its command line.
-# NV_RS_EXTRA_ARGS adds module parameters to the nvidia_rs load, split at blanks (for example
-# NV_RS_EXTRA_ARGS="uvm_kchan=1 uvm_r620_faults=2" for the UVM kernel channel and the replayable fault service).
+# NV_RS_EXTRA_ARGS adds module parameters to the nvidia_rs load, split at blanks and newlines (for example
+# NV_RS_EXTRA_ARGS="gsp_route_trace=1" for the GSP route trace from the first open). A parameter this script sets
+# itself (the PCI target, the release selectors, ...) is refused before anything is torn down: the kernel applies a
+# repeated parameter again, so the later value would replace the script's.
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -151,6 +153,21 @@ if [ "${NV_RS_FORM}" = 580 ]; then
     fi
 fi
 read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "${NV_RS_FORM}" "${DRIVER_VER}")"
+# The fixed nvidia_rs parameters of the load below, then the caller's extras: read now, before anything is torn down.
+RS_FIXED_ARGS=(compat_chardev_major=1 uvm_sysfs_compat=1 "pci_target=${PCI_BDF}" runtime_engines=1 "${RELEASE_ARGS[@]}")
+_extra_args="${NV_RS_EXTRA_ARGS:-}"
+read -r -a EXTRA_ARGS <<< "${_extra_args//$'\n'/ }"
+for _extra in "${EXTRA_ARGS[@]}"; do
+    _name="${_extra%%=*}"
+    for _fixed in "${RS_FIXED_ARGS[@]}"; do
+        # the kernel's parameter names treat '-' and '_' alike
+        if [ "${_name//-/_}" = "${_fixed%%=*}" ]; then
+            echo "error: NV_RS_EXTRA_ARGS sets ${_name}, which this script sets itself (${_fixed});" \
+                "refusing to reload" >&2
+            exit 1
+        fi
+    done
+done
 INIT_SYSTEM="$(nv_rs_init_system)"
 DM_SERVICE="$(nv_rs_dm_service "${INIT_SYSTEM}")"
 
@@ -427,14 +444,7 @@ modprobe video || true
 
 # uvm_sysfs_compat: libcuda checks /sys/module/nvidia_uvm/initstate before it opens /dev/nvidia-uvm and otherwise
 # asks nvidia-modprobe -u for the stock module (masked above): without it cuInit fails with 999
-read -r -a EXTRA_ARGS <<< "${NV_RS_EXTRA_ARGS:-}"
-insmod "${RS_KO}" \
-    compat_chardev_major=1 \
-    uvm_sysfs_compat=1 \
-    pci_target="${PCI_BDF}" \
-    runtime_engines=1 \
-    "${RELEASE_ARGS[@]}" \
-    "${EXTRA_ARGS[@]}"
+insmod "${RS_KO}" "${RS_FIXED_ARGS[@]}" "${EXTRA_ARGS[@]}"
 
 bind_nvidia_rs
 
