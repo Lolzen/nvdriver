@@ -120,6 +120,8 @@ jobs:
           sudo mkdir -p /usr/lib/firmware
           bwrap --unshare-all --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
             --symlink usr/lib64 /lib64 /usr/bin/true
+      - name: Check workflow security policy
+        run: python3 tools/check_workflow_policy.py
       - name: unittest discover tests/offline
         run: python3 -m unittest discover -s tests/offline -v
 
