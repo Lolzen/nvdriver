@@ -8,12 +8,11 @@
 # The replacements must be signed with a MOK key (MOK_KEY/MOK_CERT or the usual locations, tools/sign_modules.sh).
 # On a machine without Secure Boot, module.sig_enforce or lockdown, NV_RS_ALLOW_UNSIGNED=1 accepts unsigned modules,
 # unless a published boot entry that loads the installed modules enforces signatures on its command line.
-# NV_RS_EXTRA_ARGS adds module parameters to the nvidia_rs load, split at blanks and newlines (for example
-# NV_RS_EXTRA_ARGS="gsp_route_trace=1" for the GSP route trace from the first open). A parameter this script sets
-# itself (the PCI target, ...) or a selector of the release or GPU path (gsp_abi, ga10x_gsp_rm, driver_version,
-# ga10x_gsp, in every form) is refused before anything is torn down, as is any word that is not a plain name=value:
-# the kernel applies a repeated parameter again, so the later value would replace the script's. If nvidia_rs refuses
-# an extra value, it is loaded once more without the extras, else the removed modules are restored.
+# NV_RS_EXTRA_ARGS adds diagnostic switches to the nvidia_rs load, split at blanks and newlines (for example
+# NV_RS_EXTRA_ARGS="gsp_route_trace=1" for the GSP route trace from the first open). Only the switches in
+# RS_EXTRA_ALLOWED below are taken, each as name=value with 0, 1, Y or N (both are booleans, so the load cannot fail on
+# them): they trace and leave the release, the GPU path and the hardware the script prepared alone. Anything else is
+# refused before anything is torn down.
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -155,32 +154,22 @@ if [ "${NV_RS_FORM}" = 580 ]; then
     fi
 fi
 read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "${NV_RS_FORM}" "${DRIVER_VER}")"
-# The fixed nvidia_rs parameters of the load below, then the caller's extras: read now, before anything is torn down.
-RS_FIXED_ARGS=(compat_chardev_major=1 uvm_sysfs_compat=1 "pci_target=${PCI_BDF}" runtime_engines=1 "${RELEASE_ARGS[@]}")
+# The caller's diagnostic switches, checked now, before anything is torn down.
+RS_EXTRA_ALLOWED=(gsp_route_trace open_trace)
 _extra_args="${NV_RS_EXTRA_ARGS:-}"
 read -r -a EXTRA_ARGS <<< "${_extra_args//$'\n'/ }"
-# Refused names: the fixed ones and every selector of the release and of the GPU path, whatever the form, so the
-# release and interface the module loads with stay the ones the preflight checked (a 580 run must not pick a driver
-# profile, a 615 run must not turn the GA10x path off).
-RS_GUARDED_ARGS=("${RS_FIXED_ARGS[@]}" gsp_abi= ga10x_gsp_rm= driver_version= ga10x_gsp=)
 for _extra in "${EXTRA_ARGS[@]}"; do
-    # Only plain words: a parameter name, optionally `=` and a value, from a closed set of characters. insmod passes
-    # the word on unchanged and the kernel's parser treats more bytes as separators and quotes than bash does (carriage
-    # return, vertical tab, form feed; quotes it removes), so anything else could hide a second or a guarded parameter.
-    if ! [[ "${_extra}" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*(=[A-Za-z0-9_.,:/+-]*)?$ ]]; then
-        echo "error: NV_RS_EXTRA_ARGS word $(printf '%q' "${_extra}") is not a plain name=value word" \
-            "(letters, digits and _ - . , : / +); refusing to reload" >&2
-        exit 1
-    fi
-    _name="${_extra%%=*}"
-    for _fixed in "${RS_GUARDED_ARGS[@]}"; do
-        # the kernel's parameter names treat '-' and '_' alike
-        if [ "${_name//-/_}" = "${_fixed%%=*}" ]; then
-            echo "error: NV_RS_EXTRA_ARGS sets ${_name}, which this script sets or guards itself (${_fixed});" \
-                "refusing to reload" >&2
-            exit 1
+    _ok=0
+    for _allowed in "${RS_EXTRA_ALLOWED[@]}"; do
+        if [[ "${_extra}" =~ ^${_allowed}=[01YNyn]$ ]]; then
+            _ok=1
         fi
     done
+    if [ "${_ok}" -eq 0 ]; then
+        echo "error: NV_RS_EXTRA_ARGS word $(printf '%q' "${_extra}") is not one of the diagnostic switches" \
+            "${RS_EXTRA_ALLOWED[*]} as name=value (0, 1, Y or N); refusing to reload" >&2
+        exit 1
+    fi
 done
 INIT_SYSTEM="$(nv_rs_init_system)"
 DM_SERVICE="$(nv_rs_dm_service "${INIT_SYSTEM}")"
@@ -380,8 +369,7 @@ wait_nvidia_rs_unloadable() {
 rollback_teardown() {
     local reason="$1"
     echo "error: teardown failed (${reason}); restoring removed modules..." >&2
-    # rebinding needs the module: after a failed load there is none, and the other modules are still restored
-    if [ "${UNBOUND_NVIDIA_RS}" -eq 1 ] && [ -e /sys/module/nvidia_rs ] && ! bind_nvidia_rs; then
+    if [ "${UNBOUND_NVIDIA_RS}" -eq 1 ] && ! bind_nvidia_rs; then
         exit 1
     fi
     local i failed=0
@@ -459,15 +447,13 @@ modprobe video || true
 
 # uvm_sysfs_compat: libcuda checks /sys/module/nvidia_uvm/initstate before it opens /dev/nvidia-uvm and otherwise
 # asks nvidia-modprobe -u for the stock module (masked above): without it cuInit fails with 999
-if ! insmod "${RS_KO}" "${RS_FIXED_ARGS[@]}" "${EXTRA_ARGS[@]}"; then
-    # a value the module refuses should not cost the desktop: the checked load without the extras, else the rollback
-    if [ "${#EXTRA_ARGS[@]}" -gt 0 ] && echo "warning: nvidia_rs refused NV_RS_EXTRA_ARGS; loading without them" >&2 &&
-        insmod "${RS_KO}" "${RS_FIXED_ARGS[@]}"; then
-        :
-    else
-        rollback_teardown "insmod nvidia_rs"
-    fi
-fi
+insmod "${RS_KO}" \
+    compat_chardev_major=1 \
+    uvm_sysfs_compat=1 \
+    pci_target="${PCI_BDF}" \
+    runtime_engines=1 \
+    "${RELEASE_ARGS[@]}" \
+    "${EXTRA_ARGS[@]}"
 
 bind_nvidia_rs
 
