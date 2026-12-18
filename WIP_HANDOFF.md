@@ -496,6 +496,14 @@ ungebunden). Zwei Wege:
 - **CodeRabbit stage1-extra-args (2026-12-18):** Zeilenumbrüche als Trenner; Extras vor dem Abbau gelesen, Namen der
   festen Parameter/Release-Selektoren abgelehnt (`-`/`_` gleich). Fix `review/stage1-extra-args-v3` `e310803b`,
   `check/…` `48b4aff3`, Gates laufen; PR-Text Nr. 6 angepasst.
+- **hs-binary-deadline, CodeRabbit Runde 2 (2026-12-18):** Architektur-Finding trifft den Ansatz selbst: GSP-RM hat
+  sich bei EXEC_HS_BINARY schon suspendiert (`wait_processor_suspend` → reset → load → start_cpu → halt →
+  core_resume, gsp_gmc.rs:2003-2058); jede Deadline-Ablehnung mitten im Datensatz (auch vor SEC2-Start) lässt GSP
+  hängen → Transport weg (ENODEV, bei GSP_INIT keine GPU). Stock (`kgspLoadAndExecuteHsBinary_GA102`) hat keine
+  Deadline, nur je Schritt GPU_TIMEOUT_DEFAULT. Einzig sichere Varianten: wie Stock (PR zurückziehen) oder Datensatz
+  außerhalb des RPC-Waits abarbeiten (eigenes, größeres Thema). Empfehlung: PR schließen. Entscheidung Nutzer.
+  stage1-extra-args: `check/` zweimal rot nur `ac_unplug_helpers`; lokal nicht reproduzierbar (kein User-systemd,
+  rc 77).
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
