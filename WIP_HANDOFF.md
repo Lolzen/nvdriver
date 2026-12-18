@@ -533,6 +533,11 @@ ungebunden). Zwei Wege:
   bei nicht einfügbarem Kind + `keeps_internal_child`). Gates laufen, Wächter FF für beide.
   `mirror_gsp_placeholder` hat in master keinen Produktionsaufrufer (nur gpu_tests) → Antwort entsprechend.
   firmware-initfs: initialer PID-Namespace per Inode (`c1bc8e59`), Wächter läuft.
+- **Gruppe 1, Stand Abend 2026-12-18 (alle FF gesetzt):** #1919 `d10d79c3`, boot-refusals `da32f939`,
+  firmware-initfs `7c161d86`, stage1-extra-args `c7fcd3dc` (Erlaubnisliste), free-no-alloc `8c4160ee`
+  (Kinderplatz nach Slab-Hinweis, Listenplatz vor Wachstum), internal-children `61465922`, gsp-route-binapi
+  unverändert, hs-binary-deadline wird geschlossen. Offen: `ac_unplug_helpers` flackert wiederholt (5×) →
+  master-Fix: `validate_all.sh` soll bei FAIL das Schritt-Log ausgeben.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
