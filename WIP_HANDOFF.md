@@ -476,6 +476,11 @@ ungebunden). Zwei Wege:
   behalten), Gate angestoßen. Test-Fix-PR: `review/test-install-stage-ad102-stub` `d10d79c3` (master gemergt,
   Sign-off im Merge), `check/…` `11825bcd`; nach Grün FF von `pr/test-install-stage-ad102-stub`. Gruppe-1-Checks
   liefen noch auf `5f5be83e`; beim Öffnen ggf. derselbe master-Merge über `review/`.
+- **Gruppe-1-Gates mit Test-Fix (2026-12-18):** grün: gsp-route-binapi, ga10x-firmware-initfs; rot nur
+  `validate_all --offline` Schritt `ac_unplug_helpers` (rmapi-internal-children, ga10x-hs-binary-deadline) – derselbe
+  flackernde Test wie 2026-12-17 (`tests/vm/test_ac_unplug_log_helpers.sh`, ~50 sleep/timeout, systemd-Units), ohne
+  Bezug; fehlgeschlagene Jobs neu angestoßen. master-Bereinigung: Test entflackern bzw. `validate_all` das Schritt-Log
+  bei FAIL ausgeben lassen. Test-Fix: `review/…` grün, `check/…` und `review/general` laufen (FF nach Grün).
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
