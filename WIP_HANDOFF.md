@@ -374,6 +374,13 @@ ungebunden). Zwei Wege:
   `connected` – NVKMS bekam das Unplug nie, passt zur fehlenden Subdevice-Action. EDID des VG249Q5A (DP, 1.4, CTA-Ext.)
   unauffällig. Offen: nvd23 unter nvdriver mit `8a74a3e6` (Hinweis: `srcversion` deckt nur die C-Quellen ab, sagt
   nichts über den Rust-Teil). Atomic-Meldung beim startx: nicht in Xorg-/sddm-Logs, nächster Start mit `tee`.
+- **Oops mit `8a74a3e6` (2026-12-18, [HW] nvidia_rs, Nutzer-PC):** beim Laden von nvidia-modeset NULL-Deref in
+  `ReceiveDPIRQEvent` (kworker `nv_rs_rmapi_events_retry_fn` → `KcbQueue::dispatch`), danach Flip-Timeouts
+  („atomic“-Meldungen von nvidia-drm). Ursache: jetzt erreicht GSP-RMs DP_IRQ-Post (eventData 4 B, displayId) NVKMS'
+  Callback; nvdriver übergab bei < 8 B eventData NULL, Stock übergibt immer `rpc_params->eventData`
+  (kernel_gsp.c:632-708). Fix `pr/gsp-post-event-target-v3` `8cd91540`: eventData-Worte allgemein, Zeiger nie NULL
+  (16-B-Puffer). Achtung: die Fixes von 2d (`8a74a3e6`) und 2h (`8cd91540`) gehören bei der Umstrukturierung zusammen
+  (2d allein oopst).
 - **#1848 CodeRabbit (2026-12-18):** „TSG-ID nach unbestätigter Alloc (Timeout) behalten“. Stock 615 tut das nicht:
   `kchangrpapiConstruct_IMPL` gibt bei jedem RPC-Fehler über `failed:` → `kchangrpDestroy` →
   `kfifoChidMgrFreeChannelGroupHwID` die grpID frei; ein NVOC-Ctor-Fehler ruft kein `serverFreeResourceRpcUnderLock`
