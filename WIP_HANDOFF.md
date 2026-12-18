@@ -481,6 +481,11 @@ ungebunden). Zwei Wege:
   flackernde Test wie 2026-12-17 (`tests/vm/test_ac_unplug_log_helpers.sh`, ~50 sleep/timeout, systemd-Units), ohne
   Bezug; fehlgeschlagene Jobs neu angestoßen. master-Bereinigung: Test entflackern bzw. `validate_all` das Schritt-Log
   bei FAIL ausgeben lassen. Test-Fix: `review/…` grün, `check/…` und `review/general` laufen (FF nach Grün).
+- **Gruppe 1 alle Gates grün (Nutzer, 2026-12-18)**; vor dem Öffnen upstream master `0ec167a0` in die 7 Branches
+  gemergt (Sign-off im Merge, FF-Push): boot-refusals `2c216ffd`, firmware-initfs `f76985b7`, hs-binary-deadline
+  `781dd0ee`, gsp-route-binapi `8cd4d9de`, rmapi-free-no-alloc `12963999`, rmapi-internal-children `92737330`,
+  stage1-extra-args `486353eb` (Delta zu den Checks: nur 3 CI/Doku-Commits von upstream). Test-Fix-PR auf `d10d79c3`.
+  Bereit zum Öffnen (Nutzer), Texte `wip/pr-texts-group1.md`.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
