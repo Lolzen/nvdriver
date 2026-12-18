@@ -1645,9 +1645,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                 {
                     continue;
                 }
-                // Room was held for every granted child, so a slot is free; without one the child is destroyed
-                // rather than left without a record.
-                let Some(child_slot) = self.resources.iter().position(Option::is_none) else {
+                // Room was held for every granted child, so a slot after the hint is free; without one the child is
+                // destroyed rather than left without a record.
+                let Some(child_slot) = self.resources.alloc_slot() else {
                     objects.destruct(&child);
                     continue;
                 };
@@ -1675,8 +1675,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             // Room was held for every granted child; a class without a record (no constructor asks for one) or a
             // slot gone missing is not skipped: the new object and the children inserted so far are freed again,
             // its destructor undoing what the constructor did, and the allocation fails.
-            let child =
-                resources::lookup(*class).zip(self.resources.iter().position(Option::is_none));
+            let child = resources::lookup(*class).zip(self.resources.alloc_slot());
             let Some((descriptor, child_slot)) = child else {
                 self.build_free_order(request.root, Some(slot), objects);
                 self.destroy_listed(Some(slot), objects);
@@ -1702,30 +1701,25 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         status::OK
     }
 
-    /// Holds room for the internal children of the constructor about to run, the new object's own slot (taken, still
-    /// empty) aside: empty table slots, and the pending-free list for as many entries as the table then has slots
-    /// (the invariant of [`Self::alloc_resource_slot`]). All or nothing: [`INTERNAL_PER_REQUEST`] children (the most
-    /// one constructor asks for) when that room is held, else 0, so a constructor that needs none is never refused for
-    /// want of it. A constructor is therefore either granted every child it asks for or refused at its first request,
-    /// before it has changed any existing object on the strength of an earlier grant (a channel that turned an
-    /// existing group legacy with two shares and was then refused its physical channel would leave the group holding
-    /// shares nobody recorded).
+    /// Holds room for the internal children of the constructor about to run: [`INTERNAL_PER_REQUEST`] empty table slots
+    /// after the slab's free hint (the ones `alloc_slot` takes next, without growing), and the pending-free list for as
+    /// many entries as the table then has slots (the invariant of [`Self::alloc_resource_slot`]). The list room for the
+    /// table as it will be is taken first, so the table grows only with its list room held and a failure changes
+    /// nothing later allocations depend on. All or nothing: `INTERNAL_PER_REQUEST` children (the most one constructor
+    /// asks for) when that room is held, else 0, so a constructor that needs none is never refused for want of it.
+    /// A constructor is therefore either granted every child it asks for or refused at its first request, before it has
+    /// changed any existing object on the strength of an earlier grant (a channel that turned an existing group legacy
+    /// with two shares and was then refused its physical channel would leave the group holding shares nobody recorded).
     fn reserve_internal_children(&mut self) -> usize {
-        // Best effort: a capped or exhausted table keeps the empty slots it has.
-        let _ = self.resources.reserve_extra(INTERNAL_PER_REQUEST + 1);
-        if !self.order.reserve_total(self.resources.len()) {
+        let need = INTERNAL_PER_REQUEST;
+        let grow = need - self.resources.free_after_hint(need);
+        if !self.order.reserve_total(self.resources.len() + grow) {
             return 0;
         }
-        let empty = self
-            .resources
-            .iter()
-            .filter(|entry| entry.is_none())
-            .count();
-        if empty > INTERNAL_PER_REQUEST {
-            INTERNAL_PER_REQUEST
-        } else {
-            0
+        if !self.resources.grow_after_hint(need) {
+            return 0;
         }
+        need
     }
 
     /// Inserts a lightweight mirror `Resource` for an object that GSP-RM already allocated
