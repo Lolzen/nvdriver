@@ -361,6 +361,18 @@ ungebunden). Zwei Wege:
   `subdevice_gpu`: Mirror, sonst `node.classes` (Kind Subdevice), gemergt in `wip-rebase3` (`41451921`), Gates
   angestoßen. Nebenbei: die Trace-Zeile „subdevice actions on“ zählt auch Display-Actions (irreführend, aufräumen).
   Nächster Lauf nach grünem Gate: bauen, `nvstartx`, `nvd23`.
+  **nvd23 mit `dab85271` (2026-12-18): unverändert.** Die Annahme „kein Mirror“ war falsch: Subdevice `0x10002` hat
+  einen (BUS_GET_INFO geht an GSP-RM), NVKMS meldet keinen „Failed to register display hotplug handler“. Echte Ursache:
+  `2e06117d` (v3-2d) trug die Action in `post()` ein, das für eine von `pre()` an GSP-RM weitergeleitete Control nie
+  läuft (rmapi_node kehrt bei `pre() == Some` zurück); damit wurde **keine** Subdevice-Action je eingetragen. v2
+  (`b7e29455`, `wip-stuff2`) trug sie in `pre()` direkt nach der GSP-RM-Antwort ein – beim v3-Port verschoben.
+  Fix `pr/gsp-rc-clients-v3` `8a74a3e6`: Eintrag in `pre()` nach `route_control_copyback` (Stock-Reihenfolge,
+  `subdeviceCtrlCmdEventSetNotification_IMPL`), `d694ab7c`/`subdevice_gpu` zurückgenommen; in `wip-rebase3` `ac55ab11`.
+  Gates: `pr/gsp-rc-clients-v3` 50200860201, `wip-rebase3` 50200863123.
+- **#1848 CodeRabbit (2026-12-18):** „TSG-ID nach unbestätigter Alloc (Timeout) behalten“. Stock 615 tut das nicht:
+  `kchangrpapiConstruct_IMPL` gibt bei jedem RPC-Fehler über `failed:` → `kchangrpDestroy` →
+  `kfifoChidMgrFreeChannelGroupHwID` die grpID frei; ein NVOC-Ctor-Fehler ruft kein `serverFreeResourceRpcUnderLock`
+  (kein RPC_FREE). Antwort mit Stock-Paritätsbegründung an den Nutzer gegeben, kein Code-Change.
   Gate `wip-rebase3` `f75e7dff` war rot nur in `ac_unplug_helpers` (`validate_all --offline`), ohne Bezug zu den
   Änderungen (nur `ga10x_scrub.rs`, `uvm_kchan.rs`, Handoff seit dem grünen `c9c51e02`); Re-Run zugunsten des neuen
   Laufs abgebrochen.
