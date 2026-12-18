@@ -337,12 +337,7 @@ impl<T, const CAP: usize, A: RmAlloc> Slab<T, CAP, A> {
         let len = self.slots.as_slice().len();
         let hint = self.free_hint.min(len);
         self.since_search += 1;
-        if let Some(rel) = self.slots.as_slice()[hint..]
-            .iter()
-            .position(Option::is_none)
-        {
-            let idx = hint + rel;
-            self.free_hint = idx + 1;
+        if let Some(idx) = self.free_from(hint) {
             return Some(idx);
         }
         // Slots that were cleared in place (`*slot = None`) are behind the hint. Looking for them costs up to `len`, so
@@ -404,6 +399,22 @@ impl<T, const CAP: usize, A: RmAlloc> Slab<T, CAP, A> {
     pub fn insert(&mut self, value: T) -> Option<usize> {
         let idx = self.alloc_slot()?;
         self.slots.as_mut_slice()[idx] = Some(value);
+        Some(idx)
+    }
+
+    /// A free slot among the existing ones, never growing the slab (the hint first, then behind it).
+    pub fn alloc_slot_in_place(&mut self) -> Option<usize> {
+        let hint = self.free_hint.min(self.slots.as_slice().len());
+        self.free_from(hint).or_else(|| self.free_before(hint))
+    }
+
+    /// The first free slot at or after `hint`, which then moves past it.
+    fn free_from(&mut self, hint: usize) -> Option<usize> {
+        let rel = self.slots.as_slice()[hint..]
+            .iter()
+            .position(Option::is_none)?;
+        let idx = hint + rel;
+        self.free_hint = idx + 1;
         Some(idx)
     }
 
@@ -792,5 +803,18 @@ mod tests {
         capped.insert(0).unwrap();
         assert!(!capped.grow_after_hint(4));
         assert_eq!((capped.len(), capped.free_after_hint(4)), (3, 2));
+    }
+
+    #[test]
+    fn alloc_slot_in_place_never_grows() {
+        let mut slab: Slab<u32> = Slab::new();
+        for value in 0..4 {
+            slab.insert(value).unwrap();
+        }
+        assert_eq!(slab.alloc_slot_in_place(), None);
+        assert_eq!(slab.len(), 4);
+        slab.clear_slot(1);
+        assert_eq!(slab.alloc_slot_in_place(), Some(1));
+        assert_eq!(slab.len(), 4);
     }
 }

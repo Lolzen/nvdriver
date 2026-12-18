@@ -1729,14 +1729,18 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
     /// A free slot for a new resource, with room in the pending-free list for as many entries as the resource table
     /// then has slots (the list only grows; `build_free_order` clears it without freeing). A pending-free list holds each live resource at most once, so every later free (a subtree, a
     /// client) builds its whole list without allocating: stock prepends list nodes that already exist and its free
-    /// cannot omit one for want of memory, and neither can this one. `None` (the allocation fails with
-    /// `NV_ERR_INSUFFICIENT_RESOURCES`, as for a full table) when either cannot be had; the slot stays empty.
+    /// cannot omit one for want of memory, and neither can this one. The list room is taken before the table may grow
+    /// (`alloc_slot` appends at most one slot), so the table never gets longer than its list covers; without room for
+    /// one more, an empty slot the list already covers is still taken. `None` (the allocation fails with
+    /// `NV_ERR_INSUFFICIENT_RESOURCES`, as for a full table) when neither can be had; nothing changes then.
     fn alloc_resource_slot(&mut self) -> Option<usize> {
-        let slot = self.resources.alloc_slot()?;
+        if self.order.reserve_total(self.resources.len() + 1) {
+            return self.resources.alloc_slot();
+        }
         if !self.order.reserve_total(self.resources.len()) {
             return None;
         }
-        Some(slot)
+        self.resources.alloc_slot_in_place()
     }
 
     fn list_len(&self) -> usize {
