@@ -451,6 +451,13 @@ ungebunden). Zwei Wege:
   vorerst weiter der RM-Node-Lock (dokumentierte Abweichung wie 7a), Lock-Split später eigener Schritt.
 - **Nutzer (2026-12-18): Managed-Stack/Modus 3 zurückgestellt**, bis #1556 (bzw. der angekündigte S4–S7-Stack)
   sichtbar ist. Fokus jetzt: Schluss-Review der fertigen v3-Branches (2.6) → kleine, geordnete PRs.
+- **Schluss-Review Gruppe 1 (kleine Einzelfixes, 2026-12-18):** 8 Branches gegen upstream master `5f5be83e`
+  (44 Commits weiter): alle konfliktfrei, nichts davon upstream, upstream-Änderungen an denselben Dateien sind andere
+  Themen. `check/<name>-v3` = upstream master + `review/general` + PR-Kopf, volle Gates angestoßen.
+  Befunde: (1) **keiner der Commits hat Sign-off** (vor der Erlaubnis entstanden) → Umschreiben nötig (Force-Push auf
+  noch nicht eingereichte `pr/*-v3`, Freigabe Nutzer); (2) `pr/rm-share-v3` ist #1206 von **Will Sparks** gesquasht,
+  Autorschaft fehlt im Commit → Autor wiederherstellen/Co-authored-by; #1206 ist sein offener PR (Abstimmung);
+  (3) `pr/ga10x-gmcapi-boot-v3` = ältere Bündelung von boot-refusals + hs-binary-deadline → verwerfen.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
