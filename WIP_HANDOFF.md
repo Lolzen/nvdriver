@@ -449,6 +449,8 @@ ungebunden). Zwei Wege:
   `SysmemPageTree`, eager Sysmem) statt `MANAGED_RANGES`; 7b-2 Non-Replayable-Shadow (`r620_nonreplay`, Voraussetzung
   von `tree_ready`); 7b-3 S4b lazy (Modus 2) + `uvm_r620_faults=3` `service_fault`; danach S5/S6. Service-Lock
   vorerst weiter der RM-Node-Lock (dokumentierte Abweichung wie 7a), Lock-Split später eigener Schritt.
+- **Nutzer (2026-12-18): Managed-Stack/Modus 3 zurückgestellt**, bis #1556 (bzw. der angekündigte S4–S7-Stack)
+  sichtbar ist. Fokus jetzt: Schluss-Review der fertigen v3-Branches (2.6) → kleine, geordnete PRs.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
