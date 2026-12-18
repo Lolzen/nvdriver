@@ -1522,6 +1522,11 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let Some(slot) = self.alloc_resource_slot() else {
             return status::INSUFFICIENT_RESOURCES;
         };
+        // Room in the pending-free list for the internal children the constructor may be granted, taken before it
+        // runs: once it succeeds, every granted child is inserted (`Scope::internal`), never left out for want of room.
+        if !self.order.reserve_total(self.resources.len() + INTERNAL_PER_REQUEST) {
+            return status::INSUFFICIENT_RESOURCES;
+        }
         let resource = Resource {
             instance_id: 0,
             client: request.root,
