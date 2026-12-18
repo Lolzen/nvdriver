@@ -458,6 +458,14 @@ ungebunden). Zwei Wege:
   noch nicht eingereichte `pr/*-v3`, Freigabe Nutzer); (2) `pr/rm-share-v3` ist #1206 von **Will Sparks** gesquasht,
   Autorschaft fehlt im Commit → Autor wiederherstellen/Co-authored-by; #1206 ist sein offener PR (Abstimmung);
   (3) `pr/ga10x-gmcapi-boot-v3` = ältere Bündelung von boot-refusals + hs-binary-deadline → verwerfen.
+- **Gruppe 1, Nutzerentscheide (2026-12-18):** (1) Force-Push erlaubt → 7 Branches mit Sign-off neu signiert (Bäume
+  byte-gleich, `--force-with-lease`): boot-refusals `b88f4468`, firmware-initfs `f92c9c31`, hs-binary-deadline
+  `7d450d82`, gsp-route-binapi `cdaaa908`, rmapi-free-no-alloc `bc766960`, rmapi-internal-children `03667520`,
+  stage1-extra-args `8a1509ae`. Ein zweiter Force-Push (Beispielzeile im stage1-Commit) wurde vom Klassifikator
+  geblockt → bleibt, PR-Text nennt `gsp_route_trace=1`. (2) `pr/rm-share-v3` wartet: wenn er unser einziger offener
+  Fix-PR ist und #1206 noch offen, als Stack auf #1206 (Draft) einreichen, sobald #1206 gemergt ist; Autor Will Sparks
+  dann wiederherstellen. (3) `pr/ga10x-gmcapi-boot-v3` verworfen. PR-Texte: `wip/pr-texts-group1.md`
+  (Reihenfolge: 1–6 unabhängig, 7 internal-children nach 5). Gates `check/*-v3` laufen (rm-share abgebrochen).
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
