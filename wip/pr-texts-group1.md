@@ -199,14 +199,14 @@ model-family: Claude
 
 ## 6. `pr/stage1-extra-args-v3`
 
-**Titel:** `[TOOLS] desktop: Stage 1 reload takes extra nvidia_rs parameters (NV_RS_EXTRA_ARGS)`
+**Titel:** `[TOOLS] desktop: Stage 1 reload takes diagnostic trace switches (NV_RS_EXTRA_ARGS)`
 
 ```markdown
 ## Summary
 
-`tools/reload_stage1.sh` passes `NV_RS_EXTRA_ARGS` (split at blanks and newlines) to the `insmod` of `nvidia_rs.ko`. For example `NV_RS_EXTRA_ARGS="gsp_route_trace=1"` loads the module with the GSP route trace on from the first open, which a later write to the parameter cannot capture. The diagnostic scripts pass their test parameters this way.
+`tools/reload_stage1.sh` passes the diagnostic switches in `NV_RS_EXTRA_ARGS` (split at blanks and newlines) to the `insmod` of `nvidia_rs.ko`, for example `NV_RS_EXTRA_ARGS="gsp_route_trace=1"` for the GSP route trace from the first open, which a later write to the parameter cannot capture.
 
-The kernel applies a repeated module parameter again, so an extra could replace a value the script sets (`pci_target=` would make the bind fail with the display manager already stopped). The extras are therefore read before anything is torn down, and one naming a parameter the script sets itself (the fixed ones and the release selectors; `-` and `_` alike) ends the script there with an error.
+Only an allow list is taken (`RS_EXTRA_ALLOWED`: the boolean trace switches `gsp_route_trace` and `open_trace`, each as `name=value` with `0`, `1`, `Y` or `N`), checked before anything is torn down; anything else is refused there. These switches cannot make the load fail and change neither the release, the GPU path nor other hardware, so the load and its rollback stay as they are. A switch a later change needs is added to the list with that change.
 
 ## Provenance & Clean-Room Parity
 

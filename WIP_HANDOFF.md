@@ -522,6 +522,11 @@ ungebunden). Zwei Wege:
   `fb39deed`; stage1 Release-Selektoren immer geschützt + Anführungszeichen/Backslash abgelehnt `35965a5e`;
   firmware-initfs O_NONBLOCK, `firmware_class.path` nur von sysfs (SYSFS_MAGIC, Rückfall auf Aufrufer-/sys), Python
   „unbekannt“ statt Aufrufer-Wert `601da347`. Ein Wächter (`ffwatch.sh`) setzt alle drei FFs bei Grün.
+- **stage1-extra-args umgebaut (2026-12-18):** Sperrliste → Erlaubnisliste `RS_EXTRA_ALLOWED=(gsp_route_trace
+  open_trace)`, Wert 0/1/Y/N, vor dem Abbau geprüft; Retry/Rollback-Änderungen zurückgenommen (Laden wie master).
+  `review/…` `c7fcd3dc`, Gates laufen, Wächter FF. **Folge für wip-rebase3/7a:** nvdiag nutzt
+  `uvm_kchan=1 uvm_r620_faults=2` über NV_RS_EXTRA_ARGS → 7a-Branches müssen ihre Schalter in RS_EXTRA_ALLOWED
+  eintragen, bevor dieser Stand nach wip-rebase3 kommt. PR-Titel Nr. 6 geändert.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
