@@ -92,3 +92,12 @@ Spalte nennt den alten Stand als Verweis.
 - Trace: `notify action c1d00000 10002 2 1` (Subdevice-Action REPEAT für HOTPLUG, 8×), CALLBACK_EX-Läufe für
   Hotplug (`1000e`, 2 Worte, z. B. Maske 0x1000) und DP_IRQ (`1000f`, 1 Wort, displayId 0x1000). Kein Oops, keine
   Flip-Timeouts; taint vorher/nachher unverändert (12288).
+
+## v3-7a-3 Instanztabelle auf der Karte, 2026-12-18 [HW]
+
+- Build `1f2840ce` (7a-3 `1dbb0bd7` in `wip-rebase3`; danach nur Bericht/Handoff), RTX 4090, nvr28
+  (`uvm_kchan=1 uvm_r620_faults=2`).
+- Ungültiger Zugriff auf 0x100000–0x103000: alle 28 Faults mit **Cancel-VA** (kind 1) im VA-Space
+  `0x5ea208001` = PDB 0x5ea208000 **im VRAM** (Bit 0 = Vid) – Kanal über die Instanztabelle gefunden. Vor 7a-3:
+  Cancel-Global je Instanz. Danach Xid 31 (FAULT_PDE, GPC4) wie bei Stock; `fault_check` PASS (ILLEGAL_ADDRESS in
+  0,01 s, neuer Prozess danach rc 0), `cuda_basic` rc 0, kein Oops, taint unverändert.

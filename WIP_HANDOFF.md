@@ -434,7 +434,7 @@ ungebunden). Zwei Wege:
   `va_space_key` der UVM-Baumwurzel (Adresse | Bit 0 = Vid). Raus: `release_channel` (UVM), `chan_release` (RM
   frei zuerst), Baum-Ende (`remove_pdb`); bei GR danach `buffer_flush` (uvm_va_space.c:2043-2068). Modell:
   `PDB_APERTURE` fest Sys ersetzt durch `va_space_key`/`va_space_pdb`, `remove_pdb` → `(n, gr)`. Gates angestoßen.
-  Kartentest danach: `nvr28` (erwartet: Fault-Cancel jetzt „Va“ statt „Global“ im klog, `fault_check` PASS).
+  **Kartentest ☑ (nvr28, 2026-12-18):** Cancel-VA im VRAM-PDB 0x5ea208000, `fault_check` PASS (WIP_EVIDENCE).
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
