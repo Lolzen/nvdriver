@@ -368,7 +368,7 @@ ungebunden). Zwei Wege:
   (`b7e29455`, `wip-stuff2`) trug sie in `pre()` direkt nach der GSP-RM-Antwort ein – beim v3-Port verschoben.
   Fix `pr/gsp-rc-clients-v3` `8a74a3e6`: Eintrag in `pre()` nach `route_control_copyback` (Stock-Reihenfolge,
   `subdeviceCtrlCmdEventSetNotification_IMPL`), `d694ab7c`/`subdevice_gpu` zurückgenommen; in `wip-rebase3` `ac55ab11`.
-  Gates: `pr/gsp-rc-clients-v3` 50200860201 **grün**, `wip-rebase3` 50200863123 (läuft).
+  Gates: `pr/gsp-rc-clients-v3` 50200860201 **grün**, `wip-rebase3` 50200863123 **grün**. nvd23 von 02:16 lief noch auf `dab85271` (Modul 02:14, ohne Fix): unverändert, nur Action `10013`; „atomic“-Fehler beim startx nicht im dmesg (Xorg-seitig, Text vom Nutzer erfragt).
 - **#1848 CodeRabbit (2026-12-18):** „TSG-ID nach unbestätigter Alloc (Timeout) behalten“. Stock 615 tut das nicht:
   `kchangrpapiConstruct_IMPL` gibt bei jedem RPC-Fehler über `failed:` → `kchangrpDestroy` →
   `kfifoChidMgrFreeChannelGroupHwID` die grpID frei; ein NVOC-Ctor-Fehler ruft kein `serverFreeResourceRpcUnderLock`
