@@ -60,9 +60,9 @@ model-family: Claude
 
 A caller in another root (container, chroot) or a relative `firmware_class.path` could therefore miss images the loader reads, and `auto` fell back to 580.
 
-The lookup now follows the loader: under `scoped_with_init_fs()` with `kern_path()` where the kernel exports `userspace_init_fs` and defines the macro, else `vfs_path_lookup()` from `userspace_init_fs`'s root, else from `init_task.fs`'s root. The compat probe `NV_RS_HAVE_USERSPACE_INIT_FS` checks the declaration in `fs_struct.h` and the export in `Module.symvers`.
+The lookup now opens each candidate as the loader does: `filp_open()` under `scoped_with_init_fs()` where the kernel exports `userspace_init_fs` and defines the macro, else `file_open_root()` on `userspace_init_fs`'s root, else on `init_task.fs`'s root (the loader's own calls; `file_open_root()` takes a `struct path` from 5.15 on); a regular file is present. `firmware_class.path` itself is read through the same open, in the loader's view, not through the caller's `/sys`. The compat probe `NV_RS_HAVE_USERSPACE_INIT_FS` checks the declaration in `fs_struct.h` and the export in `Module.symvers`.
 
-`tools/live_control_test.py` predicted the answer from its own root. It now resolves each candidate inside `/proc/1/root` with `openat2(RESOLVE_IN_ROOT)`, and joins a relative `firmware_class.path` to init's working directory on 7.3 and later. When it cannot reproduce the lookup it answers "unknown".
+`tools/live_control_test.py` predicted the answer from its own root. It now resolves each candidate inside `/proc/1/root` with `openat2(RESOLVE_IN_ROOT)`, reads `firmware_class.path` there, and joins a relative one to init's working directory on 7.3 and later. When it cannot reproduce part of the lookup, an image found elsewhere still decides; otherwise it answers "unknown", and a version check left with more than one candidate is reported as indeterminate (carried apart from a verified pass by `run_live_control.py`).
 
 ## Provenance & Clean-Room Parity
 

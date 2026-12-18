@@ -507,6 +507,11 @@ ungebunden). Zwei Wege:
 - **Nutzer (2026-12-18): hs-binary-deadline-PR schließen, Stock-Verhalten behalten.** In `wip-rebase3` per Revert von
   `14906d55` zurückgenommen (Gate angestoßen). `pr/ga10x-hs-binary-deadline-v3`/`review/…` bleiben als Referenz.
   PR-Text Nr. 3 entfällt. Möglicher späterer Ansatz (eigenes Thema): EXEC_HS_BINARY außerhalb des RPC-Waits.
+- **CodeRabbit firmware-initfs (2026-12-18):** `vfs_path_lookup` (privat bis 6.6) → `file_open_root()` (wie der
+  Loader, ab 5.15 mit `struct path`), Öffnen + S_ISREG; `firmware_class.path` im Loader-Blick gelesen; Doku relative
+  Pfade ab 7.3; Live-Test: Standardverzeichnisse entscheiden trotz unbekanntem cwd, mehrdeutige Versionsprüfung als
+  „indeterminate“ gemeldet (auch in run_live_control). `review/ga10x-firmware-initfs-v3` `2f03ec98`, `check/…`
+  `2ba9b45b`, Gates laufen; PR-Text Nr. 2 angepasst.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
