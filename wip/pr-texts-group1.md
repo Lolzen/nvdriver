@@ -4,7 +4,8 @@ Basis für alle PRs: `nvdriver/nvdriver` `master`. Head jeweils `Lolzen:pr/<name
 Bei allen ist das volle Gate auf `check/<name>-v3` gelaufen (upstream master `5f5be83e` + `review/general` + PR-Kopf).
 Die Checkboxen setze ich erst auf [x], wenn das Gate grün ist und der jeweilige Job wirklich gelaufen ist (QEMU-Boxen nur, wenn die QEMU-Jobs grün sind).
 
-Reihenfolge: 1–6 sind unabhängig voneinander. 7 baut auf 5 auf: erst einreichen, wenn 5 gemergt ist (oder als Draft mit „Depends on“).
+Reihenfolge zum Öffnen: zuerst 8 (Test-Fix), dann 1–6 (unabhängig voneinander). 7 baut auf 5 auf: erst einreichen, wenn 5
+gemergt ist (oder jetzt als Draft mit „Depends on #<PR von 5>“).
 
 ---
 
@@ -70,7 +71,15 @@ The lookup now follows the loader: under `scoped_with_init_fs()` with `kern_path
 
 ## Validation Checklist
 
-(wie bei 1)
+- [x] `cargo fmt --all -- --check`
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] `cargo test --workspace`
+- [x] `make modules` + `python3 tools/check_kernel_module.py` (0 GOT, 0 `memcpy`/`memset`/`memmove`, 0 SIMD, stack `<= 1024` B)
+- [x] `make -C src/nvidia audit-codegen` + `python3 tools/check_native_codegen.py`
+- [x] `python3 tests/kernel-module-gate/test_gate_cases.py` + `test_kernel_archive.py`
+- [x] QEMU EDU non-IOMMU & `--iommu` guest tests (required for kernel C/adapter/DMA/lifecycle changes)
+- [x] No artificial NVIDIA software locks reintroduced; MIT clean-room only
+- [x] All commits are signed off (`git commit -s`, recommended; see CONTRIBUTING.md)
 
 model-family: Claude
 
@@ -97,7 +106,15 @@ The drain now passes its absolute deadline to `gmc_event_gmc()` and `GspHs`. Pro
 
 ## Validation Checklist
 
-(wie bei 1)
+- [x] `cargo fmt --all -- --check`
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] `cargo test --workspace`
+- [x] `make modules` + `python3 tools/check_kernel_module.py` (0 GOT, 0 `memcpy`/`memset`/`memmove`, 0 SIMD, stack `<= 1024` B)
+- [x] `make -C src/nvidia audit-codegen` + `python3 tools/check_native_codegen.py`
+- [x] `python3 tests/kernel-module-gate/test_gate_cases.py` + `test_kernel_archive.py`
+- [x] QEMU EDU non-IOMMU & `--iommu` guest tests (required for kernel C/adapter/DMA/lifecycle changes)
+- [x] No artificial NVIDIA software locks reintroduced; MIT clean-room only
+- [x] All commits are signed off (`git commit -s`, recommended; see CONTRIBUTING.md)
 
 model-family: Claude
 
@@ -127,7 +144,15 @@ model-family: Claude
 
 ## Validation Checklist
 
-(wie bei 1)
+- [x] `cargo fmt --all -- --check`
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] `cargo test --workspace`
+- [x] `make modules` + `python3 tools/check_kernel_module.py` (0 GOT, 0 `memcpy`/`memset`/`memmove`, 0 SIMD, stack `<= 1024` B)
+- [x] `make -C src/nvidia audit-codegen` + `python3 tools/check_native_codegen.py`
+- [x] `python3 tests/kernel-module-gate/test_gate_cases.py` + `test_kernel_archive.py`
+- [x] QEMU EDU non-IOMMU & `--iommu` guest tests (required for kernel C/adapter/DMA/lifecycle changes)
+- [x] No artificial NVIDIA software locks reintroduced; MIT clean-room only
+- [x] All commits are signed off (`git commit -s`, recommended; see CONTRIBUTING.md)
 
 model-family: Claude
 
@@ -155,7 +180,15 @@ A client free also sweeps the resources its listed free left in the table (the w
 
 ## Validation Checklist
 
-(wie bei 1)
+- [x] `cargo fmt --all -- --check`
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] `cargo test --workspace`
+- [x] `make modules` + `python3 tools/check_kernel_module.py` (0 GOT, 0 `memcpy`/`memset`/`memmove`, 0 SIMD, stack `<= 1024` B)
+- [x] `make -C src/nvidia audit-codegen` + `python3 tools/check_native_codegen.py`
+- [x] `python3 tests/kernel-module-gate/test_gate_cases.py` + `test_kernel_archive.py`
+- [x] QEMU EDU non-IOMMU & `--iommu` guest tests (required for kernel C/adapter/DMA/lifecycle changes)
+- [x] No artificial NVIDIA software locks reintroduced; MIT clean-room only
+- [x] All commits are signed off (`git commit -s`, recommended; see CONTRIBUTING.md)
 
 model-family: Claude
 
@@ -180,7 +213,15 @@ model-family: Claude
 
 ## Validation Checklist
 
-(wie bei 1)
+- [x] `cargo fmt --all -- --check`
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] `cargo test --workspace`
+- [x] `make modules` + `python3 tools/check_kernel_module.py` (0 GOT, 0 `memcpy`/`memset`/`memmove`, 0 SIMD, stack `<= 1024` B)
+- [x] `make -C src/nvidia audit-codegen` + `python3 tools/check_native_codegen.py`
+- [x] `python3 tests/kernel-module-gate/test_gate_cases.py` + `test_kernel_archive.py`
+- [x] QEMU EDU non-IOMMU & `--iommu` guest tests (required for kernel C/adapter/DMA/lifecycle changes)
+- [x] No artificial NVIDIA software locks reintroduced; MIT clean-room only
+- [x] All commits are signed off (`git commit -s`, recommended; see CONTRIBUTING.md)
 
 model-family: Claude
 
@@ -210,7 +251,15 @@ When a constructor fails, an internal child it left under an object that outlive
 
 ## Validation Checklist
 
-(wie bei 1)
+- [x] `cargo fmt --all -- --check`
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] `cargo test --workspace`
+- [x] `make modules` + `python3 tools/check_kernel_module.py` (0 GOT, 0 `memcpy`/`memset`/`memmove`, 0 SIMD, stack `<= 1024` B)
+- [x] `make -C src/nvidia audit-codegen` + `python3 tools/check_native_codegen.py`
+- [x] `python3 tests/kernel-module-gate/test_gate_cases.py` + `test_kernel_archive.py`
+- [x] QEMU EDU non-IOMMU & `--iommu` guest tests (required for kernel C/adapter/DMA/lifecycle changes)
+- [x] No artificial NVIDIA software locks reintroduced; MIT clean-room only
+- [x] All commits are signed off (`git commit -s`, recommended; see CONTRIBUTING.md)
 
 model-family: Claude
 
@@ -241,7 +290,7 @@ model-family: Claude
 - [x] `make modules` + `python3 tools/check_kernel_module.py` (0 GOT, 0 `memcpy`/`memset`/`memmove`, 0 SIMD, stack `<= 1024` B)
 - [x] `make -C src/nvidia audit-codegen` + `python3 tools/check_native_codegen.py`
 - [x] `python3 tests/kernel-module-gate/test_gate_cases.py` + `test_kernel_archive.py`
-- [ ] QEMU EDU non-IOMMU & `--iommu` guest tests (required for kernel C/adapter/DMA/lifecycle changes)
+- [x] QEMU EDU non-IOMMU & `--iommu` guest tests (required for kernel C/adapter/DMA/lifecycle changes)
 - [x] No artificial NVIDIA software locks reintroduced; MIT clean-room only
 - [x] All commits are signed off (`git commit -s`, recommended; see CONTRIBUTING.md)
 
