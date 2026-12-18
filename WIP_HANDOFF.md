@@ -443,6 +443,12 @@ ungebunden). Zwei Wege:
   den Kernel sind da: `uvm_push::tlb_invalidate_va` (Stock `tlb_batch_flush_invalidate_per_va`, depth 4 für 4 KiB,
   Membar NONE), `map_page_4k_in`, Volta-`ManagedFaultMapper`. Entscheidung Nutzer: A) master-treu `managed`-Modell
   anbinden (Modus 1 eager-Blöcke, dann S4b lazy + Modus 3), B) Abkürzung auf `MANAGED_RANGES` (widerspricht dem Modell).
+- **Nutzer: Weg A (2026-12-18).** Bauplan aus `lock_order.rs` (master): eigener 13-Lock-Stack (`managed_sem`,
+  64 Block-Mutexe, `pt_mutex`, kchan-Producer, Fault-IRQ …), Servicer ohne RM-Node-Lock. Vorschlag Schritte:
+  7b-1 `uvm_managed`-Parameter + Modus 1 (Block-Tabelle, `managed::map_window` über `WindowTables` auf
+  `SysmemPageTree`, eager Sysmem) statt `MANAGED_RANGES`; 7b-2 Non-Replayable-Shadow (`r620_nonreplay`, Voraussetzung
+  von `tree_ready`); 7b-3 S4b lazy (Modus 2) + `uvm_r620_faults=3` `service_fault`; danach S5/S6. Service-Lock
+  vorerst weiter der RM-Node-Lock (dokumentierte Abweichung wie 7a), Lock-Split später eigener Schritt.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
