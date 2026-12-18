@@ -83,3 +83,12 @@ Spalte nennt den alten Stand als Verweis.
 - **[OFF] Gates angestoßen** (Ergebnis meldet der Nutzer): `pr/ga10x-firmware-initfs-v3` `55325492`,
   `pr/ga10x-hs-binary-deadline-v3` `0c1a56e9`, `pr/ga10x-boot-refusals-v3` `ec84bee5`, `pr/gsp-route-binapi-v3`
   `e18368cd`.
+
+## Hotplug DP-2 (VG249Q5A) unter nvdriver 615, 2026-12-18 [HW]
+
+- Build `wip-rebase3` `9ec1ed0e` (Fixes `8a74a3e6` v3-2d + `8cd91540` v3-2h), RTX 4090, nvdiag 23.
+- Strom aus: DP-2 `disconnected`; Strom an: `connected`, Bild ohne xrandr (j); DPMS an: Bild ohne xrandr (j).
+  Gleich wie die Stock-Referenz (nvd23-stock, gleicher Tag).
+- Trace: `notify action c1d00000 10002 2 1` (Subdevice-Action REPEAT für HOTPLUG, 8×), CALLBACK_EX-Läufe für
+  Hotplug (`1000e`, 2 Worte, z. B. Maske 0x1000) und DP_IRQ (`1000f`, 1 Wort, displayId 0x1000). Kein Oops, keine
+  Flip-Timeouts; taint vorher/nachher unverändert (12288).

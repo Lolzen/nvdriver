@@ -381,6 +381,8 @@ ungebunden). Zwei Wege:
   (kernel_gsp.c:632-708). Fix `pr/gsp-post-event-target-v3` `8cd91540`: eventData-Worte allgemein, Zeiger nie NULL
   (16-B-Puffer). Achtung: die Fixes von 2d (`8a74a3e6`) und 2h (`8cd91540`) gehören bei der Umstrukturierung zusammen
   (2d allein oopst).
+- **Hotplug DP-2 gelöst ☑ (2026-12-18, nvd23 auf `9ec1ed0e`):** Verhalten wie Stock, kein Oops (WIP_EVIDENCE).
+  Die mitgeschickten `nvstartx*.log` waren noch die alten Dateien (identisch zum Oops-Lauf).
 - **#1848 CodeRabbit (2026-12-18):** „TSG-ID nach unbestätigter Alloc (Timeout) behalten“. Stock 615 tut das nicht:
   `kchangrpapiConstruct_IMPL` gibt bei jedem RPC-Fehler über `failed:` → `kchangrpDestroy` →
   `kfifoChidMgrFreeChannelGroupHwID` die grpID frei; ein NVOC-Ctor-Fehler ruft kein `serverFreeResourceRpcUnderLock`
