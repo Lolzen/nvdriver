@@ -504,6 +504,9 @@ ungebunden). Zwei Wege:
   außerhalb des RPC-Waits abarbeiten (eigenes, größeres Thema). Empfehlung: PR schließen. Entscheidung Nutzer.
   stage1-extra-args: `check/` zweimal rot nur `ac_unplug_helpers`; lokal nicht reproduzierbar (kein User-systemd,
   rc 77).
+- **Nutzer (2026-12-18): hs-binary-deadline-PR schließen, Stock-Verhalten behalten.** In `wip-rebase3` per Revert von
+  `14906d55` zurückgenommen (Gate angestoßen). `pr/ga10x-hs-binary-deadline-v3`/`review/…` bleiben als Referenz.
+  PR-Text Nr. 3 entfällt. Möglicher späterer Ansatz (eigenes Thema): EXEC_HS_BINARY außerhalb des RPC-Waits.
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
