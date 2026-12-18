@@ -512,6 +512,11 @@ ungebunden). Zwei Wege:
   Pfade ab 7.3; Live-Test: Standardverzeichnisse entscheiden trotz unbekanntem cwd, mehrdeutige Versionsprüfung als
   „indeterminate“ gemeldet (auch in run_live_control). `review/ga10x-firmware-initfs-v3` `2f03ec98`, `check/…`
   `2ba9b45b`, Gates laufen; PR-Text Nr. 2 angepasst.
+- **CodeRabbit rmapi-free-no-alloc (2026-12-18):** übersprungenes internes Kind nach erfolgreichem Konstruktor →
+  Pending-Free-Platz für Objekt + INTERNAL_PER_REQUEST Kinder vor dem Konstruktor reserviert. Fix
+  `review/rmapi-free-no-alloc-v3` `ef5a0d5a`, `check/…` `efa63f2e`, Gates laufen. Zweites (unverifiziertes) Finding
+  zur Abbau-Reihenfolge über Tiefe 16: keine Regression (Nachfahren blieben vorher in der Tabelle), Antworttext.
+  Achtung: Nr. 7 (internal-children) danach auf neuen Kopf ziehen (Überschneidung erwartet).
 - **Danach:** Modus 3 / H1–H3.
 
 ### 2.7 Später: Regeln für schnell wechselnden Code, dann Cleanup-Serie (Nutzer, 2026-12-16)
