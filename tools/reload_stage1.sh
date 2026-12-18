@@ -10,9 +10,10 @@
 # unless a published boot entry that loads the installed modules enforces signatures on its command line.
 # NV_RS_EXTRA_ARGS adds module parameters to the nvidia_rs load, split at blanks and newlines (for example
 # NV_RS_EXTRA_ARGS="gsp_route_trace=1" for the GSP route trace from the first open). A parameter this script sets
-# itself (the PCI target, ...) or a release selector (gsp_abi, ga10x_gsp_rm, driver_version, in every form) is refused
-# before anything is torn down, as is a quoted or escaped word: the kernel applies a repeated parameter again, so the
-# later value would replace the script's.
+# itself (the PCI target, ...) or a selector of the release or GPU path (gsp_abi, ga10x_gsp_rm, driver_version,
+# ga10x_gsp, in every form) is refused before anything is torn down, as is any word that is not a plain name=value:
+# the kernel applies a repeated parameter again, so the later value would replace the script's. If nvidia_rs refuses
+# an extra value, it is loaded once more without the extras, else the removed modules are restored.
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -158,19 +159,19 @@ read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "${NV_RS_FORM}" "${DRIVER_VER}
 RS_FIXED_ARGS=(compat_chardev_major=1 uvm_sysfs_compat=1 "pci_target=${PCI_BDF}" runtime_engines=1 "${RELEASE_ARGS[@]}")
 _extra_args="${NV_RS_EXTRA_ARGS:-}"
 read -r -a EXTRA_ARGS <<< "${_extra_args//$'\n'/ }"
-# Refused names: the fixed ones and every release selector, whatever the form, so the release the module loads with
-# stays the one the preflight checked (a 580 run must not pick a driver profile).
-RS_GUARDED_ARGS=("${RS_FIXED_ARGS[@]}" gsp_abi= ga10x_gsp_rm= driver_version=)
+# Refused names: the fixed ones and every selector of the release and of the GPU path, whatever the form, so the
+# release and interface the module loads with stay the ones the preflight checked (a 580 run must not pick a driver
+# profile, a 615 run must not turn the GA10x path off).
+RS_GUARDED_ARGS=("${RS_FIXED_ARGS[@]}" gsp_abi= ga10x_gsp_rm= driver_version= ga10x_gsp=)
 for _extra in "${EXTRA_ARGS[@]}"; do
-    # insmod passes quotes through and the kernel's parser removes them: a quoted or escaped word would get past the
-    # name check below, so only plain words are taken
-    case "${_extra}" in
-        *\"*|*\'*|*\\*)
-            echo "error: NV_RS_EXTRA_ARGS word ${_extra} is quoted or escaped; give plain name=value words;" \
-                "refusing to reload" >&2
-            exit 1
-            ;;
-    esac
+    # Only plain words: a parameter name, optionally `=` and a value, from a closed set of characters. insmod passes
+    # the word on unchanged and the kernel's parser treats more bytes as separators and quotes than bash does (carriage
+    # return, vertical tab, form feed; quotes it removes), so anything else could hide a second or a guarded parameter.
+    if ! [[ "${_extra}" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*(=[A-Za-z0-9_.,:/+-]*)?$ ]]; then
+        echo "error: NV_RS_EXTRA_ARGS word $(printf '%q' "${_extra}") is not a plain name=value word" \
+            "(letters, digits and _ - . , : / +); refusing to reload" >&2
+        exit 1
+    fi
     _name="${_extra%%=*}"
     for _fixed in "${RS_GUARDED_ARGS[@]}"; do
         # the kernel's parameter names treat '-' and '_' alike
@@ -379,7 +380,8 @@ wait_nvidia_rs_unloadable() {
 rollback_teardown() {
     local reason="$1"
     echo "error: teardown failed (${reason}); restoring removed modules..." >&2
-    if [ "${UNBOUND_NVIDIA_RS}" -eq 1 ] && ! bind_nvidia_rs; then
+    # rebinding needs the module: after a failed load there is none, and the other modules are still restored
+    if [ "${UNBOUND_NVIDIA_RS}" -eq 1 ] && [ -e /sys/module/nvidia_rs ] && ! bind_nvidia_rs; then
         exit 1
     fi
     local i failed=0
@@ -457,7 +459,15 @@ modprobe video || true
 
 # uvm_sysfs_compat: libcuda checks /sys/module/nvidia_uvm/initstate before it opens /dev/nvidia-uvm and otherwise
 # asks nvidia-modprobe -u for the stock module (masked above): without it cuInit fails with 999
-insmod "${RS_KO}" "${RS_FIXED_ARGS[@]}" "${EXTRA_ARGS[@]}"
+if ! insmod "${RS_KO}" "${RS_FIXED_ARGS[@]}" "${EXTRA_ARGS[@]}"; then
+    # a value the module refuses should not cost the desktop: the checked load without the extras, else the rollback
+    if [ "${#EXTRA_ARGS[@]}" -gt 0 ] && echo "warning: nvidia_rs refused NV_RS_EXTRA_ARGS; loading without them" >&2 &&
+        insmod "${RS_KO}" "${RS_FIXED_ARGS[@]}"; then
+        :
+    else
+        rollback_teardown "insmod nvidia_rs"
+    fi
+fi
 
 bind_nvidia_rs
 
