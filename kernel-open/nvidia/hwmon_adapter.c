@@ -148,10 +148,15 @@ struct nv_rs_hwmon_slot {
     atomic_t mem_util_pct;
     atomic_t pstate;
     /* The provider measures the limits at every poll
-     * (NV_RS_HWMON_VALID_LIMITS_LIVE, the RUSD one): the limits held were
-     * published by it, at limits_stamp, and are served only within the
-     * live age bound. Static limit providers leave this false. */
+     * (NV_RS_HWMON_VALID_LIMITS_LIVE, the RUSD one). Static limit
+     * providers leave this false. */
     bool limits_live;
+    /* The limit bits whose held value that provider measured, at
+     * limits_stamp: only these are served within the live age bound and
+     * dropped with the provider. A limit published otherwise (a poll
+     * without NV_RS_HWMON_VALID_LIMITS_LIVE, nv_rs_hwmon_set_limits) is
+     * static: it has no age bound, whatever the provider is. */
+    u32 limits_live_bits;
     unsigned long limits_stamp;
     u64 limits_src_deadline_ns;
     u32 limits_session;
@@ -228,10 +233,9 @@ static void nv_rs_hwmon_apply_sample(struct nv_rs_hwmon_slot *slot,
         atomic_set(&slot->mem_util_pct, (int)s->mem_util_pct);
     if (m & NV_RS_HWMON_VALID_PSTATE)
         atomic_set(&slot->pstate, (int)s->pstate);
-    if (m & NV_RS_HWMON_LIMIT_BITS) {
-        slot->limits_stamp = jiffies;
-        slot->limits_src_deadline_ns = 0;
-    }
+    /* published here, a limit is static; the live poll marks the ones it
+     * measured afterwards (nv_rs_hwmon_refresh) */
+    slot->limits_live_bits &= ~(m & NV_RS_HWMON_LIMIT_BITS);
     atomic_or((int)m, &slot->valid_mask);
 }
 
@@ -309,12 +313,13 @@ static void nv_rs_hwmon_sample_date(const struct nv_rs_hwmon_sample *s,
     *src_deadline_ns = max_t(u64, s->source_deadline_ns, 1);
 }
 
-/* Stops serving the limits a live-limits provider published: without
- * its current measurement they are not known. Caller holds sample_lock. */
+/* Stops serving the limits a live-limits provider measured: without its
+ * current measurement they are not known. Static limits stay. Caller
+ * holds sample_lock. */
 static void nv_rs_hwmon_drop_live_limits(struct nv_rs_hwmon_slot *slot)
 {
-    if (slot->limits_live)
-        atomic_andnot(NV_RS_HWMON_LIMIT_BITS, &slot->valid_mask);
+    atomic_andnot(slot->limits_live_bits, &slot->valid_mask);
+    slot->limits_live_bits = 0;
     slot->limits_live = false;
 }
 
@@ -465,11 +470,12 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
 
         /* A provider that measures the limits at every poll (the RUSD
          * one) leaves out a limit it has no current value for: stop
-         * serving it instead of keeping the last one. Static limits are
-         * kept from earlier polls, but not limits a live provider
-         * published before. */
+         * serving the value it measured before instead of keeping it.
+         * Static limits are kept, but not limits a live provider
+         * measured before. */
         if (sample.valid_mask & NV_RS_HWMON_VALID_LIMITS_LIVE) {
-            atomic_andnot(NV_RS_HWMON_LIMIT_BITS & ~sample.valid_mask, &slot->valid_mask);
+            atomic_andnot(slot->limits_live_bits & ~sample.valid_mask, &slot->valid_mask);
+            slot->limits_live_bits &= sample.valid_mask;
             slot->limits_live = true;
         } else {
             nv_rs_hwmon_drop_live_limits(slot);
@@ -478,6 +484,7 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
         nv_rs_hwmon_apply_sample(slot, &s);
         /* live limits are dated like the live channels of the sample */
         if (slot->limits_live) {
+            slot->limits_live_bits |= s.valid_mask;
             slot->limits_stamp = stamp;
             slot->limits_src_deadline_ns = src_deadline_ns;
             slot->limits_session = session;
@@ -645,10 +652,11 @@ static int nv_rs_hwmon_read_live(struct nv_rs_hwmon_slot *slot, int idx,
     return 0;
 }
 
-/* Limit read: validity bit, value and, for a live-limits provider, the
- * age of its last publication of the limits, in one critical section. A
- * live limit older than the live age bound is not served and stops being
- * valid; static limits have no age. Expiry is not a provider failure: the
+/* Limit read: validity bit, value and, for the limits a live-limits
+ * provider measured (limits_live_bits), the age of their measurement, in
+ * one critical section. A live limit older than the live age bound is not
+ * served and stops being valid; static limits have no age, also on a
+ * live-limits provider's slot. Expiry is not a provider failure: the
  * provider stays live-limits (limits_live), so its observer keeps polling
  * and its next sample serves the limits again. */
 static int nv_rs_hwmon_read_limit(struct nv_rs_hwmon_slot *slot, u32 bit,
@@ -663,10 +671,12 @@ static int nv_rs_hwmon_read_limit(struct nv_rs_hwmon_slot *slot, u32 bit,
         return -ENODATA;
     spin_lock_irqsave(&slot->sample_lock, flags);
     session = nv_rs_hwmon_session(slot); /* under sample_lock, as above */
-    if (slot->limits_live &&
+    if (slot->limits_live_bits &&
         (!nv_rs_hwmon_age_fresh(slot->limits_stamp, slot->limits_src_deadline_ns) ||
-         (slot->limits_src_deadline_ns && slot->limits_session != session)))
-        atomic_andnot(NV_RS_HWMON_LIMIT_BITS, &slot->valid_mask);
+         (slot->limits_src_deadline_ns && slot->limits_session != session))) {
+        atomic_andnot(slot->limits_live_bits, &slot->valid_mask);
+        slot->limits_live_bits = 0;
+    }
     if (!((u32)atomic_read(&slot->valid_mask) & bit)) {
         spin_unlock_irqrestore(&slot->sample_lock, flags);
         return -ENODATA;
@@ -940,6 +950,7 @@ int nv_rs_hwmon_register_dev_poll(struct device *dev, u32 gpu_id,
     atomic_set(&slot->mem_util_pct, 0);
     atomic_set(&slot->pstate, 0);
     slot->limits_live = false;
+    slot->limits_live_bits = 0;
     slot->limits_stamp = 0;
     slot->limits_src_deadline_ns = 0;
     slot->limits_session = 0;

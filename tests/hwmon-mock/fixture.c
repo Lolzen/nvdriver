@@ -684,6 +684,32 @@ static void test_live_limits_expire_and_are_dropped_without_a_provider(void)
     nv_rs_hwmon_unregister_dev(&mock_dev);
 }
 
+/* A limit published statically (an accepted 0x2080_e61e cap through
+ * nv_rs_hwmon_set_limits) on a live-limits provider's slot is not one the
+ * provider measured: it has no live age bound and stays when the provider
+ * goes away; the limits the provider measured keep both. */
+static void test_static_limits_on_a_live_limits_slot_keep_no_age_bound(void)
+{
+    reset_slot();
+    sample_live_limits();
+    CHECK(nv_rs_hwmon_register_dev(&mock_dev, 20) == 0, "register");
+    CHECK(read_power_cap() == 500000000, "live power_cap from the poll");
+    nv_rs_hwmon_set_limits(20, 250000, 90, 0);
+    mock_set_hwmon_poll_ms(0);
+    mock_jiffies += 2001;
+    CHECK(read_power_cap() == 250000000, "static power_cap on a live-limits slot does not expire");
+    CHECK(read_temp_max() == 90000, "static temp_max on a live-limits slot does not expire");
+    mock_set_hwmon_poll_ms(500);
+    mock_jiffies += 1000;
+    CHECK(read_power_cap() == 500000000, "the provider's next measurement replaces the static cap");
+    mock_poll_rc = -ENODEV;
+    mock_jiffies += 1000;
+    CHECK(read_power_cap() == -ENODATA, "provider gone: the cap it measured is dropped");
+    CHECK(read_temp_max() == 90000, "provider gone: the static temp_max stays");
+    mock_poll_rc = 0;
+    nv_rs_hwmon_unregister_dev(&mock_dev);
+}
+
 static void test_live_limits_provider_is_observed_between_reads(void)
 {
     struct nv_rs_hwmon_slot *slot;
@@ -1213,6 +1239,7 @@ int main(void)
     test_cold_start_acquires_immediately();
     test_stale_and_dormant_channels_never_serve_beyond_the_bound();
     test_live_limits_expire_and_are_dropped_without_a_provider();
+    test_static_limits_on_a_live_limits_slot_keep_no_age_bound();
     test_live_limits_provider_is_observed_between_reads();
     test_source_dated_values_expire_from_their_measurement();
     test_source_dated_values_of_an_earlier_session_are_dropped();
