@@ -15,7 +15,8 @@
 # refused before anything is torn down.
 # Exit status: 0 the reload completed. A failure before the teardown changes nothing and exits 1. A failure after it
 # restores the removed modules and exits 1 when the stack (and a display manager that was running) is back, 2 when the
-# stack is incomplete, 3 when the stack is back but the display manager did not start.
+# stack is incomplete, 3 when the stack is back but the display manager did not start. A completed load whose display
+# manager does not start exits 3 as well.
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -488,11 +489,16 @@ if [ -e /sys/module/nvidia_rs ]; then
 fi
 
 echo "=== 3. Loading Stage 1 modules ==="
-mkdir -p /run/modprobe.d
-cat > /run/modprobe.d/nvidia-rs-mask.conf <<'MASK'
+# Written after the teardown, so a reload refused before it leaves no mask behind. nvidia_rs is gone at this point:
+# a failure here leaves an incomplete stack.
+if ! { mkdir -p /run/modprobe.d && cat > /run/modprobe.d/nvidia-rs-mask.conf <<'MASK'
 install nvidia /bin/true
 install nvidia_uvm /bin/true
 MASK
+}; then
+    echo "error: cannot write the modprobe mask; the stack is incomplete" >&2
+    finish_recovery 1
+fi
 
 modprobe drm_ttm_helper || true
 modprobe video || true
@@ -523,7 +529,10 @@ udevadm trigger --subsystem-match=misc --action=add || true
 udevadm settle --timeout=10 || true
 
 echo "=== 4. Starting ${DM_SERVICE} ==="
-nv_rs_dm "${INIT_SYSTEM}" start "${DM_SERVICE}"
+if ! nv_rs_dm "${INIT_SYSTEM}" start "${DM_SERVICE}"; then
+    echo "error: the Stage 1 stack is loaded, but ${DM_SERVICE} did not start: start it by hand" >&2
+    exit 3
+fi
 
 echo "=== Loaded modules ==="
 lsmod | grep -iE 'nvidia|drm'
