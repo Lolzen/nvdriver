@@ -5101,6 +5101,8 @@ impl Ga10xGpu {
     }
 
     fn abandon_dma(&mut self) -> bool {
+        // the UVM kernel channel's buffer is OS pages of its own, owned by neither GSP-RM's memory nor `SysPool`
+        crate::uvm_kchan::abandon(self);
         let gsp_ptr = self.gsp;
         if !gsp_ptr.is_null() && unsafe { &mut *gsp_ptr }.abandon_dma_pci() {
             self.gsp = ptr::null_mut();

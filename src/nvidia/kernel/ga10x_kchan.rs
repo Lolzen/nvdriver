@@ -36,6 +36,8 @@ unsafe extern "C" {
     fn nv_rs_rmapi_os_kernel_address(token: u64) -> u64;
     fn nv_rs_rmapi_os_page_dma(gpu_id: u32, token: u64, page_index: u64, dma_out: *mut u64) -> u32;
     fn nv_rs_rmapi_os_mem_pin_atomic(gpu_id: u32, token: u64, offset: u64, length: u64) -> u32;
+    fn nv_rs_rmapi_os_mem_unpin_atomic(token: u64);
+    fn nv_rs_rmapi_os_abandon_pages(token: u64);
     fn nv_rs_os_tgid() -> u32;
 }
 
@@ -136,10 +138,25 @@ impl KernelCeChannel {
         self.pb_bytes = 0;
     }
 
-    /// Frees channel buffer pages that [`release`] kept because GSP-RM did not confirm the client
-    /// free or the flush after it failed. Only once `gsp.fini()` confirmed GSP-RM and the falcons
-    /// stopped (`dma_closed`): nothing can reach the pages any more. They are OS pages, not
-    /// `SysPool` memory, so `SysPool::close` does not cover them.
+    /// Hands the channel buffer pages to the RM API node's abandoned allocations when the GPU is retired without
+    /// GSP-RM's stop confirmed (`Ga10xGpu::abandon_dma`, with the GSP-RM and `SysPool` memory): they leave the registry
+    /// still allocated and DMA-mapped, and are never freed or unmapped while the GPU may still write them
+    /// (`nv_rs_rmapi_abandon_pages_locked`). The coherence pin goes first; nothing maps them again.
+    pub(crate) fn abandon_pages(&mut self) {
+        if self.pb_token != 0 {
+            unsafe {
+                nv_rs_rmapi_os_mem_unpin_atomic(self.pb_token);
+                nv_rs_rmapi_os_abandon_pages(self.pb_token);
+            }
+            self.pb_forget();
+        }
+    }
+
+    /// Frees channel buffer pages kept until GSP-RM stopped: a channel held at teardown
+    /// ([`hold_until_gsp_stop`]), or one whose client free [`release`] could not confirm. Only once
+    /// `gsp.fini()` confirmed GSP-RM and the falcons stopped (`dma_closed`): nothing can reach the
+    /// pages any more. They are OS pages, not `SysPool` memory, so `SysPool::close` does not cover
+    /// them.
     pub(crate) fn free_pages_after_gsp_stop(&mut self) {
         if self.pb_token != 0 {
             unsafe { nv_rs_rmapi_os_free_pages(self.pb_token) };

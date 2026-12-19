@@ -222,6 +222,13 @@ pub(crate) fn free_after_gsp_stop(g: &mut Ga10xGpu) {
     g.uvm_kchan.ch.free_pages_after_gsp_stop();
 }
 
+/// When the GPU is retired without GSP-RM's stop confirmed (`Ga10xGpu::abandon_dma`): the channel buffer pages are
+/// abandoned with the GPU's other DMA memory, kept allocated and mapped, instead of being stranded with no owner.
+#[inline(never)]
+pub(crate) fn abandon(g: &mut Ga10xGpu) {
+    g.uvm_kchan.ch.abandon_pages();
+}
+
 /// At teardown, before GSP-RM goes: the channel is left to GSP-RM's unload, with no FREE sent or waited for, and held
 /// until the stop is confirmed (`ga10x_kchan::hold_until_gsp_stop`); its buffer pages go in [`free_after_gsp_stop`].
 #[inline(never)]
