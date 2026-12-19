@@ -26,7 +26,9 @@ Sie geht nie in einen Upstream-PR.
 | #1924 rmapi-free-no-alloc | `pr/rmapi-free-no-alloc-v3` 91b88008 | approved |
 | #1925 stage1-extra-args | `pr/stage1-extra-args-v3` 6d4100b0 | approved |
 | #1992 2b gsp-event-decode | `pr/gsp-event-decode` dd849ca8 | approved; Folgeliste `wip/followup-1992.md` (Scrubber-Regression 580-Fast-Path u. a.) |
-| (neu) Guest-Fix | `pr/test-guest-acpi-power-stub` b1409664 | grün, vom Nutzer zu öffnen (master-Bug seit 226e801e) |
+| Guest-Fix | `pr/test-guest-acpi-power-stub` b1409664 | **nicht eingereicht:** #2017 (Tomcatt) behebt dasselbe; Stub nur in `check/*` und `wip-rebase4`, bis #2017 in master ist |
+| #2020 modeset-bridge-615 | `pr/modeset-bridge-615-v4` 7aaf7f58 | eröffnet 2026-12-19, Relay beobachtet |
+| #2021 uvm-kchan | `pr/uvm-kchan-v4` 60149680 | eröffnet 2026-12-19, Relay beobachtet; faults-v4/instances-v4 danach |
 
 **[HW] Nutzer 2026-12-19:** nvdriver (`wip-rebase3`-Stand mit Hotplug-Fix) über Nacht ohne sichtbare oder spürbare
 Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefrorenen Legacy-Evidenz auf `evidence`).
@@ -117,7 +119,11 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefroren
    kern_disp.c:1755-1803); Flankeneintrag gehört der GPU, solange sie eine Registrierung hat (nicht mehr bei `stop`
    freigegeben); kein VBLANK-Enable ohne Display-Vektor. `PendingModeset` 48 B (C-Spiegel in rmapi_node.c).
    Gates 50501025654/50501027636, in `wip-rebase4` gemergt. Antworttexte an #1481 erst, wenn der Nutzer #1481 durch
-   v4 ersetzt oder die Fixes dorthin sollen.
+   v4 ersetzt oder die Fixes dorthin sollen. Gates grün (alle check/ mit Stub-Fix nachgezogen: 50502255435,
+   50502257441, 50502259228, 50502260991; `check/wip-rebase4` 50501102739).
+15. ☑ #2020 (`pr/modeset-bridge-615-v4`) und #2021 (`pr/uvm-kchan-v4`) vom Nutzer eröffnet, an die Relay-Session
+   übergeben. Rest wartet auf #1924 (internal-children-v4, vblank-v4) und #1992 (Event-Kette); #1925-Bot-Einwand
+   (`modeset=1`) unbegründet, `restore_module` unverändert (`reload_stage1.sh:330-331`).
 
 ### Danach (PR-Reihenfolge)
 
