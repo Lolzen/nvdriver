@@ -592,6 +592,26 @@ static void test_source_dated_values_of_an_earlier_session_are_dropped(void)
 /* The adapter copies the sample 1 s after the provider took it: the
  * values still expire from their measurement and the source's deadline,
  * not from the provider's poll or the copy. */
+/* A live limit already past its deadline at the copy replaces nothing: a
+ * static cap published before stays; a current measurement still replaces it. */
+static void test_an_expired_live_limit_keeps_the_static_cap(void)
+{
+    reset_slot();
+    mock_jiffies = 10000;
+    sample_live_limits();
+    sample_source_dated(9500, 1200);
+    CHECK(nv_rs_hwmon_register_dev(&mock_dev, 46) == 0, "register");
+    nv_rs_hwmon_set_limits(46, 250000, 0, 0);
+    mock_on_poll = delay_poll_handoff;
+    CHECK(read_power_cap() == 250000000, "an expired live cap does not replace the static cap");
+    mock_on_poll = NULL;
+    sample_live_limits();
+    sample_source_dated(mock_jiffies, 3000);
+    mock_jiffies += 1000;
+    CHECK(read_power_cap() == 500000000, "a current live cap replaces the static cap");
+    nv_rs_hwmon_unregister_dev(&mock_dev);
+}
+
 static void test_source_dated_values_expire_despite_a_delayed_handoff(void)
 {
     reset_slot();
@@ -1433,6 +1453,7 @@ int main(void)
     test_source_dated_values_expire_from_their_measurement();
     test_source_dated_values_of_an_earlier_session_are_dropped();
     test_source_dated_values_expire_despite_a_delayed_handoff();
+    test_an_expired_live_limit_keeps_the_static_cap();
     test_expired_live_limits_keep_the_provider_observed();
     test_unregister_drain_skips_poll_and_keeps_gpu_id();
     test_removal_during_failing_poll_returns_enodata();

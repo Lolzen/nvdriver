@@ -654,8 +654,13 @@ static void nv_rs_hwmon_refresh(struct nv_rs_hwmon_slot *slot, unsigned long ttl
          * Static limits are kept, but not limits a live provider
          * measured before. */
         if (sample.valid_mask & NV_RS_HWMON_VALID_LIMITS_LIVE) {
-            atomic_andnot(slot->limits_live_bits & ~sample.valid_mask, &slot->valid_mask);
-            slot->limits_live_bits &= sample.valid_mask;
+            /* A measurement already past its age bound or the source's
+             * deadline at the copy is no current value: it replaces
+             * nothing, not even a static limit. */
+            if (!nv_rs_hwmon_age_fresh(stamp, src_deadline_ns))
+                s.valid_mask &= ~NV_RS_HWMON_LIMIT_BITS;
+            atomic_andnot(slot->limits_live_bits & ~s.valid_mask, &slot->valid_mask);
+            slot->limits_live_bits &= s.valid_mask;
             slot->limits_live = true;
         } else {
             nv_rs_hwmon_drop_live_limits(slot);
