@@ -1,0 +1,283 @@
+{
+ "schema": "nvsuite-evidence/1",
+ "category": "HW",
+ "started": "2026-12-19T15:21:44+01:00",
+ "finished": "2026-12-19T15:24:53+01:00",
+ "stamp": "2026-12-19_1521",
+ "build": {
+  "driver": "nvdriver",
+  "rm_release": "615.71.09",
+  "proc_version": "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  615.71.09  Release Build  (nvdriver clean-room Rust)",
+  "module": "nvidia_rs",
+  "srcversion_loaded": "32A7920EDEB3EE425B83095",
+  "srcversion_repo_build": "32A7920EDEB3EE425B83095",
+  "repo_build_mtime": "2026-12-19T14:49:30+01:00",
+  "commit": "b8572a828fd07cd064791bc8f0642921edf3306c",
+  "commit_subject": "Merge remote-tracking branch 'origin/wip-tools' into HEAD",
+  "branch": "wip-rebase4",
+  "worktree_dirty": true,
+  "kernel": "7.3.1_1",
+  "pci": "0000:0d:00.0",
+  "gpu": "0d:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD102 [GeForce RTX 4090] [10de:2684] (rev a1)",
+  "arch": "ad10x"
+ },
+ "selection": {
+  "tests": "alle",
+  "with": [],
+  "loaded_only": false
+ },
+ "loads": [
+  {
+   "params": {
+    "uvm_kchan": "Y",
+    "uvm_r620_faults": "2"
+   },
+   "reload_rc": 0,
+   "time": "15:24:41",
+   "srcversion": "32A7920EDEB3EE425B83095"
+  },
+  {
+   "params": {},
+   "reload_rc": 0,
+   "time": "15:24:52",
+   "srcversion": "32A7920EDEB3EE425B83095"
+  }
+ ],
+ "results": [
+  {
+   "id": "desktop.greeter",
+   "verdict": "SKIP",
+   "text": "nicht installiert: xwd",
+   "test": null,
+   "load_params": null,
+   "env": null,
+   "time": "15:21:45"
+  },
+  {
+   "id": "cuda.basic",
+   "verdict": "PASS",
+   "text": "8 Läufe, alle Status 0, Daten zurück gleich",
+   "test": "cuda.basic",
+   "load_params": {},
+   "env": "any",
+   "time": "15:21:46"
+  },
+  {
+   "id": "uvm.mm",
+   "verdict": "INFO",
+   "text": "UVM_MM_INITIALIZE = WARN_NOTHING_TO_DO: Build ohne VA-Space-mm (HMM H1-H4 nicht drin)",
+   "test": "uvm.mm",
+   "load_params": {},
+   "env": "any",
+   "time": "15:21:46"
+  },
+  {
+   "id": "fb.heap",
+   "verdict": "PASS",
+   "text": "PASS Heap = Stock",
+   "test": "fb.heap",
+   "load_params": {},
+   "env": "any",
+   "time": "15:21:47"
+  },
+  {
+   "id": "hwmon.first-data",
+   "verdict": "INFO",
+   "text": "erste Daten nach 1 s Wartezeit im Test",
+   "test": "hwmon.sensors",
+   "load_params": {},
+   "env": "any",
+   "time": "15:21:48"
+  },
+  {
+   "id": "hwmon.sensors",
+   "verdict": "PASS",
+   "text": "8 Lesungen, zuletzt 52.73 °C, 17396000 µW, GPC 600 MHz, P8; ohne Wert (bekannt): in0_input, temp1_crit, temp1_max",
+   "test": "hwmon.sensors",
+   "load_params": {},
+   "env": "any",
+   "time": "15:22:12"
+  },
+  {
+   "id": "video.ffmpeg",
+   "verdict": "PASS",
+   "text": "PASS",
+   "test": "video.ffmpeg",
+   "load_params": {},
+   "env": "any",
+   "time": "15:22:26"
+  },
+  {
+   "id": "gl.info",
+   "verdict": "PASS",
+   "text": "NVIDIA GeForce RTX 4090/PCIe/SSE2, 4.6.0 NVIDIA 615.71.09",
+   "test": "gl.info",
+   "load_params": {},
+   "env": "x",
+   "time": "15:22:35"
+  },
+  {
+   "id": "vk.info",
+   "verdict": "PASS",
+   "text": "NVIDIA GeForce RTX 4090, 615.71.09",
+   "test": "vk.info",
+   "load_params": {},
+   "env": "x",
+   "time": "15:22:36"
+  },
+  {
+   "id": "vk.uuid",
+   "verdict": "PASS",
+   "text": "MATCH",
+   "test": "vk.info",
+   "load_params": {},
+   "env": "x",
+   "time": "15:22:36"
+  },
+  {
+   "id": "vk.cube",
+   "verdict": "PASS",
+   "text": "lief 10 s",
+   "test": "vk.cube",
+   "load_params": {},
+   "env": "x",
+   "time": "15:22:46"
+  },
+  {
+   "id": "display.outputs",
+   "verdict": "PASS",
+   "text": "DRM verbunden 3, X aktiv 3: DP-0 1920x1080@143.85, DP-2 1920x1080@143.98, DP-4 1920x1080@143.85",
+   "test": "display.vsync",
+   "load_params": {},
+   "env": "x",
+   "time": "15:22:46"
+  },
+  {
+   "id": "display.vsync",
+   "verdict": "PASS",
+   "text": "vsync 143.9 FPS (Bildraten 143.85, 143.98), ohne vsync 43418 FPS",
+   "test": "display.vsync",
+   "load_params": {},
+   "env": "x",
+   "time": "15:23:18"
+  },
+  {
+   "id": "display.dpms.on",
+   "verdict": "PASS",
+   "text": "Monitor is On",
+   "test": "display.dpms",
+   "load_params": {},
+   "env": "x",
+   "time": "15:23:42"
+  },
+  {
+   "id": "display.dpms.outputs",
+   "verdict": "PASS",
+   "text": "3 Ausgänge aktiv, Lage und Auflösung wie vorher",
+   "test": "display.dpms",
+   "load_params": {},
+   "env": "x",
+   "time": "15:23:42"
+  },
+  {
+   "id": "display.dpms.vsync",
+   "verdict": "PASS",
+   "text": "vsync 143.8 FPS (Bildraten 143.85, 143.98)",
+   "test": "display.dpms",
+   "load_params": {},
+   "env": "x",
+   "time": "15:23:53"
+  },
+  {
+   "id": "display.reenable.outputs",
+   "verdict": "PASS",
+   "text": "3 Ausgänge aktiv, Lage und Auflösung wie vorher",
+   "test": "display.reenable",
+   "load_params": {},
+   "env": "xown",
+   "time": "15:24:19"
+  },
+  {
+   "id": "display.reenable.vsync",
+   "verdict": "PASS",
+   "text": "vsync 143.8 FPS (Bildraten 143.85, 143.98)",
+   "test": "display.reenable",
+   "load_params": {},
+   "env": "xown",
+   "time": "15:24:30"
+  },
+  {
+   "id": "uvm.faults",
+   "verdict": "PASS",
+   "text": "PASS",
+   "test": "uvm.faults",
+   "load_params": {
+    "uvm_kchan": "Y",
+    "uvm_r620_faults": "2"
+   },
+   "env": "any",
+   "time": "15:24:41"
+  },
+  {
+   "id": "uvm.faults.cuda",
+   "verdict": "PASS",
+   "text": "2 Läufe, alle Status 0, Daten zurück gleich",
+   "test": "uvm.faults",
+   "load_params": {
+    "uvm_kchan": "Y",
+    "uvm_r620_faults": "2"
+   },
+   "env": "any",
+   "time": "15:24:42"
+  },
+  {
+   "id": "uvm.faults.kchan",
+   "verdict": "FAIL",
+   "text": "0 Kanal-RPCs, 0 mit Fehler, Fault-Puffer registriert",
+   "test": "uvm.faults",
+   "load_params": {
+    "uvm_kchan": "Y",
+    "uvm_r620_faults": "2"
+   },
+   "env": "any",
+   "time": "15:24:42"
+  },
+  {
+   "id": "system.klog",
+   "verdict": "PASS",
+   "text": "0 Fehlerzeilen, Xid außerhalb der Fault-Tests 0, in den Fault-Tests 1",
+   "test": null,
+   "load_params": null,
+   "env": null,
+   "time": "15:24:53"
+  },
+  {
+   "id": "system.taint",
+   "verdict": "PASS",
+   "text": "unverändert 12288",
+   "test": null,
+   "load_params": null,
+   "env": null,
+   "time": "15:24:53"
+  },
+  {
+   "id": "system.health",
+   "verdict": "PASS",
+   "text": "kein Prozess im D-Zustand",
+   "test": null,
+   "load_params": null,
+   "env": null,
+   "time": "15:24:53"
+  }
+ ],
+ "counts": {
+  "SKIP": 1,
+  "PASS": 20,
+  "INFO": 2,
+  "FAIL": 1
+ },
+ "verdict": "FAIL",
+ "aborted": null,
+ "archive": "nvrs-suite-2026-12-19_1521-615.71.09-32A7920E-b8572a82-dirty.zip",
+ "archive_sha256": "04ab5610cb9038a2cef96f82cbcbec81d12a1f3cd4cef4f34689e4754eb6787b"
+}
