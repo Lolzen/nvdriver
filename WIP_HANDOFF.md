@@ -81,7 +81,11 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefroren
    any/x/xown/greeter/nox, Modul-Flags, Werkzeuge); Planer lädt je Flag-Satz einmal neu, stellt sddm/eigenen Xorg
    her, bricht bei D-Zustand/Oops-Taint ab, rechnet jedes Urteil selbst aus; Ausgabe Zip + JSON, Commit und Push
    auf `evidence`. Neu dabei: Greeter-Bild nicht schwarz (xwd), DPMS und xrandr-Wiedereinschalten mit Vsync-Probe.
-   Noch **nicht auf der Karte gelaufen** (erster Lauf = Abnahme der Suite).
+   Erster Lauf 2026-12-19 15:21 (b8572a82, Modul 76db3b6d): 20 PASS, 1 FAIL = Prüferfehler (kchan erwartete
+   rpc-Debugzeilen; Kanal lief, 28 Faults abgebrochen), nach Review PASS:
+   `evidence/ad10x/nvrs-suite-2026-12-19_1521-615.71.09-32A7920E-b8572a82-dirty.json`. Danach behoben (`ac8ae294`):
+   kchan-Urteil, Greeter-Bild ohne xwd (Xlib), Build-ID statt srcversion im Namen, Kernel-Log nur des Laufs,
+   Seriennummern maskiert, Push nur mit `--publish`.
 
 ### Danach (PR-Reihenfolge)
 
@@ -128,9 +132,12 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefroren
   Branch **`evidence`** im Fork: `evidence/<arch>/<stem>.json` (Urteil je Test, Build-Identität: RM-Release,
   `srcversion` des geladenen Moduls, Commit, dirty-Flag) und `fulllogs/<stem>.zip` (alle Logs), `<stem>` =
   `nvrs-suite-<datum>-<release>-<srcversion>-<commit>`. Erzeugt und gepusht von `nvsuite` auf der Maschine des
-  Nutzers (`wip/nvsuite.py`, Aliase `nvsuite`, `nvsuite-liste`, `nvsuite-plan`, `nvsuite-ergebnis`,
-  `nvevidence-push`); Aufbau und Felder: `git show origin/evidence:README.md`. Sessions schreiben keine Belege mehr
-  von Hand, sie lesen die JSON-Dateien (`git fetch origin evidence; git ls-tree -r --name-only origin/evidence`).
+  Nutzers (`wip/nvsuite.py`, Aliase `nvsuite`, `nvsuite-liste`, `nvsuite-plan`, `nvsuite-ergebnis`). **Der Nutzer
+  lädt die Zip in die Session hoch (Nutzer 2026-12-19, kein GitHub-Zugang auf seinem Rechner); die Session prüft sie
+  auf private Daten (UUID, MAC, Seriennummern, Hostname, Home-Pfad, Boot-Log), legt Zip und JSON auf `evidence` und
+  pusht.** Prüferfehler ändern die aufgezeichneten Urteile nicht, sondern kommen als `post_review` ins JSON.
+  Aufbau und Felder: `git show origin/evidence:README.md`. Sessions schreiben keine Belege von Hand, sie lesen die
+  JSON-Dateien (`git fetch origin evidence; git ls-tree -r --name-only origin/evidence`).
   - Ein ☑ in Abschnitt 2 oder 4 nennt den JSON-Pfad. Er gilt für einen Code-Stand nur, wenn `srcversion_loaded` der
     Build dieses Stands ist und `worktree_dirty` false; sonst „☐ Evidenz fehlt“ und der Kopfblock nennt den Lauf.
   - Strukturelle Änderungen (Neuaufbau, Neuschnitt, Release-Wechsel, Umbau eines belegten Subsystems) machen alte
