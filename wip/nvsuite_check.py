@@ -6,7 +6,6 @@ Also usable by hand: python3 nvsuite_check.py <name> FILE... prints "VERDICT tex
 """
 import os
 import re
-import struct
 import sys
 import zipfile
 
@@ -206,31 +205,40 @@ def dpms(path):
     return ("PASS" if m and m.group(1) == "On" else "FAIL"), f"Monitor is {m.group(1) if m else '?'}"
 
 
-def picture(path):
-    """xwd -root dump: not completely black (sampled every 8th pixel in both directions)."""
+def screen():
+    """Root window of $DISPLAY (XAUTHORITY from the environment) not completely black, read over Xlib with ctypes
+    (no xwd needed); every 7th pixel in both directions (odd, so a dither pattern cannot hide). Nothing of the picture is written anywhere."""
+    import ctypes
+    import ctypes.util
+    x = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+    x.XOpenDisplay.restype, x.XOpenDisplay.argtypes = ctypes.c_void_p, [ctypes.c_char_p]
+    x.XDefaultScreen.argtypes = [ctypes.c_void_p]
+    x.XRootWindow.restype, x.XRootWindow.argtypes = ctypes.c_ulong, [ctypes.c_void_p, ctypes.c_int]
+    x.XDisplayWidth.argtypes = x.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    x.XGetImage.restype = ctypes.c_void_p
+    x.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
+                            ctypes.c_ulong, ctypes.c_int]
+    x.XGetPixel.restype, x.XGetPixel.argtypes = ctypes.c_ulong, [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    x.XDestroyImage.argtypes = [ctypes.c_void_p]
+    x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    dpy = x.XOpenDisplay(None)
+    if not dpy:
+        return "FAIL", "X-Display nicht erreichbar"
     try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except OSError:
-        return "SKIP", "kein Bild (xwd nicht installiert?)"
-    if len(data) < 100:
-        return "FAIL", "xwd-Dump leer"
-    h = struct.unpack(">25I", data[:100])
-    hsize, width, height, byte_order, bpp, bpl, ncolors = h[0], h[4], h[5], h[7], h[11], h[12], h[19]
-    if bpp not in (24, 32):
-        return "SKIP", f"xwd mit {bpp} bpp nicht ausgewertet"
-    step, start = bpp // 8, hsize + 12 * ncolors
-    lit = total = 0
-    for y in range(0, height, 8):
-        row = data[start + y * bpl:start + y * bpl + width * step]
-        for x in range(0, len(row) - step + 1, 8 * step):
-            px = row[x:x + step]
-            color = px[1:4] if (step == 4 and byte_order == 1) else px[:3]
-            total += 1
-            lit += any(color)
-    if not total:
-        return "FAIL", "keine Pixel"
-    return ("PASS" if lit else "FAIL"), f"{width}x{height}, {100.0 * lit / total:.1f} % der Stichprobe nicht schwarz"
+        scr = x.XDefaultScreen(dpy)
+        w, h = x.XDisplayWidth(dpy, scr), x.XDisplayHeight(dpy, scr)
+        img = x.XGetImage(dpy, x.XRootWindow(dpy, scr), 0, 0, w, h, ctypes.c_ulong(-1).value, 2)  # AllPlanes, ZPixmap
+        if not img:
+            return "FAIL", f"XGetImage {w}x{h} gescheitert"
+        lit = total = 0
+        for yy in range(0, h, 7):
+            for xx in range(0, w, 7):
+                total += 1
+                lit += (x.XGetPixel(img, xx, yy) & 0xFFFFFF) != 0
+        x.XDestroyImage(img)
+    finally:
+        x.XCloseDisplay(dpy)
+    return ("PASS" if lit else "FAIL"), f"{w}x{h}, {100.0 * lit / max(total, 1):.1f} % der Stichprobe nicht schwarz"
 
 
 def gl_errors(*files):
@@ -249,16 +257,28 @@ def gl_errors(*files):
     return ("PASS" if seen else "SKIP"), f"{seen} Logs ohne BadAlloc/GLXMakeCurrent"
 
 
+KCHAN_BAD = ("build failed", "push not completed", "client free not confirmed", "TLB invalidate after free failed",
+             "not on this GPU")
+
+
 def kchan(path):
-    """v3-7a kernel log: kernel channel RPCs with status 0 and the replayable buffer registered."""
+    """v3-7a kernel log of one load: the kernel channel came up (init push errno 0; the rpc/built lines are checked
+    when the build logs them), nothing of its failure lines, the replayable buffer registered."""
     t = read(path) or ""
+    lines = [line for line in t.splitlines() if "uvm kchan:" in line or "uvm r620:" in line]
+    push = re.findall(r"uvm kchan: init push \(errno, ce class, payload\) (\S+) (\S+) (\S+)", t)
     rpcs = re.findall(r"uvm kchan: rpc \(step, object or cmd, status, errno\) (\S+) (\S+) (\S+) (\S+)", t)
-    bad = [r for r in rpcs if r[2] != "0" or r[3] != "0"]
+    bad = [line.strip()[:120] for line in lines if any(b in line for b in KCHAN_BAD)]
+    bad += [f"rpc {' '.join(r)}" for r in rpcs if r[2] != "0" or r[3] != "0"]
+    bad += [f"init push errno {p[0]}" for p in push if p[0] != "0"]
+    up = bool(push) or "uvm kchan: built" in t
     reg = "replayable buffer registered" in t
-    text = f"{len(rpcs)} Kanal-RPCs, {len(bad)} mit Fehler, Fault-Puffer {'registriert' if reg else 'NICHT registriert'}"
-    if rpcs and not bad and reg:
+    cancelled = len(re.findall(r"uvm r620: fault cancelled", t))
+    text = (f"Kanal {'aufgebaut' if up else 'NICHT aufgebaut'} (init push {len(push)}, rpc {len(rpcs)}), "
+            f"Fault-Puffer {'registriert' if reg else 'NICHT registriert'}, {cancelled} Faults abgebrochen")
+    if up and reg and not bad:
         return "PASS", text
-    return "FAIL", text + ("; " + " ".join(bad[0]) if bad else "")
+    return "FAIL", text + ("; " + "; ".join(bad[:3]) if bad else "")
 
 
 BAD_KLOG = re.compile(r"Oops|BUG:|WARNING:|Call Trace|lost RPCs|general protection|kernel NULL pointer|"
@@ -300,7 +320,7 @@ def make_zip(src, dst):
 
 
 CHECKS = {f.__name__: f for f in (cuda, mm, result, glx, vulkan, outputs, same_geom, vsync, vsync_only, hwmon, dpms,
-                                  picture, gl_errors, kchan, klog)}
+                                  screen, gl_errors, kchan, klog)}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CHECKS:
