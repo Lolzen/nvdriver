@@ -20,12 +20,15 @@ run as the comparison where that makes sense (stock=True), the others SKIP.
 AUSWAHL: test names or prefixes (cuda, display, uvm.faults, ...); default all except opt-in tests (suspend).
 --loaded tests the loaded module as it is (no reload; tests that need other parameters SKIP).
 Started from a desktop terminal, a plan that reloads or stops sddm detaches itself (the desktop goes away and comes
-back with the login screen); the last line then goes to /home/gee/nvrs-suite-letztes.txt as well.
+back with the login screen). It then waits for the next desktop login and shows the result as a notification that
+stays until closed; the first terminal after the login prints it once as well (wip/aliases), and
+/home/gee/nvrs-suite-letztes.txt keeps it.
 Between tests: a task in D state or a new Oops/warning taint stops everything that would open the GPU again.
 Results: /home/gee/nvrs-suite/<datum>/ (suite.log, results.txt, summary.txt, one folder per test, dmesg.txt), masked
 (GPU UUIDs, MAC addresses, host name, home path) and packed into /home/gee/<stem>.zip, the verdict as /home/gee/<stem>.json
-(stem = nvrs-suite-<datum>-<release>-<srcversion>-<commit>). Both are then committed to the branch `evidence`
-(worktree ~/nvdriver-evidence: evidence/<arch>/<stem>.json, fulllogs/<stem>.zip) and pushed (--no-publish: not).
+(stem = nvrs-suite-<datum>-<release>-<build-id>-<commit>). The user uploads the zip to the session, which commits
+it to the branch `evidence` (evidence/<arch>/<stem>.json, fulllogs/<stem>.zip); with --publish the suite commits
+and pushes itself (worktree ~/nvdriver-evidence, needs GitHub credentials).
 Branch wip-tools only, never upstream.
 """
 import argparse
@@ -52,6 +55,7 @@ PCI = os.environ.get("NV_SUITE_PCI", "0000:0d:00.0")
 CUDA_BASIC = f"{NVR}/tools/ioctl_capture/cuda_basic.py"
 VIDEO = f"{HOME}/nvrs-test.mp4"
 EVID = f"{HOME}/nvdriver-evidence"  # worktree of the branch `evidence` (fork Lolzen/nvdriver)
+EVID_URL = "https://github.com/Lolzen/nvdriver.git"  # pushed by URL: a remote with an old spelling gets "moved" notes
 OWN_DISPLAY = ":1"
 ENV_ORDER = {"greeter": 0, "any": 1, "x": 2, "xown": 3, "nox": 4}
 TAINT_STOP = 0x80 | 0x200 | 0x4000  # D (oops), W (warning), L (soft lockup)
@@ -101,6 +105,7 @@ class Suite:
         self.loads = []
         self.started = datetime.datetime.now().astimezone()
         self.dmesg = None
+        self.final_line = ""
         self.taint0 = self.taint()
         self.dm_was_running = self.dm_running()
 
@@ -370,7 +375,7 @@ def cuda_runs(s, d, prefix, n, parallel=False, timeout=120):
     return files
 
 
-@test("desktop.greeter", env="greeter", tools=("xwd", "glxinfo"))
+@test("desktop.greeter", env="greeter", tools=("glxinfo",))
 def t_greeter(s, d, disp):
     """Login-Bildschirm (sddm) auf dem frisch geladenen Modul: X lebt, Greeter stabil, GLX, Bild nicht schwarz"""
     if not disp:
@@ -383,13 +388,11 @@ def t_greeter(s, d, disp):
           f"Greeter-PID {' '.join(g2) or 'fehlt'}{'' if stable else f' (vorher {g1})'}")
     s.run(["glxinfo", "-B"], out=os.path.join(d, "glxinfo.txt"), user=False, display=disp, timeout=30)
     s.res("desktop.greeter.glx", *chk.glx(os.path.join(d, "glxinfo.txt")))
-    s.run(["xwd", "-root", "-silent", "-out", os.path.join(d, "root.xwd")], out=os.path.join(d, "xwd.txt"),
-          user=False, display=disp, timeout=30)
-    s.res("desktop.greeter.picture", *chk.picture(os.path.join(d, "root.xwd")))
-    try:
-        os.remove(os.path.join(d, "root.xwd"))  # the picture of the login screen stays on the machine
-    except OSError:
-        pass
+    # root window over Xlib, sampled in memory: only the verdict is kept, never the picture
+    s.run([sys.executable, os.path.join(WIP, "nvsuite_check.py"), "screen"], out=os.path.join(d, "screen.txt"),
+          user=False, display=disp, timeout=60)
+    line = (chk.read(os.path.join(d, "screen.txt")) or "FAIL keine Ausgabe").strip().splitlines()[-1]
+    s.res("desktop.greeter.picture", *(line.split(" ", 1) + [""])[:2])
     logs = []
     for src in ["/var/log/Xorg.0.log", "/var/log/sddm.log"] + [
             os.path.join(r, f) for r, _, fs in os.walk("/var/lib/sddm") for f in fs if f.endswith(".log")]:
@@ -658,7 +661,8 @@ def main():
     ap.add_argument("--loaded", action="store_true", help="geladenes Modul testen, nicht neu laden")
     ap.add_argument("--list", action="store_true", help="Tests mit Bedarf auflisten")
     ap.add_argument("--dry-run", action="store_true", help="nur den Plan zeigen")
-    ap.add_argument("--no-publish", action="store_true", help="nicht auf den Branch evidence committen/pushen")
+    ap.add_argument("--publish", action="store_true",
+                    help="selbst auf den Branch evidence committen und pushen (braucht GitHub-Zugang)")
     ap.add_argument("--display", default="", help="DISPLAY des Desktops, aus dem gestartet wurde")
     ap.add_argument("--xauth", default="", help="XAUTHORITY dazu")
     ap.add_argument("--detached", default="", help=argparse.SUPPRESS)
@@ -696,7 +700,8 @@ def main():
 
     if not args.detached and disruptive(s, steps, args) and not on_console() and s.desk:
         s.say("Der Plan lädt neu oder stoppt sddm: läuft jetzt abgekoppelt weiter, der Desktop geht gleich weg.")
-        s.say(f"Fortschritt: tail -f {out}/suite.log   Ergebnis: {HOME}/nvrs-suite-letztes.txt")
+        s.say("Nach dem nächsten Login kommt das Ergebnis als Benachrichtigung (und im ersten Terminal). "
+              f"Fortschritt von der Konsole: tail -f {out}/suite.log")
         cmd = [sys.executable, os.path.abspath(__file__), "--detached", stamp] + [
             a for a in sys.argv[1:] if a not in ("--display", "--xauth", args.display, args.xauth)]
         os.sync()
@@ -764,13 +769,72 @@ def main():
             s.dmesg.terminate()
         with open(os.path.join(out, "taint-after.txt"), "w") as f:
             f.write(f"{s.taint()}\n")
+        chk.trim_klog(os.path.join(out, "dmesg.txt"))
         s.res("system.klog", *chk.klog(os.path.join(out, "dmesg.txt")))
         new = s.taint() & ~s.taint0
         s.res("system.taint", "FAIL" if new else "PASS", f"neu {new:#x}" if new else f"unverändert {s.taint0}")
         st = s.stuck()
         s.res("system.health", "FAIL" if st else "PASS", st or "kein Prozess im D-Zustand")
         finish(s, stamp)
+    if args.detached:
+        notify_after_login(s)
     return 0
+
+
+DESKTOP_PROCS = {"plasmashell", "kwin_x11", "kwin_wayland", "startplasma-x11", "startplasma-wayland", "gnome-shell",
+                 "xfce4-session", "xfce4-panel", "lxqt-session", "mate-session", "cinnamon", "openbox", "i3"}
+
+
+def user_session(uid, since):
+    """Environment (DISPLAY, XAUTHORITY, DBUS_SESSION_BUS_ADDRESS) of a desktop session of the user started after
+    `since` (epoch seconds), or None."""
+    boot = time.time() - float(open("/proc/uptime").read().split()[0])
+    hz = os.sysconf("SC_CLK_TCK")
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            comm = open(f"/proc/{pid}/comm").read().strip()
+            if comm not in DESKTOP_PROCS:
+                continue
+            started = boot + int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19]) / hz
+            if started < since:
+                continue
+            env = dict(kv.split("=", 1) for kv in open(f"/proc/{pid}/environ").read().split("\0") if "=" in kv)
+        except (OSError, ValueError, IndexError):
+            continue
+        if env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+            env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+            return {k: env[k] for k in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+                                        "XDG_RUNTIME_DIR") if k in env}
+    return None
+
+
+def notify_after_login(s, wait_hours=4):
+    """A detached run has no terminal left: wait for the next desktop login and show the result there, as a
+    notification that stays until it is closed (urgency critical). The first terminal shows it too (wip/aliases)."""
+    import pwd
+    uid = pwd.getpwnam(USER).pw_uid
+    since = time.time()
+    s.say("warte auf die nächste Desktop-Anmeldung, um das Ergebnis dort zu zeigen")
+    deadline = since + wait_hours * 3600
+    while time.time() < deadline:
+        env = user_session(uid, since)
+        if env:
+            time.sleep(10)  # let the notification service come up
+            title = s.final_line.splitlines()[0].split(" (")[0]
+            body = s.final_line.split(" (", 1)[-1]
+            cmd = (["notify-send", "-u", "critical", "-a", "nvsuite", title, body] if shutil.which("notify-send") else
+                   ["kdialog", "--title", "nvsuite", "--msgbox", s.final_line] if shutil.which("kdialog") else None)
+            if cmd:
+                rc = subprocess.run(["sudo", "-H", "-u", USER, "env", *[f"{k}={v}" for k, v in env.items()], *cmd],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600).returncode
+                s.say(f"Ergebnis als Benachrichtigung gezeigt (rc {rc})")
+            else:
+                s.say("weder notify-send noch kdialog installiert: Ergebnis nur im ersten Terminal")
+            return
+        time.sleep(5)
+    s.say("keine Anmeldung innerhalb von 4 h: Ergebnis nur in nvrs-suite-letztes.txt")
 
 
 def arch_of(gpu):
@@ -781,8 +845,8 @@ def arch_of(gpu):
 
 def publish(s, stem, ev, z, arch, verdict):
     """Commits the JSON (evidence/<arch>/) and the zip (fulllogs/) on the branch `evidence` and pushes, as the user."""
-    if s.args.no_publish:
-        return "nicht veröffentlicht (--no-publish)"
+    if not s.args.publish:
+        return "Zip in die Session hochladen, der Agent committet sie auf evidence (--publish: selbst pushen)"
 
     def git(*a, cwd=EVID):
         try:
@@ -815,10 +879,30 @@ def publish(s, stem, ev, z, arch, verdict):
     r = git("commit", "-q", "-m", f"evidence: {stem} {verdict}")
     if r.returncode:
         return f"nicht committet: {(r.stderr or r.stdout).strip()[:160]}"
-    r = git("push", "-q")
+    r = git("push", "-q", EVID_URL, "evidence")
     if r.returncode:
-        return f"committet in {EVID}, Push fehlgeschlagen (später: nvevidence-push): {r.stderr.strip()[:160]}"
+        s.say("git push: " + r.stderr.strip().replace("\n", " | "))
+        why = [l for l in r.stderr.splitlines() if re.search(r"fatal|error|denied|Authentication|could not read", l, re.I)]
+        return (f"committet in {EVID}, Push fehlgeschlagen (später: nvevidence-push): "
+                f"{(why[-1] if why else r.stderr.strip().splitlines()[-1] if r.stderr.strip() else 'rc ' + str(r.returncode)).strip()[:200]}")
     return f"gepusht: {rel_j}"
+
+
+def build_id_loaded(mod):
+    """GNU build-id of the loaded module (/sys/module/<mod>/notes, an ELF note: namesz, descsz, type, name, desc)."""
+    try:
+        raw = open(f"/sys/module/{mod}/notes/.note.gnu.build-id", "rb").read()
+    except OSError:
+        return None
+    namesz, descsz = int.from_bytes(raw[0:4], "little"), int.from_bytes(raw[4:8], "little")
+    off = 12 + ((namesz + 3) & ~3)
+    return raw[off:off + descsz].hex() or None
+
+
+def build_id_file(path):
+    out = subprocess.run(["readelf", "-n", path], capture_output=True, text=True).stdout
+    m = re.search(r"Build ID:\s*([0-9a-f]+)", out)
+    return m.group(1) if m else None
 
 
 def identity(s):
@@ -829,7 +913,7 @@ def identity(s):
     m = re.search(r"\s(\d+\.\d+\.\d+)\s", version)
     git = lambda *a: subprocess.run(["git", "-C", NVR, *a], capture_output=True, text=True).stdout.strip()
     gpu = s.capture(["lspci", "-s", PCI, "-nn"]).strip()
-    dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    dirty_files = [line[3:] for line in git("status", "--porcelain", "--untracked-files=no").splitlines()]
     return {
         "driver": drv,
         "rm_release": m.group(1) if m else None,
@@ -838,13 +922,17 @@ def identity(s):
         "srcversion_loaded": s.read1(f"/sys/module/{mod}/srcversion") or None,
         "srcversion_repo_build": subprocess.run(["modinfo", "-F", "srcversion", f"{NVR}/kernel-open/nvidia_rs.ko"],
                                                 capture_output=True, text=True).stdout.strip() or None,
+        # srcversion hashes the C sources only; the GNU build-id covers the linked module including the Rust core
+        "build_id_loaded": build_id_loaded(mod),
+        "build_id_repo_build": build_id_file(f"{NVR}/kernel-open/nvidia_rs.ko"),
         "repo_build_mtime": (datetime.datetime.fromtimestamp(os.path.getmtime(f"{NVR}/kernel-open/nvidia_rs.ko"))
                              .astimezone().isoformat(timespec="seconds")
                              if os.path.exists(f"{NVR}/kernel-open/nvidia_rs.ko") else None),
         "commit": git("rev-parse", "HEAD") or None,
         "commit_subject": git("log", "-1", "--format=%s") or None,
         "branch": git("rev-parse", "--abbrev-ref", "HEAD") or None,
-        "worktree_dirty": dirty,
+        "worktree_dirty": bool(dirty_files),
+        "dirty_files": dirty_files[:50],
         "kernel": os.uname().release,
         "pci": PCI,
         "gpu": gpu or None,
@@ -860,13 +948,15 @@ def finish(s, stamp):
     verdict = "BESTANDEN" if not failed and counts.get("PASS") else "NICHT BESTANDEN"
     count_text = ", ".join(f"{counts[k]} {k}" for k in ("PASS", "FAIL", "ABORT", "INFO", "SKIP") if k in counts)
     ident = identity(s)
-    # file stem: date, release, srcversion and commit of the build that ran
-    parts = [stamp, ident["rm_release"] or "unbekannt", (ident["srcversion_loaded"] or "nomod")[:8],
+    # file stem: date, release, build-id (srcversion when the module has none) and commit of the build that ran
+    parts = [stamp, ident["rm_release"] or "unbekannt",
+             (ident["build_id_loaded"] or ident["srcversion_loaded"] or "nomod")[:8],
              (ident["commit"] or "nogit")[:8] + ("-dirty" if ident["worktree_dirty"] else "")]
     stem = "nvrs-suite-" + "-".join(parts) + ("-stock" if ident["driver"] == "stock" else "")
     with open(os.path.join(s.out, "summary.txt"), "w") as f:
-        f.write(f"nvsuite {stamp}, Treiber {ident['driver']} {ident['rm_release']}, srcversion "
-                f"{ident['srcversion_loaded']}, Commit {ident['commit']}{' (dirty)' if ident['worktree_dirty'] else ''}\n")
+        f.write(f"nvsuite {stamp}, Treiber {ident['driver']} {ident['rm_release']}, build-id {ident['build_id_loaded']}"
+                f" (Repo-Build {ident['build_id_repo_build']}), srcversion {ident['srcversion_loaded']}, Commit "
+                f"{ident['commit']}{' (dirty: ' + ', '.join(ident['dirty_files'][:5]) + ')' if ident['worktree_dirty'] else ''}\n")
         f.write(chk.read(os.path.join(s.out, "env.txt")) or "")
         f.write("\n")
         for r in s.results:
@@ -914,6 +1004,7 @@ def finish(s, stamp):
     if s.aborted:
         line += f"\nABGEBROCHEN: {s.aborted}\nNotfall-Neustart: sudo sh {NVR}/tools/emergency_reboot.sh --confirm"
     s.say(line)
+    s.final_line = line
     with open(f"{HOME}/nvrs-suite-letztes.txt", "w") as f:
         f.write(line + "\n")
     shutil.chown(f"{HOME}/nvrs-suite-letztes.txt", USER, USER)

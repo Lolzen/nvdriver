@@ -47,13 +47,18 @@ alias nvr28='sync; sudo setsid -f bash "$NVDIAG" reload 28 r620 </dev/null >/dev
 alias nvr24='sync; sudo setsid -f bash "$NVDIAG" reload 24 hmm </dev/null >/dev/null 2>&1'
 
 # --- Testsuite (wip/nvsuite.py): ein Befehl, keine Eingabe; jeder Test bringt seinen Bedarf mit (Umgebung, Modul-Flags),
-# die Suite lädt passend neu, stellt X/sddm her und packt nvrs-suite-<datum>-<release>-<srcversion>-<commit>.zip + .json.
+# die Suite lädt passend neu, stellt X/sddm her und packt nvrs-suite-<datum>-<release>-<build-id>-<commit>.zip + .json.
+# Die Zip in die Session hochladen; der Agent legt sie auf den Branch evidence (nvsuite --publish pusht selbst).
 # Aus dem Desktop gestartet koppelt sie sich ab (Desktop geht weg, Login kommt wieder); Ergebnis dann: nvsuite-ergebnis.
 nvsuite() { sync; sudo python3 "$NVR/wip/nvsuite.py" --display "${DISPLAY:-}" --xauth "${XAUTHORITY:-$HOME/.Xauthority}" "$@"; }
 alias nvsuite-plan='sudo python3 "$NVR/wip/nvsuite.py" --dry-run'   # nur zeigen, was liefe (auch: nvsuite-plan display)
 alias nvsuite-liste='python3 "$NVR/wip/nvsuite.py" --list'          # alle Tests mit Bedarf
 alias nvsuite-ergebnis='cat /home/gee/nvrs-suite-letztes.txt'
-alias nvevidence-push='git -C /home/gee/nvdriver-evidence push'   # falls der Push am Ende der Suite scheiterte
+alias nvevidence-push='git -C /home/gee/nvdriver-evidence push https://github.com/Lolzen/nvdriver.git evidence'   # falls der Push am Ende der Suite scheiterte (braucht GitHub-Zugang, einmalig: gh auth login; gh auth setup-git)
+# Ein noch nicht gesehenes nvsuite-Ergebnis zeigt das erste Terminal nach dem Login einmal an.
+if [ -t 1 ] && [ -f /home/gee/nvrs-suite-letztes.txt ] && [ /home/gee/nvrs-suite-letztes.txt -nt /home/gee/.nvrs-suite-gesehen ]; then
+    echo "== nvsuite-Ergebnis"; cat /home/gee/nvrs-suite-letztes.txt; touch /home/gee/.nvrs-suite-gesehen
+fi
 
 # --- Laufende X11-Sitzung (Terminal im Desktop), kein Neustart, testet das gerade geladene Modul ---------------------------------------------------------
 alias nvd12='sudo bash "$NVDIAG" 12'            # nur nvdriver: CUDA und H2
