@@ -112,6 +112,12 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefroren
    Gates (pr/ und check/ = Spitze + upstream master + `review/general`) für die vier Stapelspitzen angestoßen:
    50500317209/50500318862 (vblank), 50500320570/50500322579 (event), 50500324505/50500326386 (uvm),
    50500328285/50500330162 (modeset). Zwischenstufen der Stapel ungeprüft einzeln.
+14. ◐ **#1481-Befunde in `pr/gmc-vblank-v4`** (`d748ffb6`, Relay-Runde 1: drei offene Threads 4905853864/-872/-877
+   auf `ga10x_events.rs`): Batch trägt seinen Flankenstand (615: Callbacks im ISR-Durchlauf, der den Zähler hob,
+   kern_disp.c:1755-1803); Flankeneintrag gehört der GPU, solange sie eine Registrierung hat (nicht mehr bei `stop`
+   freigegeben); kein VBLANK-Enable ohne Display-Vektor. `PendingModeset` 48 B (C-Spiegel in rmapi_node.c).
+   Gates 50501025654/50501027636, in `wip-rebase4` gemergt. Antworttexte an #1481 erst, wenn der Nutzer #1481 durch
+   v4 ersetzt oder die Fixes dorthin sollen.
 
 ### Danach (PR-Reihenfolge)
 
