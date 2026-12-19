@@ -910,8 +910,8 @@ struct nv_rs_kms_device {
 	u32 h_client;
 	bool rm_open;
 	/* The removal of the GPU instance this device was opened on has begun: set by kms_set_gpu_removing for a listed
-	 * device, or when the device is listed after the removal began (kms_open_device). Never cleared: a probe that
-	 * brings the GPU back gets a new device. Under nv_rs_kms_lock. */
+	 * device, or when the device is listed after a removal that began during its creation (kms_open_device,
+	 * nv_rs_kms_creating). Never cleared: a probe that brings the GPU back gets a new device. Under nv_rs_kms_lock. */
 	bool removing;
 	bool is_placeholder;
 	bool rm_disp_ready;
@@ -1016,6 +1016,40 @@ static struct workqueue_struct *nv_rs_kms_wq;
 static u32 nv_rs_kms_removing_gpus[NV_RS_KMS_MAX_GPUS];
 static u32 nv_rs_kms_removing_count;
 
+/*
+ * The device kms_open_device is creating, from its decision to create one (under nv_rs_kms_lock, after the removal
+ * check) until it is listed or dropped. There is at most one: creation runs under nv_rs_kms_open_lock. A removal of
+ * its GPU that begins meanwhile cannot mark it on the device list, so it marks it here, and the open carries the mark
+ * into the device when it lists it. This holds when a probe has brought the GPU back by then and cleared its entry
+ * in the removal table: the device belongs to the removed instance either way. Under nv_rs_kms_lock.
+ */
+static bool nv_rs_kms_creating;
+static u32 nv_rs_kms_creating_gpu;
+static bool nv_rs_kms_creating_removed;
+
+static void kms_creating_begin_locked(u32 gpu_id)
+{
+	lockdep_assert_held(&nv_rs_kms_lock);
+	nv_rs_kms_creating = true;
+	nv_rs_kms_creating_gpu = gpu_id;
+	nv_rs_kms_creating_removed = false;
+}
+
+/* Ends the creation; returns whether its GPU's removal began since kms_creating_begin_locked. */
+static bool kms_creating_end_locked(void)
+{
+	lockdep_assert_held(&nv_rs_kms_lock);
+	nv_rs_kms_creating = false;
+	return nv_rs_kms_creating_removed;
+}
+
+static void kms_creating_drop(void)
+{
+	mutex_lock(&nv_rs_kms_lock);
+	(void)kms_creating_end_locked();
+	mutex_unlock(&nv_rs_kms_lock);
+}
+
 static bool kms_gpu_removing_locked(u32 gpu_id)
 {
 	u32 i;
@@ -1062,6 +1096,8 @@ static void kms_set_gpu_removing(u32 gpu_id, bool removing)
 			if (dev->gpu_id == gpu_id)
 				dev->removing = true;
 		}
+		if (nv_rs_kms_creating && nv_rs_kms_creating_gpu == gpu_id)
+			nv_rs_kms_creating_removed = true;
 	}
 	mutex_unlock(&nv_rs_kms_lock);
 }
@@ -2408,16 +2444,19 @@ static int kms_open_device(u32 gpu_id, struct nv_rs_kms_device **out_dev)
 		}
 		break;
 	}
+	kms_creating_begin_locked(gpu_id);
 	mutex_unlock(&nv_rs_kms_lock);
 
 	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
 	if (!dev) {
+		kms_creating_drop();
 		mutex_unlock(&nv_rs_kms_open_lock);
 		return -ENOMEM;
 	}
 	dev->session_retention = kzalloc(sizeof(*dev->session_retention), GFP_KERNEL);
 	if (!dev->session_retention) {
 		kfree(dev);
+		kms_creating_drop();
 		mutex_unlock(&nv_rs_kms_open_lock);
 		return -ENOMEM;
 	}
@@ -2473,6 +2512,7 @@ static int kms_open_device(u32 gpu_id, struct nv_rs_kms_device **out_dev)
 	mutex_destroy(&dev->commit_lock);
 				kfree(dev->session_retention);
 				kfree(dev);
+				kms_creating_drop();
 				mutex_unlock(&nv_rs_kms_open_lock);
 				return -ENODEV;
 			}
@@ -2536,10 +2576,11 @@ static int kms_open_device(u32 gpu_id, struct nv_rs_kms_device **out_dev)
 	mutex_lock(&nv_rs_kms_lock);
 	if (dev->h_client != 0U)
 		kms_dp_adopt_retained_cleanups_locked(dev);
-	/* A removal that began while this device was being set up found it on no list (kms_set_gpu_removing): it takes
-	 * the mark here, under the same lock, before anything can reach it, so ALLOC_DEVICE and kms_dev_get refuse it
-	 * even once the GPU's table entry is gone. */
-	if (kms_gpu_removing_locked(dev->gpu_id))
+	/* A removal that began while this device was being set up found it on no list: it marked the creation
+	 * (kms_set_gpu_removing), and the device takes that mark here, under the same lock, before anything can reach
+	 * it. ALLOC_DEVICE and kms_dev_get then refuse it, whether the GPU's table entry is still there, was evicted,
+	 * or was cleared by a probe that brought the GPU back. */
+	if (kms_creating_end_locked())
 		dev->removing = true;
 	list_add_tail(&dev->link, &nv_rs_kms_devices);
 	mutex_unlock(&nv_rs_kms_lock);
@@ -9519,9 +9560,15 @@ static bool nv_rs_modeset_get_device_info(struct nv_rs_modeset_file *f,
 			*out_num_disps = dev->num_disps;
 		if (out_num_heads)
 			*out_num_heads = dev->num_heads;
-		if (out_kms_dev)
-			*out_kms_dev = kms_dev_get(dev->kms_dev);
 		found = true;
+		if (out_kms_dev) {
+			*out_kms_dev = kms_dev_get(dev->kms_dev);
+			/* kms_dev_get refuses a device whose GPU's removal has begun, before the removal revokes this
+			 * slot: the handle then reads as already revoked, not as a device without display hardware
+			 * (a NULL kms_dev), which IDLE_BASE_CHANNEL would answer with an empty success reply. */
+			if (dev->kms_dev && !*out_kms_dev)
+				found = false;
+		}
 	}
 	mutex_unlock(&f->lock);
 	return found;
