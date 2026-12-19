@@ -418,14 +418,17 @@ impl<T, const CAP: usize, A: RmAlloc> Slab<T, CAP, A> {
         Some(idx)
     }
 
-    /// Empty slots at or after the free hint, counted up to `max`: the ones the next [`Self::alloc_slot`] calls take, in
-    /// order, without growing the slab or searching behind the hint. O(`max`) while the slots after the hint are free.
+    /// Empty slots at the end of the slab, at or after the free hint, counted up to `max`: the next [`Self::alloc_slot`]
+    /// calls take at least that many without growing the slab or searching behind the hint (an empty slot between
+    /// occupied ones after the hint is taken first, and is not counted). O(`max`), however many occupied slots follow
+    /// the hint, so reusing an early slot does not make the count scan them.
     pub fn free_after_hint(&self, max: usize) -> usize {
         let slots = self.slots.as_slice();
         slots[self.free_hint.min(slots.len())..]
             .iter()
-            .filter(|slot| slot.is_none())
+            .rev()
             .take(max)
+            .take_while(|slot| slot.is_none())
             .count()
     }
 
@@ -803,6 +806,30 @@ mod tests {
         capped.insert(0).unwrap();
         assert!(!capped.grow_after_hint(4));
         assert_eq!((capped.len(), capped.free_after_hint(4)), (3, 2));
+    }
+
+    #[test]
+    fn room_after_the_hint_counts_the_empty_end_only() {
+        let mut slab: Slab<u32> = Slab::new();
+        for value in 0..64 {
+            slab.insert(value).unwrap();
+        }
+        assert!(slab.grow_after_hint(4));
+        assert_eq!(slab.len(), 68);
+        // an early slot freed and reused: the count does not walk the occupied slots after it, and the room at the end
+        // is still what the reservation holds
+        slab.clear_slot(1);
+        assert_eq!(slab.free_after_hint(4), 4);
+        assert_eq!(slab.alloc_slot(), Some(1));
+        slab[1] = Some(1);
+        assert_eq!(slab.free_after_hint(4), 4);
+        assert!(slab.grow_after_hint(4));
+        assert_eq!(slab.len(), 68);
+        // an empty slot between occupied ones after the hint is taken first and not counted
+        slab[10] = None;
+        assert_eq!(slab.free_after_hint(8), 4);
+        assert_eq!(slab.alloc_slot(), Some(10));
+        assert_eq!(slab.len(), 68);
     }
 
     #[test]
