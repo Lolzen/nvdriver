@@ -13,6 +13,9 @@
 # RS_EXTRA_ALLOWED below are taken, each as name=value with 0, 1, Y or N (both are booleans, so the load cannot fail on
 # them): they trace and leave the release, the GPU path and the hardware the script prepared alone. Anything else is
 # refused before anything is torn down.
+# Exit status: 0 the reload completed. A failure before the teardown changes nothing and exits 1. A failure after it
+# restores the removed modules and exits 1 when the stack (and a display manager that was running) is back, 2 when the
+# stack is incomplete, 3 when the stack is back but the display manager did not start.
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -309,7 +312,7 @@ if nv_rs_dm "${INIT_SYSTEM}" is-active "${DM_SERVICE}"; then
     GDM_WAS_ACTIVE=1
 fi
 
-restore_module() { # fails when the module could not be loaded again
+restore_module() { # 0: loaded; 1: not loaded; 2: loaded, but its device node could not be set up
     local mod="$1"
     case "${mod}" in
         nvidia_rs_modeset_bridge)
@@ -318,9 +321,9 @@ restore_module() { # fails when the module could not be loaded again
         nvidia_modeset)
             insmod "${STOCK_MODESET}" || return 1
             if [ ! -e /dev/nvidia-modeset ]; then
-                mknod -m 0666 /dev/nvidia-modeset c 195 254 || true
+                mknod -m 0666 /dev/nvidia-modeset c 195 254 || return 2
             else
-                chmod 0666 /dev/nvidia-modeset || true
+                chmod 0666 /dev/nvidia-modeset || return 2
             fi
             ;;
         nvidia_drm)
@@ -329,7 +332,7 @@ restore_module() { # fails when the module could not be loaded again
         nvidia_rs_modeset)
             insmod "${MOD_DIR}/nvidia_rs_modeset.ko" "${SAVED_MODESET_ARGS[@]}" || return 1
             if [ -e /dev/nvidia-rs-modeset ] && [ ! -e /dev/nvidia-modeset ]; then
-                ln -sf nvidia-rs-modeset /dev/nvidia-modeset || true
+                ln -sf nvidia-rs-modeset /dev/nvidia-modeset || return 2
             fi
             ;;
         nvidia_rs_drm)
@@ -366,12 +369,23 @@ wait_nvidia_rs_unloadable() {
     done
 }
 
-finish_recovery() { # finish_recovery FAILED: restarts the display manager only on a complete stack; exits 1
+# finish_recovery FAILED: restarts the display manager only on a complete stack, and says what was restored. The reload
+# failed either way; the exit status tells the operator what is left: 1 the stack and the display manager are back
+# (or the display manager was not running), 2 the stack is incomplete, 3 the stack is back but the display manager
+# did not start.
+finish_recovery() {
     if [ "$1" -eq 1 ]; then
         echo "  not restarting ${DM_SERVICE}: the stack is incomplete; boot the stock entry" >&2
-    elif [ "${GDM_WAS_ACTIVE}" -eq 1 ]; then
+        exit 2
+    fi
+    echo "  the removed modules are restored" >&2
+    if [ "${GDM_WAS_ACTIVE}" -eq 1 ]; then
         echo "  restarting ${DM_SERVICE}" >&2
-        nv_rs_dm "${INIT_SYSTEM}" start "${DM_SERVICE}" || true
+        if ! nv_rs_dm "${INIT_SYSTEM}" start "${DM_SERVICE}"; then
+            echo "  ${DM_SERVICE} did not start: start it by hand" >&2
+            exit 3
+        fi
+        echo "  ${DM_SERVICE} restarted" >&2
     fi
     exit 1
 }
@@ -413,9 +427,18 @@ post_load_failed() { # post_load_failed REASON: exits 1
     rollback_teardown "${reason}"
 }
 
-load_stage1() { # load_stage1 MODULE: loads one Stage 1 module, or recovers
-    restore_module "$1" || post_load_failed "loading $1 failed"
-    LOADED_MODS+=("$1")
+load_stage1() { # load_stage1 MODULE: loads one Stage 1 module and its device node, or recovers
+    local rc=0
+    restore_module "$1" || rc=$?
+    # a module that is in (rc 2: its node is not) is unloaded by the recovery
+    if [ "${rc}" -ne 1 ]; then
+        LOADED_MODS+=("$1")
+    fi
+    case "${rc}" in
+        0) ;;
+        2) post_load_failed "setting up the device node of $1 failed" ;;
+        *) post_load_failed "loading $1 failed" ;;
+    esac
 }
 
 echo "=== 1. Stopping ${DM_SERVICE} ==="
@@ -488,7 +511,7 @@ bind_nvidia_rs || post_load_failed "binding ${PCI_BDF} to nvidia_rs failed"
 
 chmod 0666 /dev/nvidiactl /dev/nvidia0 2>/dev/null || true
 if [ -e /dev/nvidia-rs-uvm ] && [ ! -e /dev/nvidia-uvm ]; then
-    ln -sf nvidia-rs-uvm /dev/nvidia-uvm
+    ln -sf nvidia-rs-uvm /dev/nvidia-uvm || post_load_failed "creating the /dev/nvidia-uvm link failed"
 fi
 
 for mod in nvidia_rs_modeset_bridge nvidia_modeset nvidia_drm; do
