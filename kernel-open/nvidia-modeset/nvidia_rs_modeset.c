@@ -1002,6 +1002,50 @@ static struct nv_rs_kms_drm_callbacks nv_rs_drm_cbs;
 static bool nv_rs_drm_cbs_set;
 static struct workqueue_struct *nv_rs_kms_wq;
 
+/*
+ * GPUs whose removal has begun (nv_rs_ms_cb_remove) and that no probe has brought back. No reference to their KMS
+ * device is handed out any more, by an open or by an ioctl's temporary hold. The removal itself retires every modeset
+ * file's reference (nv_rs_modeset_revoke_gpu_devices); the DRM device's goes when its last DRM reference does
+ * (nv_rs_drm_release). Under nv_rs_kms_lock.
+ */
+static u32 nv_rs_kms_removing_gpus[NV_RS_KMS_MAX_GPUS];
+static u32 nv_rs_kms_removing_count;
+
+static bool kms_gpu_removing_locked(u32 gpu_id)
+{
+	u32 i;
+
+	lockdep_assert_held(&nv_rs_kms_lock);
+	for (i = 0; i < nv_rs_kms_removing_count; i++) {
+		if (nv_rs_kms_removing_gpus[i] == gpu_id)
+			return true;
+	}
+	return false;
+}
+
+static void kms_set_gpu_removing(u32 gpu_id, bool removing)
+{
+	u32 i;
+
+	mutex_lock(&nv_rs_kms_lock);
+	for (i = 0; i < nv_rs_kms_removing_count; i++) {
+		if (nv_rs_kms_removing_gpus[i] == gpu_id)
+			break;
+	}
+	if (removing && i == nv_rs_kms_removing_count) {
+		/* full only with more removed, never reprobed GPUs than the module drives at once: the oldest goes */
+		if (nv_rs_kms_removing_count == NV_RS_KMS_MAX_GPUS) {
+			memmove(&nv_rs_kms_removing_gpus[0], &nv_rs_kms_removing_gpus[1],
+				(NV_RS_KMS_MAX_GPUS - 1) * sizeof(nv_rs_kms_removing_gpus[0]));
+			nv_rs_kms_removing_count--;
+		}
+		nv_rs_kms_removing_gpus[nv_rs_kms_removing_count++] = gpu_id;
+	} else if (!removing && i < nv_rs_kms_removing_count) {
+		nv_rs_kms_removing_gpus[i] = nv_rs_kms_removing_gpus[--nv_rs_kms_removing_count];
+	}
+	mutex_unlock(&nv_rs_kms_lock);
+}
+
 static u32 kms_rm_control(u32 h_client, u32 h_object, u32 cmd, void *params, u32 size);
 static void kms_dp_mark_dsc_cleanup(struct nv_rs_kms_device *dev, u32 sink_bits,
 				    u32 fec_bits, u32 fec_ready_bits);
@@ -1264,10 +1308,14 @@ static void kms_hotplug_irq_trampoline(unsigned long user_data, u32 dpy_mask)
 
 /* ---- Callbacks from nvidia_rs.ko ---- */
 
+static void nv_rs_modeset_revoke_gpu_devices(u32 gpu_id);
+
 static void nv_rs_ms_cb_probe(const struct nv_rs_modeset_gpu_info *info)
 {
 	if (!info)
 		return;
+	/* a GPU registered again at this address takes opens again */
+	kms_set_gpu_removing(info->gpu_id, false);
 	down_read(&nv_rs_drm_lifecycle_rwsem);
 	if (nv_rs_drm_cbs_set && nv_rs_drm_cbs.gpu_probe)
 		nv_rs_drm_cbs.gpu_probe(info->gpu_id);
@@ -1276,8 +1324,17 @@ static void nv_rs_ms_cb_probe(const struct nv_rs_modeset_gpu_info *info)
 
 static void kms_revoke_bar1(u32 gpu_id, bool include_static);
 
+/*
+ * The GPU goes (nvidia_rs's removal, before it waits for this GPU's modeset opens to be given back). No new reference
+ * to its KMS device is admitted from here on, and every modeset file's device on this GPU is freed as by FREE_DEVICE,
+ * so no /dev/nvidia-modeset file keeps the KMS device, and with it the GPU's RM open, after the removal. The DRM device
+ * gives its own reference back at its last DRM reference (nv_rs_drm_release), so a DRM client that keeps the unplugged
+ * device open still delays the removal. Stock NVKMS instead leaves its clients to userspace and the removal waits for
+ * them (615.71.09 nvidia-modeset-linux.c:889-896, nv-pci.c:2822-2858).
+ */
 static void nv_rs_ms_cb_remove(u32 gpu_id)
 {
+	kms_set_gpu_removing(gpu_id, true);
 	down_read(&nv_rs_drm_lifecycle_rwsem);
 	if (nv_rs_drm_cbs_set && nv_rs_drm_cbs.gpu_remove)
 		nv_rs_drm_cbs.gpu_remove(gpu_id);
@@ -1286,6 +1343,7 @@ static void nv_rs_ms_cb_remove(u32 gpu_id)
 	 * static BAR1 kernel vmap holders) BEFORE nv_rs_rmapi_gpu_remove() releases
 	 * device-bound VRAM (#1525). */
 	kms_revoke_bar1(gpu_id, true);
+	nv_rs_modeset_revoke_gpu_devices(gpu_id);
 }
 
 static void nv_rs_ms_cb_suspend(u32 gpu_id)
@@ -1846,7 +1904,7 @@ static struct nv_rs_kms_device *kms_dev_get(struct nv_rs_kms_device *dev)
 	if (!dev)
 		return NULL;
 	mutex_lock(&nv_rs_kms_lock);
-	if (dev->refcount == 0) {
+	if (dev->refcount == 0 || kms_gpu_removing_locked(dev->gpu_id)) {
 		mutex_unlock(&nv_rs_kms_lock);
 		return NULL;
 	}
@@ -2268,6 +2326,11 @@ static int kms_open_device(u32 gpu_id, struct nv_rs_kms_device **out_dev)
 	 * while an unretired session still holds unquiesced DSC/power-off work. */
 	for (;;) {
 		mutex_lock(&nv_rs_kms_lock);
+		/* the GPU's removal has begun: neither the live device nor a new one is handed out */
+		if (kms_gpu_removing_locked(gpu_id)) {
+			mutex_unlock(&nv_rs_kms_lock);
+			return -ENODEV;
+		}
 		list_for_each_entry(existing, &nv_rs_kms_devices, link) {
 			if (existing->gpu_id == gpu_id && existing->refcount > 0 &&
 			    !(gpu_bound && existing->is_placeholder)) {
@@ -2292,6 +2355,11 @@ static int kms_open_device(u32 gpu_id, struct nv_rs_kms_device **out_dev)
 		mutex_lock(&nv_rs_kms_open_lock);
 		settled = kms_release_stopped_retained_sessions(gpu_id);
 		mutex_lock(&nv_rs_kms_lock);
+		if (kms_gpu_removing_locked(gpu_id)) {
+			mutex_unlock(&nv_rs_kms_lock);
+			mutex_unlock(&nv_rs_kms_open_lock);
+			return -ENODEV;
+		}
 		list_for_each_entry(existing, &nv_rs_kms_devices, link) {
 			if (existing->gpu_id == gpu_id && existing->refcount > 0 &&
 			    !(gpu_bound && existing->is_placeholder)) {
@@ -8207,6 +8275,10 @@ struct nv_rs_modeset_file {
 };
 
 static DEFINE_SPINLOCK(nv_rs_modeset_files_lock);
+/* Held, outside nv_rs_modeset_files_lock, wherever a file joins or leaves nv_rs_modeset_open_files, so a GPU's removal
+ * can walk the files and take each one's lock (nv_rs_modeset_revoke_gpu_devices).
+ * Lock order: nv_rs_modeset_files_mutex -> nv_rs_modeset_owner_lock -> f->lock -> nv_rs_kms_lock. */
+static DEFINE_MUTEX(nv_rs_modeset_files_mutex);
 static LIST_HEAD(nv_rs_modeset_open_files);
 
 static void nv_rs_modeset_broadcast_hotplug_event(u32 gpu_id, u32 dpy_mask)
@@ -8310,9 +8382,11 @@ static int nv_rs_modeset_open(struct inode *inode, struct file *file)
 	{
 		unsigned long flags;
 
+		mutex_lock(&nv_rs_modeset_files_mutex);
 		spin_lock_irqsave(&nv_rs_modeset_files_lock, flags);
 		list_add_tail(&f->open_link, &nv_rs_modeset_open_files);
 		spin_unlock_irqrestore(&nv_rs_modeset_files_lock, flags);
+		mutex_unlock(&nv_rs_modeset_files_mutex);
 	}
 	file->private_data = f;
 	return 0;
@@ -8330,9 +8404,11 @@ static int nv_rs_modeset_release(struct inode *inode, struct file *file)
 		{
 			unsigned long flags;
 
+			mutex_lock(&nv_rs_modeset_files_mutex);
 			spin_lock_irqsave(&nv_rs_modeset_files_lock, flags);
 			list_del_init(&f->open_link);
 			spin_unlock_irqrestore(&nv_rs_modeset_files_lock, flags);
+			mutex_unlock(&nv_rs_modeset_files_mutex);
 		}
 		mutex_lock(&nv_rs_modeset_owner_lock);
 		mutex_lock(&f->lock);
@@ -8356,6 +8432,76 @@ static int nv_rs_modeset_release(struct inode *inode, struct file *file)
 	file->private_data = NULL;
 	kfree(f);
 	return 0;
+}
+
+/*
+ * Frees, as FREE_DEVICE would, the next device of any modeset file that holds a KMS device of `gpu_id`, and returns
+ * the reference it held (the caller closes it with no lock held), or NULL when none is left. The slot's handle is
+ * gone afterwards, so the file's later requests on it fail as on any unknown handle.
+ */
+static struct nv_rs_kms_device *nv_rs_modeset_revoke_one_locked(u32 gpu_id, struct nv_rs_modeset_file **out_f,
+								  u32 *out_handle)
+{
+	struct nv_rs_modeset_file *f;
+	u32 i;
+
+	lockdep_assert_held(&nv_rs_modeset_files_mutex);
+	list_for_each_entry(f, &nv_rs_modeset_open_files, open_link) {
+		mutex_lock(&nv_rs_modeset_owner_lock);
+		mutex_lock(&f->lock);
+		for (i = 0; i < NV_RS_KMS_MAX_DEVICES_PER_FILE; i++) {
+			struct nv_rs_kms_device_slot *slot = &f->devices[i];
+			struct nv_rs_kms_device *dev = slot->kms_dev;
+			u32 handle = slot->handle;
+			unsigned long flags;
+
+			if (!slot->in_use || !dev || dev->gpu_id != gpu_id)
+				continue;
+			spin_lock_irqsave(&nv_rs_modeset_files_lock, flags);
+			slot->kms_dev = NULL;
+			slot->in_use = false;
+			slot->gpu_id = 0;
+			slot->has_ownership = false;
+			slot->conns_valid = false;
+			slot->handle = 0;
+			slot->rm_device_id = 0;
+			slot->mig_device = 0;
+			slot->num_disps = 0;
+			slot->num_heads = 0;
+			slot->num_conns = 0;
+			slot->dynamic_dpy_interest_mask = 0;
+			spin_unlock_irqrestore(&nv_rs_modeset_files_lock, flags);
+			nv_rs_modeset_release_owner_locked(f, handle, false);
+			mutex_unlock(&f->lock);
+			mutex_unlock(&nv_rs_modeset_owner_lock);
+			*out_f = f;
+			*out_handle = handle;
+			return dev;
+		}
+		mutex_unlock(&f->lock);
+		mutex_unlock(&nv_rs_modeset_owner_lock);
+	}
+	return NULL;
+}
+
+static void nv_rs_modeset_revoke_gpu_devices(u32 gpu_id)
+{
+	struct nv_rs_kms_device *dev;
+	struct nv_rs_modeset_file *f;
+	u32 handle;
+
+	for (;;) {
+		mutex_lock(&nv_rs_modeset_files_mutex);
+		dev = nv_rs_modeset_revoke_one_locked(gpu_id, &f, &handle);
+		mutex_unlock(&nv_rs_modeset_files_mutex);
+		if (!dev)
+			break;
+		pr_info("nvidia_rs_modeset: gpu_id=0x%x removed: freeing device handle %u of an open modeset file\n",
+			gpu_id, handle);
+		/* `f` only names the waiters to drop; it is not dereferenced, and may be released by now */
+		kms_cancel_vblank_waiters(dev, f, handle, false);
+		kms_close_device(dev);
+	}
 }
 
 static void nv_rs_modeset_signal_unicast_file(struct file *ev_filp)
@@ -8471,6 +8617,21 @@ static long nv_rs_modeset_alloc_device(struct nv_rs_modeset_file *f,
 		if (kms_dev)
 			kms_close_device(kms_dev);
 		return -ENOSPC;
+	}
+	/* The GPU's removal may have begun since the open: it marks the GPU before it walks the files under their
+	 * locks, so either it finds this slot below or this sees the mark and does not publish the device. */
+	if (kms_dev && kms_dev->gpu_id != 0) {
+		bool removing;
+
+		mutex_lock(&nv_rs_kms_lock);
+		removing = kms_gpu_removing_locked(kms_dev->gpu_id);
+		mutex_unlock(&nv_rs_kms_lock);
+		if (removing) {
+			mutex_unlock(&f->lock);
+			kfree(conns);
+			kms_close_device(kms_dev);
+			return -ENODEV;
+		}
 	}
 
 	handle = f->next_handle++;

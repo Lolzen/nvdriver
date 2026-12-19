@@ -189,14 +189,7 @@ Measured live on an 8× Tesla V100-SXM2-32GB (256 GiB total HBM2) server running
 
 These apply to the native modeset/DRM stack only, not to stock `nvidia-modeset.ko`/`nvidia-drm.ko` loaded through the bridge.
 
-- **No kernel mapping of video memory for PRIME importers.**
-  - A DMA-BUF exported from a video memory GEM object refuses `dma_buf_vmap()` with `-EOPNOTSUPP`, before any removal and on every retry (`nv_rs_prime_dmabuf_vmap`).
-  - Such an export already gave importers no scatterlist (`nv_rs_gem_get_sg_table`). An importer that needs a CPU kernel mapping of it therefore cannot use it at all. Examples are DRM drivers that import without mapping a scatterlist and read the buffer through `vmap`, such as USB display drivers.
-  - Stock nvidia-drm hands such an importer its write-combined BAR1 mapping (615.71.09 `nvidia-drm-gem-nvkms-memory.c:289-339`).
-  - Why: dma-buf has no way to withdraw a kernel mapping an importer holds (`move_notify` covers attachments, not `vmap`). An importer's BAR1 address could then outlive the GPU's removal for as long as the importer's userspace keeps the buffer. Alternatively the removal would have to wait for that userspace.
-  - The native stack instead frees video memory only after every kernel BAR1 mapping of it has been given back (`nv_rs_drm_detach_kms`). It allows such mappings only to this device's own DRM clients, which hold them for a single access.
-  - Exports of system memory, and this device's own kernel mappings (fbdev), are unaffected.
-  - Restoring the capability needs a revocation contract with the importer that the dma-buf API does not provide.
 - **A GPU's removal frees the devices that open `/dev/nvidia-modeset` files hold.**
   - Stock NVKMS leaves its clients to userspace, and stock `nv_pci_remove` waits for them (615.71.09 `nvidia-modeset-linux.c:889-896`).
-  - The native stack refuses new device references to a GPU being removed. It frees each file's device on that GPU as `FREE_DEVICE` would, so the removal finishes without userspace closing anything. The file's device handle afterwards behaves like any unknown handle.
+  - The native stack refuses new device references to a GPU being removed. It frees each file's device on that GPU as `FREE_DEVICE` would, so no open `/dev/nvidia-modeset` file holds the removal (`nv_rs_modeset_revoke_gpu_devices`). The file's device handle afterwards behaves like any unknown handle.
+  - Not yet as stock: the native DRM device gives its KMS device back at its last DRM reference (`nv_rs_drm_release`), while stock nvidia-drm frees it at the removal (615.71.09 `nvidia-drm-drv.c:2276-2285`). A DRM client that keeps the unplugged device open therefore still delays the removal.
