@@ -381,6 +381,15 @@ impl<T, const CAP: usize, A: RmAlloc> Slab<T, CAP, A> {
         taken
     }
 
+    /// Gives back a slot taken by [`Self::alloc_slot`] and left empty (its insertion failed): it becomes the next slot
+    /// `alloc_slot` takes, as a slot emptied by [`Self::clear_slot`] does. An occupied slot stays as it is.
+    pub fn release_empty(&mut self, idx: usize) {
+        let empty = self.slots.as_slice().get(idx).is_some_and(Option::is_none);
+        if empty && idx < self.free_hint {
+            self.free_hint = idx;
+        }
+    }
+
     /// Like `alloc_slot`, but begins searching for a free (`None`) slot at `start_hint`
     /// so multi-segment allocations avoid quadratic rescans over already-filled slots.
     pub fn alloc_slot_from(&mut self, start_hint: usize) -> Option<usize> {
@@ -830,6 +839,24 @@ mod tests {
         assert_eq!(slab.free_after_hint(8), 4);
         assert_eq!(slab.alloc_slot(), Some(10));
         assert_eq!(slab.len(), 68);
+    }
+
+    #[test]
+    fn a_released_empty_slot_is_taken_again() {
+        let mut slab: Slab<u32> = Slab::new();
+        for value in 0..4 {
+            slab.insert(value).unwrap();
+        }
+        let idx = slab.alloc_slot().unwrap();
+        assert_eq!(idx, 4);
+        // the insertion failed: the slot is given back, and the next allocation takes it without growing
+        slab.release_empty(idx);
+        assert_eq!(slab.alloc_slot(), Some(4));
+        assert_eq!(slab.len(), 5);
+        // an occupied slot is not given back
+        slab[4] = Some(4);
+        slab.release_empty(0);
+        assert_eq!(slab.alloc_slot(), Some(5));
     }
 
     #[test]

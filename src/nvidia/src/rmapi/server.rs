@@ -1618,6 +1618,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             entry.generator = generator;
         }
         if constructed != status::OK {
+            // the slot `alloc_resource_slot` took stays empty: the next allocation takes it again
+            self.resources.release_empty(slot);
             return constructed;
         }
         self.insert_resource_at(slot, resource);
