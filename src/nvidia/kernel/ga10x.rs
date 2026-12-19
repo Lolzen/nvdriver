@@ -5030,6 +5030,7 @@ impl Ga10xGpu {
             if fini.dma_closed {
                 // GSP-RM and the falcons are stopped: the system memory of the GPU's objects can go too
                 self.scrub.free_ring_after_gsp_stop(&mut self.sys);
+                crate::uvm_kchan::free_after_gsp_stop(self);
                 dma_leaked = !self.sys.close();
                 self.gsp = ptr::null_mut();
                 drop(unsafe { Heap::from_raw(gsp_ptr) });
