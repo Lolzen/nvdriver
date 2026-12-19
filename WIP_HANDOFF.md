@@ -7,7 +7,7 @@ Sie geht nie in einen Upstream-PR.
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-19 (Kartentests auf `76db3b6d` ausgewertet; `nvsuite` und Branch `evidence` statt `WIP_EVIDENCE.md`; r620-Flags in `reload_stage1.sh` erlaubt); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
+| Zuletzt aktualisiert | 2026-12-19 (v4-PR-Branches aus `wip-rebase4` geschnitten, Schritt 13; Relay-Session läuft); vorher 2026-12-19 (Kartentests auf `76db3b6d` ausgewertet; `nvsuite` und Branch `evidence` statt `WIP_EVIDENCE.md`; r620-Flags in `reload_stage1.sh` erlaubt); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
 | Basis | upstream `master` `cf32ce4b` (2026-12-19) |
 | Aufbau | siehe „Aufbau `wip-rebase4`“ unten (Schritte 1–8 ☑) |
 | Nächster Schritt | **Nutzer:** Gate auf `check/wip-rebase4` (neuer Kopf), dann `git pull`, `nvbuild`, `nvsuite` (ein Befehl; Ergebnis als JSON/Zip auf `evidence`). **Agent:** nach grünem Gate PR-Reihenfolge „Danach“ (wartet auf Merges #1924/#1992) |
@@ -87,11 +87,37 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefroren
    kchan-Urteil, Greeter-Bild ohne xwd (Xlib), Build-ID statt srcversion im Namen, Kernel-Log nur des Laufs,
    Seriennummern maskiert, Push nur mit `--publish`.
 
+13. ☑ **v4-PR-Branches** (2026-12-19): alle noch nicht eingereichten Stücke aus `wip-rebase4` linear geschnitten,
+   Nachbesserungen in die betroffenen Commits gefaltet; keiner der v3-Branches hatte etwas, das `wip-rebase4` fehlte.
+   Gegenprobe: master + offene PR-Köpfe + v4-Branches + `1c3309c7` + rm-share + Hotplug-Trace ergibt außerhalb von
+   `WIP_HANDOFF.md`/`wip/` exakt den Baum von `wip-rebase4`; danach v4-Spitzen per `merge -s ours` als Vorfahren
+   eingetragen (`647933e2`).
+
+   | v4-Branch | Basis | Inhalt / gefaltet |
+   |---|---|---|
+   | `pr/rmapi-internal-children-v4` | #1924 `91b88008` | `cd68ca28` (ersetzt #1927, das noch auf altem #1924 steht) |
+   | `pr/gmc-vblank-v4` | internal-children-v4 | `3cc5e4a0` |
+   | `pr/gsp-rc-notifier-v4` | #1992 `dd849ca8` | 2c |
+   | `pr/gsp-rc-clients-v4` | rc-notifier-v4 | 2d (3 Commits) |
+   | `pr/gsp-post-event-target-v4` | rc-clients-v4 | 2h (3 Commits) |
+   | `pr/gsp-rpc-first-profile-v4` | post-event-target-v4 | ein Commit: Review + Neubindung (`0e424d97`) + Profile neu erzeugt (`b604b02f`) |
+   | `pr/disp-event-actions-v4` | first-profile-v4 | `5eaa33d7` |
+   | `pr/uvm-kchan-v4` | master | `d6d8783c` + rustfmt + clippy + Doorbell VF+0x30000 (`d1b0d400`, im Text erklärt) |
+   | `pr/uvm-r620-faults-v4` | kchan-v4 | `8f96727d`, `d48f3119` (Profil: nur `uvm_faults`, ohne #1570-Telemetrie; Bericht 620 neu erzeugt = gleich) |
+   | `pr/uvm-r620-instances-v4` | faults-v4 | `4bf6d9e8`, `fe56c52a` |
+   | `pr/modeset-bridge-615-v4` | master | 7 Commits, `5cb6a4ec` (Gast `-u`) in „a removal waits for its opens“ gefaltet |
+
+   Nicht in v4: `1c3309c7` (Allowlist `uvm_kchan`/`uvm_r620_faults`) braucht #1925 → nach dessen Merge oben auf
+   uvm-r620-faults-v4; #1925 steht auf altem master, daher die UVM-Kette nicht darauf. rm-share bleibt #1206 (fremd).
+   Gates (pr/ und check/ = Spitze + upstream master + `review/general`) für die vier Stapelspitzen angestoßen:
+   50500317209/50500318862 (vblank), 50500320570/50500322579 (event), 50500324505/50500326386 (uvm),
+   50500328285/50500330162 (modeset). Zwischenstufen der Stapel ungeprüft einzeln.
+
 ### Danach (PR-Reihenfolge)
 
-- Nach Merge #1924: Nr. 7 internal-children als PR (aus Schritt 3), dann gmc-vblank.
-- Nach Merge #1992: Folge-PR zu #1992, dann 2c, 2d, 2h, first-profile (mit Neubindung, Schritt 5), disp-event-actions.
-- UVM-Kette nach #1556 und mit TSG 0; rm-share nach #1206 (in `wip-rebase4` seit Schritt 9, Pflicht für sddm); modeset-bridge-615 bei Gelegenheit.
+- Nach Merge #1924: `pr/rmapi-internal-children-v4` (ersetzt Draft #1927), dann `pr/gmc-vblank-v4`.
+- Nach Merge #1992: Folge-PR zu #1992, dann die v4-Kette rc-notifier → rc-clients → post-event-target → first-profile → disp-event-actions.
+- UVM-Kette (`pr/uvm-*-v4`) nach #1556 und mit TSG 0, plus `1c3309c7` nach #1925; modeset-bridge-615 als `pr/modeset-bridge-615-v4`; rm-share nach #1206 (in `wip-rebase4` seit Schritt 9, Pflicht für sddm); modeset-bridge-615 bei Gelegenheit.
 - v2 schließbar: #1408, #1239; #1481 nach gmc-vblank, #1482 nach modeset-bridge, #1589/#1596/#1597 nach der Kette.
 
 ### Arbeitsweise (bewährt)
