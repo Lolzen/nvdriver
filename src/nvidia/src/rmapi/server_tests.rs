@@ -1397,7 +1397,11 @@ fn a_client_free_destroys_a_chain_deeper_than_the_walk_children_first() {
     // 0x2 (context DMA) takes any parent, so it can nest in itself
     let mut parent = 0x100;
     for handle in 0x200u32..0x200 + 24 {
-        assert_eq!(alloc(&mut server, root, parent, handle, 0x2).0, status::OK, "{handle:#x}");
+        assert_eq!(
+            alloc(&mut server, root, parent, handle, 0x2).0,
+            status::OK,
+            "{handle:#x}"
+        );
         parent = handle;
     }
     objects.destroyed.clear();

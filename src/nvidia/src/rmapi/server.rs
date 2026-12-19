@@ -2040,7 +2040,12 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
     fn destroy_unlisted<O: Objects>(&mut self, client: u32, unlisted_only: bool, objects: &mut O) {
         // the list holds every resource of the client: nothing was left out (the usual case, without a search)
         if unlisted_only
-            && self.resources.iter().flatten().filter(|resource| resource.client == client).count()
+            && self
+                .resources
+                .iter()
+                .flatten()
+                .filter(|resource| resource.client == client)
+                .count()
                 == self.order.len()
         {
             return;
