@@ -2016,11 +2016,12 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
 
     fn free_client<O: Objects>(&mut self, client_slot: usize, objects: &mut O) {
         let client = self.clients[client_slot].expect("client slot is live");
-        // The list has room for every resource (`alloc_resource_slot`); the sweep after it destroys what the walk's
-        // depth limit left out.
+        // The list has room for every resource (`alloc_resource_slot`). What the walk's depth limit left out lies below
+        // a listed resource, so it goes first, children first; the sweep after the list destroys anything left.
         self.build_free_order(client.handle, None, objects);
+        self.destroy_unlisted(client.handle, true, objects);
         self.destroy_listed(None, objects);
-        self.destroy_unlisted(client.handle, objects);
+        self.destroy_unlisted(client.handle, false, objects);
         objects.destruct(&ObjectRef {
             client: client.handle,
             handle: client.handle,
@@ -2031,11 +2032,19 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         self.clients[client_slot] = None;
     }
 
-    /// Destroys the resources of `client` that are still in the table after its listed free: the walk that builds
-    /// the list stops 16 levels deep, which no RM object tree reaches. Leaves go first; a resource whose children are
-    /// counted but cannot be found goes once no leaf is left. Without this, a later client with the same handle would
-    /// see them.
-    fn destroy_unlisted<O: Objects>(&mut self, client: u32, objects: &mut O) {
+    /// Destroys resources of `client` that its free list does not hold, leaves first; a resource whose children are
+    /// counted but cannot be found goes once no leaf is left. The walk that builds the list stops 16 levels deep, which
+    /// a chain of `any_parent` classes can pass. With `unlisted_only`, before the listed free: only the resources the
+    /// list left out, which are all below a listed one, so they go before their listed ancestors. Without it, after
+    /// the listed free: whatever is still in the table, so a later client with the same handle sees none of it.
+    fn destroy_unlisted<O: Objects>(&mut self, client: u32, unlisted_only: bool, objects: &mut O) {
+        // the list holds every resource of the client: nothing was left out (the usual case, without a search)
+        if unlisted_only
+            && self.resources.iter().flatten().filter(|resource| resource.client == client).count()
+                == self.order.len()
+        {
+            return;
+        }
         loop {
             let mut any = None;
             let mut leaf = None;
@@ -2043,7 +2052,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                 let Some(resource) = entry else {
                     continue;
                 };
-                if resource.client != client {
+                if resource.client != client
+                    || (unlisted_only && self.order.as_slice().contains(&slot))
+                {
                     continue;
                 }
                 any.get_or_insert(slot);

@@ -1366,6 +1366,51 @@ impl super::slab::RmAlloc for LimitedAlloc {
     type Vec<T> = LimitedVec<T>;
 }
 
+/// A chain of `any_parent` objects deeper than the free-order walk (16 levels) is freed with its client children
+/// first: what the walk leaves out is destroyed before its listed ancestors, and nothing stays behind.
+#[test]
+fn a_client_free_destroys_a_chain_deeper_than_the_walk_children_first() {
+    type ChainServer = Server<4, 64, LimitedAlloc>;
+    VEC_LIMIT.with(|limit| limit.set(usize::MAX));
+    let mut server = std::boxed::Box::new(ChainServer::new());
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let mut alloc = |server: &mut ChainServer, root: u32, parent: u32, new: u32, class: u32| {
+        // the client (0x41) is allocated without parameters, as `alloc_root` above does
+        let nonnull = class != 0x41;
+        let size = resources::parameter_size(class, nonnull).unwrap() as usize;
+        let mut params = std::vec![0u8; size];
+        let mut request = Alloc {
+            root,
+            parent,
+            new,
+            class,
+            flags: 0,
+        };
+        let st = server.alloc(&CALLER, &mut request, nonnull, &mut params, &mut objects);
+        (st, request.new)
+    };
+    let (st, root) = alloc(&mut server, 0, 0, 0, 0x41);
+    assert_eq!(st, status::OK);
+    assert_eq!(alloc(&mut server, root, root, 0x100, 0x80).0, status::OK);
+    // 0x2 (context DMA) takes any parent, so it can nest in itself
+    let mut parent = 0x100;
+    for handle in 0x200u32..0x200 + 24 {
+        assert_eq!(alloc(&mut server, root, parent, handle, 0x2).0, status::OK, "{handle:#x}");
+        parent = handle;
+    }
+    objects.destroyed.clear();
+    let freed = server.free(&CALLER, root, root, &mut objects);
+    assert_eq!((freed.status, freed.client), (status::OK, true));
+    assert_eq!((server.client_count(), server.resource_count()), (0, 0));
+    let at = |handle: u32| objects.destroyed.iter().position(|h| *h == handle).unwrap();
+    for handle in 0x200u32 + 1..0x200 + 24 {
+        assert!(at(handle) < at(handle - 1), "{handle:#x} after its parent");
+    }
+    assert!(at(0x200) < at(0x100));
+}
+
 /// A resource is inserted only with room for it in the pending-free list, so every later free (a subtree below the
 /// client, then the client) frees all of its resources, children first, even once nothing can be allocated any more;
 /// a resource the list has no room for is refused, and the client's handle and resource handles can be reused after.
