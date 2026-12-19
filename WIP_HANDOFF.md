@@ -10,7 +10,7 @@ Sie geht nie in einen Upstream-PR.
 | Zuletzt aktualisiert | 2026-12-19 (`wip-rebase4` Schritte 1–8 aufgebaut, Gate angestoßen; Plan unten); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
 | Basis | upstream `master` `cf32ce4b` (2026-12-19) |
 | Aufbau | siehe „Aufbau `wip-rebase4`“ unten (Schritte 1–8 ☑) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnis `wip-rebase4` melden, danach Kartentest (Liste unten, Schritt 9). **Agent:** 36 offene Punkte des 615-Profils neu binden (Schritt 5), danach PR-Reihenfolge „Danach“ |
+| Nächster Schritt | **Nutzer:** Gate-Ergebnis `wip-rebase4` melden, danach Kartentest (Liste unten, Schritt 9). **Agent:** nach grünem Gate PR-Reihenfolge „Danach“ (wartet auf Merges #1924/#1992) |
 
 ## Stand 2026-12-19 und Plan `wip-rebase4` (neuester Einstieg; gilt vor allem anderen hier)
 
@@ -36,8 +36,11 @@ Sie geht nie in einen Upstream-PR.
 4. ☑ Event-Kette per Cherry-Pick (nur eigene Commits, mit Sign-off): 2c a257accc, 2d 2e06117d d694ab7c 8a74a3e6,
    2h 3402611e 39446382 8cd91540, first-profile 2fc24e7f, disp-event-actions 6a0b4130 (Konflikt: Post-Pfad entfällt,
    `record_notify_action(..., true)` in `pre()`), vblank 75016286.
-5. ◐ Profile neu erzeugt (`b604b02f`): **36 offene Punkte** im 615-Profil, weil first-profile vor #1978 gebunden wurde (Layouts in
-   den Belegen). Vor dem first-profile-PR je Punkt gegen das Layout prüfen und neu binden (wie bei 620 in #1978).
+5. ☑ Profile neu erzeugt (`b604b02f`); die 36 Reviews des ersten Profils neu gebunden (`driver profiles: re-bind …`):
+   für jeden Punkt ergibt die Evidenz ohne Layouts genau den alten Digest, nur die Layouts aus #1978 kamen hinzu;
+   31 mit gleichem bzw. ohne Layout, 5 mit Layoutänderung (GFM_STATE_CHANGE, TRAFFIC_QUIESCE, GRID_DISPLAYLESS: neu
+   ab 615 und nicht gelesen; TRIGGER_BUGCHECK `bugCode` +0 = Decoder; RC_TRIGGERED 615-Felder +44…+56 = Decoder),
+   deren Begründung ergänzt. `open_items` 0 in allen Profilen. Gehört beim PR-Schnitt in first-profile.
 6. ☑ UVM-Kette (808c7b09 … c802afc4) als `d6d8783c`…`fe56c52a` mit Sign-off. Konflikte: `ga10x.rs` (Teardown neben
    masters hwmon-I2C-Resets, `uvm_kchan::bring_up`/`uvm_r620::link` vor masters Takt-/TGP-Sync statt des alten
    `apply_boot_clock_offsets_locked`), Profildaten (RUSD-Telemetrie aus master + `uvm_faults`, neu erzeugt, `--check`
