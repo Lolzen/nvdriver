@@ -3,113 +3,7 @@
 # Gepflegt auf dem Branch wip-tools (nur wip/), nach wip-stuff2 gemergt; der Nutzer macht nur git pull. Nie in einen
 # Upstream-PR. Aliase: wip/aliases; Übersicht: nvhelp. Hilfsskripte (*.py) liegen in wip/, sonst unter /home/gee.
 
-NVR=/home/gee/nvdriver
-NVW="$NVR/wip"
-NV_DRV=none
-NV_SFX=
-# nv_helper NAME: the helper script from wip/, else the old copy under /home/gee.
-nv_helper() {
-    if [ -f "$NVW/$1" ]; then echo "$NVW/$1"; else echo "/home/gee/$1"; fi
-}
-# nv_trace 0|1: GSP route trace of nvidia_rs (no-op under the stock driver).
-nv_trace() {
-    [ -w /sys/module/nvidia_rs/parameters/gsp_route_trace ] && echo "$1" > /sys/module/nvidia_rs/parameters/gsp_route_trace
-    true
-}
-# nv_driver: which kernel driver runs the GPU: nvdriver (nvidia_rs), stock (nvidia) or none.
-nv_driver() {
-    if [ -d /sys/module/nvidia_rs ]; then echo nvdriver
-    elif [ -d /sys/module/nvidia ]; then echo stock
-    else echo none; fi
-}
-
-# Helpers for cases 18-22 (615-4 desktop acceptance: A1, hotplug, unload, suspend).
-# nv_health LABEL: taint and every task in uninterruptible sleep (D), with its wait channel.
-nv_health() {
-    echo "== $1 $(date +%T): taint $(cat /proc/sys/kernel/tainted)"
-    ps -eo stat,pid,comm,wchan:32 | awk '$1 ~ /^D/'
-}
-# nv_stuck: D-state nvidia/Xorg tasks, except the runtime thread parked as usual (as reload_stage1.sh does).
-nv_stuck() {
-    ps -eo pid,stat,comm,wchan:32 | awk '$2 ~ /^D/ && ($3 ~ /nv_open_q|nvidia|Xorg/) && !($3 ~ /^nvidia_rs_rt/ && $4 == "nv_rs_runtime_park_wait")'
-}
-# nv_preflight [any]: refuses to start when the driver is not healthy (AGENTS.md section 2). Without "any" only under
-# nvidia_rs; with "any" also under the stock driver (then NV_SFX=-stock names the result nvrs-diagNN-stock).
-nv_preflight() {
-    NV_DRV=$(nv_driver)
-    if [ "$NV_DRV" = none ] || { [ "$NV_DRV" = stock ] && [ "${1:-}" != any ]; }; then
-        echo "nvidia_rs ist nicht geladen (Treiber: $NV_DRV); dieser Fall läuft nur unter nvdriver"; exit 1
-    fi
-    [ "$NV_DRV" = stock ] && NV_SFX=-stock
-    if [ -n "$(nv_stuck)" ]; then
-        echo "Prozess im D-Zustand, Abbruch:"; nv_stuck; exit 1
-    fi
-}
-# nv_env DIR: which build runs (the repository HEAD can be newer than the loaded module).
-nv_env() {
-    {
-        echo "Treiber: $(nv_driver)"
-        cat /proc/driver/nvidia/version 2>/dev/null
-        git -C /home/gee/nvdriver log -1 --format='repo HEAD %h %s'
-        echo "nvidia_rs.ko im Repo: $(stat -c '%y' /home/gee/nvdriver/kernel-open/nvidia_rs.ko 2>/dev/null)"
-        echo "geladen srcversion: $(cat /sys/module/nvidia_rs/srcversion 2>/dev/null)"
-        echo "Repo-Modul srcversion: $(modinfo -F srcversion /home/gee/nvdriver/kernel-open/nvidia_rs.ko 2>/dev/null)"
-        uname -r
-        lsmod | grep -E '^(nvidia|drm)'
-        cat /sys/power/mem_sleep 2>/dev/null | sed 's/^/mem_sleep: /'
-    } > "$1/env.txt" 2>&1
-    # A desktop test checks the module that is loaded, which is the repository build only after a reload.
-    local loaded repo
-    loaded=$(cat /sys/module/nvidia_rs/srcversion 2>/dev/null)
-    repo=$(modinfo -F srcversion /home/gee/nvdriver/kernel-open/nvidia_rs.ko 2>/dev/null)
-    if [ -n "$loaded" ] && [ -n "$repo" ] && [ "$loaded" != "$repo" ]; then
-        echo "WARNUNG: geladenes nvidia_rs ($loaded) ist nicht der Repo-Build ($repo)." \
-             "Für den neuen Build erst auf der TTY 'stage1', dann den Test wiederholen." | tee -a "$1/env.txt"
-        sleep 5
-    fi
-}
-# nv_conns: every DRM connector with status, enabled state, EDID size and first mode.
-nv_conns() {
-    local c
-    for c in /sys/class/drm/card*-*; do
-        [ -e "$c/status" ] || continue
-        printf '%s status=%s enabled=%s edid_bytes=%s mode=%s\n' "${c##*/}" "$(cat "$c/status")" \
-            "$(cat "$c/enabled" 2>/dev/null)" "$(wc -c < "$c/edid" 2>/dev/null)" "$(head -n 1 "$c/modes" 2>/dev/null)"
-    done
-}
-# nv_mask DIR: GPU UUIDs out of every text file (txt, log, json, strace, csv, ...; grep -I skips binary files), in
-# both forms: with dashes, and as 32 hex digits after "uuid" (CUDA's cuDeviceGetUuid, the parity JSON).
-# EDID hex dumps are never written (see nv_xrandr).
-nv_mask() {
-    find "$1" -type f -exec grep -lIZ '' {} + 2>/dev/null | xargs -0 -r sed -i -E \
-        -e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' \
-        -e 's/([Uu][Uu][Ii][Dd][^0-9a-fA-F]{0,8})[0-9a-fA-F]{32}/\1<uuid>/g'
-}
-# nv_xrandr: xrandr state without the EDID hex lines (they hold the monitors' serial numbers).
-nv_xrandr() {
-    timeout 20 xrandr --listmonitors
-    timeout 20 xrandr --verbose | grep -vE '^[[:space:]]+[0-9a-f]{32}$'
-}
-# nv_pack N: masks and packs /home/gee/nvrs-diagN into /home/gee/nvrs-diagN.tar.gz for the user.
-nv_pack() {
-    nv_mask "/home/gee/nvrs-diag$1"
-    tar czf "/home/gee/nvrs-diag$1.tar.gz" -C /home/gee "nvrs-diag$1"
-    chown -R gee: "/home/gee/nvrs-diag$1" "/home/gee/nvrs-diag$1.tar.gz"
-    sync
-}
-# nv_reboot: restart after a console test. Normal reboot when no task hangs in the driver; otherwise the kernel's
-# sysrq path (tools/emergency_reboot.sh), as a normal reboot can hang on a stuck driver task (AGENTS.md section 2).
-nv_reboot() {
-    sync
-    if [ -n "$(nv_stuck)" ]; then
-        echo "Prozess im D-Zustand, Neustart über sysrq:"; nv_stuck
-        sh "$NVR/tools/emergency_reboot.sh" --confirm
-    else
-        echo "Neustart in 15 s (Strg-C bricht ab)"
-        sleep 15 || exit 1
-        reboot
-    fi
-}
+. "$(dirname "$(readlink -f "$0")")/nvlib.sh"
 
 case "$1" in
 1)
@@ -1086,6 +980,7 @@ tty|reload)
             [ "$rc" = 0 ] || fail "Fall $N rc=$rc"
         else
             echo "== Fall $N übersprungen (Laden gescheitert oder Prozess im D-Zustand)"
+            rm -rf "$D"   # never pack the files of an earlier run under this run's name
         fi
         mkdir -p "$D"
         [ "$FAILED" = 0 ] || dmesg > "$D/dmesg-fehler.txt" 2>&1
@@ -1108,6 +1003,7 @@ tty|reload)
 help)
     cat <<'EOF'
 nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
+Für die gängigen Tests ohne Nachfragen: nvsuite (wip/nvsuite.py, Liste: nvsuite-liste); nvdiag bleibt für Bring-up.
 
 Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER neu (auch bei Fehler):
   nvt10  Stress: CUDA-Parity, glmark2, vkcube, mpv, 10 X-Neustarts       nur nvdriver
