@@ -91,7 +91,7 @@ static const u32 nv_rs_hwmon_live_bits[NV_RS_HWMON_LIVE_COUNT] = {
     NV_RS_HWMON_VALID_PIN_TELEMETRY,
 };
 
-static_assert(sizeof(struct nv_rs_hwmon_sample) == 136,
+static_assert(sizeof(struct nv_rs_hwmon_sample) == 128,
               "nv_rs_hwmon_sample ABI mismatch with Rust HwmonSample");
 
 /*
@@ -412,21 +412,36 @@ static void nv_rs_hwmon_sample_date(const struct nv_rs_hwmon_sample *s,
                                     unsigned long *stamp, u64 *src_deadline_ns)
 {
     u64 now_ns;
-    u64 age_ms = 0;
+    u64 now_ms;
+    u64 age_ms;
+    u32 since_ms;
+    s32 left_ms;
 
     *stamp = jiffies;
     *src_deadline_ns = 0;
     if (!(s->valid_mask & NV_RS_HWMON_VALID_SOURCE_AGE))
         return;
     now_ns = ktime_get_ns();
-    if (now_ns > s->source_time_ns)
-        age_ms = div_u64(now_ns - s->source_time_ns + NSEC_PER_MSEC - 1,
-                         NSEC_PER_MSEC);
+    now_ms = div_u64(now_ns, NSEC_PER_MSEC);
+    /* The sample's times are the low 32 bits of CLOCK_MONOTONIC milliseconds:
+     * their distance to now is exact modulo 2^32. A measurement after now has
+     * age 0. Truncated to the millisecond, the measurement is never later
+     * than it was, so the age is never understated. */
+    since_ms = (u32)now_ms - s->source_time_ms;
+    if ((s32)since_ms < 0)
+        since_ms = 0;
+    if (since_ms > now_ms)
+        since_ms = (u32)now_ms;
+    age_ms = div_u64(now_ns - (now_ms - since_ms) * NSEC_PER_MSEC +
+                         NSEC_PER_MSEC - 1,
+                     NSEC_PER_MSEC);
     if (age_ms > NV_RS_HWMON_SOURCE_AGE_MAX_MS)
         age_ms = NV_RS_HWMON_SOURCE_AGE_MAX_MS;
     *stamp -= msecs_to_jiffies((unsigned int)age_ms);
-    /* 0 means "no source deadline": a deadline at 0 has passed anyway */
-    *src_deadline_ns = max_t(u64, s->source_deadline_ns, 1);
+    /* The deadline on the full clock; one that has passed is 1 (0 means "no
+     * source deadline"). */
+    left_ms = (s32)(s->source_deadline_ms - (u32)now_ms);
+    *src_deadline_ns = left_ms > 0 ? (now_ms + (u64)left_ms) * NSEC_PER_MSEC : 1;
 }
 
 /* Stops serving the limits a live-limits provider measured: without its

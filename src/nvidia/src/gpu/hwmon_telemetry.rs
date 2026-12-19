@@ -89,15 +89,16 @@ pub const VALID_PIN_TELEMETRY: u32 = 1 << 13;
 /// Not a channel: the provider measures the limits (`TEMP_MAX`, `TEMP_CRIT`, `POWER_CAP`) at every poll, so a limit
 /// bit it leaves out means there is no current value (the adapter then stops serving it) rather than "unchanged".
 pub const VALID_LIMITS_LIVE: u32 = 1 << 14;
-/// Not a channel: the oldest of the sample's values was measured at [`HwmonSample::source_time_ns`] and the source
-/// serves none of them after [`HwmonSample::source_deadline_ns`], both on `CLOCK_MONOTONIC` (`ktime_get_ns`, the clock
-/// of `nv_rs_clock_monotonic_ns`); the adapter dates them from their measurement, not from its copy, and stops serving
-/// them at the earlier of its own age bound and the source's deadline. Absolute times, so a delay between the poll and
-/// the adapter's copy does not extend their life.
+/// Not a channel: the oldest of the sample's values was measured at [`HwmonSample::source_time_ms`] and the source
+/// serves none of them after [`HwmonSample::source_deadline_ms`], both on `CLOCK_MONOTONIC` (`ktime_get_ns`, the clock
+/// of `nv_rs_clock_monotonic_ns`) in milliseconds, truncated to 32 bits; the adapter dates them from their measurement,
+/// not from its copy, and stops serving them at the earlier of its own age bound and the source's deadline. Absolute
+/// times, so a delay between the poll and the adapter's copy does not extend their life.
 pub const VALID_SOURCE_AGE: u32 = 1 << 15;
 
 /// C-ABI telemetry snapshot shared between Rust GSP-RM polling and `hwmon_adapter.c`.
-/// Must stay layout-identical to `struct nv_rs_hwmon_sample` in `hwmon_adapter.h` (136 bytes).
+/// Must stay layout-identical to `struct nv_rs_hwmon_sample` in `hwmon_adapter.h` (128 bytes: past that, a copy or a
+/// zeroing of it becomes a `memcpy`/`memset` call, which the kernel object must not make).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HwmonSample {
@@ -124,13 +125,19 @@ pub struct HwmonSample {
     /// Elapsed milliseconds between pin/rail acquisition and sample publication (`0` = now).
     /// Allows `hwmon_adapter.c` to enforce the 2-second TTL from acquisition rather than publication.
     pub pin_acq_age_ms: u32,
-    /// With [`VALID_SOURCE_AGE`]: when the oldest of the sample's values was measured (`CLOCK_MONOTONIC`, ns).
-    pub source_time_ns: u64,
+    /// With [`VALID_SOURCE_AGE`]: when the oldest of the sample's values was measured (`CLOCK_MONOTONIC`, ms, the low
+    /// 32 bits: [`monotonic_ms`]).
+    pub source_time_ms: u32,
     /// With [`VALID_SOURCE_AGE`]: the time after which the source serves none of the sample's values
-    /// (`CLOCK_MONOTONIC`, ns).
-    pub source_deadline_ns: u64,
+    /// (`CLOCK_MONOTONIC`, ms, the low 32 bits). The adapter compares both with its clock modulo 2^32.
+    pub source_deadline_ms: u32,
 }
-const _: () = assert!(core::mem::size_of::<HwmonSample>() == 136);
+const _: () = assert!(core::mem::size_of::<HwmonSample>() == 128);
+
+/// A `CLOCK_MONOTONIC` time in nanoseconds as the low 32 bits of its milliseconds ([`HwmonSample::source_time_ms`]).
+pub const fn monotonic_ms(ns: u64) -> u32 {
+    (ns / 1_000_000) as u32
+}
 
 impl HwmonSample {
     /// Builds a field-masked snapshot containing ONLY measurements that actually
@@ -886,8 +893,8 @@ pub fn sample_from_rusd(
     }
     if let Some(measured) = clock.earliest_ns {
         s.valid_mask |= VALID_SOURCE_AGE;
-        s.source_time_ns = measured;
-        s.source_deadline_ns = measured.saturating_add(max_age_ns);
+        s.source_time_ms = monotonic_ms(measured);
+        s.source_deadline_ms = monotonic_ms(measured.saturating_add(max_age_ns));
     }
     s
 }
@@ -1672,24 +1679,18 @@ mod tests {
         stamp_all(&mut b, 0x200);
         let s = sample_from_rusd(&mut b, &mut fresh, 500 * MS, MAX_AGE);
         assert_eq!(s.valid_mask, SERVED);
-        assert_eq!(
-            (s.source_time_ns, s.source_deadline_ns),
-            (100 * MS, 2100 * MS)
-        );
+        assert_eq!((s.source_time_ms, s.source_deadline_ms), (100, 2100));
         // only the temperature changes again (dated at 500 ms): the other sections are still dated at 100 ms, the
         // oldest counts
         b.put64(t.temp_gpu, 0x300);
         let s = sample_from_rusd(&mut b, &mut fresh, 1200 * MS + 1, MAX_AGE);
         assert_eq!(s.valid_mask, SERVED);
-        assert_eq!(
-            (s.source_time_ns, s.source_deadline_ns),
-            (100 * MS, 2100 * MS)
-        );
+        assert_eq!((s.source_time_ms, s.source_deadline_ms), (100, 2100));
         // nothing served: no dates either
         let mut relinked = RusdFreshness::new();
         let s = sample_from_rusd(&mut b, &mut relinked, 1300 * MS, MAX_AGE);
         assert_eq!(s.valid_mask, VALID_LIMITS_LIVE);
-        assert_eq!((s.source_time_ns, s.source_deadline_ns), (0, 0));
+        assert_eq!((s.source_time_ms, s.source_deadline_ms), (0, 0));
     }
 
     #[test]
@@ -1711,10 +1712,7 @@ mod tests {
             s.valid_mask,
             VALID_POWER | VALID_LIMITS_LIVE | VALID_SOURCE_AGE
         );
-        assert_eq!(
-            (s.source_time_ns, s.source_deadline_ns),
-            (500 * MS, 2500 * MS)
-        );
+        assert_eq!((s.source_time_ms, s.source_deadline_ms), (500, 2500));
     }
 
     #[test]

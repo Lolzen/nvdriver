@@ -511,16 +511,14 @@ static void sample_live_limits(void)
                              NV_RS_HWMON_VALID_LIMITS_LIVE;
 }
 
-#define MOCK_MS_NS(ms) ((u64)(ms) * NSEC_PER_MSEC)
-
 /* Dates the sample's values: measured at measured_ms, served by the
  * source until measured_ms + ttl_ms (CLOCK_MONOTONIC; the mock's runs
  * with the jiffies, one per ms). */
 static void sample_source_dated(unsigned long measured_ms, unsigned long ttl_ms)
 {
     mock_sample.valid_mask |= NV_RS_HWMON_VALID_SOURCE_AGE;
-    mock_sample.source_time_ns = MOCK_MS_NS(measured_ms);
-    mock_sample.source_deadline_ns = MOCK_MS_NS(measured_ms + ttl_ms);
+    mock_sample.source_time_ms = (u32)measured_ms;
+    mock_sample.source_deadline_ms = (u32)(measured_ms + ttl_ms);
 }
 
 /* The provider's poll takes 1 s before the adapter copies its sample. */
@@ -1107,7 +1105,7 @@ static void test_hotspot_and_vram_temp_channels(void)
     long v = 0;
     struct nv_rs_hwmon_sample m;
 
-    CHECK(sizeof(struct nv_rs_hwmon_sample) == 136, "nv_rs_hwmon_sample is 136 bytes");
+    CHECK(sizeof(struct nv_rs_hwmon_sample) == 128, "nv_rs_hwmon_sample is 128 bytes");
     CHECK(nv_rs_hwmon_is_visible(NULL, hwmon_temp, hwmon_temp_input, 1) == 0444,
           "temp2_input is visible");
     CHECK(nv_rs_hwmon_is_visible(NULL, hwmon_temp, hwmon_temp_label, 1) == 0444,

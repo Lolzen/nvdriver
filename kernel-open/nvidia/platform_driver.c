@@ -1047,10 +1047,10 @@ struct nv_rs_hwmon_sample {
     u32 curr_pin_ma[6];
     u32 in_pin_mv[6];
     u32 _tail_pad;
-    u64 source_time_ns;
-    u64 source_deadline_ns;
+    u32 source_time_ms;
+    u32 source_deadline_ms;
 };
-_Static_assert(sizeof(struct nv_rs_hwmon_sample) == 136,
+_Static_assert(sizeof(struct nv_rs_hwmon_sample) == 128,
                "nv_rs_hwmon_sample ABI mismatch");
 typedef int (*nv_rs_hwmon_poll_fn)(void *cookie, struct nv_rs_hwmon_sample *out);
 static int nv_rs_mock_hwmon_registered;
