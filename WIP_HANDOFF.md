@@ -7,7 +7,7 @@ Sie geht nie in einen Upstream-PR.
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-19 (`wip-rebase4` Schritte 1–8 aufgebaut, Gate angestoßen; Plan unten); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
+| Zuletzt aktualisiert | 2026-12-19 (`wip-rebase4` Schritte 1–9 aufgebaut, #1206 rm-share nachgezogen, Gate angestoßen; Plan unten); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
 | Basis | upstream `master` `cf32ce4b` (2026-12-19) |
 | Aufbau | siehe „Aufbau `wip-rebase4`“ unten (Schritte 1–8 ☑) |
 | Nächster Schritt | **Nutzer:** Gate-Ergebnis `wip-rebase4` melden, danach Kartentest (Liste unten, Schritt 9). **Agent:** nach grünem Gate PR-Reihenfolge „Danach“ (wartet auf Merges #1924/#1992) |
@@ -56,16 +56,24 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in `WIP_EVIDENCE.m
 8. ☑ `wip-tools` (`74bbe4c1`) gemergt, Hotplug-Trace `4a64dc93` als `d32b3d42`, `WIP_HANDOFF.md`, `WIP_EVIDENCE.md`
    (Bruch v4 eingetragen, alle Meilensteine neu zu belegen) und `wip/` (PR-RELAY, followup-1992, pr-texts-group1)
    aus `wip-rebase3`.
-9. ◐ Gate auf `check/wip-rebase4`: erster Lauf rot nur im QEMU-EDU-Gast (`ld: cannot find vm_rust_backing`: beim Pick von modeset-bridge-615 stand `nv_rs_modeset_retire_gpu` ohne `-u` in `build_guest_test.sh`), behoben `5cb6a4ec`, neuer Lauf 50492412328 (Ergebnis meldet der Nutzer), dann Kartentest durch den Nutzer (Gate grün
-   abwarten): `nvr12` (CUDA), `nvr13` (hwmon RUSD), `nvd18` (Display/Vsync), `nvd23` (Hotplug DP-2), `nvr28`
-   (UVM-Kernel-Kanal + r620, Cancel-VA). `review/general` ist **nicht** gemergt: der volle Prüflauf geht über
-   `check/wip-rebase4` (= `wip-rebase4` + `review/general`).
+9. ☑ #1206 rm-share (`f16774f8`, fremder PR von Will Sparks, upstream offen) als `2073e6ca` nachgezogen: ohne ihn
+   blieb sddm auf `wip-rebase4` schwarz mit sichtbarem Cursor (Nutzer, 2026-12-19), derselbe Vorfall wie auf
+   `wip-rebase3` am 2026-12-17 (Greeter scheitert an `X_GLXMakeCurrent`/`BadAlloc`, weil `NV_ESC_RM_SHARE` fehlt).
+   Konflikt nur `server.rs`: `reserve_internal_children` (Schritt 3) behalten, alle `Resource`-Literale auf
+   `Resource::new` (Feld `shared_pid` → `share_targets`).
+10. ◐ Gate auf `check/wip-rebase4`: erster Lauf rot nur im QEMU-EDU-Gast (`ld: cannot find vm_rust_backing`: beim
+   Pick von modeset-bridge-615 stand `nv_rs_modeset_retire_gpu` ohne `-u` in `build_guest_test.sh`), behoben
+   `5cb6a4ec`, Lauf 50492412328 grün (`7749186a`, ohne rm-share); mit rm-share Lauf 50494865907 (`c77a2743`,
+   Ergebnis meldet der Nutzer), dann Kartentest durch den Nutzer (Gate grün abwarten): zuerst sddm/X (`nvd18`),
+   dann `nvr12` (CUDA), `nvr13` (hwmon RUSD), `nvd23` (Hotplug DP-2), `nvr28` (UVM-Kernel-Kanal + r620,
+   Cancel-VA). `review/general` ist **nicht** gemergt: der volle Prüflauf geht über `check/wip-rebase4`
+   (= `wip-rebase4` + `review/general`).
 
 ### Danach (PR-Reihenfolge)
 
 - Nach Merge #1924: Nr. 7 internal-children als PR (aus Schritt 3), dann gmc-vblank.
 - Nach Merge #1992: Folge-PR zu #1992, dann 2c, 2d, 2h, first-profile (mit Neubindung, Schritt 5), disp-event-actions.
-- UVM-Kette nach #1556 und mit TSG 0; rm-share nach #1206; modeset-bridge-615 bei Gelegenheit.
+- UVM-Kette nach #1556 und mit TSG 0; rm-share nach #1206 (in `wip-rebase4` seit Schritt 9, Pflicht für sddm); modeset-bridge-615 bei Gelegenheit.
 - v2 schließbar: #1408, #1239; #1481 nach gmc-vblank, #1482 nach modeset-bridge, #1589/#1596/#1597 nach der Kette.
 
 ### Arbeitsweise (bewährt)
