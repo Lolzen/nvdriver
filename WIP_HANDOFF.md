@@ -28,6 +28,9 @@ Sie geht nie in einen Upstream-PR.
 | #1992 2b gsp-event-decode | `pr/gsp-event-decode` dd849ca8 | approved; Folgeliste `wip/followup-1992.md` (Scrubber-Regression 580-Fast-Path u. a.) |
 | (neu) Guest-Fix | `pr/test-guest-acpi-power-stub` b1409664 | grün, vom Nutzer zu öffnen (master-Bug seit 226e801e) |
 
+**[HW] Nutzer 2026-12-19:** nvdriver (`wip-rebase3`-Stand mit Hotplug-Fix) über Nacht ohne sichtbare oder spürbare
+Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in `WIP_EVIDENCE.md`).
+
 ### Aufbau `wip-rebase4` (Reihenfolge)
 
 1. ☑ Basis upstream master (`cf32ce4b`, 2026-12-19).
