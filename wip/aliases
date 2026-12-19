@@ -54,6 +54,10 @@ alias nvsuite-plan='sudo python3 "$NVR/wip/nvsuite.py" --dry-run'   # nur zeigen
 alias nvsuite-liste='python3 "$NVR/wip/nvsuite.py" --list'          # alle Tests mit Bedarf
 alias nvsuite-ergebnis='cat /home/gee/nvrs-suite-letztes.txt'
 alias nvevidence-push='git -C /home/gee/nvdriver-evidence push'   # falls der Push am Ende der Suite scheiterte
+# Ein noch nicht gesehenes nvsuite-Ergebnis zeigt das erste Terminal nach dem Login einmal an.
+if [ -t 1 ] && [ -f /home/gee/nvrs-suite-letztes.txt ] && [ /home/gee/nvrs-suite-letztes.txt -nt /home/gee/.nvrs-suite-gesehen ]; then
+    echo "== nvsuite-Ergebnis"; cat /home/gee/nvrs-suite-letztes.txt; touch /home/gee/.nvrs-suite-gesehen
+fi
 
 # --- Laufende X11-Sitzung (Terminal im Desktop), kein Neustart, testet das gerade geladene Modul ---------------------------------------------------------
 alias nvd12='sudo bash "$NVDIAG" 12'            # nur nvdriver: CUDA und H2

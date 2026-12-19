@@ -20,7 +20,9 @@ run as the comparison where that makes sense (stock=True), the others SKIP.
 AUSWAHL: test names or prefixes (cuda, display, uvm.faults, ...); default all except opt-in tests (suspend).
 --loaded tests the loaded module as it is (no reload; tests that need other parameters SKIP).
 Started from a desktop terminal, a plan that reloads or stops sddm detaches itself (the desktop goes away and comes
-back with the login screen); the last line then goes to /home/gee/nvrs-suite-letztes.txt as well.
+back with the login screen). It then waits for the next desktop login and shows the result as a notification that
+stays until closed; the first terminal after the login prints it once as well (wip/aliases), and
+/home/gee/nvrs-suite-letztes.txt keeps it.
 Between tests: a task in D state or a new Oops/warning taint stops everything that would open the GPU again.
 Results: /home/gee/nvrs-suite/<datum>/ (suite.log, results.txt, summary.txt, one folder per test, dmesg.txt), masked
 (GPU UUIDs, MAC addresses, host name, home path) and packed into /home/gee/<stem>.zip, the verdict as /home/gee/<stem>.json
@@ -101,6 +103,7 @@ class Suite:
         self.loads = []
         self.started = datetime.datetime.now().astimezone()
         self.dmesg = None
+        self.final_line = ""
         self.taint0 = self.taint()
         self.dm_was_running = self.dm_running()
 
@@ -696,7 +699,8 @@ def main():
 
     if not args.detached and disruptive(s, steps, args) and not on_console() and s.desk:
         s.say("Der Plan lädt neu oder stoppt sddm: läuft jetzt abgekoppelt weiter, der Desktop geht gleich weg.")
-        s.say(f"Fortschritt: tail -f {out}/suite.log   Ergebnis: {HOME}/nvrs-suite-letztes.txt")
+        s.say("Nach dem nächsten Login kommt das Ergebnis als Benachrichtigung (und im ersten Terminal). "
+              f"Fortschritt von der Konsole: tail -f {out}/suite.log")
         cmd = [sys.executable, os.path.abspath(__file__), "--detached", stamp] + [
             a for a in sys.argv[1:] if a not in ("--display", "--xauth", args.display, args.xauth)]
         os.sync()
@@ -770,7 +774,65 @@ def main():
         st = s.stuck()
         s.res("system.health", "FAIL" if st else "PASS", st or "kein Prozess im D-Zustand")
         finish(s, stamp)
+    if args.detached:
+        notify_after_login(s)
     return 0
+
+
+DESKTOP_PROCS = {"plasmashell", "kwin_x11", "kwin_wayland", "startplasma-x11", "startplasma-wayland", "gnome-shell",
+                 "xfce4-session", "xfce4-panel", "lxqt-session", "mate-session", "cinnamon", "openbox", "i3"}
+
+
+def user_session(uid, since):
+    """Environment (DISPLAY, XAUTHORITY, DBUS_SESSION_BUS_ADDRESS) of a desktop session of the user started after
+    `since` (epoch seconds), or None."""
+    boot = time.time() - float(open("/proc/uptime").read().split()[0])
+    hz = os.sysconf("SC_CLK_TCK")
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            comm = open(f"/proc/{pid}/comm").read().strip()
+            if comm not in DESKTOP_PROCS:
+                continue
+            started = boot + int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19]) / hz
+            if started < since:
+                continue
+            env = dict(kv.split("=", 1) for kv in open(f"/proc/{pid}/environ").read().split("\0") if "=" in kv)
+        except (OSError, ValueError, IndexError):
+            continue
+        if env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+            env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+            return {k: env[k] for k in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+                                        "XDG_RUNTIME_DIR") if k in env}
+    return None
+
+
+def notify_after_login(s, wait_hours=4):
+    """A detached run has no terminal left: wait for the next desktop login and show the result there, as a
+    notification that stays until it is closed (urgency critical). The first terminal shows it too (wip/aliases)."""
+    import pwd
+    uid = pwd.getpwnam(USER).pw_uid
+    since = time.time()
+    s.say("warte auf die nächste Desktop-Anmeldung, um das Ergebnis dort zu zeigen")
+    deadline = since + wait_hours * 3600
+    while time.time() < deadline:
+        env = user_session(uid, since)
+        if env:
+            time.sleep(10)  # let the notification service come up
+            title = s.final_line.splitlines()[0].split(" (")[0]
+            body = s.final_line.split(" (", 1)[-1]
+            cmd = (["notify-send", "-u", "critical", "-a", "nvsuite", title, body] if shutil.which("notify-send") else
+                   ["kdialog", "--title", "nvsuite", "--msgbox", s.final_line] if shutil.which("kdialog") else None)
+            if cmd:
+                rc = subprocess.run(["sudo", "-H", "-u", USER, "env", *[f"{k}={v}" for k, v in env.items()], *cmd],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600).returncode
+                s.say(f"Ergebnis als Benachrichtigung gezeigt (rc {rc})")
+            else:
+                s.say("weder notify-send noch kdialog installiert: Ergebnis nur im ersten Terminal")
+            return
+        time.sleep(5)
+    s.say("keine Anmeldung innerhalb von 4 h: Ergebnis nur in nvrs-suite-letztes.txt")
 
 
 def arch_of(gpu):
@@ -914,6 +976,7 @@ def finish(s, stamp):
     if s.aborted:
         line += f"\nABGEBROCHEN: {s.aborted}\nNotfall-Neustart: sudo sh {NVR}/tools/emergency_reboot.sh --confirm"
     s.say(line)
+    s.final_line = line
     with open(f"{HOME}/nvrs-suite-letztes.txt", "w") as f:
         f.write(line + "\n")
     shutil.chown(f"{HOME}/nvrs-suite-letztes.txt", USER, USER)
