@@ -909,8 +909,9 @@ struct nv_rs_kms_device {
 	u32 gpu_id;
 	u32 h_client;
 	bool rm_open;
-	/* The removal of the GPU instance this device was opened on has begun (kms_set_gpu_removing). Never cleared: a
-	 * probe that brings the GPU back gets a new device. Under nv_rs_kms_lock. */
+	/* The removal of the GPU instance this device was opened on has begun: set by kms_set_gpu_removing for a listed
+	 * device, or when the device is listed after the removal began (kms_open_device). Never cleared: a probe that
+	 * brings the GPU back gets a new device. Under nv_rs_kms_lock. */
 	bool removing;
 	bool is_placeholder;
 	bool rm_disp_ready;
@@ -2535,6 +2536,11 @@ static int kms_open_device(u32 gpu_id, struct nv_rs_kms_device **out_dev)
 	mutex_lock(&nv_rs_kms_lock);
 	if (dev->h_client != 0U)
 		kms_dp_adopt_retained_cleanups_locked(dev);
+	/* A removal that began while this device was being set up found it on no list (kms_set_gpu_removing): it takes
+	 * the mark here, under the same lock, before anything can reach it, so ALLOC_DEVICE and kms_dev_get refuse it
+	 * even once the GPU's table entry is gone. */
+	if (kms_gpu_removing_locked(dev->gpu_id))
+		dev->removing = true;
 	list_add_tail(&dev->link, &nv_rs_kms_devices);
 	mutex_unlock(&nv_rs_kms_lock);
 	mutex_unlock(&nv_rs_kms_open_lock);
