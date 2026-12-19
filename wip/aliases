@@ -47,7 +47,8 @@ alias nvr28='sync; sudo setsid -f bash "$NVDIAG" reload 28 r620 </dev/null >/dev
 alias nvr24='sync; sudo setsid -f bash "$NVDIAG" reload 24 hmm </dev/null >/dev/null 2>&1'
 
 # --- Testsuite (wip/nvsuite.py): ein Befehl, keine Eingabe; jeder Test bringt seinen Bedarf mit (Umgebung, Modul-Flags),
-# die Suite lädt passend neu, stellt X/sddm her und packt nvrs-suite-<datum>-<release>-<srcversion>-<commit>.zip + .json.
+# die Suite lädt passend neu, stellt X/sddm her und packt nvrs-suite-<datum>-<release>-<build-id>-<commit>.zip + .json.
+# Die Zip in die Session hochladen; der Agent legt sie auf den Branch evidence (nvsuite --publish pusht selbst).
 # Aus dem Desktop gestartet koppelt sie sich ab (Desktop geht weg, Login kommt wieder); Ergebnis dann: nvsuite-ergebnis.
 nvsuite() { sync; sudo python3 "$NVR/wip/nvsuite.py" --display "${DISPLAY:-}" --xauth "${XAUTHORITY:-$HOME/.Xauthority}" "$@"; }
 alias nvsuite-plan='sudo python3 "$NVR/wip/nvsuite.py" --dry-run'   # nur zeigen, was liefe (auch: nvsuite-plan display)

@@ -285,11 +285,32 @@ BAD_KLOG = re.compile(r"Oops|BUG:|WARNING:|Call Trace|lost RPCs|general protecti
                       r"soft lockup|blocked for more than")
 
 
+KLOG_KEEP = re.compile(r"nvidia|NVRM|nvrs|nvsuite|\[drm\]|Xid|Oops|BUG:|WARNING:|Call Trace")
+
+
+def trim_klog(path):
+    """The kernel log of the run only: from the "nvsuite start" marker on; before it only the driver lines (the
+    boot log names every device of the machine, with serial numbers)."""
+    t = read(path)
+    if t is None:
+        return
+    lines = t.splitlines()
+    start = next((i for i, line in enumerate(lines) if "nvsuite start" in line), 0)
+    pre = [line for line in lines[:start] if KLOG_KEEP.search(line)]
+    with open(path, "w") as f:
+        if pre:
+            f.write("# vor dem Start der Suite, nur Treiberzeilen\n" + "\n".join(pre) + "\n# Start der Suite\n")
+        f.write("\n".join(lines[start:]) + "\n")
+
+
 def klog(path):
-    """No Oops/BUG/WARNING/Call Trace/lost RPCs; Xid only between the xid-allowed markers."""
+    """From the start marker on: no Oops/BUG/WARNING/Call Trace/lost RPCs; Xid only between the xid-allowed markers."""
     t = read(path)
     if t is None:
         return "FAIL", "kein Kernel-Log"
+    cut = t.find("nvsuite start")
+    if cut >= 0:
+        t = t[t.rfind("\n", 0, cut) + 1:]
     allowed, bad, xid_out, xid_in = False, [], [], 0
     for line in t.splitlines():
         if "nvsuite xid-allowed-begin" in line:

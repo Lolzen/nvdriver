@@ -78,7 +78,8 @@ nv_conns() {
 # nv_mask DIR: GPU UUIDs out of every text file (txt, log, json, strace, csv, ...; grep -I skips binary files), in
 # both forms: with dashes, and as 32 hex digits after "uuid" (CUDA's cuDeviceGetUuid, the parity JSON).
 # EDID hex dumps are never written (see nv_xrandr).
-# Also, for the public evidence branch: MAC addresses (the kernel log names the NICs), the home path and the host
+# Also, for the public evidence branch: MAC addresses (the kernel log names the NICs), serial numbers (USB devices),
+# the home path and the host
 # name (only when it is at least 4 characters and not localhost, so ordinary words are not hit).
 nv_mask() {
     local host host_expr=()
@@ -91,6 +92,7 @@ nv_mask() {
         -e 's/([Uu][Uu][Ii][Dd][^0-9a-fA-F]{0,8})[0-9a-fA-F]{32}/\1<uuid>/g' \
         -e 's/\b([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b/<mac>/g' \
         -e 's#/home/gee\b#~#g' \
+        -e 's/([Ss]erial([ _-]?[Nn]umber)?[:=] *)[A-Za-z0-9._-]{4,}/\1<serial>/g' \
         "${host_expr[@]}"
 }
 # nv_xrandr: xrandr state without the EDID hex lines (they hold the monitors' serial numbers).
