@@ -4013,6 +4013,8 @@ impl Ga10xGpu {
         if let Err(e) = crate::ga10x_events::setup(self) {
             ga10x_gsp::error(self.pci, b"events off (error)\0", e as u64, 0, 0, 0);
         }
+        // optional (`uvm_kchan=1`): a failure only leaves the GPU without the UVM kernel channel
+        crate::uvm_kchan::bring_up(self);
         // the best-effort steps above swallow RPC errors; a transport any of them stopped must not be published
         nv_rs_core::gpu::class_list_gmc::boot_transport_check(self.transport_running()).map_err(|_| {
             ga10x_gsp::error(
@@ -5746,7 +5748,6 @@ fn publish_facts(gpu_id: u32) {
     let mut tgp_outcome = LaptopTgpSyncOutcome::Settled;
     if let Some(g) = get(gpu_id) {
         unsafe { crate::rmapi_node::ga10x_rusd_link(g) };
-        crate::uvm_kchan::bring_up(g);
         clk_sync_ok = g.sync_clock_overrides_locked();
         tgp_outcome = g.sync_laptop_tgp_override_locked(None);
         g.poll_telemetry_locked(true);

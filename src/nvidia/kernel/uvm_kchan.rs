@@ -13,7 +13,8 @@
 //! listed in `nv_rs_core::gpu::uvm_kchan`.
 //!
 //! Off by default (`uvm_kchan=0`). Turing through Ada only (`!mem.v3`): Hopper and later ring the doorbell elsewhere.
-//! Every function runs under the RM API node lock, which also keeps the GPU from being freed.
+//! [`bring_up`] runs in the GPU's boot before it is published, where nothing else reaches the GPU; the other functions
+//! run under the RM API node lock, which also keeps the GPU from being freed.
 
 use core::sync::atomic::{fence, Ordering};
 
@@ -91,8 +92,10 @@ pub(crate) fn ready(g: &Ga10xGpu) -> bool {
     g.uvm_kchan.ready && !g.uvm_kchan.broken
 }
 
-/// Builds and initialises the channel once GSP-RM is up (`uvm_kchan=1`). A failure is logged and leaves the GPU without
-/// it.
+/// Builds and initialises the channel once GSP-RM is up (`uvm_kchan=1`), in the boot's best-effort steps before the
+/// transport check (`Ga10xGpu::boot_rm`): a transport this build or the init push stopped keeps the GPU from being
+/// published, and the init push's wait (up to [`PUSH_TIMEOUT_US`]) holds no lock other RM API callers need. A build or
+/// push failure is logged and leaves the GPU without the channel until its next boot.
 #[inline(never)]
 pub(crate) fn bring_up(g: &mut Ga10xGpu) {
     if !unsafe { nv_rs_uvm_kchan_enabled() } || ready(g) {
@@ -213,19 +216,19 @@ pub(crate) fn push_wait(
 }
 
 /// After teardown, once `gsp.fini()` confirmed GSP-RM stopped (`dma_closed`): the channel buffer
-/// pages [`tear_down`] had to keep (client free or flush unconfirmed) are freed too.
+/// pages [`tear_down`] kept are freed too.
 #[inline(never)]
 pub(crate) fn free_after_gsp_stop(g: &mut Ga10xGpu) {
     g.uvm_kchan.ch.free_pages_after_gsp_stop();
 }
 
-/// At teardown, before GSP-RM goes: the channel's objects freed in GSP-RM and its memory released.
-/// Pages kept because GSP-RM did not confirm the free go in [`free_after_gsp_stop`].
+/// At teardown, before GSP-RM goes: the channel is left to GSP-RM's unload, with no FREE sent or waited for, and held
+/// until the stop is confirmed (`ga10x_kchan::hold_until_gsp_stop`); its buffer pages go in [`free_after_gsp_stop`].
 #[inline(never)]
 pub(crate) fn tear_down(g: &mut Ga10xGpu) {
     let busy = g.uvm_kchan.ch.is_busy();
     g.uvm_kchan.ready = false;
     if busy {
-        let _ = kc::release(g, &CFG);
+        kc::hold_until_gsp_stop(g, &CFG);
     }
 }
