@@ -53,6 +53,7 @@ nvsuite() { sync; sudo python3 "$NVR/wip/nvsuite.py" --display "${DISPLAY:-}" --
 alias nvsuite-plan='sudo python3 "$NVR/wip/nvsuite.py" --dry-run'   # nur zeigen, was liefe (auch: nvsuite-plan display)
 alias nvsuite-liste='python3 "$NVR/wip/nvsuite.py" --list'          # alle Tests mit Bedarf
 alias nvsuite-ergebnis='cat /home/gee/nvrs-suite-letztes.txt'
+alias nvevidence-push='git -C /home/gee/nvdriver-evidence push'   # falls der Push am Ende der Suite scheiterte
 
 # --- Laufende X11-Sitzung (Terminal im Desktop), kein Neustart, testet das gerade geladene Modul ---------------------------------------------------------
 alias nvd12='sudo bash "$NVDIAG" 12'            # nur nvdriver: CUDA und H2

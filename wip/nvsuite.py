@@ -22,8 +22,11 @@ AUSWAHL: test names or prefixes (cuda, display, uvm.faults, ...); default all ex
 Started from a desktop terminal, a plan that reloads or stops sddm detaches itself (the desktop goes away and comes
 back with the login screen); the last line then goes to /home/gee/nvrs-suite-letztes.txt as well.
 Between tests: a task in D state or a new Oops/warning taint stops everything that would open the GPU again.
-Results: /home/gee/nvrs-suite/<datum>/ (suite.log, results.txt, summary.txt, one folder per test, dmesg.txt), packed
-with masked GPU UUIDs into /home/gee/nvrs-suite-<datum>[-stock].zip. Branch wip-tools only, never upstream.
+Results: /home/gee/nvrs-suite/<datum>/ (suite.log, results.txt, summary.txt, one folder per test, dmesg.txt), masked
+(GPU UUIDs, MAC addresses, host name, home path) and packed into /home/gee/<stem>.zip, the verdict as /home/gee/<stem>.json
+(stem = nvrs-suite-<datum>-<release>-<srcversion>-<commit>). Both are then committed to the branch `evidence`
+(worktree ~/nvdriver-evidence: evidence/<arch>/<stem>.json, fulllogs/<stem>.zip) and pushed (--no-publish: not).
+Branch wip-tools only, never upstream.
 """
 import argparse
 import datetime
@@ -48,6 +51,7 @@ HOME = "/home/gee"
 PCI = os.environ.get("NV_SUITE_PCI", "0000:0d:00.0")
 CUDA_BASIC = f"{NVR}/tools/ioctl_capture/cuda_basic.py"
 VIDEO = f"{HOME}/nvrs-test.mp4"
+EVID = f"{HOME}/nvdriver-evidence"  # worktree of the branch `evidence` (fork Lolzen/nvdriver)
 OWN_DISPLAY = ":1"
 ENV_ORDER = {"greeter": 0, "any": 1, "x": 2, "xown": 3, "nox": 4}
 TAINT_STOP = 0x80 | 0x200 | 0x4000  # D (oops), W (warning), L (soft lockup)
@@ -654,6 +658,7 @@ def main():
     ap.add_argument("--loaded", action="store_true", help="geladenes Modul testen, nicht neu laden")
     ap.add_argument("--list", action="store_true", help="Tests mit Bedarf auflisten")
     ap.add_argument("--dry-run", action="store_true", help="nur den Plan zeigen")
+    ap.add_argument("--no-publish", action="store_true", help="nicht auf den Branch evidence committen/pushen")
     ap.add_argument("--display", default="", help="DISPLAY des Desktops, aus dem gestartet wurde")
     ap.add_argument("--xauth", default="", help="XAUTHORITY dazu")
     ap.add_argument("--detached", default="", help=argparse.SUPPRESS)
@@ -768,6 +773,54 @@ def main():
     return 0
 
 
+def arch_of(gpu):
+    """Chip family folder from the PCI name: AD102 -> ad10x, GA104 -> ga10x, TU102 -> tu10x."""
+    m = re.search(r"\b([A-Z]{2})(\d)\d{2}(?:[A-Z]{0,2}\b|\b)", gpu or "")
+    return f"{m.group(1).lower()}{m.group(2)}0x" if m else "unbekannt"
+
+
+def publish(s, stem, ev, z, arch, verdict):
+    """Commits the JSON (evidence/<arch>/) and the zip (fulllogs/) on the branch `evidence` and pushes, as the user."""
+    if s.args.no_publish:
+        return "nicht veröffentlicht (--no-publish)"
+
+    def git(*a, cwd=EVID):
+        try:
+            return subprocess.run(["sudo", "-H", "-u", USER, "git", "-C", cwd, *a], capture_output=True, text=True,
+                                  timeout=180, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(a, 124, "", "Zeitlimit")
+
+    if not os.path.exists(os.path.join(EVID, ".git")):
+        remotes = git("remote", "-v", cwd=NVR).stdout
+        m = re.search(r"^(\S+)\s+\S*lolzen/nvdriver\S*\s+\(fetch\)", remotes, re.M | re.I)
+        remote = m.group(1) if m else "origin"
+        r = git("fetch", remote, "evidence", cwd=NVR)
+        if r.returncode:
+            return f"nicht veröffentlicht: git fetch {remote} evidence: {r.stderr.strip()[:160]}"
+        r = git("worktree", "add", "-B", "evidence", EVID, f"{remote}/evidence", cwd=NVR)
+        if r.returncode:
+            return f"nicht veröffentlicht: worktree: {r.stderr.strip()[:160]}"
+        git("branch", "--set-upstream-to", f"{remote}/evidence", "evidence")
+    else:
+        git("pull", "-q", "--ff-only")
+    rel_j, rel_z = os.path.join("evidence", arch, stem + ".json"), os.path.join("fulllogs", stem + ".zip")
+    for src, rel in ((ev, rel_j), (z, rel_z)):
+        dst = os.path.join(EVID, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.chown(os.path.dirname(dst), USER, USER)
+        shutil.copy(src, dst)
+        shutil.chown(dst, USER, USER)
+    git("add", rel_j, rel_z)
+    r = git("commit", "-q", "-m", f"evidence: {stem} {verdict}")
+    if r.returncode:
+        return f"nicht committet: {(r.stderr or r.stdout).strip()[:160]}"
+    r = git("push", "-q")
+    if r.returncode:
+        return f"committet in {EVID}, Push fehlgeschlagen (später: nvevidence-push): {r.stderr.strip()[:160]}"
+    return f"gepusht: {rel_j}"
+
+
 def identity(s):
     """Which driver build ran: release, srcversion and the commit it was built from."""
     drv = s.driver()
@@ -775,6 +828,7 @@ def identity(s):
     version = s.read1("/proc/driver/nvidia/version")
     m = re.search(r"\s(\d+\.\d+\.\d+)\s", version)
     git = lambda *a: subprocess.run(["git", "-C", NVR, *a], capture_output=True, text=True).stdout.strip()
+    gpu = s.capture(["lspci", "-s", PCI, "-nn"]).strip()
     dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
     return {
         "driver": drv,
@@ -793,7 +847,8 @@ def identity(s):
         "worktree_dirty": dirty,
         "kernel": os.uname().release,
         "pci": PCI,
-        "gpu": s.capture(["lspci", "-s", PCI, "-nn"]).strip() or None,
+        "gpu": gpu or None,
+        "arch": arch_of(gpu),
     }
 
 
@@ -854,7 +909,8 @@ def finish(s, stamp):
             shutil.chown(os.path.join(root, n), USER, USER)
     for p in (z, ev):
         shutil.chown(p, USER, USER)
-    line = f"nvsuite: {verdict} ({count_text}) -> {z} + {os.path.basename(ev)}"
+    pub = publish(s, stem, ev, z, ident["arch"], verdict)
+    line = f"nvsuite: {verdict} ({count_text}) -> {z} + {os.path.basename(ev)}\nEvidenz: {pub}"
     if s.aborted:
         line += f"\nABGEBROCHEN: {s.aborted}\nNotfall-Neustart: sudo sh {NVR}/tools/emergency_reboot.sh --confirm"
     s.say(line)
