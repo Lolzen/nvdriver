@@ -279,5 +279,24 @@
  "verdict": "FAIL",
  "aborted": null,
  "archive": "nvrs-suite-2026-12-19_1521-615.71.09-32A7920E-b8572a82-dirty.zip",
- "archive_sha256": "04ab5610cb9038a2cef96f82cbcbec81d12a1f3cd4cef4f34689e4754eb6787b"
+ "post_review": {
+  "date": "2026-12-19",
+  "by": "session (upload of the user's zip)",
+  "repacked": "dmesg.txt cut to the run (driver lines only before the start marker), serial numbers masked; the public branch must not carry the boot log. archive_sha256 is of this repacked zip.",
+  "corrections": [
+   {
+    "id": "uvm.faults.kchan",
+    "recorded": "FAIL 0 Kanal-RPCs, 0 mit Fehler, Fault-Puffer registriert",
+    "reevaluated": "PASS Kanal aufgebaut (init push 1, rpc 0), Fault-Puffer registriert, 28 Faults abgebrochen",
+    "reason": "checker bug: it required the 'rpc (step, ...)' debug lines, which this build does not log; the channel came up (init push errno 0) and cancelled 28 faults. Fixed in wip-tools fc2b2126..ac8ae294 (nvsuite_check.kchan)."
+   }
+  ],
+  "notes": [
+   "desktop.greeter SKIP: xwd was not installed; the check no longer needs it (ac8ae294).",
+   "worktree_dirty: the dirty files were not recorded by this suite version.",
+   "stem uses the srcversion (C sources only); later runs use the GNU build-id."
+  ],
+  "verdict_after_review": "PASS"
+ },
+ "archive_sha256": "111486bc3e632adf905f2d2f7cda7b9f516adebf3fdbc6df7c2877bd96cf53d6"
 }
