@@ -366,13 +366,24 @@ wait_nvidia_rs_unloadable() {
     done
 }
 
-rollback_teardown() {
-    local reason="$1"
-    echo "error: teardown failed (${reason}); restoring removed modules..." >&2
-    if [ "${UNBOUND_NVIDIA_RS}" -eq 1 ] && ! bind_nvidia_rs; then
-        exit 1
+finish_recovery() { # finish_recovery FAILED: restarts the display manager only on a complete stack; exits 1
+    if [ "$1" -eq 1 ]; then
+        echo "  not restarting ${DM_SERVICE}: the stack is incomplete; boot the stock entry" >&2
+    elif [ "${GDM_WAS_ACTIVE}" -eq 1 ]; then
+        echo "  restarting ${DM_SERVICE}" >&2
+        nv_rs_dm "${INIT_SYSTEM}" start "${DM_SERVICE}" || true
     fi
+    exit 1
+}
+
+rollback_teardown() { # rollback_teardown REASON: rebinds the GPU and restores every removed module; exits 1
+    local reason="$1"
+    echo "error: ${reason}; restoring removed modules..." >&2
     local i failed=0
+    # a failed rebind is reported, and the other modules are still restored
+    if [ "${UNBOUND_NVIDIA_RS}" -eq 1 ] && ! bind_nvidia_rs; then
+        failed=1
+    fi
     for (( i=${#REMOVED_MODS[@]}-1; i>=0; i-- )); do
         echo "  restoring ${REMOVED_MODS[$i]}" >&2
         if ! restore_module "${REMOVED_MODS[$i]}"; then
@@ -380,13 +391,31 @@ rollback_teardown() {
             failed=1
         fi
     done
-    if [ "${failed}" -eq 1 ]; then
-        echo "  not restarting ${DM_SERVICE}: the stack is incomplete; boot the stock entry" >&2
-    elif [ "${GDM_WAS_ACTIVE}" -eq 1 ]; then
-        echo "  restarting ${DM_SERVICE}" >&2
-        nv_rs_dm "${INIT_SYSTEM}" start "${DM_SERVICE}" || true
+    finish_recovery "${failed}"
+}
+
+# After the old core is removed, the removed modules are restored on the core this reload loads (the installed
+# files, as for a failed teardown): the Stage 1 modules loaded so far are unloaded first.
+LOADED_MODS=()
+post_load_failed() { # post_load_failed REASON: exits 1
+    local reason="$1" i
+    if [ ! -e /sys/module/nvidia_rs ]; then
+        echo "error: ${reason}; nvidia_rs is not loaded, so no module can be restored" >&2
+        finish_recovery 1
     fi
-    exit 1
+    for (( i=${#LOADED_MODS[@]}-1; i>=0; i-- )); do
+        if ! rmmod "${LOADED_MODS[$i]}"; then
+            echo "error: ${reason}; could not unload ${LOADED_MODS[$i]} to restore the removed modules" >&2
+            finish_recovery 1
+        fi
+    done
+    UNBOUND_NVIDIA_RS=1
+    rollback_teardown "${reason}"
+}
+
+load_stage1() { # load_stage1 MODULE: loads one Stage 1 module, or recovers
+    restore_module "$1" || post_load_failed "loading $1 failed"
+    LOADED_MODS+=("$1")
 }
 
 echo "=== 1. Stopping ${DM_SERVICE} ==="
@@ -413,7 +442,7 @@ echo "=== 2. Unloading Stage 1/2 modules ==="
 for mod in nvidia_rs_drm nvidia_rs_modeset nvidia_drm nvidia_modeset nvidia_rs_modeset_bridge; do
     if lsmod | awk '{print $1}' | grep -qx "${mod}"; then
         if ! rmmod "${mod}"; then
-            rollback_teardown "rmmod ${mod}"
+            rollback_teardown "teardown failed (rmmod ${mod})"
         fi
         REMOVED_MODS+=("${mod}")
     fi
@@ -421,17 +450,17 @@ done
 
 if [ -e "/sys/bus/pci/drivers/nvidia_rs/${PCI_BDF}" ]; then
     if ! echo "${PCI_BDF}" > /sys/bus/pci/drivers/nvidia_rs/unbind; then
-        rollback_teardown "unbind ${PCI_BDF}"
+        rollback_teardown "teardown failed (unbind ${PCI_BDF})"
     fi
     UNBOUND_NVIDIA_RS=1
     if ! wait_nvidia_rs_unloadable; then
-        rollback_teardown "nvidia_rs still pinned after 60 seconds"
+        rollback_teardown "teardown failed (nvidia_rs still pinned after 60 seconds)"
     fi
 fi
 
 if [ -e /sys/module/nvidia_rs ]; then
     if ! rmmod nvidia_rs; then
-        rollback_teardown "rmmod nvidia_rs"
+        rollback_teardown "teardown failed (rmmod nvidia_rs)"
     fi
 fi
 
@@ -453,23 +482,18 @@ insmod "${RS_KO}" \
     pci_target="${PCI_BDF}" \
     runtime_engines=1 \
     "${RELEASE_ARGS[@]}" \
-    "${EXTRA_ARGS[@]}"
+    "${EXTRA_ARGS[@]}" || post_load_failed "loading nvidia_rs failed"
 
-bind_nvidia_rs
+bind_nvidia_rs || post_load_failed "binding ${PCI_BDF} to nvidia_rs failed"
 
 chmod 0666 /dev/nvidiactl /dev/nvidia0 2>/dev/null || true
 if [ -e /dev/nvidia-rs-uvm ] && [ ! -e /dev/nvidia-uvm ]; then
     ln -sf nvidia-rs-uvm /dev/nvidia-uvm
 fi
 
-insmod "${BRIDGE_KO}"
-insmod "${STOCK_MODESET}"
-if [ ! -e /dev/nvidia-modeset ]; then
-    mknod -m 0666 /dev/nvidia-modeset c 195 254
-else
-    chmod 0666 /dev/nvidia-modeset
-fi
-insmod "${STOCK_DRM}" modeset=1
+for mod in nvidia_rs_modeset_bridge nvidia_modeset nvidia_drm; do
+    load_stage1 "${mod}"
+done
 
 udevadm trigger --subsystem-match=drm --action=add || true
 udevadm trigger --subsystem-match=misc --action=add || true
