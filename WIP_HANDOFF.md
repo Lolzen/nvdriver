@@ -7,10 +7,10 @@ Sie geht nie in einen Upstream-PR.
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-19 (`wip-rebase4` Schritte 1–8 aufgebaut, Gate angestoßen; Plan unten); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
+| Zuletzt aktualisiert | 2026-12-19 (Kartentests auf `76db3b6d` ausgewertet; `nvsuite` und Branch `evidence` statt `WIP_EVIDENCE.md`; r620-Flags in `reload_stage1.sh` erlaubt); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
 | Basis | upstream `master` `cf32ce4b` (2026-12-19) |
 | Aufbau | siehe „Aufbau `wip-rebase4`“ unten (Schritte 1–8 ☑) |
-| Nächster Schritt | **Nutzer:** Gate-Ergebnis `wip-rebase4` melden, danach Kartentest (Liste unten, Schritt 9). **Agent:** nach grünem Gate PR-Reihenfolge „Danach“ (wartet auf Merges #1924/#1992) |
+| Nächster Schritt | **Nutzer:** Gate auf `check/wip-rebase4` (neuer Kopf), dann `git pull`, `nvbuild`, `nvsuite` (ein Befehl; Ergebnis als JSON/Zip auf `evidence`). **Agent:** nach grünem Gate PR-Reihenfolge „Danach“ (wartet auf Merges #1924/#1992) |
 
 ## Stand 2026-12-19 und Plan `wip-rebase4` (neuester Einstieg; gilt vor allem anderen hier)
 
@@ -29,7 +29,7 @@ Sie geht nie in einen Upstream-PR.
 | (neu) Guest-Fix | `pr/test-guest-acpi-power-stub` b1409664 | grün, vom Nutzer zu öffnen (master-Bug seit 226e801e) |
 
 **[HW] Nutzer 2026-12-19:** nvdriver (`wip-rebase3`-Stand mit Hotplug-Fix) über Nacht ohne sichtbare oder spürbare
-Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in `WIP_EVIDENCE.md`).
+Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefrorenen Legacy-Evidenz auf `evidence`).
 
 ### Aufbau `wip-rebase4` (Reihenfolge)
 
@@ -56,16 +56,38 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in `WIP_EVIDENCE.m
 8. ☑ `wip-tools` (`74bbe4c1`) gemergt, Hotplug-Trace `4a64dc93` als `d32b3d42`, `WIP_HANDOFF.md`, `WIP_EVIDENCE.md`
    (Bruch v4 eingetragen, alle Meilensteine neu zu belegen) und `wip/` (PR-RELAY, followup-1992, pr-texts-group1)
    aus `wip-rebase3`.
-9. ◐ Gate auf `check/wip-rebase4`: erster Lauf rot nur im QEMU-EDU-Gast (`ld: cannot find vm_rust_backing`: beim Pick von modeset-bridge-615 stand `nv_rs_modeset_retire_gpu` ohne `-u` in `build_guest_test.sh`), behoben `5cb6a4ec`, neuer Lauf 50492412328 (Ergebnis meldet der Nutzer), dann Kartentest durch den Nutzer (Gate grün
-   abwarten): `nvr12` (CUDA), `nvr13` (hwmon RUSD), `nvd18` (Display/Vsync), `nvd23` (Hotplug DP-2), `nvr28`
-   (UVM-Kernel-Kanal + r620, Cancel-VA). `review/general` ist **nicht** gemergt: der volle Prüflauf geht über
-   `check/wip-rebase4` (= `wip-rebase4` + `review/general`).
+9. ☑ #1206 rm-share (`f16774f8`, fremder PR von Will Sparks, upstream offen) als `2073e6ca` nachgezogen: ohne ihn
+   blieb sddm auf `wip-rebase4` schwarz mit sichtbarem Cursor (Nutzer, 2026-12-19), derselbe Vorfall wie auf
+   `wip-rebase3` am 2026-12-17 (Greeter scheitert an `X_GLXMakeCurrent`/`BadAlloc`, weil `NV_ESC_RM_SHARE` fehlt).
+   Konflikt nur `server.rs`: `reserve_internal_children` (Schritt 3) behalten, alle `Resource`-Literale auf
+   `Resource::new` (Feld `shared_pid` → `share_targets`).
+10. ◐ Gate auf `check/wip-rebase4`: erster Lauf rot nur im QEMU-EDU-Gast (`ld: cannot find vm_rust_backing`: beim
+   Pick von modeset-bridge-615 stand `nv_rs_modeset_retire_gpu` ohne `-u` in `build_guest_test.sh`), behoben
+   `5cb6a4ec`, Lauf 50492412328 grün (`7749186a`, ohne rm-share); mit rm-share Lauf 50494865907 (`c77a2743`,
+   Ergebnis meldet der Nutzer), dann Kartentest durch den Nutzer (Gate grün abwarten): zuerst sddm/X (`nvd18`),
+   dann `nvr12` (CUDA), `nvr13` (hwmon RUSD), `nvd23` (Hotplug DP-2), `nvr28` (UVM-Kernel-Kanal + r620,
+   Cancel-VA). `review/general` ist **nicht** gemergt: der volle Prüflauf geht über `check/wip-rebase4`
+   (= `wip-rebase4` + `review/general`).
+11. ☑ Kartentests auf `76db3b6d` (srcversion `32A7920EDEB3EE425B83095`, Nutzer 2026-12-19, nvdiag-Archive):
+   sddm/Desktop wieder da (rm-share wirkt); diag12 CUDA 9/9 Status 0, `uvm_mm_check` FAIL 6 = erwartet
+   (`UVM_MM_INITIALIZE` → `WARN_NOTHING_TO_DO`: HMM H1–H4 sind weder in v3 noch in v4, master ohne VA-Space-mm);
+   diag13 hwmon Werte plausibel (erste Lesung direkt nach dem Laden ohne Daten, ab +5 s da; `temp1_max/crit`,
+   `in0` ohne Wert wie bisher); diag18 Monitore/GL/Vulkan/Vsync 144 FPS korrekt (Nutzer j/j); diag23 Hotplug DP-2
+   Strom aus/an und DPMS: Bild jeweils zurück (Nutzer j). **diag28 lief nicht:** `reload_stage1.sh` (Allowlist aus
+   #1925) lehnte `uvm_kchan=1 uvm_r620_faults=2` ab; das Archiv enthielt die Dateien vom 2026-12-18 (nvdiag packte
+   bei übersprungenem Fall das alte Verzeichnis, behoben in `wip-tools`). Allowlist erweitert (`1c3309c7`, Werte je
+   Schalter: Booleans, `uvm_r620_faults` nur 0/2). Gehört beim PR-Schnitt zur UVM-Kette.
+12. ☑ `nvsuite` (`wip/nvsuite.py`, `wip/nvsuite_check.py`, Helfer in `wip/nvlib.sh`): Tests mit Bedarf (Umgebung
+   any/x/xown/greeter/nox, Modul-Flags, Werkzeuge); Planer lädt je Flag-Satz einmal neu, stellt sddm/eigenen Xorg
+   her, bricht bei D-Zustand/Oops-Taint ab, rechnet jedes Urteil selbst aus; Ausgabe Zip + JSON, Commit und Push
+   auf `evidence`. Neu dabei: Greeter-Bild nicht schwarz (xwd), DPMS und xrandr-Wiedereinschalten mit Vsync-Probe.
+   Noch **nicht auf der Karte gelaufen** (erster Lauf = Abnahme der Suite).
 
 ### Danach (PR-Reihenfolge)
 
 - Nach Merge #1924: Nr. 7 internal-children als PR (aus Schritt 3), dann gmc-vblank.
 - Nach Merge #1992: Folge-PR zu #1992, dann 2c, 2d, 2h, first-profile (mit Neubindung, Schritt 5), disp-event-actions.
-- UVM-Kette nach #1556 und mit TSG 0; rm-share nach #1206; modeset-bridge-615 bei Gelegenheit.
+- UVM-Kette nach #1556 und mit TSG 0; rm-share nach #1206 (in `wip-rebase4` seit Schritt 9, Pflicht für sddm); modeset-bridge-615 bei Gelegenheit.
 - v2 schließbar: #1408, #1239; #1481 nach gmc-vblank, #1482 nach modeset-bridge, #1589/#1596/#1597 nach der Kette.
 
 ### Arbeitsweise (bewährt)
@@ -102,18 +124,24 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in `WIP_EVIDENCE.m
   Erledigtes abhaken, Falsches korrigieren statt danebenschreiben, Veraltetes löschen.
 - **Evidenz getrennt halten** (AGENTS.md §1.3): **[HW]** auf der Karte des Nutzers gelaufen; **[OFF]** offline geprüft
   (Build, Gate, Unit-Tests); **[OGKM]** aus dem Quellcode der Open-GPU-Kernel-Module abgeleitet; **[ANN]** Annahme.
-- **Evidenz-Pflicht (Regel des Nutzers, 2026-12-13):** Belege stehen in `WIP_EVIDENCE.md`, nicht nur hier.
-  - Jeder Meilenstein-Beleg (Lauf auf der Karte, `nvdiag`-Fall, Trial, Gate auf `wip-rebase3`, Review-Gate, das einen
-    PR-Stand freigibt) bekommt dort im selben Commit einen Eintrag mit Datum, Kategorie, Build (Commit, bei [HW] auch
-    `srcversion`, sonst „nicht festgehalten“), Quelle (Tarball, Fall, Run-ID) und Ergebnis, und die Tabelle
-    „Gültigkeit“ wird nachgeführt.
-  - Ein ☑ in Abschnitt 2 oder 4 ohne Beleg in `WIP_EVIDENCE.md` gilt nicht. Fehlt der Beleg, steht dort „☐ Evidenz
-    fehlt“, und der Kopfblock nennt den Lauf, der ihn liefert.
-  - **Strukturelle Änderungen** (Neuaufbau oder Rebase dieses Branches wie `wip-stuff2` → `wip-rebase3`, Neuschnitt der
-    PR-Branches, Upstream-Merge, der einen belegten Pfad berührt, Wechsel des Treiber-Release, Umbau eines belegten
-    Subsystems): im selben Commit in `WIP_EVIDENCE.md` den Bruch ins Log schreiben und jeden betroffenen Meilenstein
-    auf „neu zu belegen“ setzen, mit Verweis auf den letzten Beleg. Erst ein neuer Lauf auf dem neuen Stand macht ihn
-    wieder „belegt“. Der Umbau gilt erst als abgeschlossen, wenn die Gültigkeitstabelle vollständig ist.
+- **Evidenz (Nutzer, 2026-12-19; ersetzt `WIP_EVIDENCE.md`):** [HW]-Belege liegen als Dateien auf dem verwaisten
+  Branch **`evidence`** im Fork: `evidence/<arch>/<stem>.json` (Urteil je Test, Build-Identität: RM-Release,
+  `srcversion` des geladenen Moduls, Commit, dirty-Flag) und `fulllogs/<stem>.zip` (alle Logs), `<stem>` =
+  `nvrs-suite-<datum>-<release>-<srcversion>-<commit>`. Erzeugt und gepusht von `nvsuite` auf der Maschine des
+  Nutzers (`wip/nvsuite.py`, Aliase `nvsuite`, `nvsuite-liste`, `nvsuite-plan`, `nvsuite-ergebnis`,
+  `nvevidence-push`); Aufbau und Felder: `git show origin/evidence:README.md`. Sessions schreiben keine Belege mehr
+  von Hand, sie lesen die JSON-Dateien (`git fetch origin evidence; git ls-tree -r --name-only origin/evidence`).
+  - Ein ☑ in Abschnitt 2 oder 4 nennt den JSON-Pfad. Er gilt für einen Code-Stand nur, wenn `srcversion_loaded` der
+    Build dieses Stands ist und `worktree_dirty` false; sonst „☐ Evidenz fehlt“ und der Kopfblock nennt den Lauf.
+  - Strukturelle Änderungen (Neuaufbau, Neuschnitt, Release-Wechsel, Umbau eines belegten Subsystems) machen alte
+    JSON-Belege nicht falsch, aber nicht mehr zutreffend: ab dem Bruch zählt nur ein neuer Lauf. Den Bruch hier im
+    Logbuch festhalten.
+  - [OFF]-Belege (Gate-Läufe) bleiben als Run-ID im Handoff; [OGKM] als Datei:Zeile im Commit oder Handoff.
+  - Alter Stand: `git show origin/evidence:legacy/WIP_EVIDENCE-wip-rebase4-2026-12-19.md` (eingefroren), davor
+    `git show origin/wip-rebase3:WIP_EVIDENCE.md`, `git show origin/wip-stuff2:WIP_EVIDENCE.md`.
+- **Karten-Tests:** zuerst `nvsuite` (alle gängigen Tests ohne Nachfragen, Umgebung und Modul-Flags je Test, lädt
+  selbst neu). `nvdiag` (`nvdNN`/`nvrNN`/`nvtNN`) nur noch für Bring-up und Fälle mit Nachfragen (z. B. Monitor
+  physisch aus/an: `nvd23`).
 
 ## 1. Schnellstart und Arbeitsregeln
 
@@ -127,7 +155,7 @@ git rev-list --count origin/wip-rebase3..upstream/master   # >0: master ist weit
 Der Container klont flach: vor Vergleichen mit `master` (Merge-Base, `rev-list`) erst `git fetch --unshallow origin`,
 sonst stimmen Zahlen und Merge-Basen nicht (2026-12-16 so passiert).
 
-Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, `WIP_EVIDENCE.md`, dann `HANDOFF.md`, `docs/PARITY_AND_UNLOCKS.md`,
+Lesen: `AGENTS.md`, `CLAUDE.md`, diese Datei, `origin/evidence` (README und neueste JSON), dann `HANDOFF.md`, `docs/PARITY_AND_UNLOCKS.md`,
 `docs/DRIVER_PROFILES.md`, `docs/GSP_EVENTS.md`. PR-Plan im Detail: `git show
 origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
 
@@ -446,7 +474,7 @@ ungebunden). Zwei Wege:
   (kernel_gsp.c:632-708). Fix `pr/gsp-post-event-target-v3` `8cd91540`: eventData-Worte allgemein, Zeiger nie NULL
   (16-B-Puffer). Achtung: die Fixes von 2d (`8a74a3e6`) und 2h (`8cd91540`) gehören bei der Umstrukturierung zusammen
   (2d allein oopst).
-- **Hotplug DP-2 gelöst ☑ (2026-12-18, nvd23 auf `9ec1ed0e`):** Verhalten wie Stock, kein Oops (WIP_EVIDENCE).
+- **Hotplug DP-2 gelöst ☑ (2026-12-18, nvd23 auf `9ec1ed0e`):** Verhalten wie Stock, kein Oops (Legacy-Evidenz).
   Die mitgeschickten `nvstartx*.log` waren noch die alten Dateien (identisch zum Oops-Lauf).
 - **#1848 CodeRabbit (2026-12-18):** „TSG-ID nach unbestätigter Alloc (Timeout) behalten“. Stock 615 tut das nicht:
   `kchangrpapiConstruct_IMPL` gibt bei jedem RPC-Fehler über `failed:` → `kchangrpDestroy` →
@@ -499,7 +527,7 @@ ungebunden). Zwei Wege:
   `va_space_key` der UVM-Baumwurzel (Adresse | Bit 0 = Vid). Raus: `release_channel` (UVM), `chan_release` (RM
   frei zuerst), Baum-Ende (`remove_pdb`); bei GR danach `buffer_flush` (uvm_va_space.c:2043-2068). Modell:
   `PDB_APERTURE` fest Sys ersetzt durch `va_space_key`/`va_space_pdb`, `remove_pdb` → `(n, gr)`. Gates angestoßen.
-  **Kartentest ☑ (nvr28, 2026-12-18):** Cancel-VA im VRAM-PDB 0x5ea208000, `fault_check` PASS (WIP_EVIDENCE).
+  **Kartentest ☑ (nvr28, 2026-12-18):** Cancel-VA im VRAM-PDB 0x5ea208000, `fault_check` PASS (Legacy-Evidenz).
 - **Modus 3, Analyse (2026-12-18):** master-Modell verlangt für `uvm_r620_faults=3` (`r620_faults::service_mode`)
   `uvm_managed` 1..=4 (Block-Tabelle des `managed`-Modells, 10 kLoC, S1/S4b/S5/S6, **ohne Kernelanbindung**) und
   `uvm_r620_kchan=2` (master-Name; unser 7a-1 heißt `uvm_kchan`, bool → angleichen?). nvdrivers heutiges Managed =
@@ -649,7 +677,7 @@ Offene Upstream-PRs #1589/#1596/#1597: Vorschlag, durch die v3-2-Stücke zu erse
 
 ## 3. Was auf der Karte läuft [HW]
 
-Stand und Belege: `WIP_EVIDENCE.md` §1. Mit dem Neuaufbau ist jeder [HW]-Beleg **neu zu belegen**; vorher belegt auf
+Stand und Belege: Branch `evidence` (JSON je Lauf); bis 2026-12-19 `legacy/WIP_EVIDENCE-wip-rebase4-2026-12-19.md` dort. Mit dem Neuaufbau ist jeder [HW]-Beleg **neu zu belegen**; vorher belegt auf
 `wip-stuff2` (Compute 615, H0/H2/H3e, Stage-1-Desktop, Vsync, OpenGL ohne root, CUDA im Desktop, mpv-Vulkan,
 VDPAU/NVDEC/NVENC, hwmon, Entladen).
 
