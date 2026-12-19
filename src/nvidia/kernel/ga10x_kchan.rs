@@ -134,6 +134,17 @@ impl KernelCeChannel {
         self.pb_cpu = ptr::null_mut();
         self.pb_bytes = 0;
     }
+
+    /// Frees channel buffer pages that [`release`] kept because GSP-RM did not confirm the client
+    /// free or the flush after it failed. Only once `gsp.fini()` confirmed GSP-RM and the falcons
+    /// stopped (`dma_closed`): nothing can reach the pages any more. They are OS pages, not
+    /// `SysPool` memory, so `SysPool::close` does not cover them.
+    pub(crate) fn free_pages_after_gsp_stop(&mut self) {
+        if self.pb_token != 0 {
+            unsafe { nv_rs_rmapi_os_free_pages(self.pb_token) };
+            self.pb_forget();
+        }
+    }
 }
 
 /// Diagnostic klog format strings for one kernel CE channel instance (each NUL-terminated for

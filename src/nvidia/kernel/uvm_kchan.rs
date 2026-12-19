@@ -212,7 +212,15 @@ pub(crate) fn push_wait(
     Err(ETIMEDOUT)
 }
 
+/// After teardown, once `gsp.fini()` confirmed GSP-RM stopped (`dma_closed`): the channel buffer
+/// pages [`tear_down`] had to keep (client free or flush unconfirmed) are freed too.
+#[inline(never)]
+pub(crate) fn free_after_gsp_stop(g: &mut Ga10xGpu) {
+    g.uvm_kchan.ch.free_pages_after_gsp_stop();
+}
+
 /// At teardown, before GSP-RM goes: the channel's objects freed in GSP-RM and its memory released.
+/// Pages kept because GSP-RM did not confirm the free go in [`free_after_gsp_stop`].
 #[inline(never)]
 pub(crate) fn tear_down(g: &mut Ga10xGpu) {
     let busy = g.uvm_kchan.ch.is_busy();
