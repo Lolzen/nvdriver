@@ -7,10 +7,58 @@ Sie geht nie in einen Upstream-PR.
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-16 (v3-1, v3-2a–e, v3-2h und Hotplug-Trace grün und in `wip-rebase3` gemergt; Kartentest steht an) |
+| Zuletzt aktualisiert | 2026-12-19 (Plan `wip-rebase4` unten zuerst lesen); vorher 2026-12-16 (v3-1, v3-2a–e, v3-2h und Hotplug-Trace grün und in `wip-rebase3` gemergt; Kartentest steht an) |
 | Basis | `master` `48190952` (Upstream = Fork, 2026-12-16; u. a. #1205, #1230, #1232, #1536, #1542, #1556, #1566, #1571, #1626) |
 | Aufbau | `master` + `wip-tools` (`3697581d`) + v3-1 (`59f86d1b`, `d4af9600`, `f15169c9`) + v3-2a–c (`c91517b9`, `6a060d64`, `d785a75b`) + v3-2d/e (`ee0bd93a`) + v3-2h (`d7c5ce9c`) + Hotplug-Trace (`e8857adb`, Diagnose); die v3-Branches werden einzeln von `master` geschnitten, geprüft und erst nach grünem Gate hier gemergt (Abschnitt 2) |
 | Nächster Schritt | **Nutzer:** Gate-Ergebnisse der vier v3-1-Branches melden; **Nutzer:** Kartentest `nvr12`, `nvd18`, `nvd19`, `nvd23` auf `wip-rebase3` `e8857adb`. **Agent:** v3-5 (Vblank-Callback) in Arbeit, aufgeteilt in 5a `pr/rmapi-free-no-alloc-v3` (Free braucht keine Allokation), 5b interne Kinder alles-oder-nichts, 5c NV9010-Objekt; Kartentest auswerten, dann Vergleich erstes Profil (#1597, 2.5) als letztes Event-Stück; **Nutzer:** Kartentest der Event-Zustellung (siehe Logbuch); danach v3-2h (POST_EVENT-Ziel ab 615), Vergleich erstes Profil (2.5) |
+
+## Stand 2026-12-19 und Plan `wip-rebase4` (neuester Einstieg; gilt vor allem anderen hier)
+
+**`wip-rebase3` ist überholt** (209 master-Commits und alle Review-Fixes vom 18./19. fehlen; ein Nachziehen ergab
+26 Konfliktdateien). Ab jetzt wird **`wip-rebase4`** gebaut und getestet; `wip-rebase3` bleibt als Rückfall unverändert.
+
+### PR-Stand upstream (nvdriver/nvdriver)
+
+| PR | Branch (Fork) | Stand |
+|---|---|---|
+| #1978 (2a RPC-Profil), #1975 (Test-Fix), #1919, #1920, #1921, #1923 | – | gemergt |
+| #1570 gmc-hwmon | `pr/gmc-hwmon-v2` 9a612a09 | CodeRabbit approved; Sample 128 B (RUSD-Zeiten u32 ms), Pin-Telemetrie von upstream |
+| #1924 rmapi-free-no-alloc | `pr/rmapi-free-no-alloc-v3` 91b88008 | approved |
+| #1925 stage1-extra-args | `pr/stage1-extra-args-v3` 6d4100b0 | approved |
+| #1992 2b gsp-event-decode | `pr/gsp-event-decode` dd849ca8 | approved; Folgeliste `wip/followup-1992.md` (Scrubber-Regression 580-Fast-Path u. a.) |
+| (neu) Guest-Fix | `pr/test-guest-acpi-power-stub` b1409664 | grün, vom Nutzer zu öffnen (master-Bug seit 226e801e) |
+
+### Aufbau `wip-rebase4` (Reihenfolge)
+
+1. Basis upstream master (`cf32ce4b`, 2026-12-19).
+2. Merge der PR-Köpfe oben (alle ohne Konflikt).
+3. Nr. 7 internal-children: Netto-Diff `6fa5e696..51c5bb65` per `git apply -3`; Fehlerpfad mit `release_empty` (#1924).
+4. Event-Kette per Cherry-Pick (nur eigene Commits, mit Sign-off): 2c a257accc, 2d 2e06117d d694ab7c 8a74a3e6,
+   2h 3402611e 39446382 8cd91540, first-profile 2fc24e7f, disp-event-actions 6a0b4130 (Konflikt: Post-Pfad entfällt,
+   `record_notify_action(..., true)` in `pre()`), vblank 75016286.
+5. Profile neu erzeugt: **36 offene Punkte** im 615-Profil, weil first-profile vor #1978 gebunden wurde (Layouts in
+   den Belegen). Vor dem first-profile-PR je Punkt gegen das Layout prüfen und neu binden (wie bei 620 in #1978).
+6. UVM-Kette (808c7b09 … c802afc4): Konflikt in `ga10x.rs` mit master (TSG-Vergabe nach #1911/#1914); braucht den
+   TSG-0-Ansatz von master.
+7. modeset-bridge-615 (a638bc32 … e9920064): Konflikte Makefile/build_guest_test.sh.
+8. wip-Tools und Diagnose aus `wip-rebase3` (`wip-tools`, Hotplug-Trace), `WIP_HANDOFF.md`, `wip/`.
+9. Gate auf `wip-rebase4`, dann Kartentest durch den Nutzer.
+
+### Danach (PR-Reihenfolge)
+
+- Nach Merge #1924: Nr. 7 internal-children als PR (aus Schritt 3), dann gmc-vblank.
+- Nach Merge #1992: Folge-PR zu #1992, dann 2c, 2d, 2h, first-profile (mit Neubindung, Schritt 5), disp-event-actions.
+- UVM-Kette nach #1556 und mit TSG 0; rm-share nach #1206; modeset-bridge-615 bei Gelegenheit.
+- v2 schließbar: #1408, #1239; #1481 nach gmc-vblank, #1482 nach modeset-bridge, #1589/#1596/#1597 nach der Kette.
+
+### Arbeitsweise (bewährt)
+
+- CodeRabbit-Runden über die Relay-Session: Anleitung `wip/PR-RELAY.md`.
+- `check/<name>` = review + `review/general` (+ upstream master, wenn der PR-Branch älter als ein master-Test-Fix
+  ist). `review/general` bringt Kernel-Unit-Tests, validate_all und QEMU, die das master-CI nicht hat; deren
+  master-Fehler (#1975, Guest-Build) zeigen sich nur dort.
+- Kernel-Objekt: `HwmonSample` > 128 B führt zu `memcpy`/`memset` (Modul-Gate); Fixture-Fehler nur lokal mit
+  `cc`/`clang` gezielt prüfen, keine Treiber-Builds lokal.
 
 ## Strategie v3 (Nutzer, 2026-12-16)
 
