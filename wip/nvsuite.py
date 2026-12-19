@@ -26,8 +26,9 @@ stays until closed; the first terminal after the login prints it once as well (w
 Between tests: a task in D state or a new Oops/warning taint stops everything that would open the GPU again.
 Results: /home/gee/nvrs-suite/<datum>/ (suite.log, results.txt, summary.txt, one folder per test, dmesg.txt), masked
 (GPU UUIDs, MAC addresses, host name, home path) and packed into /home/gee/<stem>.zip, the verdict as /home/gee/<stem>.json
-(stem = nvrs-suite-<datum>-<release>-<srcversion>-<commit>). Both are then committed to the branch `evidence`
-(worktree ~/nvdriver-evidence: evidence/<arch>/<stem>.json, fulllogs/<stem>.zip) and pushed (--no-publish: not).
+(stem = nvrs-suite-<datum>-<release>-<build-id>-<commit>). The user uploads the zip to the session, which commits
+it to the branch `evidence` (evidence/<arch>/<stem>.json, fulllogs/<stem>.zip); with --publish the suite commits
+and pushes itself (worktree ~/nvdriver-evidence, needs GitHub credentials).
 Branch wip-tools only, never upstream.
 """
 import argparse
@@ -660,7 +661,8 @@ def main():
     ap.add_argument("--loaded", action="store_true", help="geladenes Modul testen, nicht neu laden")
     ap.add_argument("--list", action="store_true", help="Tests mit Bedarf auflisten")
     ap.add_argument("--dry-run", action="store_true", help="nur den Plan zeigen")
-    ap.add_argument("--no-publish", action="store_true", help="nicht auf den Branch evidence committen/pushen")
+    ap.add_argument("--publish", action="store_true",
+                    help="selbst auf den Branch evidence committen und pushen (braucht GitHub-Zugang)")
     ap.add_argument("--display", default="", help="DISPLAY des Desktops, aus dem gestartet wurde")
     ap.add_argument("--xauth", default="", help="XAUTHORITY dazu")
     ap.add_argument("--detached", default="", help=argparse.SUPPRESS)
@@ -767,6 +769,7 @@ def main():
             s.dmesg.terminate()
         with open(os.path.join(out, "taint-after.txt"), "w") as f:
             f.write(f"{s.taint()}\n")
+        chk.trim_klog(os.path.join(out, "dmesg.txt"))
         s.res("system.klog", *chk.klog(os.path.join(out, "dmesg.txt")))
         new = s.taint() & ~s.taint0
         s.res("system.taint", "FAIL" if new else "PASS", f"neu {new:#x}" if new else f"unverändert {s.taint0}")
@@ -842,8 +845,8 @@ def arch_of(gpu):
 
 def publish(s, stem, ev, z, arch, verdict):
     """Commits the JSON (evidence/<arch>/) and the zip (fulllogs/) on the branch `evidence` and pushes, as the user."""
-    if s.args.no_publish:
-        return "nicht veröffentlicht (--no-publish)"
+    if not s.args.publish:
+        return "Zip in die Session hochladen, der Agent committet sie auf evidence (--publish: selbst pushen)"
 
     def git(*a, cwd=EVID):
         try:
