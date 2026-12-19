@@ -53,7 +53,7 @@ nvsuite() { sync; sudo python3 "$NVR/wip/nvsuite.py" --display "${DISPLAY:-}" --
 alias nvsuite-plan='sudo python3 "$NVR/wip/nvsuite.py" --dry-run'   # nur zeigen, was liefe (auch: nvsuite-plan display)
 alias nvsuite-liste='python3 "$NVR/wip/nvsuite.py" --list'          # alle Tests mit Bedarf
 alias nvsuite-ergebnis='cat /home/gee/nvrs-suite-letztes.txt'
-alias nvevidence-push='git -C /home/gee/nvdriver-evidence push'   # falls der Push am Ende der Suite scheiterte
+alias nvevidence-push='git -C /home/gee/nvdriver-evidence push https://github.com/Lolzen/nvdriver.git evidence'   # falls der Push am Ende der Suite scheiterte (braucht GitHub-Zugang, einmalig: gh auth login; gh auth setup-git)
 # Ein noch nicht gesehenes nvsuite-Ergebnis zeigt das erste Terminal nach dem Login einmal an.
 if [ -t 1 ] && [ -f /home/gee/nvrs-suite-letztes.txt ] && [ /home/gee/nvrs-suite-letztes.txt -nt /home/gee/.nvrs-suite-gesehen ]; then
     echo "== nvsuite-Ergebnis"; cat /home/gee/nvrs-suite-letztes.txt; touch /home/gee/.nvrs-suite-gesehen
