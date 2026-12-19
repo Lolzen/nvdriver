@@ -909,6 +909,9 @@ struct nv_rs_kms_device {
 	u32 gpu_id;
 	u32 h_client;
 	bool rm_open;
+	/* The removal of the GPU instance this device was opened on has begun (kms_set_gpu_removing). Never cleared: a
+	 * probe that brings the GPU back gets a new device. Under nv_rs_kms_lock. */
+	bool removing;
 	bool is_placeholder;
 	bool rm_disp_ready;
 	bool hw_channels_ready;
@@ -1003,10 +1006,11 @@ static bool nv_rs_drm_cbs_set;
 static struct workqueue_struct *nv_rs_kms_wq;
 
 /*
- * GPUs whose removal has begun (nv_rs_ms_cb_remove) and that no probe has brought back. No reference to their KMS
- * device is handed out any more, by an open or by an ioctl's temporary hold. The removal itself retires every modeset
- * file's reference (nv_rs_modeset_revoke_gpu_devices); the DRM device's goes when its last DRM reference does
- * (nv_rs_drm_release). Under nv_rs_kms_lock.
+ * GPUs whose removal has begun (nv_rs_ms_cb_remove) and that no probe has brought back: no new KMS device is opened
+ * for them. Their live devices carry the mark themselves (nv_rs_kms_device::removing), so no further reference to
+ * one is handed out, by an open or by an ioctl's temporary hold, whatever happens to this table. The removal itself
+ * retires every modeset file's reference (nv_rs_modeset_revoke_gpu_devices); the DRM device's goes when its last DRM
+ * reference does (nv_rs_drm_release). Under nv_rs_kms_lock.
  */
 static u32 nv_rs_kms_removing_gpus[NV_RS_KMS_MAX_GPUS];
 static u32 nv_rs_kms_removing_count;
@@ -1023,8 +1027,15 @@ static bool kms_gpu_removing_locked(u32 gpu_id)
 	return false;
 }
 
+static bool kms_dev_removing_locked(const struct nv_rs_kms_device *dev)
+{
+	lockdep_assert_held(&nv_rs_kms_lock);
+	return dev->removing || kms_gpu_removing_locked(dev->gpu_id);
+}
+
 static void kms_set_gpu_removing(u32 gpu_id, bool removing)
 {
+	struct nv_rs_kms_device *dev;
 	u32 i;
 
 	mutex_lock(&nv_rs_kms_lock);
@@ -1033,7 +1044,9 @@ static void kms_set_gpu_removing(u32 gpu_id, bool removing)
 			break;
 	}
 	if (removing && i == nv_rs_kms_removing_count) {
-		/* full only with more removed, never reprobed GPUs than the module drives at once: the oldest goes */
+		/* full only with more removed, never reprobed GPUs than the module drives at once: the oldest goes. Its
+		 * live devices keep their own mark (below); a device opened for it afterwards gets no RM open, which
+		 * the core refuses for a GPU being removed (nv_rs_modeset_unregister_gpu), so it holds no removal. */
 		if (nv_rs_kms_removing_count == NV_RS_KMS_MAX_GPUS) {
 			memmove(&nv_rs_kms_removing_gpus[0], &nv_rs_kms_removing_gpus[1],
 				(NV_RS_KMS_MAX_GPUS - 1) * sizeof(nv_rs_kms_removing_gpus[0]));
@@ -1042,6 +1055,12 @@ static void kms_set_gpu_removing(u32 gpu_id, bool removing)
 		nv_rs_kms_removing_gpus[nv_rs_kms_removing_count++] = gpu_id;
 	} else if (!removing && i < nv_rs_kms_removing_count) {
 		nv_rs_kms_removing_gpus[i] = nv_rs_kms_removing_gpus[--nv_rs_kms_removing_count];
+	}
+	if (removing) {
+		list_for_each_entry(dev, &nv_rs_kms_devices, link) {
+			if (dev->gpu_id == gpu_id)
+				dev->removing = true;
+		}
 	}
 	mutex_unlock(&nv_rs_kms_lock);
 }
@@ -1904,7 +1923,7 @@ static struct nv_rs_kms_device *kms_dev_get(struct nv_rs_kms_device *dev)
 	if (!dev)
 		return NULL;
 	mutex_lock(&nv_rs_kms_lock);
-	if (dev->refcount == 0 || kms_gpu_removing_locked(dev->gpu_id)) {
+	if (dev->refcount == 0 || kms_dev_removing_locked(dev)) {
 		mutex_unlock(&nv_rs_kms_lock);
 		return NULL;
 	}
@@ -2332,7 +2351,7 @@ static int kms_open_device(u32 gpu_id, struct nv_rs_kms_device **out_dev)
 			return -ENODEV;
 		}
 		list_for_each_entry(existing, &nv_rs_kms_devices, link) {
-			if (existing->gpu_id == gpu_id && existing->refcount > 0 &&
+			if (existing->gpu_id == gpu_id && existing->refcount > 0 && !existing->removing &&
 			    !(gpu_bound && existing->is_placeholder)) {
 				if (existing->h_client != 0U)
 					kms_dp_adopt_retained_cleanups_locked(existing);
@@ -2361,7 +2380,7 @@ static int kms_open_device(u32 gpu_id, struct nv_rs_kms_device **out_dev)
 			return -ENODEV;
 		}
 		list_for_each_entry(existing, &nv_rs_kms_devices, link) {
-			if (existing->gpu_id == gpu_id && existing->refcount > 0 &&
+			if (existing->gpu_id == gpu_id && existing->refcount > 0 && !existing->removing &&
 			    !(gpu_bound && existing->is_placeholder)) {
 				if (existing->h_client != 0U)
 					kms_dp_adopt_retained_cleanups_locked(existing);
@@ -8624,7 +8643,7 @@ static long nv_rs_modeset_alloc_device(struct nv_rs_modeset_file *f,
 		bool removing;
 
 		mutex_lock(&nv_rs_kms_lock);
-		removing = kms_gpu_removing_locked(kms_dev->gpu_id);
+		removing = kms_dev_removing_locked(kms_dev);
 		mutex_unlock(&nv_rs_kms_lock);
 		if (removing) {
 			mutex_unlock(&f->lock);

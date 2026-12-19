@@ -189,6 +189,11 @@ Measured live on an 8× Tesla V100-SXM2-32GB (256 GiB total HBM2) server running
 
 These apply to the native modeset/DRM stack only, not to stock `nvidia-modeset.ko`/`nvidia-drm.ko` loaded through the bridge.
 
+- **No kernel mapping of video memory for PRIME importers.**
+  - A GEM object of video memory with a BAR1 address refuses a kernel mapping with `-EOPNOTSUPP` (`nv_rs_gem_vmap`), so `dma_buf_vmap()` of its PRIME export fails. The export gives importers no scatterlist either (`nv_rs_gem_get_sg_table`). An importer that needs a CPU kernel mapping of it, such as a DRM driver that reads an imported buffer through `vmap` (USB display drivers), therefore cannot use it.
+  - Stock nvidia-drm hands such an importer its write-combined BAR1 mapping (615.71.09 `nvidia-drm-gem-nvkms-memory.c:289-339`).
+  - Why: dma-buf has no way to withdraw a kernel mapping an importer holds (`move_notify` covers attachments, not `vmap`), so an importer's BAR1 address could outlive the GPU's removal for as long as the importer's userspace keeps the buffer.
+  - Exports of system memory are unaffected, and userspace `mmap` of video memory stays available (`nv_rs_gem_bar1_vm_ops`).
 - **A GPU's removal frees the devices that open `/dev/nvidia-modeset` files hold.**
   - Stock NVKMS leaves its clients to userspace, and stock `nv_pci_remove` waits for them (615.71.09 `nvidia-modeset-linux.c:889-896`).
   - The native stack refuses new device references to a GPU being removed. It frees each file's device on that GPU as `FREE_DEVICE` would, so no open `/dev/nvidia-modeset` file holds the removal (`nv_rs_modeset_revoke_gpu_devices`). The file's device handle afterwards behaves like any unknown handle.
