@@ -88,8 +88,14 @@ static inline int param_get_uint(char *buffer, const struct kernel_param *kp)
 #define module_param_cb(name, ops, arg, perm) \
     static inline void mock_set_##name(unsigned int v) { name = v; }
 #define MODULE_PARM_DESC(name, desc)
-static unsigned int mock_pin_guard_warns;
-#define pr_warn_ratelimited(fmt, ...) do { mock_pin_guard_warns++; } while (0)
+static unsigned int mock_pin_guard_warns __attribute__((unused)); /* unused without CONFIG_HWMON */
+/* Counts the warnings; takes the arguments as the kernel's does, so none of them is unused. */
+static inline __attribute__((format(printf, 1, 2), unused)) void mock_pr_warn(const char *fmt, ...)
+{
+    (void)fmt;
+    mock_pin_guard_warns++;
+}
+#define pr_warn_ratelimited(fmt, ...) mock_pr_warn(fmt, ##__VA_ARGS__)
 
 struct pci_dev;
 
