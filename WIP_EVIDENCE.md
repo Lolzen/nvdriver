@@ -51,7 +51,7 @@ Spalte nennt den alten Stand als Verweis.
 | Stress: glmark2, vkcube, 10 X-Neustarts | [HW] nvdiag 10 (`nvtrest`, 2026-12-14) | `wip-stuff2` `b81865c4` (Treiber-Code = `f3b0c627`), srcversion `9056297F56ABAC1E5FE484D` | **neu zu belegen** (Neuaufbau v4 2026-12-19); auf `wip-rebase3`: **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (Parity-Suite = Stock außer `total_mem`/`pageable_memory_access`, glmark2 26078/26064, vkcube 20 s, 10 X-Neustarts). CUDA+glmark2 gleichzeitig nicht gelaufen (Skriptfehler, behoben)) |
 | Vulkan/Proton (MTG Arena ~30 min) | [HW] Angabe des Nutzers (2026-12-14) | `wip-stuff2` `b81865c4` (Zuordnung über die Zeit: Desktop-Sitzung seit `nvt24`, kein Log) | **neu zu belegen** (Neuaufbau v4 2026-12-19); auf `wip-rebase3`: **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: **neu zu belegen** (master-Merge `095e2d66`); vorher belegt (zwei Sitzungen, ~15 und ~30 min, ohne gemeldeten Fehler)) |
 | 615-4 A1 formal: Bild auf allen Ausgängen | [HW] nvdiag 18 (2026-12-14 23:53) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | **neu zu belegen** (Neuaufbau v4 2026-12-19); auf `wip-rebase3`: **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt für die 3 DP-Ausgänge; HDMI nicht angeschlossen) |
-| 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **neu zu belegen** (Neuaufbau v4 2026-12-19); auf `wip-rebase3`: gelöst auf `wip-rebase3` (nvd23 auf `9ec1ed0e`, 2026-12-18, Abschnitt „Hotplug DP-2“ unten); vorher: **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
+| 615-4 Hotplug | [HW] Angabe des Nutzers; nvdiag 19 (Teil) | `wip-stuff2` `02504067` | **neu zu belegen** (Neuaufbau v4 2026-12-19); auf `wip-rebase3`: gelöst auf `wip-rebase3` (nvd23 auf `9ec1ed0e`, 2026-12-18, Abschnitt „Hotplug DP-2“ unten; Dauerbetrieb über Nacht ohne Fehler, Angabe des Nutzers 2026-12-19); vorher: **Befund:** X-Ausgang DP-2 (VG249Q5A) bleibt nach Monitor-aus (Stromkabel, auch DPMS) dunkel. nvdiag 19: Abziehen kommt weder bei DRM noch in X an, also kein Hotplug-Ereignis bei NVKMS; Stock nicht verglichen. Offen: Trace für `POST_EVENT`, dann 19/23 erneut |
 | 615-4 Sauberes Entladen | [HW] nvdiag 20 (2026-12-14 23:56) | `wip-stuff2` `83b9dfe2` (PR-Evidenz-Build: alle offenen PR-Köpfe), srcversion `8A6537975B0F1543F286F3F` | **neu zu belegen** (Neuaufbau v4 2026-12-19); auf `wip-rebase3`: **neu zu belegen** (Neuaufbau v3 2026-12-16; letzter Stand auf `wip-stuff2`: belegt (Teardown, WPR2 frei, Neu-Attach, Desktop wieder da)) |
 | 615-4 Suspend ohne / mit Desktop | [HW] 21: GPU zurück, Konsole; 22: GPU zurück, X-Sitzung verloren | — | **nicht erfüllt**: nach Resume kalt gebooteter GSP-RM ohne die Objekte der laufenden Clients (nvidia-modeset, Xorg); fbdev-WARN (Taint +512) |
 | 615-4 A3 (Stage 2) | — | — | verschoben (Stage 2 nur 580) |
@@ -60,6 +60,11 @@ Spalte nennt den alten Stand als Verweis.
 ## 2. Log (neueste oben)
 
 ### 2026-12-19
+- **[HW] Hotplug-Fix und Dauerbetrieb (Angabe des Nutzers, 2026-12-19):** PC mit nvdriver über Nacht gelaufen,
+  danach alles ohne sichtbare oder spürbare Fehler, auch das Bild der Monitore nach der Nacht (Hotplug-/DPMS-Fix aus
+  `wip-rebase3`, nvd23 am 2026-12-18 auf `9ec1ed0e`). Build: nicht festgehalten (Stand `wip-rebase3` vom 2026-12-18,
+  vor dem Neuaufbau v4). Quelle: Angabe des Nutzers, kein Archiv. Gilt für `wip-rebase3`; auf `wip-rebase4` neu zu
+  belegen.
 - **Struktureller Bruch: Neuaufbau v4.** `wip-rebase4` = upstream master `cf32ce4b` + PR-Köpfe #1570
   (`pr/gmc-hwmon-v2`), #1924, #1925, #1992 (`pr/gsp-event-decode`), Guest-Fix + internal-children + Event-Kette
   (2c, 2d, 2h, first-profile, disp-event-actions, vblank) + Profile neu (36 offene Punkte im 615-Profil, Neubindung

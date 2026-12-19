@@ -28,6 +28,9 @@ Sie geht nie in einen Upstream-PR.
 | #1992 2b gsp-event-decode | `pr/gsp-event-decode` dd849ca8 | approved; Folgeliste `wip/followup-1992.md` (Scrubber-Regression 580-Fast-Path u. a.) |
 | (neu) Guest-Fix | `pr/test-guest-acpi-power-stub` b1409664 | grün, vom Nutzer zu öffnen (master-Bug seit 226e801e) |
 
+**[HW] Nutzer 2026-12-19:** nvdriver (`wip-rebase3`-Stand mit Hotplug-Fix) über Nacht ohne sichtbare oder spürbare
+Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in `WIP_EVIDENCE.md`).
+
 ### Aufbau `wip-rebase4` (Reihenfolge)
 
 1. ☑ Basis upstream master (`cf32ce4b`, 2026-12-19).
@@ -53,7 +56,7 @@ Sie geht nie in einen Upstream-PR.
 8. ☑ `wip-tools` (`74bbe4c1`) gemergt, Hotplug-Trace `4a64dc93` als `d32b3d42`, `WIP_HANDOFF.md`, `WIP_EVIDENCE.md`
    (Bruch v4 eingetragen, alle Meilensteine neu zu belegen) und `wip/` (PR-RELAY, followup-1992, pr-texts-group1)
    aus `wip-rebase3`.
-9. ◐ Gate auf `wip-rebase4` angestoßen (Ergebnis meldet der Nutzer), dann Kartentest durch den Nutzer (Gate grün
+9. ◐ Gate auf `check/wip-rebase4`: erster Lauf rot nur im QEMU-EDU-Gast (`ld: cannot find vm_rust_backing`: beim Pick von modeset-bridge-615 stand `nv_rs_modeset_retire_gpu` ohne `-u` in `build_guest_test.sh`), behoben `5cb6a4ec`, neuer Lauf 50492412328 (Ergebnis meldet der Nutzer), dann Kartentest durch den Nutzer (Gate grün
    abwarten): `nvr12` (CUDA), `nvr13` (hwmon RUSD), `nvd18` (Display/Vsync), `nvd23` (Hotplug DP-2), `nvr28`
    (UVM-Kernel-Kanal + r620, Cancel-VA). `review/general` ist **nicht** gemergt: der volle Prüflauf geht über
    `check/wip-rebase4` (= `wip-rebase4` + `review/general`).
