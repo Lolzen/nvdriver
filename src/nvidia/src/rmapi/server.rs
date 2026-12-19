@@ -2034,11 +2034,15 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         self.clients[client_slot] = None;
     }
 
-    /// Destroys resources of `client` that its free list does not hold, leaves first; a resource whose children are
-    /// counted but cannot be found goes once no leaf is left. The walk that builds the list stops 16 levels deep, which
-    /// a chain of `any_parent` classes can pass. With `unlisted_only`, before the listed free: only the resources the
-    /// list left out, which are all below a listed one, so they go before their listed ancestors. Without it, after
-    /// the listed free: whatever is still in the table, so a later client with the same handle sees none of it.
+    /// Destroys resources of `client` that its free list does not hold, children first. The walk that builds the list
+    /// stops 16 levels deep, which a chain of `any_parent` classes can pass. With `unlisted_only`, before the listed
+    /// free: only the resources the list left out, which are all below a listed one, so they go before their listed
+    /// ancestors. Without it, after the listed free: whatever is still in the table, so a later client with the same
+    /// handle sees none of it.
+    ///
+    /// One pass over the table: each childless resource goes, then each ancestor its removal leaves childless, up to
+    /// the first one that keeps a child or is listed. A resource whose children are counted but cannot be found is
+    /// left by that pass; those go afterwards, leaves first.
     fn destroy_unlisted<O: Objects>(&mut self, client: u32, unlisted_only: bool, objects: &mut O) {
         // the list holds every resource of the client: nothing was left out (the usual case, without a search)
         if unlisted_only
@@ -2051,6 +2055,19 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                 == self.order.len()
         {
             return;
+        }
+        for start in 0..self.resources.len() {
+            let mut next = Some(start);
+            while let Some(slot) = next {
+                if !self.unlisted_leaf(slot, client, unlisted_only) {
+                    break;
+                }
+                let Some(resource) = self.remove_resource_at(slot) else {
+                    break;
+                };
+                objects.destruct(&resource.object());
+                next = self.resource_slot(client, resource.parent);
+            }
         }
         loop {
             let mut any = None;
@@ -2077,6 +2094,16 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                 objects.destruct(&resource.object());
             }
         }
+    }
+
+    /// Whether `slot` holds a childless resource of `client` that [`Self::destroy_unlisted`] takes (with
+    /// `unlisted_only`, one its free list does not hold).
+    fn unlisted_leaf(&self, slot: usize, client: u32, unlisted_only: bool) -> bool {
+        self.resources[slot].is_some_and(|resource| {
+            resource.client == client
+                && resource.child_count == 0
+                && !(unlisted_only && self.order.as_slice().contains(&slot))
+        })
     }
 
     /// Frees `handle` of `client` and its subtree whoever asks: the adapter of the GPU the
