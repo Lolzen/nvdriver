@@ -22,7 +22,7 @@ Sie geht nie in einen Upstream-PR.
 | PR | Branch (Fork) | Stand |
 |---|---|---|
 | #1978 (2a RPC-Profil), #1975 (Test-Fix), #1919, #1920, #1921, #1923 | – | gemergt |
-| #1570 gmc-hwmon | `pr/gmc-hwmon-v2` 0a426ce2 (master gemergt, Profilbericht neu erzeugt) | CodeRabbit approved; Sample 128 B (RUSD-Zeiten u32 ms), Pin-Telemetrie von upstream |
+| #1570 gmc-hwmon | `pr/gmc-hwmon-v2` 0a426ce2 | gemergt 2026-12-20 (upstream `bc682389`) | CodeRabbit approved; Sample 128 B (RUSD-Zeiten u32 ms), Pin-Telemetrie von upstream |
 | #1924 rmapi-free-no-alloc | `pr/rmapi-free-no-alloc-v3` 7700c3a3 (master gemergt; Tiefentest an #2083 angepasst) | approved; Review-Bot-Fund "alles oder nichts" (2026-12-20) per Antwort: Absicht seit 3a2bee79, Kernel-Tabelle unbegrenzt |
 | #1481 gmc-vblank | `pr/gmc-vblank-v2` a422746c (master gemergt) | CodeRabbit approved (2026-12-20); Bot-Fund Free aus `pProc` per Antwort (Stock-`pProc` plant nur einen Timer) |
 | #1925 stage1-extra-args | `pr/stage1-extra-args-v3` 6d4100b0 | gemergt 2026-12-20 (upstream `4a9e9ab5`); Folge `1c3309c7` als `pr/stage1-uvm-extra-args` ecc699d0 auf master `90177729`, nach #2071 einreichen |
