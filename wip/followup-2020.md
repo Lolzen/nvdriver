@@ -55,7 +55,7 @@ voraus (Installer und Reload snapshotten die Bridge).
 
 Aus Runde 11 (Review 6431913180 auf 6e1cac65, Architektur, ohne Thread; beide Minor):
 
-8. EDID-Override-Kopie hält eine KMS-Referenz über eine User-Kopie (`copy_from_user` innerhalb des KMS-Abschnitts);
+8. ☑ (Runde 12, 8b11b184: KMS-Referenz geht vor der Override-Kopie) EDID-Override-Kopie hält eine KMS-Referenz über eine User-Kopie (`copy_from_user` innerhalb des KMS-Abschnitts);
    die Removal wartet dann auf einen Page-Fault des Aufrufers. Nötig: in einen Kernel-Puffer kopieren, bevor der
    Abschnitt betreten wird.
 9. Unterbrochenes Upgrade des 580-Installers bei gleicher Form (Bridge und Core bleiben ungleich, wenn der Lauf
@@ -69,3 +69,24 @@ auf laufende SEMSURF-Waiter-Cancels des Geräts (`semsurf_cancels`), auch auf di
 ohne `kms_dev_removing_locked`, fehlendes `<stddef.h>` im Boot-Route-Harness. Auf master schon vorher kaputt (nicht
 Teil von #2020, nur notiert): `test_drm_imported_framebuffer.test_registration_and_plane_eligibility` (Mock-
 `drm_plane_state` ohne `src_*`) und `test_modeset_c67d_bounds.test_recorded_method_payloads` (`nvdisp_core_is_c9_plus`).
+
+Aus Runde 12 (Review 6432991259 auf 15267ad5, Architektur, ohne Thread; Minor):
+
+10. Native DRM behält die Seiten eines bestehenden Sysmem-PRIME-Exports, nimmt einem Konsumenten aber den Zugriff:
+    nach dem Unplug bekommt ein Importer, der einen frischen Kernel-vmap oder eine neue Scatterlist braucht, `-ENODEV`
+    vom Exporter-Callback; ein bestehendes NVKMS-Sysmem-mmap bekommt nach dem Detach-Zap `SIGBUS`. Die Callbacks der
+    Basis konnten die gehaltenen Host-Seiten ohne lebenden KMS-Zeiger bedienen. Nötig: disownte Sysmem-Objekte in
+    `map_dma_buf`/`vmap`/Fault über die Host-Seiten bedienen (kein BAR1 nötig).
+11. Stage-1-Downgrade per Live-Reload ersetzt den gemeinsamen Core durch das Basis-Artefakt, lässt aber die installierten
+    nativen Head-Module (Stage 2) stehen: der native Head-Modeset braucht dann einen Core-Export, den die Basis nicht
+    hat (z. B. `nv_rs_modeset_sysmem_park` aus Runde 11). Stage 2 braucht einen passenden Core oder muss zurückgehalten
+    werden, bis ihr Satz wiederhergestellt ist (gehört zu 1/5/6).
+12. Live-Rollback eines laufenden Basis-Stage-2-Desktops nach vollständigem Head-Install: Preflight prüft nur, dass die
+    beiden nativen Dateien existieren. Entlädt sich DRM, Modeset aber nicht, lädt der Rollback das installierte Head-DRM
+    gegen den residenten Basis-Modeset (KMS-Handshake verweigert); überlebt der Basis-Core, fehlt dem Head-Modeset ein
+    Core-Export. Rollback braucht die native Generation, die zu den residenten Modulen passt.
+
+Runde 12 in #2020 umgesetzt (8b11b184): PRIME-Poll hält die Fence im Disown-Hand-off pending (Sysmem noch auf der
+GEM-Liste und nicht disownt → erneut pollen; vom Walk freigegeben oder Videospeicher → `-ENODEV`), Punkt 8.
+Out-of-Scope-Hinweis zu `ga10x_hwmon_session,-u` im Makefile ist ein Fehlalarm: der Eintrag steht unverändert auf
+master (#1570), der PR fügt nur sechs Exporte davor ein (eine einzige Zeile, daher im Diff sichtbar).
