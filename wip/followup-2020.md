@@ -37,8 +37,10 @@ Aus Runde 9 (Review 6431797048 auf 4590dd84, Architektur, ohne Thread):
 
 7. PRIME-Fence, die nach der Removal gepollt wird, signalisiert `-ENODEV`, auch wenn ihre Semaphore schon erreicht war:
    `nv_rs_prime_fence_read_sem` liest nur über `nv_rs_kms_enter` + `ctx_gem->kms_mem`. Möglich: die disownte
-   Host-Kopie des Kontexts weiterlesen (Seiten bleiben bis zur letzten GEM-Freigabe). Stock-Verhalten (`nv_drm`
-   PRIME-Fence nach `drm_dev_unplug`) vorher im 615-OGKM-Baum nachlesen.
+   Host-Kopie des Kontexts weiterlesen (Seiten bleiben bis zur letzten GEM-Freigabe). Stock 615: `nv_drm_remove`
+   (`nvidia-drm-drv.c:2276-2285`) fasst Fence-Kontexte nicht an; erst `__nv_drm_prime_fence_context_destroy`
+   (`nvidia-drm-fence.c:212-240`, beim Freigeben des Kontext-GEM) signalisiert alle offenen Fences über
+   `nv_drm_gem_prime_force_fence_signal` (:157-170) **ohne** Fehlercode.
 
 Runde 9 in #2020 umgesetzt (6e1cac65): SEMSURF-Waiter werden in `nv_rs_drm_detach_kms` nach dem SRCU-Grace-Period vor
 `close_device` zurückgegeben; disownter Eintrag mit unbestätigtem DMA-Unmap hat zwei Besitzer (RM-Liste, GEM), der
