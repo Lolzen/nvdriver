@@ -16,11 +16,22 @@ Aus früheren Runden, in den Antworten als Follow-up zugesagt:
 3. Runde 6/7: Rollback nach fehlgeschlagenem Teardown lädt die neue (gestagte) Bridge gegen den überlebenden alten
    Provider; Rollback braucht eine zum laufenden Provider passende Bridge (die alte sichern), nicht nur dasselbe
    Stock-Release.
-4. Runde 7: `tools/check_modeset_symbol_conformance.py` prüft das Release des stock `nvidia.ko`, nicht das des
+4. ☑ (Runde 8, 4590dd84) Runde 7: `tools/check_modeset_symbol_conformance.py` prüft das Release des stock `nvidia.ko`, nicht das des
    gewählten stock `nvidia-modeset.ko` (des eigentlichen RM-ops-Konsumenten); dessen `modinfo -F version` ebenfalls
    gegen das Bridge-Release prüfen.
 5. Runde 7: Der 580-Installer verweigert wegen einer 615-Bridge auch den Stage-2-Eintrag, der die Bridge nicht lädt;
    Stage 2 allein ohne Bridge veröffentlichen können (Stage 1 getrennt prüfen bzw. zurückhalten).
+
+Aus Runde 8 (Review 6431654196 auf 7d035b15, Architektur, ohne Thread):
+
+6. Live-Reload kopiert beim Wiederherstellen eines Basis-580-Paars erst den Core, dann die Bridge, direkt auf die
+   Pfade des bestehenden Stage-1-Boot-Eintrags und noch vor dem Desktop-Stopp: bricht die Veröffentlichung zwischen
+   den beiden Kopien ab, passt der neue Core nicht mehr zur alten Bridge (neue Bridge-Importe). Nötig: beide Dateien
+   gestaget daneben schreiben und gemeinsam umbenennen (bzw. Paar vorher prüfen, siehe Punkt 1, das die Runde erneut
+   als Major nennt).
+
+Runde 8 in #2020 umgesetzt: Native DRM-Removal (`pr/drm-removal` a5e00890/c52b96e9 als 2cada15f/f7760e16) und Punkt 4
+(Checker prüft das Release des stock `nvidia-modeset.ko`, 4590dd84).
 
 Bewusst nicht geändert (Antwort Runde 6/7): 580-Major-Target verlangt das exakte Patch-Release (stock
 `nvidia-modeset.ko` akzeptiert nur sein eigenes Release); der Checker setzt stabile Build-Eingaben während des Laufs
