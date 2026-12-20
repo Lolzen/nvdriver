@@ -7,7 +7,7 @@ Sie geht nie in einen Upstream-PR.
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-19 (v4-PR-Branches aus `wip-rebase4` geschnitten, Schritt 13; Relay-Session läuft); vorher 2026-12-19 (Kartentests auf `76db3b6d` ausgewertet; `nvsuite` und Branch `evidence` statt `WIP_EVIDENCE.md`; r620-Flags in `reload_stage1.sh` erlaubt); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
+| Zuletzt aktualisiert | 2026-12-20 (`pr/drm-removal` grün, bis Stage 2 zurückgehalten; `nvt29` auf `wip-tools`); vorher 2026-12-19 (v4-PR-Branches aus `wip-rebase4` geschnitten, Schritt 13; Relay-Session läuft); vorher 2026-12-19 (Kartentests auf `76db3b6d` ausgewertet; `nvsuite` und Branch `evidence` statt `WIP_EVIDENCE.md`; r620-Flags in `reload_stage1.sh` erlaubt); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
 | Basis | upstream `master` `cf32ce4b` (2026-12-19) |
 | Aufbau | siehe „Aufbau `wip-rebase4`“ unten (Schritte 1–8 ☑) |
 | Nächster Schritt | **Nutzer:** Gate auf `check/wip-rebase4` (neuer Kopf), dann `git pull`, `nvbuild`, `nvsuite` (ein Befehl; Ergebnis als JSON/Zip auf `evidence`). **Agent:** nach grünem Gate PR-Reihenfolge „Danach“ (wartet auf Merges #1924/#1992) |
@@ -28,7 +28,7 @@ Sie geht nie in einen Upstream-PR.
 | #1925 stage1-extra-args | `pr/stage1-extra-args-v3` 6d4100b0 | approved |
 | #1992 2b gsp-event-decode | `pr/gsp-event-decode` dd849ca8 | approved; Folgeliste `wip/followup-1992.md` (Scrubber-Regression 580-Fast-Path u. a.) |
 | Guest-Fix | `pr/test-guest-acpi-power-stub` b1409664 | **nicht eingereicht:** #2017 (Tomcatt) behebt dasselbe; Stub nur in `check/*` und `wip-rebase4`, bis #2017 in master ist |
-| #2020 modeset-bridge-615 | `pr/modeset-bridge-615-v4` 6da2867a | CodeRabbit approved 2026-12-19 (5 Runden: Removal gibt dateigehaltene KMS-Geräte frei, Markierung auch für Geräte, die während der Removal entstehen); in `wip-rebase4` gemergt. Native DRM-Removal (68ff943e-Serie) kommt als **eigener PR** (Nutzer), bis dahin "Not yet as stock" in `docs/PARITY_AND_UNLOCKS.md` |
+| #2020 modeset-bridge-615 | `pr/modeset-bridge-615-v4` 6da2867a | CodeRabbit approved 2026-12-19 (5 Runden: Removal gibt dateigehaltene KMS-Geräte frei, Markierung auch für Geräte, die während der Removal entstehen); in `wip-rebase4` gemergt. Native DRM-Removal (68ff943e-Serie) als eigener Branch `pr/drm-removal` `c52b96e9` (auf v4, Gates grün inkl. `check/drm-removal`), **zurückgehalten bis Stage 2** (Nutzer 2026-12-20): ändert nur den nativen Stack (`nvidia_rs_modeset` + `nvidia_rs_drm`), Stage 1 nutzt stock `nvidia-drm` über die Bridge; nicht in `wip-rebase4` gemergt. Evidenz dann mit `nvt29` (Fall 29 auf `wip-tools` `ceba7865`: nativer Stack auf laufendem `nvidia_rs`, Client hält Karte + DMA-BUF-mmap, Unbind). Offen dabei: `nv_rs_gem_zap_mappings` trifft nur `dev->anon_inode`, ein DMA-BUF-mmap (BAR1) könnte die Removal überleben (betrifft auch #1525-Widerruf; ungeprüft gegen Kernelquelle, `nvt29` zeigt es als `dmabuf_map after`). Bis dahin "Not yet as stock" in `docs/PARITY_AND_UNLOCKS.md` |
 | #2021 uvm-kchan | `pr/uvm-kchan-v4` 4abbdcf9 | CodeRabbit approved 2026-12-19 (bring_up in `boot_rm`, Puffer gepinnt, Teardown ohne FREE bis GSP-Stop, Abandon wie SysPool); in `wip-rebase4` gemergt; faults-v4/instances-v4 nach dem Merge |
 
 **[HW] Nutzer 2026-12-19:** nvdriver (`wip-rebase3`-Stand mit Hotplug-Fix) über Nacht ohne sichtbare oder spürbare
