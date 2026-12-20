@@ -4043,6 +4043,8 @@ impl Ga10xGpu {
         if let Err(e) = crate::ga10x_events::setup(self) {
             ga10x_gsp::error(self.pci, b"events off (error)\0", e as u64, 0, 0, 0);
         }
+        // optional (`uvm_kchan=1`): a failure only leaves the GPU without the UVM kernel channel
+        crate::uvm_kchan::bring_up(self);
         // the best-effort steps above swallow RPC errors; a transport any of them stopped must not be published
         nv_rs_core::gpu::class_list_gmc::boot_transport_check(self.transport_running()).map_err(|_| {
             ga10x_gsp::error(
@@ -5063,6 +5065,7 @@ impl Ga10xGpu {
                 // GSP-RM and the falcons are stopped: the system memory of the GPU's objects can go too
                 crate::uvm_r620::after_gsp_stop(self);
                 self.scrub.free_ring_after_gsp_stop(&mut self.sys);
+                crate::uvm_kchan::free_after_gsp_stop(self);
                 dma_leaked = !self.sys.close();
                 self.gsp = ptr::null_mut();
                 drop(unsafe { Heap::from_raw(gsp_ptr) });
@@ -5131,6 +5134,8 @@ impl Ga10xGpu {
     }
 
     fn abandon_dma(&mut self) -> bool {
+        // the UVM kernel channel's buffer is OS pages of its own, owned by neither GSP-RM's memory nor `SysPool`
+        crate::uvm_kchan::abandon(self);
         let gsp_ptr = self.gsp;
         if !gsp_ptr.is_null() && unsafe { &mut *gsp_ptr }.abandon_dma_pci() {
             self.gsp = ptr::null_mut();
@@ -5811,7 +5816,6 @@ fn publish_facts(gpu_id: u32) {
     let mut tgp_outcome = LaptopTgpSyncOutcome::Settled;
     if let Some(g) = get(gpu_id) {
         unsafe { crate::rmapi_node::ga10x_rusd_link(g) };
-        crate::uvm_kchan::bring_up(g);
         crate::uvm_r620::link(g);
         clk_sync_ok = g.sync_clock_overrides_locked();
         tgp_outcome = g.sync_laptop_tgp_override_locked(None);
