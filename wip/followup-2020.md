@@ -35,7 +35,8 @@ Runde 8 in #2020 umgesetzt: Native DRM-Removal (`pr/drm-removal` a5e00890/c52b96
 
 Aus Runde 9 (Review 6431797048 auf 4590dd84, Architektur, ohne Thread):
 
-7. PRIME-Fence, die nach der Removal gepollt wird, signalisiert `-ENODEV`, auch wenn ihre Semaphore schon erreicht war:
+7. ☑ (Runde 11, c5fefa36: Poll liest nach der Removal die disownte Host-Kopie unter `gem_lock`, erreichte Fence ohne
+   Fehler; noch nicht disownt oder Videospeicher → weiter `-ENODEV`) PRIME-Fence, die nach der Removal gepollt wird, signalisiert `-ENODEV`, auch wenn ihre Semaphore schon erreicht war:
    `nv_rs_prime_fence_read_sem` liest nur über `nv_rs_kms_enter` + `ctx_gem->kms_mem`. Möglich: die disownte
    Host-Kopie des Kontexts weiterlesen (Seiten bleiben bis zur letzten GEM-Freigabe). Stock 615: `nv_drm_remove`
    (`nvidia-drm-drv.c:2276-2285`) fasst Fence-Kontexte nicht an; erst `__nv_drm_prime_fence_context_destroy`
@@ -51,3 +52,20 @@ vier VM-Fixtures (dp_dsc ×2, wayland_syncobj, 0x40_nvos02_flags) repariert (zwe
 Bewusst nicht geändert (Antwort Runde 6/7): 580-Major-Target verlangt das exakte Patch-Release (stock
 `nvidia-modeset.ko` akzeptiert nur sein eigenes Release); der Checker setzt stabile Build-Eingaben während des Laufs
 voraus (Installer und Reload snapshotten die Bridge).
+
+Aus Runde 11 (Review 6431913180 auf 6e1cac65, Architektur, ohne Thread; beide Minor):
+
+8. EDID-Override-Kopie hält eine KMS-Referenz über eine User-Kopie (`copy_from_user` innerhalb des KMS-Abschnitts);
+   die Removal wartet dann auf einen Page-Fault des Aufrufers. Nötig: in einen Kernel-Puffer kopieren, bevor der
+   Abschnitt betreten wird.
+9. Unterbrochenes Upgrade des 580-Installers bei gleicher Form (Bridge und Core bleiben ungleich, wenn der Lauf
+   zwischen den Kopien abbricht); gehört zu Punkt 1/6 (gestagtes Paar, gemeinsam umbenennen).
+
+Runde 11 in #2020 umgesetzt (c5fefa36): Unload mit zurückgehaltener Session übergibt die Sysmem-Backings der
+`retained_mem_list` an das Core-Modul (`nv_rs_modeset_sysmem_park`, eingebetteter Datensatz, Freigabe nur bei
+bestätigtem Free / Stopp-Verdikt / anderweitig bestätigtem Free, beim Exit von `nvidia_rs` ohne Pin); Removal wartet
+auf laufende SEMSURF-Waiter-Cancels des Geräts (`semsurf_cancels`), auch auf die eines letzten Close; Punkt 7; Fixture
+`test_modeset_unload_retained_backing.py` (fehlgeschlagener Free → Unload → erfolgreicher Teardown), dp_dsc-Extrakt
+ohne `kms_dev_removing_locked`, fehlendes `<stddef.h>` im Boot-Route-Harness. Auf master schon vorher kaputt (nicht
+Teil von #2020, nur notiert): `test_drm_imported_framebuffer.test_registration_and_plane_eligibility` (Mock-
+`drm_plane_state` ohne `src_*`) und `test_modeset_c67d_bounds.test_recorded_method_payloads` (`nvdisp_core_is_c9_plus`).
