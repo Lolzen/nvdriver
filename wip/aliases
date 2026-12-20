@@ -34,6 +34,7 @@ alias nvt26='sudo bash "$NVDIAG" tty 26 hmmmig'  # HMM H4: Migration (lädt mit 
 alias nvt26n='sudo bash "$NVDIAG" tty 26 hmm'    # HMM H4 Gegenprobe ohne Migration -> nvrs-diag26-nomig
 alias nvt27='sudo bash "$NVDIAG" tty 27 hmm'     # HMM Schritt 3: Prefetch auf malloc()-Speicher
 alias nvt28='sudo bash "$NVDIAG" tty 28 r620'    # v3-7a: UVM-Kernel-Channel + Replayable Faults (uvm_kchan=1 uvm_r620_faults=2)
+alias nvt29='sudo bash "$NVDIAG" tty 29'         # DRM-Removal: nativer Stack, Client hält die Karte, Unbind (pr/drm-removal)
 alias nvt27m='sudo bash "$NVDIAG" tty 27 hmmmig' # dasselbe mit uvm_hmm_migration=1
 alias nvtall='sudo bash "$NVDIAG" tty "12 24" hmm' # 12 und 24, ein Laden, ein Neustart -> nvrs-tty12-24.tar.gz
 alias nvtrest='sudo bash "$NVDIAG" tty "11 14 10"' # mpv-Vulkan, VDPAU, Stress; ein Neustart -> nvrs-tty11-14-10.tar.gz
