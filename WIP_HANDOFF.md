@@ -321,6 +321,9 @@ origin/series-cleanup:reports/pr-plan-handover-2026-12-09.md`.
   anlegen (GitHub-Zugriff nur auf den Fork). Kein Merge ohne CodeRabbit-Freigabe (AGENTS.md §3).
 - **Commit-Trailer:** `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` und `Claude-Session: <eigene
   Session-URL>`. Keine Modell-IDs; die E-Mail des Nutzers bleibt privat.
+- **Commit-Identität (Nutzer 2026-12-20, AGENTS.md §3 „commit with `git commit -s` using the identity of the human"):**
+  ab jetzt `git -c user.name=Lolzen -c user.email=327588+Lolzen@users.noreply.github.com commit -s`, plus die beiden
+  Trailer oben. Bestehende Commits werden nicht umgeschrieben. PR-Texte tragen `model-family: Claude`.
 - **Captures und Trial-Tarballs enthalten die GPU-UUID:** nie in PRs anhängen, UUIDs maskieren.
 - **Upstream squash-mergt** mit „(#N)“ im Titel: Enthaltensein über `git log upstream/master --grep "(#N)"` und je Hunk
   (`git apply -R --check` gegen `master`) prüfen, nicht über Vorfahren.
