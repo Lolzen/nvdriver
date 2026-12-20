@@ -12,7 +12,7 @@ Sie geht nie in einen Upstream-PR.
 | Aufbau | siehe „Aufbau `wip-rebase4`“ unten (Schritte 1–8 ☑) |
 | Nächster Schritt | **Nutzer:** Gate auf `check/wip-rebase4` (neuer Kopf), dann `git pull`, `nvbuild`, `nvsuite` (ein Befehl; Ergebnis als JSON/Zip auf `evidence`). **Agent:** nach grünem Gate PR-Reihenfolge „Danach“ (wartet auf Merges #1924/#1992) |
 
-## Stand 2026-12-19 und Plan `wip-rebase4` (neuester Einstieg; gilt vor allem anderen hier)
+## Stand 2026-12-20 und Plan `wip-rebase4` (neuester Einstieg; gilt vor allem anderen hier)
 
 **`wip-rebase3` ist überholt** (209 master-Commits und alle Review-Fixes vom 18./19. fehlen; ein Nachziehen ergab
 26 Konfliktdateien). Ab jetzt wird **`wip-rebase4`** gebaut und getestet; `wip-rebase3` bleibt als Rückfall unverändert.
@@ -23,12 +23,13 @@ Sie geht nie in einen Upstream-PR.
 |---|---|---|
 | #1978 (2a RPC-Profil), #1975 (Test-Fix), #1919, #1920, #1921, #1923 | – | gemergt |
 | #1570 gmc-hwmon | `pr/gmc-hwmon-v2` 9a612a09 | CodeRabbit approved; Sample 128 B (RUSD-Zeiten u32 ms), Pin-Telemetrie von upstream |
-| #1924 rmapi-free-no-alloc | `pr/rmapi-free-no-alloc-v3` 91b88008 | approved |
+| #1924 rmapi-free-no-alloc | `pr/rmapi-free-no-alloc-v3` 91b88008 | approved; Review-Bot-Fund "alles oder nichts" (2026-12-20) per Antwort: Absicht seit 3a2bee79, Kernel-Tabelle unbegrenzt |
+| #1481 gmc-vblank | `pr/gmc-vblank-v2` 6606208c | CodeRabbit approved (2026-12-20); Bot-Fund Free aus `pProc` per Antwort (Stock-`pProc` plant nur einen Timer) |
 | #1925 stage1-extra-args | `pr/stage1-extra-args-v3` 6d4100b0 | approved |
 | #1992 2b gsp-event-decode | `pr/gsp-event-decode` dd849ca8 | approved; Folgeliste `wip/followup-1992.md` (Scrubber-Regression 580-Fast-Path u. a.) |
 | Guest-Fix | `pr/test-guest-acpi-power-stub` b1409664 | **nicht eingereicht:** #2017 (Tomcatt) behebt dasselbe; Stub nur in `check/*` und `wip-rebase4`, bis #2017 in master ist |
-| #2020 modeset-bridge-615 | `pr/modeset-bridge-615-v4` 7aaf7f58 | eröffnet 2026-12-19, Relay beobachtet |
-| #2021 uvm-kchan | `pr/uvm-kchan-v4` 60149680 | eröffnet 2026-12-19, Relay beobachtet; faults-v4/instances-v4 danach |
+| #2020 modeset-bridge-615 | `pr/modeset-bridge-615-v4` 6da2867a | CodeRabbit approved 2026-12-19 (5 Runden: Removal gibt dateigehaltene KMS-Geräte frei, Markierung auch für Geräte, die während der Removal entstehen); in `wip-rebase4` gemergt. Native DRM-Removal (68ff943e-Serie) kommt als **eigener PR** (Nutzer), bis dahin "Not yet as stock" in `docs/PARITY_AND_UNLOCKS.md` |
+| #2021 uvm-kchan | `pr/uvm-kchan-v4` 4abbdcf9 | CodeRabbit approved 2026-12-19 (bring_up in `boot_rm`, Puffer gepinnt, Teardown ohne FREE bis GSP-Stop, Abandon wie SysPool); in `wip-rebase4` gemergt; faults-v4/instances-v4 nach dem Merge |
 
 **[HW] Nutzer 2026-12-19:** nvdriver (`wip-rebase3`-Stand mit Hotplug-Fix) über Nacht ohne sichtbare oder spürbare
 Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefrorenen Legacy-Evidenz auf `evidence`).
