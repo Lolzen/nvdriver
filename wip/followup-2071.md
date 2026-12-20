@@ -10,3 +10,12 @@
 5. REGISTER ohne Antwort (Transport, kein Status-Header, NV_ERR_TIMEOUT; seit Runde 4 alle `NoAnswer`): die Seiten
    bleiben, aber ein von GSP-RM übernommener Ring hat keinen Linux-Verbraucher bis Teardown. Nötig: Abgleich nach
    ausbleibender Antwort (UNREGISTER versuchen oder den Ring nachträglich übernehmen), zusammen mit Punkt 1.
+
+Aus der Approval-Runde (COMMENTED-Review 6431820909 auf db27fe9d, Architektur, ohne Thread; Approval 6431821477):
+
+6. Das neue Pflichtfeld `uvm_faults` im Profil bricht die Offline-Regeneration für einen gecachten, früher
+   vollständigen Release-Stand ohne dieses Feld: die Validierung prüft nur Begleitdateien und Vektoren und lässt die
+   alten Facts durch, der Renderer greift dann auf den fehlenden Abschnitt zu und bricht ab, bevor er irgendein Profil
+   schreibt. Die drei mitgelieferten Facts sind aktualisiert; ein älterer Cache braucht pro Release eine Neuextraktion
+   aus dem Quellbaum. Nötig: fehlende Abschnitte in der Validierung melden (welches Release, welches Feld) oder im
+   Renderer für Releases ohne den Abschnitt den Basis-Wert nehmen.
