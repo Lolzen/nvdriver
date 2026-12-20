@@ -1,0 +1,27 @@
+# Follow-up nach #2020 (modeset-bridge-615, CodeRabbit approved auf bceac5de, Runden 6-8; als Folge-PRs umzusetzen)
+
+Aus dem freigebenden Review (6428576224/6428577054, 2026-12-20, beide Minor, ohne Thread):
+
+1. Live-Reload (`tools/reload_stage1.sh`) wählt Provider (`nvidia_rs.ko`) und Bridge unabhängig, jeweils Repo-Datei
+   vor installierter Datei: eine neue 580-Bridge mit einem alten installierten Provider besteht die Vorprüfung, wird
+   vor dem Desktop-Stopp installiert und lädt nach erfolgreichem Teardown nicht (fehlende `nv_rs_*`-Exporte); der
+   Load-Schritt hat keinen Rollback, ein vorhandener 580-Stage-1-Eintrag nutzt dieselben Pfade. Nötig: das Paar vor
+   dem Installieren gegeneinander prüfen (Bridge-Importe gegen Provider-Exporte bzw. Module.symvers).
+2. GPU-Removal wartet auf gehaltene Modeset-/DRM-Referenzen, bevor der RMAPI-Knoten inaktiv wird; währenddessen lässt
+   der normale Open-Pfad (prüft nur das RMAPI-Live-Bit, nicht die Modeset-Removal-Markierung) neue RMAPI-Opens auf
+   die GPU zu. Nötig: Opens ab der Removal-Markierung abweisen (dma-buf-Widerruf läuft schon vorher).
+
+Aus früheren Runden, in den Antworten als Follow-up zugesagt:
+
+3. Runde 6/7: Rollback nach fehlgeschlagenem Teardown lädt die neue (gestagte) Bridge gegen den überlebenden alten
+   Provider; Rollback braucht eine zum laufenden Provider passende Bridge (die alte sichern), nicht nur dasselbe
+   Stock-Release.
+4. Runde 7: `tools/check_modeset_symbol_conformance.py` prüft das Release des stock `nvidia.ko`, nicht das des
+   gewählten stock `nvidia-modeset.ko` (des eigentlichen RM-ops-Konsumenten); dessen `modinfo -F version` ebenfalls
+   gegen das Bridge-Release prüfen.
+5. Runde 7: Der 580-Installer verweigert wegen einer 615-Bridge auch den Stage-2-Eintrag, der die Bridge nicht lädt;
+   Stage 2 allein ohne Bridge veröffentlichen können (Stage 1 getrennt prüfen bzw. zurückhalten).
+
+Bewusst nicht geändert (Antwort Runde 6/7): 580-Major-Target verlangt das exakte Patch-Release (stock
+`nvidia-modeset.ko` akzeptiert nur sein eigenes Release); der Checker setzt stabile Build-Eingaben während des Laufs
+voraus (Installer und Reload snapshotten die Bridge).
