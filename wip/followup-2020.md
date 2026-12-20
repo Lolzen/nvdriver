@@ -90,3 +90,16 @@ Runde 12 in #2020 umgesetzt (8b11b184): PRIME-Poll hält die Fence im Disown-Han
 GEM-Liste und nicht disownt → erneut pollen; vom Walk freigegeben oder Videospeicher → `-ENODEV`), Punkt 8.
 Out-of-Scope-Hinweis zu `ga10x_hwmon_session,-u` im Makefile ist ein Fehlalarm: der Eintrag steht unverändert auf
 master (#1570), der PR fügt nur sechs Exporte davor ein (eine einzige Zeile, daher im Diff sichtbar).
+
+Aus dem freigebenden Review (6433072366/6433072934 auf 8b11b184, 2026-12-20; Merge Risk Moderate):
+
+- **Major, inline ohne Thread (offen, Entscheidung Nutzer):** NOTIFY_VBLANK (`copy_to_user` der Null-Antwort, ~10721)
+  und FLIP (`copy_from_user` von `p_flip_head`, ~11535) kopieren noch unter der temporären KMS-Referenz; ein Page-Fault
+  hält dann die Removal (Wait in `rmapi_node.c` ~13003). Fix klein: Kopie vor `nv_rs_modeset_get_device_info`, danach
+  Gerät nehmen und prüfen; Waiter erst nach erfolgreicher Kopie veröffentlichen.
+- Architektur (ohne Thread), Ergänzungen zu 6/11/12:
+  13. Unterbrochener 580-Install mit gleichem Hook kopiert natives Modeset und DRM einzeln auf die Pfade des
+      veröffentlichten Stage-2-Eintrags, ohne ihn zurückzuziehen: v2/v3-Paar scheitert am KMS-Handshake.
+  14. Live-Reload nach kohärentem Stage-1-Downgrade: lädt der Basis-Core, scheitert aber ein späterer Schritt, lässt die
+      Recovery den Basis-Core resident und versucht die unveränderten Head-Native-Module dagegen (Head-Modeset linkt
+      nicht); Recovery braucht den vorherigen kompatiblen Core.
