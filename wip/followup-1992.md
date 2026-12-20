@@ -15,3 +15,13 @@ Aus dem freigebenden Review (6431693968/6431694535 auf b05b0bf1, 2026-12-20, ohn
    `_kgspRpcRCTriggered` prüfen, ob der Fast-Path den Error-Log-Marker zurücksetzt; dann den Reset im Fast-Path nachziehen.
 8. (unverifiziert, gehört zu 6) ECC-ACK wird erst nach dem RPC-Wait geflusht; GSP_INIT-Drain flusht ihn gar nicht.
    Stock sendet inline. Falls die Antwort vom ACK abhängt: ACK vor dem Weiterwarten senden, auch im GSP_INIT-Drain.
+
+Aus dem freigebenden Review (6431960427/6431960990 auf 449dafca, 2026-12-20, ohne Thread; Merge Risk Moderate):
+
+9. GMCAPI-ECC-ACK wartet im Event-Drain unter dem gemeinsamen RM-Lock auf Queue-Platz (normaler Publikationspfad,
+   kein kürzeres Deadline): bei voller Command-Queue bis ~1 s pro Versuch, bis zu acht Versuche; der Merge-Base sendete
+   im Drain nicht. Nötig: ACK im Drain nur nicht-blockierend versuchen (sonst an den verzögerten Worker), gehört zu 5/6.
+10. Gemeinsamer Decoder verlangt für Legacy-RC-Records 48 Byte (Journal-Ende), der Merge-Base-GA10x-Handler nahm
+   44–47 Byte an und gab die Fault-Felder an XidQueue/Scrubber; diese Längen werden jetzt vor beiden Übergaben
+   verworfen. Deckt sich mit 3 (Journal nicht für XidQueue/Scrubber verlangen); kein Beleg, dass Firmware solche Längen
+   sendet.
