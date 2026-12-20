@@ -1,5 +1,5 @@
 #!/bin/bash
-# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|help   (Fälle 1-28, Kommentare je Fall)
+# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|help   (Fälle 1-29, Kommentare je Fall)
 # Gepflegt auf dem Branch wip-tools (nur wip/), nach wip-stuff2 gemergt; der Nutzer macht nur git pull. Nie in einen
 # Upstream-PR. Aliase: wip/aliases; Übersicht: nvhelp. Hilfsskripte (*.py) liegen in wip/, sonst unter /home/gee.
 
@@ -916,6 +916,115 @@ case "$1" in
     echo "fertig: /home/gee/nvrs-diag28$NV_SFX.tar.gz"
     ;;
 
+29)
+    # pr/drm-removal: the native DRM device gives its KMS device back at the GPU's removal, as stock nvidia-drm does,
+    # so a DRM client that keeps the card open no longer holds the removal. Console only (nvt29: Stage 1 loaded by the
+    # tty runner, sddm stopped, restart afterwards). The stock nvidia-drm/nvidia-modeset and the bridge go, the native
+    # nvidia_rs_modeset + nvidia_rs_drm (fbdev=1: the console buffer is page-backed system memory, which the removal
+    # disowns) load on the running nvidia_rs: the first run of the native stack under 615 on this card. Then
+    # drm_removal_check.py holds a dumb buffer (mapped through the card and through an exported DMA-BUF) while the GPU
+    # is unbound from nvidia_rs. Expected: the unbind returns while the client is open, both mappings give SIGBUS, the
+    # ioctls ENODEV, no WARN/BUG/Oops, no task in D, and both native modules unload afterwards. An unbind that waits
+    # for the client (the old behaviour) is let go after 30 s by closing the client. An unbind that never returns:
+    # task stacks into the archive, then restart over sysrq.
+    nv_preflight
+    BDF=0000:0d:00.0
+    D=/home/gee/nvrs-diag29; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    nv_health before > "$D/health.txt"
+    for m in nvidia_rs_modeset nvidia_rs_drm; do
+        [ -f "$NVR/kernel-open/$m.ko" ] || { echo "$NVR/kernel-open/$m.ko fehlt (nvbuild)"; exit 1; }
+        echo "$m.ko srcversion: $(modinfo -F srcversion "$NVR/kernel-open/$m.ko")" >> "$D/env.txt"
+    done
+    dmesg -w > "$D/dmesg.txt" 2>&1 & DPID=$!
+    sleep 1; echo "nvdiag29 start" > /dev/kmsg; sync
+    # 1. the stock modeset stack goes, the native one comes
+    for m in nvidia_drm nvidia_modeset nvidia_rs_modeset_bridge; do
+        if [ -d "/sys/module/$m" ]; then rmmod "$m"; echo "rmmod $m rc=$?" >> "$D/rc.txt"; fi
+    done
+    insmod "$NVR/kernel-open/nvidia_rs_modeset.ko"; echo "insmod nvidia_rs_modeset rc=$?" >> "$D/rc.txt"
+    insmod "$NVR/kernel-open/nvidia_rs_drm.ko" modeset=1 fbdev=1 compat_drm_name=1
+    echo "insmod nvidia_rs_drm rc=$?" >> "$D/rc.txt"
+    sleep 8; sync
+    lsmod | grep -E '^(nvidia|drm)' > "$D/lsmod-native.txt"
+    nv_conns > "$D/conns.txt" 2>&1
+    ls -l /dev/dri/ /dev/nvidia* > "$D/dev.txt" 2>&1
+    CARD=
+    for c in /sys/class/drm/card[0-9]*; do
+        case "${c##*/}" in *-*) continue ;; esac
+        [ "$(basename "$(readlink -f "$c/device")")" = "$BDF" ] && CARD=/dev/dri/${c##*/}
+    done
+    echo "card: ${CARD:-keine}" >> "$D/rc.txt"
+    nv_health "native geladen" >> "$D/health.txt"
+    UNBIND_DONE=0
+    if [ -z "$CARD" ] || [ -n "$(nv_stuck)" ]; then
+        echo "nativer Stack nicht hochgekommen (keine DRM-Karte auf $BDF oder D-Zustand): kein Removal-Test" >> "$D/rc.txt"
+    else
+        # 2. a client holds the card while the GPU goes
+        timeout 400 python3 -I "$(nv_helper drm_removal_check.py)" "$CARD" "$D" > "$D/drm_removal_check.txt" 2>&1 &
+        HPID=$!
+        for _ in $(seq 1 150); do [ -e "$D/ready" ] || [ ! -d "/proc/$HPID" ] && break; sleep 0.2; done
+        if [ ! -e "$D/ready" ]; then
+            echo "Client nicht bereit (siehe drm_removal_check.txt)" >> "$D/rc.txt"
+            wait "$HPID" 2>/dev/null
+        else
+            echo "nvdiag29 unbind" > /dev/kmsg; sync
+            ( date +%s.%N > "$D/unbind-start"; echo "$BDF" > /sys/bus/pci/drivers/nvidia_rs/unbind
+              echo "unbind rc=$?" >> "$D/rc.txt"; date +%s.%N > "$D/unbind-done" ) &
+            for _ in $(seq 1 150); do [ -e "$D/unbind-done" ] && break; sleep 0.2; done
+            if [ -e "$D/unbind-done" ]; then echo after-unbind > "$D/phase"; else echo timeout > "$D/phase"; fi
+            sync
+            wait "$HPID"; echo "drm_removal_check rc=$?" >> "$D/rc.txt"
+            echo "nvdiag29 client closed" > /dev/kmsg
+            for _ in $(seq 1 300); do [ -e "$D/unbind-done" ] && break; sleep 0.2; done
+            [ -e "$D/unbind-done" ] && UNBIND_DONE=1
+            if [ -e "$D/unbind-done" ]; then
+                awk -v s="$(cat "$D/unbind-start")" '{ printf "unbind Dauer: %.2f s\n", $1 - s }' "$D/unbind-done" >> "$D/rc.txt"
+                if [ -e "$D/closed" ] && [ "$(cat "$D/phase")" = after-unbind ]; then
+                    echo "unbind fertig, während der Client offen war: ja" >> "$D/rc.txt"
+                else
+                    echo "unbind fertig, während der Client offen war: nein (erst nach dem Schließen)" >> "$D/rc.txt"
+                fi
+            else
+                echo "unbind kehrt nicht zurück, auch nach dem Schließen des Clients" >> "$D/rc.txt"
+            fi
+        fi
+        nv_health "nach unbind" >> "$D/health.txt"
+        # 3. nothing holds the native modules any more
+        if [ "$UNBIND_DONE" = 1 ] && [ -z "$(nv_stuck)" ]; then
+            lsmod | grep -E '^(nvidia|drm)' > "$D/lsmod-after-unbind.txt"
+            for m in nvidia_rs_drm nvidia_rs_modeset; do
+                timeout 60 rmmod "$m"; echo "rmmod $m rc=$?" >> "$D/rc.txt"
+            done
+        fi
+    fi
+    echo "nvdiag29 end" > /dev/kmsg; sleep 1; kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null
+    nv_health end >> "$D/health.txt"
+    grep -E "nvidia_rs|nvidia-drm|nvidia_rs_drm|nvidia_rs_modeset|NVRM|Xid|BUG|WARNING|Oops|scanout DMA" \
+        "$D/dmesg.txt" > "$D/dmesg-nvrs.txt"
+    {
+        echo "Treiber: $NV_DRV, Karte: ${CARD:-keine}"
+        cat "$D/rc.txt"
+        grep -E '^(CHECK|FAIL|RESULT)' "$D/drm_removal_check.txt" 2>/dev/null
+        echo "WARN/BUG/Oops nach 'nvdiag29 start': $(sed -n '/nvdiag29 start/,$p' "$D/dmesg.txt" | grep -cE 'WARNING|BUG|Oops')"
+        echo "behaltene Scanout-DMA-Mappings: $(grep -c 'keeping a scanout DMA mapping' "$D/dmesg.txt")"
+        echo "taint: $(cat /proc/sys/kernel/tainted)"
+    } > "$D/summary.txt" 2>&1
+    if [ "$UNBIND_DONE" = 0 ] && [ -e "$D/unbind-start" ]; then
+        # the unbind hangs in the kernel: its stack is the evidence, a normal reboot may hang on it
+        sh "$NVR/tools/emergency_reboot.sh" --capture > "$D/capture.txt" 2>&1
+        cp -r "$(ls -d "$NVR"/reports/emergency-* 2>/dev/null | tail -1)" "$D/" 2>/dev/null
+        nv_pack 29
+        cat "$D/summary.txt"
+        echo "fertig: /home/gee/nvrs-diag29.tar.gz; unbind hängt, Neustart über sysrq"
+        sh "$NVR/tools/emergency_reboot.sh" --confirm
+    fi
+    nv_pack 29
+    cat "$D/summary.txt"
+    echo "fertig: /home/gee/nvrs-diag29.tar.gz"
+    grep -q '^RESULT PASS' "$D/drm_removal_check.txt" 2>/dev/null
+    ;;
+
 tty|reload)
     # tty CASE [hmm|hmmmig]: a console test (no desktop). Loads Stage 1 (with ga10x_replayable_faults=1 for "hmm", and
     # uvm_hmm_migration=1 as well for "hmmmig") and stops
@@ -1020,6 +1129,8 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
   nvt27  HMM Schritt 3: cuMemPrefetchAsync auf malloc()-Speicher          nur nvdriver
   nvt28  v3-7a: UVM-Kernel-Channel + Replayable Faults (Cancel), lädt mit
          uvm_kchan=1 uvm_r620_faults=2                                     nur nvdriver
+  nvt29  DRM-Removal: nativer Stack (nvidia_rs_modeset + nvidia_rs_drm), Client
+         hält die Karte, Unbind der GPU muss zurückkehren                  nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
          alles in /home/gee/nvrs-tty12-24.tar.gz                           nur nvdriver
   nvtrest 11, 14 und 10 nacheinander (mpv-Vulkan, VDPAU, Stress), ein Neustart;
@@ -1055,6 +1166,6 @@ Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-27)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-29)"
     ;;
 esac
