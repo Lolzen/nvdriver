@@ -33,6 +33,19 @@ Aus Runde 8 (Review 6431654196 auf 7d035b15, Architektur, ohne Thread):
 Runde 8 in #2020 umgesetzt: Native DRM-Removal (`pr/drm-removal` a5e00890/c52b96e9 als 2cada15f/f7760e16) und Punkt 4
 (Checker prüft das Release des stock `nvidia-modeset.ko`, 4590dd84).
 
+Aus Runde 9 (Review 6431797048 auf 4590dd84, Architektur, ohne Thread):
+
+7. PRIME-Fence, die nach der Removal gepollt wird, signalisiert `-ENODEV`, auch wenn ihre Semaphore schon erreicht war:
+   `nv_rs_prime_fence_read_sem` liest nur über `nv_rs_kms_enter` + `ctx_gem->kms_mem`. Möglich: die disownte
+   Host-Kopie des Kontexts weiterlesen (Seiten bleiben bis zur letzten GEM-Freigabe). Stock-Verhalten (`nv_drm`
+   PRIME-Fence nach `drm_dev_unplug`) vorher im 615-OGKM-Baum nachlesen.
+
+Runde 9 in #2020 umgesetzt (6e1cac65): SEMSURF-Waiter werden in `nv_rs_drm_detach_kms` nach dem SRCU-Grace-Period vor
+`close_device` zurückgegeben; disownter Eintrag mit unbestätigtem DMA-Unmap hat zwei Besitzer (RM-Liste, GEM), der
+letzte gibt frei (`nv_rs_kms_disowned_lock`); Async-Flip ohne KMS-Gerät → `-ENODEV` vor dem Blick auf das Backing;
+vier VM-Fixtures (dp_dsc ×2, wayland_syncobj, 0x40_nvos02_flags) repariert (zwei davon waren schon seit a5e00890 kaputt;
+`tests/vm` läuft nicht in CI).
+
 Bewusst nicht geändert (Antwort Runde 6/7): 580-Major-Target verlangt das exakte Patch-Release (stock
 `nvidia-modeset.ko` akzeptiert nur sein eigenes Release); der Checker setzt stabile Build-Eingaben während des Laufs
 voraus (Installer und Reload snapshotten die Bridge).
