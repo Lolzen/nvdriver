@@ -767,6 +767,8 @@ Profile so leicht wie möglich anlegen und einbinden.
 | 4 | Profilwechsel 621.73.03: Stock-621 installieren, Trial, nvsuite Stage 1 + 2, PARITY, Daily Driver | ☐ |
 | Q | Neue Profile leicht: Skripte release-frei (`desktop_release.sh`, `reload_stage1.sh`, `ada_single_gpu_trial.sh` kennen nur 580/615), nvsuite-Erwartungen je Profil, Checkliste „neues Profil“ bis Evidenz in `docs/DRIVER_PROFILES.md`, Stage-2-ABI von Anfang an je Profil | ☐ |
 
+Priorität (Nutzer, 2026-12-21): erst die 9 PRs aus 2a durchbringen; Q1 (Skripte release-frei) nur in Wartezeiten.
+
 Profilstand master 2026-12-21: 615.71.09, 620.85.02, 621.73.03 eingebaut, `open_items` 0 in allen; 620.85.02-Bericht
 38 zu portierende Punkte (alle in `reviewed.json` geschlossen), 621.73.03 gegen 620 keine eigenen. Auf dem Silizium
 belegt ist nur 615.
