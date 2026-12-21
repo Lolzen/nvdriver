@@ -135,7 +135,7 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefroren
      grün. Bereit zum Eröffnen.
    - `pr/modeset-user-copy-before-kms-ref` `2883e781` (Folge-PR zum Major aus #2020s approving Review: NOTIFY_VBLANK-
      Antwort und FLIP-Kopfzeile vor der KMS-Referenz; Offline-Test), Gate 50724076524 grün. Bereit zum Eröffnen.
-   - Event-Kette v5 (`review/…-v5`, Gates angestoßen): `gsp-rc-notifier-v5` `58696bf5`, `gsp-rc-clients-v5`
+   - Event-Kette v5 (`review/…-v5`, Gates 50724755229/-57936/-60331/-62377/-64335 alle grün, `pr/…-v5` angelegt; Stapel, PRs nacheinander): `gsp-rc-notifier-v5` `58696bf5`, `gsp-rc-clients-v5`
      `dfbdb598`, `gsp-post-event-target-v5` `ad03d2af`, `gsp-rpc-first-profile-v5` `eb086eac`,
      `disp-event-actions-v5` `6e79f12c`. Konflikte mit master #2045 (`dc360358`, `PostedEvent.ev_data`/
      `ev_data_words` statt Plug-Masken): `deliver_gsp_post` nutzt die #2045-Felder; #2045s Test
@@ -143,6 +143,8 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefroren
      REPEAT, ohne `bNotifyList` kein eventData); der alte „nie NULL“-Commit 87844e35 ist auf den Rest geschrumpft
      (`ad03d2af`): Listenpost mindestens ein Wort (eventData ist Flexible Array, `g_rpc-structures.h:1495-1506`),
      `osNotifyEvent` weiter NULL (`os.c:1587`), Callback-Puffer 16 B (`FrameLockEvent`).
+   - Zusammenführbarkeit geprüft (`git merge-tree`, 2026-12-21): instances-v6, user-copy, Event-Kette, gmc-vblank-v5 und
+     internal-children-v5 sind untereinander und mit master konfliktfrei.
    - Offen: Folge-PR zu #1992 (`wip/followup-1992.md` 9/10, 3, 5-8).
 
 ### Danach (PR-Reihenfolge)
