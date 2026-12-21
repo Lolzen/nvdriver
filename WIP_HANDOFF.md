@@ -7,7 +7,7 @@ Sie geht nie in einen Upstream-PR.
 
 | | |
 |---|---|
-| Zuletzt aktualisiert | 2026-12-21 (#1992, #2020, #2071 gemergt; als Nächstes instances-v5, Event-Kette v5, #2020-Folge-PR); vorher 2026-12-20 (#1992/#2071 SAFETY-Kommentare, #2020 Runde 11); vorher 2026-12-20 (#2021 gemergt, #2071 faults-v5 eröffnet, vblank-v5 grün); vorher 2026-12-20 (`pr/drm-removal` grün, bis Stage 2 zurückgehalten; `nvt29` auf `wip-tools`); vorher 2026-12-19 (v4-PR-Branches aus `wip-rebase4` geschnitten, Schritt 13; Relay-Session läuft); vorher 2026-12-19 (Kartentests auf `76db3b6d` ausgewertet; `nvsuite` und Branch `evidence` statt `WIP_EVIDENCE.md`; r620-Flags in `reload_stage1.sh` erlaubt); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
+| Zuletzt aktualisiert | 2026-12-21 abends (instances-v6, #2020-Folge-PR und Event-Kette v5 auf upstream `bbc2e7cb` geschnitten); vorher 2026-12-21 (#1992, #2020, #2071 gemergt); vorher 2026-12-20 (#1992/#2071 SAFETY-Kommentare, #2020 Runde 11); vorher 2026-12-20 (#2021 gemergt, #2071 faults-v5 eröffnet, vblank-v5 grün); vorher 2026-12-20 (`pr/drm-removal` grün, bis Stage 2 zurückgehalten; `nvt29` auf `wip-tools`); vorher 2026-12-19 (v4-PR-Branches aus `wip-rebase4` geschnitten, Schritt 13; Relay-Session läuft); vorher 2026-12-19 (Kartentests auf `76db3b6d` ausgewertet; `nvsuite` und Branch `evidence` statt `WIP_EVIDENCE.md`; r620-Flags in `reload_stage1.sh` erlaubt); vorher 2026-12-19 (Plan `wip-rebase4`), 2026-12-16 (v3) |
 | Basis | upstream `master` `cf32ce4b` (2026-12-19) |
 | Aufbau | siehe „Aufbau `wip-rebase4`“ unten (Schritte 1–8 ☑) |
 | Nächster Schritt | **Nutzer:** Gate auf `check/wip-rebase4` (neuer Kopf), dann `git pull`, `nvbuild`, `nvsuite` (ein Befehl; Ergebnis als JSON/Zip auf `evidence`). **Agent:** nach grünem Gate PR-Reihenfolge „Danach“ (wartet auf Merges #1924/#1992) |
@@ -128,6 +128,22 @@ Fehler; Hotplug-/DPMS-Fix damit im Alltag bestätigt (Eintrag in der eingefroren
 15. ☑ #2020 (`pr/modeset-bridge-615-v4`) und #2021 (`pr/uvm-kchan-v4`) vom Nutzer eröffnet, an die Relay-Session
    übergeben. Rest wartet auf #1924 (internal-children-v4, vblank-v4) und #1992 (Event-Kette); #1925-Bot-Einwand
    (`modeset=1`) unbegründet, `restore_module` unverändert (`reload_stage1.sh:330-331`).
+
+16. ☑ **Neuschnitt nach den Merges 2026-12-21** (alle auf upstream/master `bbc2e7cb`):
+   - `pr/uvm-r620-instances-v6` `5838849a` (ersetzt das nie eröffnete instances-v5; Konflikt `ga10x_objects.rs`:
+     master-`alloc_pending` behalten, unsere `in_subctx`/`subctx` dazu; Profile `--check` aktuell), Gate 50723946871
+     grün. Bereit zum Eröffnen.
+   - `pr/modeset-user-copy-before-kms-ref` `2883e781` (Folge-PR zum Major aus #2020s approving Review: NOTIFY_VBLANK-
+     Antwort und FLIP-Kopfzeile vor der KMS-Referenz; Offline-Test), Gate 50724076524 grün. Bereit zum Eröffnen.
+   - Event-Kette v5 (`review/…-v5`, Gates angestoßen): `gsp-rc-notifier-v5` `58696bf5`, `gsp-rc-clients-v5`
+     `dfbdb598`, `gsp-post-event-target-v5` `ad03d2af`, `gsp-rpc-first-profile-v5` `eb086eac`,
+     `disp-event-actions-v5` `6e79f12c`. Konflikte mit master #2045 (`dc360358`, `PostedEvent.ev_data`/
+     `ev_data_words` statt Plug-Masken): `deliver_gsp_post` nutzt die #2045-Felder; #2045s Test
+     `posted_event_data_reaches_the_kernel_callback` auf Stock-Zustellung umgestellt (Listenpost an Subdevice mit
+     REPEAT, ohne `bNotifyList` kein eventData); der alte „nie NULL“-Commit 87844e35 ist auf den Rest geschrumpft
+     (`ad03d2af`): Listenpost mindestens ein Wort (eventData ist Flexible Array, `g_rpc-structures.h:1495-1506`),
+     `osNotifyEvent` weiter NULL (`os.c:1587`), Callback-Puffer 16 B (`FrameLockEvent`).
+   - Offen: Folge-PR zu #1992 (`wip/followup-1992.md` 9/10, 3, 5-8).
 
 ### Danach (PR-Reihenfolge)
 
