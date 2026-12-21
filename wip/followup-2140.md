@@ -46,3 +46,15 @@ Round 2 architecture findings (b) and (d) are stock behaviour:
 
 - `fault_buffer_flush_locked` skips every entry up to PUT for all channels, writes GET, then
   replays START (uvm_gpu_replayable_faults.c:600-658).
+
+## Collection PR built (2026-12-21): pr/uvm-r620-table-v1 = 121aae4f
+
+- No growable table needed: one entry per live GA10x channel (token key, removed in
+  chan_release -> channel_gone), and the object table caps channels at MAX_CHAN = 2048.
+  INSTANCE_TABLE_ENTRIES = 2048, with a const assert in ga10x_objects.rs.
+- Left out on purpose:
+  - Native (V100) retain-path VA-space check: no way to verify space-id resolution without hardware.
+  - Refusing a registration when uvm_instance() is None: unproven that it never happens for a
+    channel without a TSG, so it could break CUDA.
+  - Link ordering (link() once per GSP session from publish_facts): not proven to be a gap.
+- Targeted PR (thread 4997492770, stale packets after a skipped GR release flush) is still open.
