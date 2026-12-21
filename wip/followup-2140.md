@@ -1,36 +1,34 @@
-# Follow-up to #2140 (uvm-r620-instances-v6): channel-to-VA-space binding at retain
+# Follow-ups to #2140 (uvm-r620-instances-v6)
 
-Source: CodeRabbit round 1 on #2140, review 6435504526, Architecture Finding (Minor, security, inferred).
-No inline thread.
+## Done in #2140 round 2 (02eb9c78): channel-to-VA-space binding at retain
 
-## Finding
+CodeRabbit round 1 (architecture finding) and round 2 (inline 4997684583) asked for it.
+The GA10x retain now runs `va_space::verify_channel_va_space`, which mirrors
+`nvGpuOpsVerifyChannel` (nv_gpu_ops.c:10034-10093, identical in 580.178.04 through 621.73.03):
 
-The R620 fault handler trusts the page tree UVM selected (`find_tree(gpu_va_space)`)
-as the target of a VA-scoped cancel. Nothing checks that this tree belongs to the
-channel's own VA space. The GA10x retain path (`gsp_route::ga10x_retain_into`)
-receives no `gpu_va_space` and does not compare it with the channel's RM VAS
-(`Chan.vas`).
+- `NV_ERR_INVALID_CHANNEL` when the channel's RM VA space differs from the GPU VA space's
+  `rm_space_id`;
+- `NV_ERR_OTHER_DEVICE_FOUND` when they are on different GPUs.
 
-## Stock behaviour (615.71.09)
+Round 2 inline 4997684593 was also fixed: the UVM detach removes only its own registration
+(token plus GPU VA space key).
 
-`nvGpuOpsRetainChannel` -> `nvGpuOpsVerifyChannel` (src/nvidia/src/kernel/rmapi/nv_gpu_ops.c:10042-10078):
+Still open: the native (non-GA10x) retain path (`rmapi_node::lookup_channel`) has the same gap.
+It does not feed the R620 instance table, so it is not urgent, but stock checks it on every GPU.
 
-- It resolves the UVM GPU VA space's `OBJVASPACE` (`vaspaceGetByHandleOrDeviceDefault`).
-- It refuses the retain with `NV_ERR_INVALID_CHANNEL` when `pKernelChannel->pVAS != pVAS`.
+## Open: stale replayable packets after a skipped release flush (thread 4997492770)
 
-## Gap in nvidia_rs
+The release flush of a GR channel (`uvm_r620::flush_buffer`) is skipped when GSP-RM does not
+hold the buffer or the UVM kernel channel is not ready. Its failure is only logged.
 
-The check is missing on the GA10x path. The gap existed before #2140: the retain
-never checked it. #2140 now relies on the binding for precise cancels.
+- Stock behaviour: stock ignores the flush status too (uvm_va_space.c:2058-2061).
+- CodeRabbit's concern: CodeRabbit accepts stock parity for now, but asks whether a packet of
+  the old instance block can reach a new channel that reuses the block before the flush
+  completes.
+- Next step: REA whether GSP-RM itself orders instance block reuse after the channel's
+  faults, then decide whether to diverge.
 
-## Plan
+Round 2 architecture findings (b) and (d) are stock behaviour:
 
-1. REA-confirm `nvGpuOpsVerifyChannel` in 615.71.09 and 580.178.04, including the
-   status ordering against `uvm_may_use_rm_object` and the channel lookup.
-2. Give the tree the RM VAS it was registered with (UVM_REGISTER_GPU_VASPACE
-   hClient/hVaSpace, already dup'd for the tree).
-3. Pass `gpu_va_space` into `ga10x_retain_into` and compare it with `Chan.vas`
-   (the device-default VAS when the channel names none). Return
-   `NV_ERR_INVALID_CHANNEL` on a mismatch.
-4. Add a test where the channel's VAS differs from the registered GPU VA space and
-   the retain is refused.
+- `fault_buffer_flush_locked` skips every entry up to PUT for all channels, writes GET, then
+  replays START (uvm_gpu_replayable_faults.c:600-658).
