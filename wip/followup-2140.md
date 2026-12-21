@@ -1,5 +1,19 @@
 # Follow-ups to #2140 (uvm-r620-instances-v6)
 
+## Plan (decided 2026-12-21)
+
+Two PRs, both cut from master after #2140 merges:
+
+1. **Targeted PR: owed GR release flush / stale packets** (thread 4997492770). REA first, then decide
+   whether to diverge from stock. Nothing else goes into this PR, so it stays small.
+2. **Collection PR "uvm r620: instance table"**, for the small items:
+   - an instance table that grows on demand instead of the fixed 512 entries per GPU
+     (`INSTANCE_TABLE_ENTRIES`, round-4 architecture finding; stock has no bound, because
+     `uvm_parent_gpu_add_user_channel` embeds the instance node in `uvm_user_channel_t` and fails
+     only on the subctx-info allocation);
+   - the VA-space check on the native retain path (`rmapi_node::lookup_channel`), as
+     `nvGpuOpsVerifyChannel`.
+
 ## Done in #2140 round 2 (02eb9c78): channel-to-VA-space binding at retain
 
 CodeRabbit round 1 (architecture finding) and round 2 (inline 4997684583) asked for it.
