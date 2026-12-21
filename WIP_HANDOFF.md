@@ -751,10 +751,25 @@ Stand und Belege: Branch `evidence` (JSON je Lauf); bis 2026-12-19 `legacy/WIP_E
 `wip-stuff2` (Compute 615, H0/H2/H3e, Stage-1-Desktop, Vsync, OpenGL ohne root, CUDA im Desktop, mpv-Vulkan,
 VDPAU/NVDEC/NVENC, hwmon, Entladen).
 
-## 4. Phasen bis zum Spielen
+## 4. Phasenplan (Nutzer, 2026-12-21; ersetzt `wip-stuff2` §5 „615, dann 620, dann 621“)
 
-Unverändert gegenüber `wip-stuff2` §5 (615 komplett, dann 620, dann 621; alles je Profil). Stand je Stufe dort; auf
-`wip-rebase3` ist bis zu den ersten [HW]-Läufen alles „neu zu belegen“.
+Ziel: Research mit 615 abschließen (Evidenz „alles passt“), dann auf **621.73.03** wechseln (620 entfällt als eigene
+Stufe; bleibt Basis von 621 in der Profilkette), dort alles belegen und als Daily Driver nutzen. Querschnitt: neue
+Profile so leicht wie möglich anlegen und einbinden.
+
+| Phase | Inhalt | Stand |
+|---|---|---|
+| 1 | Upstream-Basis 615 (Profile, GMCAPI-Boot, RMAPI/UVM 615, Bridge #2020, kchan #2021, r620 #2071, Events #1992, hwmon #1570, Stage-1-Skripte, #1924) | ☑ 2026-12-21 |
+| 2a | Rest-PRs Stage 1: instances-v6, user-copy, vblank-v5, internal-children-v5, Event-Kette v5 (5), Folge-PR #1992; fremd: rm-share #1206 (Pflicht für sddm), #2017 | ◐ 9 bereit |
+| 2b | Lücken Stage 1 615: HMM H1–H4 neu auf master (`review/uvm-hmm-h4`, Stand 12-15) + H5; Suspend/S3; Compute-Reste 615-2 (Stand prüfen); Follow-ups #2020/#2071 mit Stage-1-Bezug | ☐ |
+| 2c | Evidenz Stage 1: `nvsuite` auf reinem master-Build (alle Fälle inkl. kchan/r620, HMM, Suspend, Spur-A2), `docs/PARITY_AND_UNLOCKS.md` 615 auf [HW] | ☐ |
+| 3 | Stage 2 615: nativer `nvidia_rs_modeset`/`nvidia_rs_drm` für die 615-Form, nvkms-ABI als Profildaten, `pr/drm-removal`, Installer-Stage-2, Evidenz (`nvt29`, nvsuite Stage 2) | ☐ |
+| 4 | Profilwechsel 621.73.03: Stock-621 installieren, Trial, nvsuite Stage 1 + 2, PARITY, Daily Driver | ☐ |
+| Q | Neue Profile leicht: Skripte release-frei (`desktop_release.sh`, `reload_stage1.sh`, `ada_single_gpu_trial.sh` kennen nur 580/615), nvsuite-Erwartungen je Profil, Checkliste „neues Profil“ bis Evidenz in `docs/DRIVER_PROFILES.md`, Stage-2-ABI von Anfang an je Profil | ☐ |
+
+Profilstand master 2026-12-21: 615.71.09, 620.85.02, 621.73.03 eingebaut, `open_items` 0 in allen; 620.85.02-Bericht
+38 zu portierende Punkte (alle in `reviewed.json` geschlossen), 621.73.03 gegen 620 keine eigenen. Auf dem Silizium
+belegt ist nur 615.
 
 ## 5. Fakten für die Arbeit am Code
 
