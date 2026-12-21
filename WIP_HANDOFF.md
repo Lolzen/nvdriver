@@ -760,7 +760,7 @@ Profile so leicht wie möglich anlegen und einbinden.
 | Phase | Inhalt | Stand |
 |---|---|---|
 | 1 | Upstream-Basis 615 (Profile, GMCAPI-Boot, RMAPI/UVM 615, Bridge #2020, kchan #2021, r620 #2071, Events #1992, hwmon #1570, Stage-1-Skripte, #1924) | ☑ 2026-12-21 |
-| 2a | Rest-PRs Stage 1: eröffnet 2026-12-21 #2137 vblank-v5, #2138 internal-children-v5, #2139 rc-notifier-v5, #2140 instances-v6, #2141 user-copy (an Relay übergeben); danach Event-Kette rc-clients → post-event-target → first-profile → disp-event-actions je nach Merge, Folge-PR #1992; fremd: rm-share #1206 (Pflicht für sddm), #2017 | ◐ 5 offen, 4 warten |
+| 2a | Rest-PRs Stage 1: eröffnet 2026-12-21 #2137 vblank-v5, #2138 internal-children-v5, #2139 rc-notifier-v5, #2140 instances-v6, #2141 user-copy (an Relay übergeben); #2138 und #2141 am 2026-12-21 gemergt; danach Event-Kette rc-clients → post-event-target → first-profile → disp-event-actions je nach Merge (nach rc-notifier neu schneiden), Folge-PR #1992; fremd: rm-share #1206 (Pflicht für sddm), #2017 | ◐ 3 offen (#2137, #2139, #2140), 4 warten |
 | 2b | Lücken Stage 1 615: HMM H1–H4 neu auf master (`review/uvm-hmm-h4`, Stand 12-15) + H5; Suspend/S3; Compute-Reste 615-2 (Stand prüfen); Follow-ups #2020/#2071 mit Stage-1-Bezug | ☐ |
 | 2c | Evidenz Stage 1: `nvsuite` auf reinem master-Build (alle Fälle inkl. kchan/r620, HMM, Suspend, Spur-A2), `docs/PARITY_AND_UNLOCKS.md` 615 auf [HW] | ☐ |
 | 3 | Stage 2 615: nativer `nvidia_rs_modeset`/`nvidia_rs_drm` für die 615-Form, nvkms-ABI als Profildaten, `pr/drm-removal`, Installer-Stage-2, Evidenz (`nvt29`, nvsuite Stage 2) | ☐ |
