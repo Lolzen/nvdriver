@@ -98,6 +98,9 @@ alias nvd35='sudo bash "$NVDIAG" 35 desk'
 alias nvt35='sudo bash "$NVDIAG" 35 tty'
 alias nvd36='sudo bash "$NVDIAG" 36 desk'
 alias nvt36='sudo bash "$NVDIAG" 36 tty'
+# ioctl-Mitschnitt (Userspace) des Präzisionstests, Status-Vergleich der RM-Controls: nvd37 / nvt37 (auch Teil von nvd36).
+alias nvd37='sudo bash "$NVDIAG" 37 desk'
+alias nvt37='sudo bash "$NVDIAG" 37 tty'
 # nvdriver oder Stock; optional Ausgang und Position: nvd23 DP-2 3840x0
 nvd23() { sudo bash "$NVDIAG" 23 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" "${1:-DP-2}" "${2:-3840x0}"; }
 

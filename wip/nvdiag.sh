@@ -1142,7 +1142,7 @@ tty|reload)
     fi
     nv_pack "$N"
     echo "fertig: $(wc -l < "$D/perf.jsonl" 2>/dev/null || echo 0) Läufe; Archiv /home/gee/nvrs-diag$N.tar.gz"
-    [ -f "$D/report.html" ] && echo "Vergleich: $D/report.html"
+    if [ -f "$D/report.html" ]; then echo "Vergleich: $D/report.html"; fi
     ;;
 31)
     # Welche GPU-Kernels cuBLAS/PyTorch für FP16 GEMM, FP32 GEMM und Transformer fwd+bwd wählen und wie lange jeder
@@ -1167,7 +1167,7 @@ tty|reload)
     nv_pack "$N"
     cat "$D/kprof.out" "$D/rc.txt"
     echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
-    [ -f "$D/vergleich.md" ] && echo "Vergleich: $D/vergleich.md"
+    if [ -f "$D/vergleich.md" ]; then echo "Vergleich: $D/vergleich.md"; fi
     ;;
 32)
     # Anhaltende Last (wip/nvrs-sustain.py): FP16-GEMM mit Tensor-Cores und zur Kontrolle FP32-GEMM ohne, je 15 s,
@@ -1200,7 +1200,7 @@ tty|reload)
     nv_pack "$N"
     cat "$D/sustain.out" "$D/rc.txt"
     echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
-    [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
     ;;
 33)
     # Seitengröße/TLB als Ursache der Tensor-Core-Lücke (wip/nvrs-tlb.py): FP16-GEMM n x n für n = 1024..16384 und
@@ -1223,7 +1223,7 @@ tty|reload)
     nv_pack "33-$DRV-$MODE"
     cat "$D/rc.txt"
     echo "Archiv /home/gee/nvrs-diag33-$DRV-$MODE.tar.gz"
-    [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
     ;;
 34)
     # Tatsächlicher SM-Takt im Kernel (wip/nvrs-smclk.py, NVRTC-Probe: clock64 gegen %globaltimer) im Leerlauf, unter
@@ -1254,7 +1254,7 @@ tty|reload)
     nv_pack "$N"
     cat "$D/smclk.out" "$D/rc.txt"
     echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
-    [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
     ;;
 35)
     # Tensor-Core-Durchsatz je Präzision (wip/nvrs-prec.py): FP16 mit FP16- bzw. FP32-Reduktion, BF16, TF32, FP32,
@@ -1276,10 +1276,10 @@ tty|reload)
     nv_pack "$N"
     cat "$D/prec.out" "$D/rc.txt"
     echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
-    [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
     ;;
 36)
-    # Alle Leistungs-Thesentests in einem Durchgang: 34 (SM-Takt im Kernel), 35 (Präzisionen), 33 (GEMM-Größen, TLB),
+    # Alle Leistungs-Thesentests in einem Durchgang: 37 (ioctl-Mitschnitt), 34 (SM-Takt im Kernel), 35 (Präzisionen), 33 (GEMM-Größen, TLB),
     # 31 (Kernel-Profil), 32 (anhaltende Last), 30 (nvrs-perf, 3 Läufe), mit 20 s Abkühlpause dazwischen. Einmal je
     # Treiber; im zweiten Durchgang enthält jedes Teilergebnis den Vergleich, gesammelt in zusammenfassung.md.
     # Unter nvdriver oder Stock, kein Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" (sddm wird einmal beendet
@@ -1291,7 +1291,7 @@ tty|reload)
     DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
     B=/home/gee/nvrs-diag36-$DRV-$MODE; rm -rf "$B"; mkdir -p "$B"; chown gee: "$B"
     if [ "$MODE" = tty ]; then sv stop sddm; sleep 5; fi
-    for c in 34 35 33 31 32 30; do
+    for c in 37 34 35 33 31 32 30; do
         echo "== Fall $c $(date +%T)" | tee -a "$B/ablauf.txt"
         NV_BUNDLE=1 bash "$0" "$c" "$MODE" >> "$B/ablauf.txt" 2>&1
         echo "Fall $c rc=$?" >> "$B/rc.txt"
@@ -1303,7 +1303,7 @@ tty|reload)
     {
         echo "# Leistungs-Thesentests, $DRV, $MODE, $(date '+%F %T')"
         cat "$B/rc.txt"
-        for c in 34 35 33 31 32; do
+        for c in 37 34 35 33 31 32; do
             f=$B/nvrs-diag$c-$DRV-$MODE/vergleich.md
             echo; echo "# Fall $c"
             if [ -s "$f" ]; then cat "$f"; else echo "(kein Vergleich: das Gegenstück des anderen Treibers fehlt noch)"; fi
@@ -1315,6 +1315,51 @@ tty|reload)
     nv_pack "36-$DRV-$MODE"
     cat "$B/rc.txt"
     echo "Archiv /home/gee/nvrs-diag36-$DRV-$MODE.tar.gz"
+    ;;
+37)
+    # Welche RM-Controls, Allokationen und UVM-ioctls CUDA beim Präzisionstest (wip/nvrs-prec.py) schickt und mit welchem
+    # Status sie zurückkommen, unter nvdriver und Stock (tools/ioctl_capture: LD_PRELOAD-Mitschnitt nur im Userspace,
+    # liest nur, kein Kernel-Tracing). Gesucht ist eine Einstellung, die CUDA anfragt und nvdriver anders beantwortet.
+    # Der Rohmitschnitt (enthält Kennungen der Maschine) bleibt lokal in /home/gee/nvrs-capture37/; ins Archiv kommen
+    # nur die handle-freie Schrittfolge, die Control-Tabelle und der Status-Vergleich. Unter nvdriver oder Stock;
+    # "desk" (Vorgabe) oder "tty" wie Fall 30. Archiv nvrs-diag37-<treiber>-<desk|tty>.tar.gz.
+    nv_preflight any
+    MODE=${2:-desk}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    nv_bench_begin 37 "$MODE"
+    C=/home/gee/nvrs-capture37; mkdir -p "$C/$DRV" "$C/build"; chmod 700 "$C"; chown -R gee: "$C"
+    RD=$NVR/tools/ioctl_capture
+    sudo -u gee gcc -shared -fPIC -O1 -pthread -o "$C/build/nv_ioctl_capture.so" "$RD/nv_ioctl_capture.c" -ldl > "$D/build.txt" 2>&1
+    echo "build rc=$?" > "$D/rc.txt"
+    rm -f "$C/$DRV/prec.jsonl"
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" NV_CAPTURE_OUT="$C/$DRV/prec.jsonl" LD_PRELOAD="$C/build/nv_ioctl_capture.so" \
+        timeout 600 "$PY" "$NVW/nvrs-prec.py" "$D/prec" > "$D/prec.out" 2> "$D/prec.err"
+    echo "capture rc=$?" >> "$D/rc.txt"
+    nv_bench_end "$MODE"
+    if [ -s "$C/$DRV/prec.jsonl" ]; then
+        chmod 600 "$C/$DRV/prec.jsonl"
+        python3 -I "$RD/replay_diff.py" golden "$C/$DRV/prec.jsonl" -o "$D/steps.json" --driver "$DRV" > "$D/steps.out" 2>&1
+        python3 -I "$RD/replay_diff.py" controls "$D/steps.json" > "$D/controls.tsv" 2>&1
+    fi
+    O=/home/gee/nvrs-diag37-$OTHER-$MODE
+    if [ -s "$D/steps.json" ] && [ -s "$O/steps.json" ]; then
+        if [ "$DRV" = stock ]; then SG=$D/steps.json; NR=$C/nvdriver/prec.jsonl; SC=$D/controls.tsv; NC=$O/controls.tsv
+        else SG=$O/steps.json; NR=$C/$DRV/prec.jsonl; SC=$O/controls.tsv; NC=$D/controls.tsv; fi
+        {
+            echo "## Schrittfolge Stock gegen nvdriver (Status, ohne Nutzdaten)"
+            python3 -I "$RD/replay_diff.py" diff "$SG" prec "$NR" --limit 200 2>&1
+            echo; echo "## Control-Tabelle (Befehl, Größe, Status, Anzahl): Stock -> nvdriver"
+            diff "$SC" "$NC"
+        } > "$D/vergleich.md"
+        # with the payloads: stays local (may hold identifiers of the machine)
+        python3 -I "$RD/replay_diff.py" diff "$SG" prec "$NR" --diff-payload --limit 400 > "$C/payload-vergleich.txt" 2>&1
+        chown gee: "$C/payload-vergleich.txt"; chmod 600 "$C/payload-vergleich.txt"
+        cp "$O/controls.tsv" "$D/controls-$OTHER.tsv"
+    fi
+    nv_pack "$N"
+    cat "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then head -60 "$D/vergleich.md"; echo "(Nutzdaten-Vergleich lokal: $C/payload-vergleich.txt)"; fi
     ;;
 help)
     cat <<'EOF'
@@ -1385,7 +1430,9 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvt34  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
   nvd35  Tensor-Core-Durchsatz je Präzision (FP16, BF16, TF32, INT8, FP8)  nvdriver oder Stock
   nvt35  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
-  nvd36  ALLE Leistungstests (34, 35, 33, 31, 32, 30) in einem Durchgang,  nvdriver oder Stock
+  nvd37  ioctl-Mitschnitt des Präzisionstests (Userspace, LD_PRELOAD):    nvdriver oder Stock
+         welche RM-Controls CUDA schickt, Status-Vergleich
+  nvd36  ALLE Leistungstests (37, 34, 35, 33, 31, 32, 30) in einem Durchgang, nvdriver oder Stock
          ~5 min; im zweiten Durchgang mit zusammenfassung.md des Vergleichs
   nvt36  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
 Unter Stock heißt das Archiv nvrs-diagNN-stock.tar.gz (Vergleichsbasis), Trace-Schalter entfallen.
@@ -1394,6 +1441,6 @@ Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-36)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-37)"
     ;;
 esac

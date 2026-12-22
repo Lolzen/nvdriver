@@ -150,7 +150,7 @@ nv_desk_on() {
     [ "$1" = tty ] && [ -z "${NV_BUNDLE:-}" ] && sv start sddm
     true
 }
-# nv_bench_begin CASE MODE: result directory and venv of cases 30-35. Sets DRV (stock|nvdriver), OTHER, N
+# nv_bench_begin CASE MODE: result directory and venv of cases 30-37. Sets DRV (stock|nvdriver), OTHER, N
 # (CASE-DRV-MODE), D (/home/gee/nvrs-diagN, emptied), PY and CU12; checks the console in tty mode, records the
 # environment, stops the desktop in tty mode, writes the first health line.
 nv_bench_begin() {
