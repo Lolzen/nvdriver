@@ -104,9 +104,18 @@ nv_rs_is_profile_release() { # nv_rs_is_profile_release RELEASE
     return 1
 }
 
+# 0 when the checkout has the profile registry and its profile directory (NV_RS_PROFILE_RS, NV_RS_PROFILE_DIR) to
+# read; scripts run without the source tree (e.g. against installed modules) have neither.
+nv_rs_profile_registry_present() {
+    [ -r "${NV_RS_PROFILE_RS}" ] && [ -d "${NV_RS_PROFILE_DIR}" ]
+}
+
 # Sets NV_RS_RELEASE and NV_RS_FORM (580, or the major of a compiled-in driver profile's release). The release is
 # NV_RS_DRIVER_VERSION when set, else the version of the installed stock nvidia-modeset.ko (the module Stage 1 loads),
-# else NV_RS_RELEASE_DEFAULT.
+# else NV_RS_RELEASE_DEFAULT. Without a profile registry in the checkout a release of the profile form
+# (<major>.<minor>.<patch>) is taken as it is: the callers check the nvidia_rs.ko they install or load for it
+# (nv_rs_check_core_profile) before anything changes, as they do in any case. A registry that is there but rejected
+# (edited by hand) still refuses every profile.
 nv_rs_desktop_release() { # nv_rs_desktop_release KVER
     local ko
     NV_RS_RELEASE="${NV_RS_DRIVER_VERSION:-}"
@@ -124,7 +133,10 @@ nv_rs_desktop_release() { # nv_rs_desktop_release KVER
     case "${NV_RS_RELEASE}" in
         580.*) NV_RS_FORM=580 ;;
         *)
-            if ! nv_rs_is_profile_release "${NV_RS_RELEASE}"; then
+            if ! nv_rs_profile_registry_present && [[ "${NV_RS_RELEASE}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "note: no driver profile registry in this checkout (${NV_RS_PROFILE_RS}); the nvidia_rs.ko" \
+                    "used must have ${NV_RS_RELEASE} compiled in (checked before anything changes)" >&2
+            elif ! nv_rs_is_profile_release "${NV_RS_RELEASE}"; then
                 echo "error: driver release '${NV_RS_RELEASE}' is not supported by the nvidia_rs desktop (580.x or" \
                     "a compiled-in driver profile: $(nv_rs_profile_releases | paste -sd ' ' -)); for the 580 Stage 2" \
                     "stack alone set NV_RS_DRIVER_VERSION=580.178.04" >&2
