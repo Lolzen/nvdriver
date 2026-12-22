@@ -1323,12 +1323,27 @@ tty|reload)
     # Der Rohmitschnitt (enthält Kennungen der Maschine) bleibt lokal in /home/gee/nvrs-capture37/; ins Archiv kommen
     # nur die handle-freie Schrittfolge, die Control-Tabelle und der Status-Vergleich. Unter nvdriver oder Stock;
     # "desk" (Vorgabe) oder "tty" wie Fall 30. Archiv nvrs-diag37-<treiber>-<desk|tty>.tar.gz.
+    C=/home/gee/nvrs-capture37; RD=$NVR/tools/ioctl_capture
+    if [ "${2:-}" = vergleich ]; then
+        # Without the GPU: compares the two local raw captures again, with the payloads. The text report names each
+        # step whose returned parameters differ (command, size), without bytes; the byte offsets stay local.
+        V=/home/gee/nvrs-diag37-vergleich; rm -rf "$V"; mkdir -p "$V"; chown gee: "$V"
+        for d in stock nvdriver; do
+            [ -s "$C/$d/prec.jsonl" ] || { echo "kein Mitschnitt $C/$d/prec.jsonl: erst nvd37 unter $d"; exit 1; }
+        done
+        python3 -I "$RD/replay_diff.py" diff "$C/stock/prec.jsonl" prec "$C/nvdriver/prec.jsonl" --gold-raw \
+            --diff-payload --limit 1000 --json-report "$C/payload-report.json" > "$V/payload-vergleich.txt" 2>&1
+        chown gee: "$C/payload-report.json" 2>/dev/null; chmod 600 "$C/payload-report.json" 2>/dev/null
+        nv_pack 37-vergleich
+        cat "$V/payload-vergleich.txt"
+        echo "Archiv /home/gee/nvrs-diag37-vergleich.tar.gz (Byte-Stellen lokal: $C/payload-report.json)"
+        exit 0
+    fi
     nv_preflight any
     MODE=${2:-desk}
     case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
     nv_bench_begin 37 "$MODE"
-    C=/home/gee/nvrs-capture37; mkdir -p "$C/$DRV" "$C/build"; chmod 700 "$C"; chown -R gee: "$C"
-    RD=$NVR/tools/ioctl_capture
+     mkdir -p "$C/$DRV" "$C/build"; chmod 700 "$C"; chown -R gee: "$C"
     sudo -u gee gcc -shared -fPIC -O1 -pthread -o "$C/build/nv_ioctl_capture.so" "$RD/nv_ioctl_capture.c" -ldl > "$D/build.txt" 2>&1
     echo "build rc=$?" > "$D/rc.txt"
     rm -f "$C/$DRV/prec.jsonl"
@@ -1351,15 +1366,12 @@ tty|reload)
             echo; echo "## Control-Tabelle (Befehl, Größe, Status, Anzahl): Stock -> nvdriver"
             diff "$SC" "$NC"
         } > "$D/vergleich.md"
-        # with the payloads: stays local (may hold identifiers of the machine)
-        python3 -I "$RD/replay_diff.py" diff "$SG" prec "$NR" --diff-payload --limit 400 > "$C/payload-vergleich.txt" 2>&1
-        chown gee: "$C/payload-vergleich.txt"; chmod 600 "$C/payload-vergleich.txt"
         cp "$O/controls.tsv" "$D/controls-$OTHER.tsv"
     fi
     nv_pack "$N"
     cat "$D/rc.txt"
     echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
-    if [ -f "$D/vergleich.md" ]; then head -60 "$D/vergleich.md"; echo "(Nutzdaten-Vergleich lokal: $C/payload-vergleich.txt)"; fi
+    if [ -f "$D/vergleich.md" ]; then head -60 "$D/vergleich.md"; echo "Mit Nutzdaten, ohne GPU: nvd37v"; fi
     ;;
 help)
     cat <<'EOF'
@@ -1432,6 +1444,8 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvt35  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
   nvd37  ioctl-Mitschnitt des Präzisionstests (Userspace, LD_PRELOAD):    nvdriver oder Stock
          welche RM-Controls CUDA schickt, Status-Vergleich
+  nvd37v Vergleich der beiden lokalen Mitschnitte mit Nutzdaten (welche    ohne GPU
+         Antwort sich unterscheidet); braucht nvd37 unter beiden Treibern
   nvd36  ALLE Leistungstests (37, 34, 35, 33, 31, 32, 30) in einem Durchgang, nvdriver oder Stock
          ~5 min; im zweiten Durchgang mit zusammenfassung.md des Vergleichs
   nvt36  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
