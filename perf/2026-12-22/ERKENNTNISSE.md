@@ -339,3 +339,38 @@ Registry-Schlüssel sind nicht die Ursache. Abweichend von Stock bleibt in der R
 Als Nächstes wird der Dekoder auf die übrigen abweichenden Controls ohne Kennungen ausgeweitet, vor allem
 `RC_GET_WATCHDOG_INFO`. Dessen `watchdogStatusFlags` unterscheiden sich und passen zu Attribut 17
 (`KERNEL_EXEC_TIMEOUT`, Stock 1 / nvdriver 0).
+
+## Auflösung: die halbe Tensor-Rate kommt vom externen `gpu_unlock`, nicht von nvdriver
+
+- Die Maschine bootet mit `gpu_unlock.targets=0000:0d:00.0` auf der Kernel-Befehlszeile. Das Kernel-Log zeigt dazu
+  das Modul außerhalb des Kernelbaums (`gpu_unlock: loading out-of-tree module taints kernel`). Dieses externe Werkzeug setzt die
+  Tensor-Core-Speed-Select der GeForce (FP32-Akkumulation u. a.) beim Booten auf volle Rate. Damit läuft Stock.
+- nvidia_rs liest diese Register vor dem Start von GSP-RM nur aus
+  (`src/nvidia/src/gpu/ada_tensor_unlock.rs`, `probe_tensor_speed_select`). In **jedem** nvdriver-Kernel-Log steht:
+  `pre-GSP tensor speed-select probe (rate, plm, ss0, readout) 1 ffffff8f 0 410080`. Das heißt: rate 1 = **Half**,
+  SS0 = 0, PLM ohne Level-0-Schreibrecht. Wenn nvidia_rs die GPU übernimmt, ist die Freischaltung also schon
+  wieder weg, wahrscheinlich durch den Reset beim Treiberwechsel (Stage 1). nvidias Werte entsprechen deshalb genau
+  den veröffentlichten GeForce-Raten (TF32 ≈ 78–82, FP8 mit FP32-Akkumulation ≈ 290–330 TFLOPS).
+- Alle Befunde passen dazu: gleicher Takt, gleiche Kernels, gleiche Startparameter. TF32 und FP8 laufen mit
+  genau halber Rate. INT8 und FP32 ohne Tensor-Cores sind gleich. Die feste Obergrenze unter nvdriver ist die
+  Halbrate.
+- **Der Vergleich „nvdriver gegen Stock“ war für Tensor-Arbeit nicht fair**: Stock war freigeschaltet, nvdriver
+  nicht. Ein sauberer Vergleich braucht beide im selben Zustand, also z. B. Stock ohne `gpu_unlock`. Dann ist dort
+  dieselbe halbe Rate zu erwarten.
+- nvidia_rs' eigene opt-in Freischaltung (`unlock_ada_tensor=1`) hilft hier nicht: Sie schreibt nur, wenn die PLM
+  Level-0-Schreiben erlaubt, und die gelesene PLM `ffffff8f` erlaubt es nicht (Bit 4 = 0).
+
+## Nebenbefunde aus nvd37v (Paritätspunkte, unabhängig von der Leistung)
+
+| Control | Stock | nvdriver | Einordnung |
+|---|---|---|---|
+| `RC_GET_WATCHDOG_INFO` watchdogStatusFlags | 0x6 | 0x0 | Watchdog an/aktiv unter Stock; passt zu Attribut 17 (`KERNEL_EXEC_TIMEOUT` 1/0) |
+| `OS_UNIX_MEMACCT_GET_IMPL` | 1 | 0 | Speicher-Accounting-Implementierung |
+| `SYSTEM_GET_P2P_CAPS_MATRIX` +0x48 | 0 | 0x67 | ein P2P-Fähigkeitswort |
+| `BUS_GET_INFO_V2` +0x28 | 0x00456904 | 0x00466904 | ein Bus-Info-Wert, ein Bit anders |
+| `GR_GET_CTX_BUFFER_SIZE` | 42,10 MiB | 38,04 MiB | Formel ohne Ausrichtungszuschlag (s. o.) |
+| COPY4–7 `CE_GET_CE_PCE_MASK` | NOT_SUPPORTED | GV100-Masken | behoben in nvdriver/nvdriver#2300 |
+| Attribut 113 `READ_ONLY_HOST_REGISTER` | 0 | 1 | noch offen |
+
+`CLIENT_SET_INHERITED_SHARE_POLICY` (Handle im ersten Wort) und `FB_GET_INFO_V2` (freier Speicher) sind
+lauf-abhängig.
