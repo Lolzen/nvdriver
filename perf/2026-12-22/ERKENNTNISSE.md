@@ -111,3 +111,15 @@ Kernel-Log (kein socklog), daher ist die Ursache nicht erfasst. Seither läuft `
     Fallback in `ctrl_ext3.rs`). Diese Werte stammen also nicht von GSP-RM.
   - Unter nvdriver sieht CUDA für COPY4–7 Volta-Werte, obwohl diese LCEs laut `present` gar nicht existieren.
   - Die Stock-Probe mit der korrigierten Version fehlt noch; erst dann ist klar, was Stock hier liefert.
+
+### CE-Probe unter Stock (`runde3/ce-stock.json`): Vergleich
+
+- COPY0–3: PCE-Masken (0x20, 0x10, 0x10, 0x20), Caps (e303, e303, e203, e203) und `GET_ALL_CAPS` (`present`
+  0xf) sind **gleich wie unter nvdriver**. Die PCE-LCE-Zuordnung, die CUDA sieht, stimmt also überein. Die These
+  „D2D wegen anderer PCE-LCE-Zuordnung“ ist damit **widerlegt**. Ob GSP-RM intern dieselbe Zuordnung fährt, zeigt
+  die Probe nicht, denn nvidia_rs beantwortet die Abfrage selbst. Das zeitweise Auftreten spricht ohnehin dagegen.
+- **Abweichung COPY4–7:** Stock meldet `NOT_SUPPORTED` (0x56). nvidia_rs liefert 0x0c, 0x30, 0x40, 0x80, die
+  Einträge 4–7 der GV100-Tabelle in `ctrl_ext3.rs`. Das ist ein Paritätsfehler. Wahrscheinlich ein Fallback:
+  `gpu.rs` meldet für eine LCE ohne PCE `NOT_SUPPORTED`, danach greift die Tabelle. Der genaue Weg ist vor einem
+  Fix noch zu verfolgen. Auf die Messwerte hat er vermutlich keinen Einfluss, weil `present` diese LCEs ausschließt.
+- COPY8–19: bei beiden Treibern gleich (0x56 bzw. 0x1f).
