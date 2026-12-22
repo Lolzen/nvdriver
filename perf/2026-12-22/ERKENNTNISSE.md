@@ -329,3 +329,13 @@ der Abschaltung bzw. Drosselung von Funktionen zusammen. Was er in GSP-RM genau 
 Test ohne Neubau: Stage 1 mit `dyn_bar1_p2p=0 unpriv_profiling=0` laden (Alias `nvstartxreg`; `reload_stage1.sh`
 nimmt die beiden Schalter dafür über `NV_RS_EXTRA_ARGS`), dann `nvd35`. Erreichen TF32 und FP8 dann die
 Stock-Werte, liegt die Ursache in diesen Schlüsseln.
+
+### Ergebnis (`nvdiag35-registry/`): Registry-These widerlegt
+
+Mit `dyn_bar1_p2p=0 unpriv_profiling=0` (geprüft: beide `N`) gilt unverändert: TF32 78,9 / 77,6 (Stock 151 / 145),
+FP8 292 / 284 (Stock 459 / 514), FP16 mit FP16-Reduktion bei 4096 143,9 (Stock 253). Die zusätzlichen
+Registry-Schlüssel sind nicht die Ursache. Abweichend von Stock bleibt in der Registry nur `EnableResizableBar=1`.
+
+Als Nächstes wird der Dekoder auf die übrigen abweichenden Controls ohne Kennungen ausgeweitet, vor allem
+`RC_GET_WATCHDOG_INFO`. Dessen `watchdogStatusFlags` unterscheiden sich und passen zu Attribut 17
+(`KERNEL_EXEC_TIMEOUT`, Stock 1 / nvdriver 0).
