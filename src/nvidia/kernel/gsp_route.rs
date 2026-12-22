@@ -12465,11 +12465,13 @@ unsafe fn gpu_events(
                         ev_data: (words, n),
                         growable: false,
                     };
-                    // Not requeued when a post is refused: stock's osEventNotification has no failure and no retry (a
-                    // kernel callback runs at once), so every target gets each occurrence once and a SINGLE is spent on
-                    // it. A refusal here is the bounded deferred-callback table being full; requeueing the bit would
-                    // post the occurrence again to the targets that already got it and skip a SINGLE it consumed, so
-                    // the refused occurrence is reported instead (the next vblank or window semaphore comes anyway).
+                    // Not requeued when a post is refused: stock's kdispNotifyEvent (kern_disp.c 615.71.09:1069-1079)
+                    // ignores osEventNotification's result and resets a SINGLE action whatever it was, so every target
+                    // gets each occurrence at most once. A refusal here is a bounded resource being full (the
+                    // deferred-callback table, or the file's event queue for an OS event); requeueing the bit would
+                    // post the occurrence again to the targets that already got it. The refused occurrence is reported
+                    // and lost: a REPEAT target gets the next one, a SINGLE target whose post was refused is DISABLE
+                    // by then and gets nothing until its client arms it again, as in stock.
                     let mut refused = 0u32;
                     if win_sem != 0
                         && notify_by_actions(g, gpu, classes, NVC370_NOTIFIERS_WIN_SEM, &sem([win_sem, 0], 1),
@@ -12492,7 +12494,7 @@ unsafe fn gpu_events(
                     if refused != 0 {
                         crate::ga10x_gsp::error(
                             g.pci,
-                            b"display semaphore posts refused, deferred callback table full (gpu, posts, win_sem)\0",
+                            b"display semaphore posts refused, event queue full (gpu, posts, win_sem)\0",
                             u64::from(gpu),
                             u64::from(refused),
                             u64::from(win_sem),
