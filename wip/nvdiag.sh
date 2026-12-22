@@ -1225,6 +1225,37 @@ tty|reload)
     echo "Archiv /home/gee/nvrs-diag33-$DRV-$MODE.tar.gz"
     [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
     ;;
+34)
+    # Tatsächlicher SM-Takt im Kernel (wip/nvrs-smclk.py, NVRTC-Probe: clock64 gegen %globaltimer) im Leerlauf, unter
+    # FP16-Tensor-Last und unter FP32-Last (je 10 s), neben dem von nvidia-smi alle 100 ms gemeldeten Takt. Klärt, ob
+    # unter nvdriver unsichtbar gedrosselt wird oder die Tensor-Arbeit selbst begrenzt ist. Unter nvdriver oder Stock,
+    # kein Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" wie Fall 30. Archiv nvrs-diag34-<treiber>-<desk|tty>.tar.gz;
+    # liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    MODE=${2:-desk}; SECS=${3:-10}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    case "$SECS" in ''|*[!0-9]*) echo "Sekunden: eine Zahl"; exit 1 ;; esac
+    nv_bench_begin 34 "$MODE"
+    timeout $((SECS * 2 + 120)) nvidia-smi --query-gpu=timestamp,pstate,clocks.gr,clocks.sm,clocks.mem,power.draw,power.limit,enforced.power.limit,temperature.gpu,clocks_throttle_reasons.active --format=csv -lms 100 > "$D/clocks.csv" 2>&1 &
+    SMI=$!
+    sleep 2
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout $((SECS * 2 + 100)) "$PY" "$NVW/nvrs-smclk.py" run "$D" "$SECS" > "$D/smclk.out" 2> "$D/smclk.err"
+    echo "smclk rc=$?" > "$D/rc.txt"
+    sleep 2
+    kill "$SMI" 2>/dev/null; wait "$SMI" 2>/dev/null
+    nv_bench_end "$MODE"
+    [ -s "$D/smclk.json" ] && python3 -I "$NVW/nvrs-smclk.py" summary "$D" > "$D/summary.out" 2>&1
+    O=/home/gee/nvrs-diag34-$OTHER-$MODE
+    if [ -s "$D/summary.json" ] && [ -s "$O/summary.json" ]; then
+        if [ "$DRV" = stock ]; then SD=$D; ND=$O; else SD=$O; ND=$D; fi
+        python3 -I "$NVW/nvrs-smclk.py" --compare "$SD" "$ND" > "$D/vergleich.md" 2>&1
+        cp "$O/summary.json" "$D/summary-$OTHER.json"
+    fi
+    nv_pack "$N"
+    cat "$D/smclk.out" "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
+    ;;
 help)
     cat <<'EOF'
 nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
@@ -1289,12 +1320,15 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd33  Seitengröße/TLB: FP16-GEMM 1024..16384 und Zufallszugriffe in      nvdriver oder Stock
          8 MiB..8 GiB; mit beiden Treibern: vergleich.md
   nvt33  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
+  nvd34  SM-Takt im Kernel gemessen (Leerlauf, FP16-, FP32-Last) gegen den   nvdriver oder Stock
+         gemeldeten Takt; mit beiden Treibern: vergleich.md
+  nvt34  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
 Unter Stock heißt das Archiv nvrs-diagNN-stock.tar.gz (Vergleichsbasis), Trace-Schalter entfallen.
 
 Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-33)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-34)"
     ;;
 esac
