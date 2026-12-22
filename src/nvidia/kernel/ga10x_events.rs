@@ -430,8 +430,18 @@ impl<const N: usize> VblankEdgeTable<N> {
     ///
     /// The number is taken once the entry has no count in flight: a count of the entry's previous GPU that found it
     /// before that GPU gave it back has then written its number, which is not above the one returned. The wait is
-    /// for hard-IRQ code a few atomic operations long; a count on this CPU cannot be in flight here, since it would
-    /// have finished before this code resumed.
+    /// for interrupt code a few atomic operations long. Without PREEMPT_RT the count runs in hard-IRQ context, so a
+    /// count on this CPU cannot be in flight here: it finished before this code resumed.
+    ///
+    /// PREEMPT_RT: the top half (`nv_rs_irq_top`, requested without `IRQF_NO_THREAD`) runs as a forced IRQ thread,
+    /// and its `spin_lock_irqsave` does not disable preemption there. A registration caller that preempts that
+    /// thread on the same CPU between `begin_count` and `finish_count` spins here until the thread runs again. With
+    /// the default policies that cannot last: the caller is `SCHED_OTHER`, the IRQ thread `SCHED_FIFO`, so the
+    /// thread is scheduled ahead of it. Only a caller with a real-time priority above the IRQ thread's would keep
+    /// the thread off this CPU, while it also holds the RM API node lock. nvdriver gives its callers no such
+    /// priority; a setup that runs an RM API client above the IRQ thread's priority needs this wait in a form that
+    /// lets the counting thread finish (e.g. sleeping until the count drops) without giving up the stale-edge
+    /// exclusion above.
     fn arm(&self, gpu_id: u32, head: u32) -> Option<u64> {
         if head >= MAX_DISP_HEADS {
             return None;
