@@ -1,0 +1,34 @@
+[    0.000000] Command line: BOOT_IMAGE=/boot/vmlinuz-7.3.1_1 root=UUID=<uuid> ro loglevel=4 nvidia_drm.modeset=1 quiet split_lock_detect=off module_blacklist=gpu_unlock
+[    0.045708] Kernel command line: BOOT_IMAGE=/boot/vmlinuz-7.3.1_1 root=UUID=<uuid> ro loglevel=4 nvidia_drm.modeset=1 quiet split_lock_detect=off module_blacklist=gpu_unlock
+[    0.470670] pid_max: default: 32768 minimum: 301
+[    0.642343] ACPI: [Firmware Bug]: BIOS _OSI(Linux) query ignored
+[    0.648882] PCI: Using host bridge windows from ACPI; if necessary, use "pci=nocrs" and report a bug
+[    0.692408] iommu: Default domain type: Translated
+[    0.692768] NetLabel:  unlabeled traffic allowed by default
+[    0.711073] PCI: CLS 64 bytes, default 64
+[    0.768373] nvme nvme0: 16/0/0 default/read/poll queues
+[    0.777673] nvme nvme1: 16/0/0 default/read/poll queues
+[    0.783185] nvme nvme2: 16/0/0 default/read/poll queues
+[    1.181869] ACPI: bus type drm_connector registered
+[    1.690735] ata8.00: supports DRM functions and may not be fully accessible
+[    1.691824] ata9.00: supports DRM functions and may not be fully accessible
+[    1.692999] ata9.00: supports DRM functions and may not be fully accessible
+[    1.695626] ata8.00: supports DRM functions and may not be fully accessible
+[    1.851292] nvidia: loading out-of-tree module taints kernel.
+[    1.851300] nvidia: module verification failed: signature and/or required key missing - tainting kernel
+[    1.953435] nvidia-nvlink: Nvlink Core is being initialized, major device number 236
+[    1.957599] nvidia 0000:0d:00.0: vgaarb: VGA decodes changed: olddecodes=io+mem,decodes=none:owns=none
+[    3.143303] NVRM: loading NVIDIA UNIX Open Kernel Module for x86_64  615.71.09  Release Build  (dvs-builder@U22-I3-F05-2-4)  Fri Sep  4 22:33:33 UTC 2026
+[    3.177675] nvidia-modeset: Loading NVIDIA UNIX Open Kernel Mode Setting Driver for x86_64  615.71.09  Release Build  (dvs-builder@U22-I3-F05-2-4)  Fri Sep  4 22:15:27 UTC 2026
+[    3.181836] [drm] [nvidia-drm] [GPU ID 0x00000d00] Loading driver
+[    3.420271] [drm] Initialized nvidia-drm 0.0.0 for 0000:0d:00.0 on minor 0
+[    3.420426] nvidia 0000:0d:00.0: vgaarb: deactivate vga console
+[    3.542130] fbcon: nvidia-drmdrmfb (fb0) is primary device
+[    3.696446] nvidia 0000:0d:00.0: [drm] fb0: nvidia-drmdrmfb frame buffer device
+[   38.229463] r8169 0000:08:00.0 eth0: RTL8125B, <mac>, XID 641, IRQ 153
+[   38.374635] input: HDA NVidia HDMI/DP,pcm=3 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input32
+[   38.374779] input: HDA NVidia HDMI/DP,pcm=7 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input33
+[   38.374962] input: HDA NVidia HDMI/DP,pcm=8 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input34
+[   38.375118] input: HDA NVidia HDMI/DP,pcm=9 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input35
+[   42.622067] bridge: filtering via arp/ip/ip6tables is no longer available by default. Update your scripts to load br_netfilter if you need this.
+[   44.191148] usb 1-5.1: Warning! Unlikely big volume step count (=32767), linear volume or wrong cval->res?

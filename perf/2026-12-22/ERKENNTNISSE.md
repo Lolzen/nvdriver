@@ -374,3 +374,25 @@ Als Nächstes wird der Dekoder auf die übrigen abweichenden Controls ohne Kennu
 
 `CLIENT_SET_INHERITED_SHARE_POLICY` (Handle im ersten Wort) und `FB_GET_INFO_V2` (freier Speicher) sind
 lauf-abhängig.
+
+### Gegenprobe bestätigt (`nvdiag35-stock-ohne-unlock/`)
+
+Stock ohne `gpu_unlock` (Boot mit `module_blacklist=gpu_unlock`, ohne `gpu_unlock.targets`), gegen nvdriver:
+
+| Präzision | Stock ohne Unlock | nvdriver | nvdriver/Stock |
+|---|---|---|---|
+| TF32 4096 / 8192 | 81,5 / 80,8 | 78,9 / 77,6 | 0,97 / 0,96 |
+| FP8 4096 / 8192 | 296,8 / 293,1 | 292,3 / 283,7 | 0,99 / 0,97 |
+| FP16 FP16-Red. 4096 / 8192 | 153,9 / 157,6 | 143,9 / 151,4 | 0,94 / 0,96 |
+| BF16 4096 / 8192 | 148,0 / 161,7 | 138,2 / 154,8 | 0,93 / 0,96 |
+| INT8 4096 / 8192 | 518,9 / 576,2 | 499,6 / 530,5 | 0,96 / 0,92 |
+| FP32 4096 / 8192 | 55,2 / 57,7 | 54,0 / 55,5 | 0,98 / 0,96 |
+
+- **Die halbe Rate ist erklärt**: Ohne Unlock läuft auch Stock mit halber Tensor-Rate. Die Lücke von 40–50 %
+  verschwindet.
+- Übrig bleibt ein **gleichmäßiger Rest von 2–8 % über alle Präzisionen**, auch bei FP32 ohne Tensor-Cores und bei INT8.
+  Die Läufe stammen aus verschiedenen Boots mit verschiedener Vorgeschichte (Temperatur, Desktop). Ob der Rest echt ist,
+  zeigt erst ein Vergleich unter gleichen Bedingungen (beide ohne Unlock, gleiche Vorgeschichte, mehrere Läufe,
+  z. B. nvd36).
+- Für künftige Leistungsvergleiche gilt: **beide Treiber im selben Unlock-Zustand** messen, oder `gpu_unlock` beim
+  Stock-Boot weglassen.
