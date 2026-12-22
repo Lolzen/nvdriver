@@ -262,3 +262,20 @@ nvdriver auf 63. Die Kernels landen also anders auf den SMs (Priorität/Preempti
 
 FP16-Obergrenze unter nvdriver ≈ 155 TFLOPS. Dieselben Kernels sind unter nvdriver um ×1,18 bis ×1,51 langsamer.
 Bei anhaltender Last sind es 56,9 gegen 65,3 TFLOPS pro GHz.
+
+## nvdiag 37 (Nutzdaten) und 38: Antworten an CUDA
+
+- nvd37v: Bei 57 von 258 Schritten mit Nutzdaten unterscheidet sich die Antwort (99,64 % der Bytes gleich).
+  Fast alle sind lauf-abhängig: Work-Submit-Tokens, Kanallisten, Engine-IDs, Speicherstände, Build-Version.
+  Offen ist `NV2080_CTRL_CMD_GR_GET_CTX_BUFFER_SIZE` (0x20801218, 7×). `GR_GET_INFO` (0x20801201) liefert seine
+  Werte über einen Zeiger, dem der Mitschnitt nicht folgt; deshalb gibt es nvdiag 38.
+- nvdiag 38: `GR_GET_INFO_V2` (alle 63 Indizes, darunter `TENSOR_CORE_COUNT` = 512, `SM_VERSION` = 0x809,
+  `GPU_CORE_COUNT` = 16384) und `GR_GET_CAPS_V2` sind **unter beiden Treibern identisch**. Abweichend ist nur
+  COPY4–7 (behoben mit nvdriver/nvdriver#2300). Die These „nvidia_rs meldet CUDA eine andere
+  GR-Konfiguration“ ist damit widerlegt.
+
+## Neustart unter nvdriver während nvdiag 38
+
+Beim ersten Lauf von nvdiag 38 unter nvdriver startete die Maschine von selbst neu. Ein zweiter Lauf nach dem
+Neustart lief durch. Es ist der zweite selbsttätige Neustart unter nvdriver an diesem Tag (der erste: der
+Desktop-Absturz vor Runde 2). Ein persistentes Kernel-Log gab es nicht; die Ursache ist nicht erfasst.
