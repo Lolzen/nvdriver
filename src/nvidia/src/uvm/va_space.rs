@@ -1733,7 +1733,7 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
         }
         // The VA space's mm is being torn down, so don't allow more work (`uvm_va_space.c:892-896`).
         if self.disallow_new_registers {
-            backend.release_gpu(properties.id)?;
+            backend.release_gpu(properties.id, &properties.uuid)?;
             return Ok(status::PAGE_TABLE_NOT_AVAIL);
         }
         let system_wide_atomics_enabled =
