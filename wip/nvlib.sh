@@ -134,21 +134,23 @@ nv_need_console() {
     done
     echo "tty-Modus nur auf der Konsole (Strg-Alt-F2), nicht im Desktop-Terminal"; exit 1
 }
-# nv_desk_off MODE DIR: in tty mode stops sddm; records the mode and whether Xorg runs in DIR/env.txt.
+# nv_desk_off MODE DIR: in tty mode stops sddm (not inside case 36, NV_BUNDLE, which stops it once); records the mode and whether Xorg runs in DIR/env.txt.
 nv_desk_off() {
-    if [ "$1" = tty ]; then
+    if [ "$1" = tty ] && [ -z "${NV_BUNDLE:-}" ]; then
         sv stop sddm; sleep 5
         { echo "Modus tty"; pgrep -a Xorg || echo "kein Xorg"; } >> "$2/env.txt"
+    elif [ "$1" = tty ]; then
+        { echo "Modus tty (Sammelfall 36)"; pgrep -a Xorg || echo "kein Xorg"; } >> "$2/env.txt"
     else
         { echo "Modus desk"; pgrep -a Xorg; } >> "$2/env.txt"
     fi
 }
-# nv_desk_on MODE: in tty mode starts sddm again.
+# nv_desk_on MODE: in tty mode starts sddm again (not inside case 36).
 nv_desk_on() {
-    [ "$1" = tty ] && sv start sddm
+    [ "$1" = tty ] && [ -z "${NV_BUNDLE:-}" ] && sv start sddm
     true
 }
-# nv_bench_begin CASE MODE: result directory and venv of cases 30-33. Sets DRV (stock|nvdriver), OTHER, N
+# nv_bench_begin CASE MODE: result directory and venv of cases 30-35. Sets DRV (stock|nvdriver), OTHER, N
 # (CASE-DRV-MODE), D (/home/gee/nvrs-diagN, emptied), PY and CU12; checks the console in tty mode, records the
 # environment, stops the desktop in tty mode, writes the first health line.
 nv_bench_begin() {

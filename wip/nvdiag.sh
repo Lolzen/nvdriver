@@ -1256,6 +1256,66 @@ tty|reload)
     echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
     [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
     ;;
+35)
+    # Tensor-Core-Durchsatz je Präzision (wip/nvrs-prec.py): FP16 mit FP16- bzw. FP32-Reduktion, BF16, TF32, FP32,
+    # INT8, FP8, je n = 4096 und 8192. These: die ~160-TFLOPS-Grenze unter nvdriver ist die halbe Rate (FP32-Akkumulation)
+    # von GeForce Ada. Unter nvdriver oder Stock, kein Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" wie Fall 30.
+    nv_preflight any
+    MODE=${2:-desk}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    nv_bench_begin 35 "$MODE"
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout 600 "$PY" "$NVW/nvrs-prec.py" "$D" > "$D/prec.out" 2> "$D/prec.err"
+    echo "prec rc=$?" > "$D/rc.txt"
+    nv_bench_end "$MODE"
+    O=/home/gee/nvrs-diag35-$OTHER-$MODE/prec.json
+    if [ -s "$D/prec.json" ] && [ -s "$O" ]; then
+        if [ "$DRV" = stock ]; then SJ=$D/prec.json; NJ=$O; else SJ=$O; NJ=$D/prec.json; fi
+        python3 -I "$NVW/nvrs-prec.py" --compare "$SJ" "$NJ" > "$D/vergleich.md" 2>&1
+        cp "$O" "$D/prec-$OTHER.json"
+    fi
+    nv_pack "$N"
+    cat "$D/prec.out" "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
+    ;;
+36)
+    # Alle Leistungs-Thesentests in einem Durchgang: 34 (SM-Takt im Kernel), 35 (Präzisionen), 33 (GEMM-Größen, TLB),
+    # 31 (Kernel-Profil), 32 (anhaltende Last), 30 (nvrs-perf, 3 Läufe), mit 20 s Abkühlpause dazwischen. Einmal je
+    # Treiber; im zweiten Durchgang enthält jedes Teilergebnis den Vergleich, gesammelt in zusammenfassung.md.
+    # Unter nvdriver oder Stock, kein Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" (sddm wird einmal beendet
+    # und am Ende wieder gestartet). Archiv nvrs-diag36-<treiber>-<desk|tty>.tar.gz mit allen Teilergebnissen.
+    nv_preflight any
+    MODE=${2:-desk}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    [ "$MODE" = tty ] && nv_need_console
+    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
+    B=/home/gee/nvrs-diag36-$DRV-$MODE; rm -rf "$B"; mkdir -p "$B"; chown gee: "$B"
+    if [ "$MODE" = tty ]; then sv stop sddm; sleep 5; fi
+    for c in 34 35 33 31 32 30; do
+        echo "== Fall $c $(date +%T)" | tee -a "$B/ablauf.txt"
+        NV_BUNDLE=1 bash "$0" "$c" "$MODE" >> "$B/ablauf.txt" 2>&1
+        echo "Fall $c rc=$?" >> "$B/rc.txt"
+        cp -r "/home/gee/nvrs-diag$c-$DRV-$MODE" "$B/" 2>/dev/null
+        [ -n "$(nv_stuck)" ] && { echo "Prozess im D-Zustand, Abbruch"; nv_stuck; break; }
+        [ "$c" = 30 ] || sleep 20
+    done
+    if [ "$MODE" = tty ]; then sv start sddm; fi
+    {
+        echo "# Leistungs-Thesentests, $DRV, $MODE, $(date '+%F %T')"
+        cat "$B/rc.txt"
+        for c in 34 35 33 31 32; do
+            f=$B/nvrs-diag$c-$DRV-$MODE/vergleich.md
+            echo; echo "# Fall $c"
+            if [ -s "$f" ]; then cat "$f"; else echo "(kein Vergleich: das Gegenstück des anderen Treibers fehlt noch)"; fi
+        done
+        echo; echo "# Fall 30"
+        [ -s "$B/nvrs-diag30-$DRV-$MODE/report.html" ] && echo "Report: nvrs-diag30-$DRV-$MODE/report.html" \
+            || echo "(kein Vergleich: das Gegenstück des anderen Treibers fehlt noch)"
+    } > "$B/zusammenfassung.md"
+    nv_pack "36-$DRV-$MODE"
+    cat "$B/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag36-$DRV-$MODE.tar.gz"
+    ;;
 help)
     cat <<'EOF'
 nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
@@ -1323,12 +1383,17 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd34  SM-Takt im Kernel gemessen (Leerlauf, FP16-, FP32-Last) gegen den   nvdriver oder Stock
          gemeldeten Takt; mit beiden Treibern: vergleich.md
   nvt34  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
+  nvd35  Tensor-Core-Durchsatz je Präzision (FP16, BF16, TF32, INT8, FP8)  nvdriver oder Stock
+  nvt35  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
+  nvd36  ALLE Leistungstests (34, 35, 33, 31, 32, 30) in einem Durchgang,  nvdriver oder Stock
+         ~5 min; im zweiten Durchgang mit zusammenfassung.md des Vergleichs
+  nvt36  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
 Unter Stock heißt das Archiv nvrs-diagNN-stock.tar.gz (Vergleichsbasis), Trace-Schalter entfallen.
 
 Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-34)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-36)"
     ;;
 esac

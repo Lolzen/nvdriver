@@ -93,6 +93,11 @@ alias nvt33='sudo bash "$NVDIAG" 33 tty'
 # SM-Takt im Kernel gegen den gemeldeten Takt: nvd34 [Sekunden] im Desktop, nvt34 [Sekunden] auf der Konsole.
 nvd34() { sudo bash "$NVDIAG" 34 desk "${1:-10}"; }
 nvt34() { sudo bash "$NVDIAG" 34 tty "${1:-10}"; }
+# Präzisionen: nvd35 / nvt35. ALLE Leistungstests in einem Durchgang je Treiber: nvd36 / nvt36 (~5 min).
+alias nvd35='sudo bash "$NVDIAG" 35 desk'
+alias nvt35='sudo bash "$NVDIAG" 35 tty'
+alias nvd36='sudo bash "$NVDIAG" 36 desk'
+alias nvt36='sudo bash "$NVDIAG" 36 tty'
 # nvdriver oder Stock; optional Ausgang und Position: nvd23 DP-2 3840x0
 nvd23() { sudo bash "$NVDIAG" 23 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" "${1:-DP-2}" "${2:-3840x0}"; }
 
