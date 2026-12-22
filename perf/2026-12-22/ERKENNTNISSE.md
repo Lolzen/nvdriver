@@ -162,3 +162,29 @@ Kernel-Log (kein socklog), daher ist die Ursache nicht erfasst. Seither läuft `
 - Nächster Schritt: anhaltende FP16-Last über mehrere Sekunden mit 100-ms-Abtastung von Takt, Leistung und
   Drosselgründen, unter beiden Treibern. Dabei wird geklärt, ob nvdriver unter Tensor-Last bei gleichem gemeldetem
   Takt weniger leistet (Durchsatz pro Takt) oder der Takt kurzzeitig einbricht.
+
+## nvdiag 32 (`nvdiag32/`): anhaltende Last, 15 s je Phase, Abtastung alle 100 ms, Desktop
+
+| FP16-GEMM (Tensor-Cores) | Stock | nvdriver |
+|---|---|---|
+| TFLOPS Median | 167,6 | 149,8 (89 %) |
+| SM-Takt Median | 2565 MHz | **2670 MHz** |
+| Leistung Median | 498,9 W | 495,3 W |
+| TFLOPS pro GHz | 65,3 | **56,1 (86 %)** |
+| Speichertakt | 10251 MHz (P2) | 10251 MHz (P2) |
+
+FP32-GEMM zur Kontrolle: 51,5 gegen 50,0 TFLOPS, 21,9 gegen 21,4 TFLOPS pro GHz, also annähernd gleich.
+
+- **Es wird nicht gedrosselt.** Beide Treiber laufen unter FP16 am Power-Limit von 500 W (Grund 0x4 SW Power Cap).
+  nvdriver hat dabei sogar den *höheren* Takt.
+- **nvdriver leistet pro Takt rund 14 % weniger Tensor-Core-Arbeit.** Bei gleicher Leistung und höherem Takt
+  verbrauchen die Tensor-Cores weniger Energie pro Takt; sie sind also schlechter ausgelastet (sie warten). Der
+  Boost nutzt den Spielraum für mehr Takt.
+- Sie warten offenbar auf Daten: Der Speichertakt ist gleich, Streaming-Kernels (Triad, elementweise) sind gleich
+  schnell.
+- These: **Seitengröße bzw. TLB.** GEMM-Tiles greifen mit großem Zeilenabstand zu (8192 × FP16 = 16 KiB je Zeile,
+  128 MiB je Matrix). Sind die Grafikspeicher-Abbildungen unter nvdriver in kleineren Seiten (64 KiB statt 2 MiB)
+  angelegt, reicht die TLB-Abdeckung nicht. Streaming-Zugriffe leiden darunter kaum, SIMT-FP32 versteckt die
+  Latenz hinter seiner langsameren Rechnung. Unbelegt.
+- Test dafür: FP16-GEMM über mehrere Größen (kleine Matrizen passen in die TLB-Abdeckung, dann müsste die Lücke
+  verschwinden) und ein Zugriffsmuster mit festen Sprüngen von 64 KiB und 2 MiB über einen großen Puffer.

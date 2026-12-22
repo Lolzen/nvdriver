@@ -1,0 +1,52 @@
+{
+ "fp16_gemm": {
+  "segments": 146,
+  "samples": 146,
+  "tflops_median": 149.77,
+  "tflops_min": 138.38,
+  "tflops_max": 156.49,
+  "tflops_first_last_s": [
+   151.78,
+   144.65
+  ],
+  "sm_mhz_median": 2670.0,
+  "sm_mhz_min": 2595.0,
+  "power_w_median": 495.3,
+  "temp_c_max": 78.0,
+  "tflops_per_ghz": 56.1,
+  "reasons": {
+   "0x0000000000000000": 1,
+   "0x0000000000000004": 94,
+   "0x0000000000000400": 41,
+   "0x0000000000000404": 10
+  },
+  "pstates": {
+   "P2": 146
+  }
+ },
+ "fp32_gemm": {
+  "segments": 136,
+  "samples": 146,
+  "tflops_median": 50.02,
+  "tflops_min": 44.25,
+  "tflops_max": 52.94,
+  "tflops_first_last_s": [
+   49.86,
+   49.27
+  ],
+  "sm_mhz_median": 2340.0,
+  "sm_mhz_min": 2265.0,
+  "power_w_median": 445.1,
+  "temp_c_max": 81.0,
+  "tflops_per_ghz": 21.37,
+  "reasons": {
+   "0x0000000000000004": 13,
+   "0x0000000000000024": 5,
+   "0x0000000000000020": 123,
+   "0x0000000000000068": 5
+  },
+  "pstates": {
+   "P2": 146
+  }
+ }
+}
