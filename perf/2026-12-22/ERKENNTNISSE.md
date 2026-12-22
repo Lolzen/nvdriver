@@ -301,3 +301,31 @@ Bei allen 8 Aufrufen meldet Stock 44.146.688 Bytes (42,10 MiB), nvdriver 39.890.
 Kernel-Profil auch für FP16, TF32 und FP8 bei 4096² (nvrs-kprof, nvd31). Dabei wird geklärt, ob cuBLAS für die
 Präzisionen mit halber Rate unter nvdriver andere Kernels wählt, wie bisher nur für FP16 8192 und den Transformer
 geprüft.
+
+## nvdiag 31, zweiter Lauf (`nvdiag31b/`, Vergleich im Stock-Ordner): Kernels der Halbraten-Präzisionen
+
+| GEMM 4096² | Kernel (gleich unter beiden Treibern, gleiche Startparameter) | nvdriver/Stock |
+|---|---|---|
+| FP16 | `ampere_fp16_s1688gemm_fp16_128x128_ldg8_f2f_stages_32x1_nn` | ×1,39 |
+| TF32 | `cutlass_80_tensorop_s1688gemm_256x128_16x3_nn` | **×1,82** |
+| FP8 | `sm89_xmma_gemm_e4m3f16_e4m3f32_f32_tn_n_tilesize128x128x64_stage3` | **×1,72** |
+
+- **cuBLAS wählt unter beiden Treibern dieselben Kernels**, auch für TF32 und FP8. Die halbe Rate liegt also in
+  der Ausführung derselben Instruktionen bei gleichem SM-Takt (Fall 34), nicht in der Auswahl.
+- Damit bleibt eine Einstellung im GPU-Inneren, die nur der Treiber setzt.
+
+## Spur: GSP-RM-Registry beim Booten
+
+nvidia_rs schickt GSP-RM beim Booten Registry-Schlüssel, die Stock 615 von sich aus nicht schickt
+(`src/nvidia/src/gpu/ga10x_gsp.rs`, `for_each_boot_registry_entry`, Voreinstellung):
+`EnableResizableBar=1` (wenn BAR1 da ist), `RMDynBar1P2PEnable=1`, **`RMDisableFeatureDisablement=1`**,
+`RMForceP2PType=2` (Modulparameter `dyn_bar1_p2p`, Vorgabe 1) und `RMRestrictProfilingToAdminUsers=0`
+(`unpriv_profiling`, Vorgabe 1).
+
+`RMDisableFeatureDisablement` gehört laut `reports/gpu-clock-gating-providers-validation.json` zu den Schlüsseln, die
+RM neben `RMPowerFeature`, `RMClkSlowDown`, `RMElcg`, `RMBlcg`, `RMSlcg` und `RMFspg` einliest. Er hängt also mit
+der Abschaltung bzw. Drosselung von Funktionen zusammen. Was er in GSP-RM genau bewirkt, ist nicht belegt.
+
+Test ohne Neubau: Stage 1 mit `dyn_bar1_p2p=0 unpriv_profiling=0` laden (Alias `nvstartxreg`; `reload_stage1.sh`
+nimmt die beiden Schalter dafür über `NV_RS_EXTRA_ARGS`), dann `nvd35`. Erreichen TF32 und FP8 dann die
+Stock-Werte, liegt die Ursache in diesen Schlüsseln.
