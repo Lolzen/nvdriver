@@ -812,23 +812,11 @@ impl Events {
         self.win_sem_pending.swap(0, Ordering::AcqRel)
     }
 
-    pub(crate) fn requeue_win_sem(&self, bits: u32) {
-        if bits != 0 {
-            self.win_sem_pending.fetch_or(bits, Ordering::AcqRel);
-        }
-    }
-
     pub(crate) fn take_rg_sem(&self, head: usize) -> u32 {
         if head < self.rg_sem_pending.len() {
             self.rg_sem_pending[head].swap(0, Ordering::AcqRel)
         } else {
             0
-        }
-    }
-
-    pub(crate) fn requeue_rg_sem(&self, head: usize, bits: u32) {
-        if head < self.rg_sem_pending.len() && bits != 0 {
-            self.rg_sem_pending[head].fetch_or(bits, Ordering::AcqRel);
         }
     }
 

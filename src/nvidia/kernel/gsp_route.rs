@@ -12465,12 +12465,17 @@ unsafe fn gpu_events(
                         ev_data: (words, n),
                         growable: false,
                     };
+                    // Not requeued when a post is refused: stock's osEventNotification has no failure and no retry (a
+                    // kernel callback runs at once), so every target gets each occurrence once and a SINGLE is spent on
+                    // it. A refusal here is the bounded deferred-callback table being full; requeueing the bit would
+                    // post the occurrence again to the targets that already got it and skip a SINGLE it consumed, so
+                    // the refused occurrence is reported instead (the next vblank or window semaphore comes anyway).
+                    let mut refused = 0u32;
                     if win_sem != 0
                         && notify_by_actions(g, gpu, classes, NVC370_NOTIFIERS_WIN_SEM, &sem([win_sem, 0], 1),
                             &mut kcb_ring_full, is_disp_api) != 0
                     {
-                        g.ev.requeue_win_sem(win_sem);
-                        requeue_disp = true;
+                        refused += 1;
                     }
                     for (head, &sem_bits) in rg_sem.iter().enumerate() {
                         for sem_idx in 0..6u32 {
@@ -12480,10 +12485,19 @@ unsafe fn gpu_events(
                             if notify_by_actions(g, gpu, classes, NVC370_NOTIFIERS_RG_SEM,
                                 &sem([head as u32, sem_idx], 2), &mut kcb_ring_full, is_disp_api) != 0
                             {
-                                g.ev.requeue_rg_sem(head, 1 << sem_idx);
-                                requeue_disp = true;
+                                refused += 1;
                             }
                         }
+                    }
+                    if refused != 0 {
+                        crate::ga10x_gsp::error(
+                            g.pci,
+                            b"display semaphore posts refused, deferred callback table full (gpu, posts, win_sem)\0",
+                            u64::from(gpu),
+                            u64::from(refused),
+                            u64::from(win_sem),
+                            0,
+                        );
                     }
                     if requeue_disp {
                         g.ev.requeue_pending(1 << crate::ga10x_events::SLOT_DISP);
