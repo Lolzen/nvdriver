@@ -5447,11 +5447,16 @@ mod r620_table {
 /// ([`ModuleConfig::from_bits`]); 0 until then.
 static MODULE_CONFIG: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// The HMM steps of `reports/hmm-rea/README.md` §6 this kernel side implements. Neither H2 (the VA
-/// space's mm) nor H3 (GPU faults on pageable addresses) is here yet, so every VA space keeps the
-/// 580.178.04 behaviour (`UVM_PAGEABLE_MEM_ACCESS` 0, `UVM_MM_INITIALIZE` `NV_WARN_NOTHING_TO_DO`)
-/// whatever the profile and kernel would give stock; each step switches its half on here.
-const HMM_SUPPORT: HmmSupport = HmmSupport::NONE;
+/// The HMM steps of `reports/hmm-rea/README.md` §6 this kernel side implements. H2 is here: a VA space
+/// of a 6xx profile on a kernel with MMU notifiers takes a reference on its mm at `UVM_INITIALIZE`,
+/// `UVM_MM_INITIALIZE` binds it (`NV_OK` as stock, not `NV_WARN_NOTHING_TO_DO`), and closing that file
+/// shuts the VA space down ([`nv_rs_uvm_file_mm_shutdown`], `uvm_node.c`). H3 (GPU faults on pageable
+/// addresses) is not, so `UVM_PAGEABLE_MEM_ACCESS` stays 0 whatever the profile and kernel would give
+/// stock.
+const HMM_SUPPORT: HmmSupport = HmmSupport {
+    va_space_mm: true,
+    pageable_faults: false,
+};
 
 /// Called once by `nv_rs_uvm_node_init` before the device node exists: the `ModuleConfig` bits.
 #[unsafe(no_mangle)]
@@ -5593,6 +5598,9 @@ pub unsafe extern "C" fn nv_rs_uvm_route_size(command: u32, size: *mut usize) ->
     }
 }
 
+/// `mm_live` (`UVM_MM_INITIALIZE` only): the C side took a user reference (`mmget_not_zero`) on the
+/// mm `UVM_INITIALIZE` grabbed for `mm_other`'s VA space.
+///
 /// # Safety
 /// `file` was initialized; `block` holds `length` bytes; `mm_other` is either null or
 /// another initialized `UvmFile` distinct from `file`. `diagnostic` is writable.
@@ -5604,6 +5612,7 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
     length: usize,
     mm_same: bool,
     mm_other: *mut UvmFile,
+    mm_live: bool,
     diagnostic: *mut ExternalMapDiagnostic,
     rm_lock_held: bool,
 ) -> i32 {
@@ -5632,6 +5641,7 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
                 slice,
                 mm_same,
                 other,
+                mm_live,
             ) {
                 Ok(rc) => rc,
                 Err(_) => EOPNOTSUPP,
@@ -5852,6 +5862,50 @@ pub unsafe extern "C" fn nv_rs_uvm_file_vma_closed(file: *mut UvmFile, start: u6
         let mut backend = KernelUvmBackend::default();
         (&mut *file).vma_closed(&mut backend, start);
         *ptr::addr_of_mut!(CURRENT_UVM_FILE) = 0;
+    }
+}
+
+/// Whether `file` is a VA space with an mm association (`uvm_va_space_mm_enabled`): after a
+/// successful `UVM_INITIALIZE` the C side takes a reference on the caller's mm for it (`mmgrab`,
+/// `uvm_va_space_mm_register`).
+///
+/// # Safety
+/// `file` was initialized; the caller holds the UVM lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_file_mm_enabled(file: *mut UvmFile) -> bool {
+    unsafe { valid(file) && (&*file).mm_enabled(&environment()) }
+}
+
+/// Whether `file` became the holder of another file's mm (`UVM_FD_MM`) in `UVM_MM_INITIALIZE`.
+///
+/// # Safety
+/// `file` was initialized; the caller holds the UVM lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_file_is_mm(file: *mut UvmFile) -> bool {
+    unsafe { valid(file) && (&*file).is_mm() }
+}
+
+/// The mm file bound to `file`'s VA space is closing (`uvm_release_mm` -> `uvm_va_space_mm_unregister` ->
+/// `uvm_va_space_mm_shutdown`): its channels are stopped and detached, no further GPU or channel is
+/// registered, and the mm is released. The C side then drops its references on the mm.
+///
+/// # Safety
+/// `file` was initialized; the caller holds the RM API node lock and the UVM lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_file_mm_shutdown(file: *mut UvmFile) {
+    unsafe {
+        if !valid(file) {
+            return;
+        }
+        // the release path holds the RM API node's lock and then nv_rs_uvm_lock (uvm_node.c), as for
+        // nv_rs_uvm_file_release: the channels it stops are RM objects
+        with_rmapi_lock(|| {
+            drain_deferred_tlb_and_frees(true);
+            *ptr::addr_of_mut!(CURRENT_UVM_FILE) = file as usize;
+            let mut backend = KernelUvmBackend::default();
+            let _ = (&mut *file).mm_shutdown(&mut backend);
+            *ptr::addr_of_mut!(CURRENT_UVM_FILE) = 0;
+        });
     }
 }
 
