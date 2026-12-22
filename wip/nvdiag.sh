@@ -1334,7 +1334,9 @@ tty|reload)
         python3 -I "$RD/replay_diff.py" diff "$C/stock/prec.jsonl" prec "$C/nvdriver/prec.jsonl" --gold-raw \
             --diff-payload --limit 1000 --json-report "$C/payload-report.json" > "$V/payload-vergleich.txt" 2>&1
         chown gee: "$C/payload-report.json" 2>/dev/null; chmod 600 "$C/payload-report.json" 2>/dev/null
+        python3 -I "$NVW/nvrs-capdecode.py" "$C/stock/prec.jsonl" "$C/nvdriver/prec.jsonl" > "$V/decode.md" 2>&1
         nv_pack 37-vergleich
+        cat "$V/decode.md"
         cat "$V/payload-vergleich.txt"
         echo "Archiv /home/gee/nvrs-diag37-vergleich.tar.gz (Byte-Stellen lokal: $C/payload-report.json)"
         exit 0
