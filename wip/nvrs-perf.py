@@ -1,7 +1,10 @@
 """nvrs-perf: master's CUDA transfer and PyTorch benchmarks in the running session, one JSON object on stdout.
 
     python3 nvrs-perf.py <repo> [--stock FILE] [--report FILE]
-    python3 nvrs-perf.py --compare NVDRIVER.json --stock FILE [--report FILE]   (no GPU needed)
+    python3 nvrs-perf.py --compare NVDRIVER.json[l] --stock FILE [--report FILE]   (no GPU needed)
+
+--compare takes one result or several (JSONL, one run per line, as `>> file` collects them); several runs are
+reduced to their per-metric median, as the stock runs are.
 
 When a stock reference is there (--stock, else the Ada trial's reference-perf.jsonl under
 $NVRS_BASE or ~/nvdriver-baseline/nvrs-ada), a comparison report with charts is written as HTML (--report, default
@@ -43,8 +46,13 @@ def main():
     ap.add_argument("--report", metavar="HTML", default=os.path.expanduser("~/nvrs-perf-report.html"),
                     help="report path (default ~/nvrs-perf-report.html)")
     a = ap.parse_args()
+    sys.path.insert(0, str(HERE))
+    import nvrs_perf_charts as charts
     if a.compare:
-        nv = json.loads(Path(a.compare).read_text())
+        runs = charts.load_runs(Path(a.compare))
+        if not runs:
+            ap.error(f"{a.compare} holds no result")
+        nv = charts.median_run(runs)
     elif a.repo:
         nv = run_bench(a.repo)
         print(json.dumps(nv))
@@ -54,8 +62,6 @@ def main():
     if not stock:
         print("nvrs-perf: no stock reference, no comparison report", file=sys.stderr)
         return 0
-    sys.path.insert(0, str(HERE))
-    import nvrs_perf_charts as charts
     page = charts.render_report(nv, charts.load_runs(stock))
     if page is None:
         print(f"nvrs-perf: {stock} has no metric in common with this run, no report", file=sys.stderr)

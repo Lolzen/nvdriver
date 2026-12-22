@@ -61,6 +61,18 @@ def load_runs(path: Path) -> list[dict]:
         return runs
 
 
+def median_run(runs: list[dict]) -> dict:
+    """One result from several runs: the per-metric median of the runs that have it; other fields from the first.
+    `nv_runs` says how many runs went in."""
+    out = dict(runs[0])
+    for key in METRICS:
+        vals = [x for x in (_num(r.get(key)) for r in runs) if x is not None]
+        if vals:
+            out[key] = statistics.median(vals)
+    out["nv_runs"] = len(runs)
+    return out
+
+
 def _num(v):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
 
@@ -539,7 +551,7 @@ th{{background:#eef6e0}}
 </style></head><body>
 <h1>{html.escape(title)}</h1>
 <div class="sum"><div><div class="big">{idx:.1f} %</div>Gesamtindex (Stock = 100 %)</div>
-<div>GPU: {dev}<br>Messwerte: {len(rows)} · Stock-Läufe: {max(len(r['runs']) for r in rows)} (Median)</div></div>
+<div>GPU: {dev}<br>Messwerte: {len(rows)} · Stock-Läufe: {max(len(r['runs']) for r in rows)} (Median) · nvdriver-Läufe: {nv.get('nv_runs', 1)}{' (Median)' if nv.get('nv_runs', 1) > 1 else ''}</div></div>
 <div class="grid">{''.join(cards)}</div>
 <table><tr><th>Messwert</th><th>Stock (Median)</th><th>nvdriver</th><th>Leistung</th><th>Richtung</th><th>Stock-Läufe</th></tr>{table}</table>
 </body></html>"""
