@@ -125,7 +125,7 @@ fn post_os_file_data(
     info16: u16,
 ) -> bool {
     #[cfg(test)]
-    if tests::event_data_queue_fail() {
+    if tests::event_data_queue_fail(owner) {
         return false;
     }
     #[cfg(test)]
@@ -569,6 +569,62 @@ fn notify_by_actions<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
         NONSTALL_ACTION_GEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
     st
+}
+
+/// `kdispNotifyEvent` (kern_disp.c, 580.178.04 and 615.71.09) for one pass's display semaphore interrupts: each display
+/// API on `gpu` that `is_disp_api` accepts and whose CPU-RM action for the notifier is not DISABLE
+/// (`NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION`) gets its events posted (`osEventNotification`: a callback gets the event
+/// data, Data 0, NV_OK), then a SINGLE action goes back to DISABLE; once for WIN_SEM (the window mask), once per
+/// (head, semaphore) for RG_SEM. Returns how many of those notifications had a post refused.
+///
+/// Nothing is requeued when a post is refused: stock's kdispNotifyEvent (kern_disp.c 615.71.09:1069-1079) ignores
+/// osEventNotification's result and resets a SINGLE action whatever it was, so every target gets each occurrence at most
+/// once. A refusal here is a bounded resource being full (the deferred-callback table, or the file's event queue for an
+/// OS event); requeueing the occurrence would post it again to the targets that already got it. The refused occurrence
+/// is lost: a REPEAT target gets the next one, a SINGLE target whose post was refused is DISABLE by then and gets nothing
+/// until its client arms it again, as in stock.
+fn notify_display_semaphores<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
+    g: &Ga10xGpu,
+    gpu: u32,
+    classes: &nv_rs_core::rmapi::gpu::GpuClasses<N, A>,
+    win_sem: u32,
+    rg_sem: &[u32; 4],
+    kcb_ring_full: &mut bool,
+    is_disp_api: impl Fn(u32, u32) -> bool + Copy,
+) -> u32 {
+    let sem = |words: [u32; 2], n: u8| Delivery {
+        kcb: (0, 0),
+        info: (0, 0),
+        ev_data: (words, n),
+        growable: false,
+    };
+    let mut refused = 0u32;
+    if win_sem != 0
+        && notify_by_actions(g, gpu, classes, NVC370_NOTIFIERS_WIN_SEM, &sem([win_sem, 0], 1), kcb_ring_full, is_disp_api)
+            != 0
+    {
+        refused += 1;
+    }
+    for (head, &sem_bits) in rg_sem.iter().enumerate() {
+        for sem_idx in 0..6u32 {
+            if (sem_bits & (1 << sem_idx)) == 0 {
+                continue;
+            }
+            if notify_by_actions(
+                g,
+                gpu,
+                classes,
+                NVC370_NOTIFIERS_RG_SEM,
+                &sem([head as u32, sem_idx], 2),
+                kcb_ring_full,
+                is_disp_api,
+            ) != 0
+            {
+                refused += 1;
+            }
+        }
+    }
+    refused
 }
 
 const CLASS_ROOT: u32 = 0;
@@ -12451,46 +12507,20 @@ unsafe fn gpu_events(
                             }
                         }
                     }
-                    // `kdispNotifyEvent` (kern_disp.c, 580.178.04 and 615.71.09): each display API on the GPU whose
-                    // CPU-RM action for the notifier is not DISABLE (`NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION`) gets its
-                    // events posted (`osEventNotification`: a callback gets the event data, Data 0, NV_OK), then a
-                    // SINGLE action goes back to DISABLE; once for WIN_SEM, once per (head, semaphore) for RG_SEM
-                    let classes = &node.classes;
+                    // `kdispNotifyEvent` (kern_disp.c, 580.178.04 and 615.71.09), once for WIN_SEM and once per
+                    // (head, semaphore) for RG_SEM: [`notify_display_semaphores`]
                     let is_disp_api = |c: u32, o: u32| {
                         find(c, o).is_some_and(|m| is_nvdisp_api_class(m.class) && m.gpu == gpu)
                     };
-                    let sem = |words: [u32; 2], n: u8| Delivery {
-                        kcb: (0, 0),
-                        info: (0, 0),
-                        ev_data: (words, n),
-                        growable: false,
-                    };
-                    // Not requeued when a post is refused: stock's kdispNotifyEvent (kern_disp.c 615.71.09:1069-1079)
-                    // ignores osEventNotification's result and resets a SINGLE action whatever it was, so every target
-                    // gets each occurrence at most once. A refusal here is a bounded resource being full (the
-                    // deferred-callback table, or the file's event queue for an OS event); requeueing the bit would
-                    // post the occurrence again to the targets that already got it. The refused occurrence is reported
-                    // and lost: a REPEAT target gets the next one, a SINGLE target whose post was refused is DISABLE
-                    // by then and gets nothing until its client arms it again, as in stock.
-                    let mut refused = 0u32;
-                    if win_sem != 0
-                        && notify_by_actions(g, gpu, classes, NVC370_NOTIFIERS_WIN_SEM, &sem([win_sem, 0], 1),
-                            &mut kcb_ring_full, is_disp_api) != 0
-                    {
-                        refused += 1;
-                    }
-                    for (head, &sem_bits) in rg_sem.iter().enumerate() {
-                        for sem_idx in 0..6u32 {
-                            if (sem_bits & (1 << sem_idx)) == 0 {
-                                continue;
-                            }
-                            if notify_by_actions(g, gpu, classes, NVC370_NOTIFIERS_RG_SEM,
-                                &sem([head as u32, sem_idx], 2), &mut kcb_ring_full, is_disp_api) != 0
-                            {
-                                refused += 1;
-                            }
-                        }
-                    }
+                    let refused = notify_display_semaphores(
+                        g,
+                        gpu,
+                        &node.classes,
+                        win_sem,
+                        &rg_sem,
+                        &mut kcb_ring_full,
+                        is_disp_api,
+                    );
                     if refused != 0 {
                         crate::ga10x_gsp::error(
                             g.pci,
@@ -16472,6 +16502,76 @@ mod tests {
         clear_nonstall_actions(|a| a.gpu == gpu && a.client == client && a.source == disp);
     }
 
+    #[test]
+    fn a_refused_display_semaphore_post_is_neither_repeated_nor_requeued() {
+        let _engine_lock = crate::rmapi_node::lock_test_engine_pool();
+        use nv_rs_core::rmapi::event::{Event, OsEvent, CLASS_OS_EVENT};
+        let (gpu, client) = (0x0007_00d1u32, 0xc1e0_00d1u32);
+        let (disp_a, disp_b, disp_c) = (0xc370_00d1u32, 0xc370_00d2u32, 0xc370_00d3u32);
+        let (ev_a, ev_b, ev_c) = (0x0079_00d1u32, 0x0079_00d2u32, 0x0079_00d3u32);
+        let (file_a, file_b, file_c) = (0x77d1u64, 0x77d2u64, 0x77d3u64);
+        let win = NVC370_NOTIFIERS_WIN_SEM;
+        let mut node = Node::new();
+        for (serial, (file, handle, disp)) in [(file_a, ev_a, disp_a), (file_b, ev_b, disp_b), (file_c, ev_c, disp_c)]
+            .into_iter()
+            .enumerate()
+        {
+            let serial = serial as u64 + 1;
+            *node.classes.events.os.ensure_slot().unwrap() = Some(OsEvent {
+                client,
+                fd: serial as u32,
+                file,
+                serial,
+            });
+            *node.classes.events.events.ensure_slot().unwrap() = Some(Event {
+                client,
+                handle,
+                class: CLASS_OS_EVENT,
+                source: disp,
+                notify_index: win,
+                record: serial,
+                callback_fn: 0,
+                callback_arg: 0,
+                nonstall: false,
+                gpu_id: gpu,
+            });
+        }
+        // A and B are REPEAT, C is SINGLE; C's file queue refuses the first occurrence, B's the second
+        assert_eq!(record_notify_action(gpu, client, disp_a, win, 2, true), 0);
+        assert_eq!(record_notify_action(gpu, client, disp_b, win, 2, true), 0);
+        assert_eq!(record_notify_action(gpu, client, disp_c, win, 1, true), 0);
+        let is_disp_api = |c: u32, o: u32| c == client && (o == disp_a || o == disp_b || o == disp_c);
+        let _ = (take_posted_files(), take_posted_event_data());
+        crate::ga10x_gsp::with_test_rm_replies(&[], |gsp| {
+            ga10x::with_test_control_gpu(gpu, gsp, || {
+                let g = ga10x::get(gpu).unwrap();
+                let mut ring_full = false;
+                EVENT_DATA_QUEUE_FAIL_OWNER.with(|f| f.set(file_c));
+                let first = notify_display_semaphores(g, gpu, &node.classes, 0x1, &[0; 4], &mut ring_full, is_disp_api);
+                EVENT_DATA_QUEUE_FAIL_OWNER.with(|f| f.set(file_b));
+                let second =
+                    notify_display_semaphores(g, gpu, &node.classes, 0x2, &[0; 4], &mut ring_full, is_disp_api);
+                EVENT_DATA_QUEUE_FAIL_OWNER.with(|f| f.set(0));
+                // one notification each had a post refused
+                assert_eq!((first, second), (1, 1));
+                // nothing goes back to the pending semaphore bits for a later pass
+                assert_eq!(g.ev.take_win_sem(), 0);
+            });
+        });
+        // the first occurrence: A and B once each, C refused; the second: A once, B refused, C (DISABLE) not tried.
+        // No target got an occurrence twice, and the refused ones were not delivered later.
+        assert_eq!(
+            take_posted_event_data(),
+            [(file_a, ev_a, win, 0, 0), (file_b, ev_b, win, 0, 0), (file_a, ev_a, win, 0, 0)]
+        );
+        // C's SINGLE was spent on the refused occurrence (kdispNotifyEvent resets it whatever the post did); the
+        // REPEAT actions stay
+        assert_eq!(notify_action(gpu, client, disp_c, win), NOTIFY_ACTION_DISABLE);
+        assert_eq!(notify_action(gpu, client, disp_a, win), 2);
+        assert_eq!(notify_action(gpu, client, disp_b, win), 2);
+        clear_nonstall_actions(|a| a.gpu == gpu && a.client == client);
+    }
+
     #[cfg(all(not(nv_rs_edu_guest), feature = "host"))]
     #[test]
     fn fast_nonstall_posts_in_hardirq_with_async_waiters_and_kcb_without_double_post() {
@@ -18687,12 +18787,14 @@ mod tests {
         static POSTED_EVENT_DATA: std::cell::RefCell<std::vec::Vec<(u64, u32, u32, u32, u16)>> =
             const { std::cell::RefCell::new(std::vec::Vec::new()) };
         static EVENT_DATA_QUEUE_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The one file whose event queue refuses a data post (0: none), besides [`EVENT_DATA_QUEUE_FAIL`] for all.
+        static EVENT_DATA_QUEUE_FAIL_OWNER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         static EVENTS_LATER_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         static DISABLE_CUDA_P2: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
-    pub(super) fn event_data_queue_fail() -> bool {
-        EVENT_DATA_QUEUE_FAIL.with(|f| f.get())
+    pub(super) fn event_data_queue_fail(owner: u64) -> bool {
+        EVENT_DATA_QUEUE_FAIL.with(|f| f.get()) || EVENT_DATA_QUEUE_FAIL_OWNER.with(|f| owner != 0 && f.get() == owner)
     }
 
     pub(super) fn disable_cuda_p2() -> bool {
