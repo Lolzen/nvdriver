@@ -1443,15 +1443,26 @@ static void nv_rs_caps_chrdev_exit(void)
 
 static unsigned int nv_rs_parse_major_version(const char *s);
 
-/* The driver version the module serves: the profile picked at probe, else the gsp_abi default (what
- * /proc/driver/nvidia/version prints before RM answers). */
-static const char *nv_rs_profile_or_abi_version(void)
+/* The driver version the module serves, as /proc/driver/nvidia/version reports it: RM's own version when it
+ * answers, else the profile picked at probe, else the gsp_abi default. `ver` holds `len` bytes. */
+static void nv_rs_active_driver_version(char *ver, size_t len)
 {
-    return nv_rs_profile_version[0] ? nv_rs_profile_version : (gsp_abi == 580) ? "580.178.04" : "620.73.04";
+    size_t got = 0;
+
+    memset(ver, 0, len);
+    if (nv_rs_rmapi_state) {
+        nv_rs_rmapi_lock_acquire();
+        got = nv_rs_rmapi_get_driver_version(ver, len);
+        mutex_unlock(&nv_rs_rmapi_lock);
+    }
+    if (got == 0 || ver[0] == '\0')
+        strscpy(ver, nv_rs_profile_version[0] ? nv_rs_profile_version : (gsp_abi == 580) ? "580.178.04" : "620.73.04",
+                len);
 }
 
 static int nv_rs_proc_params_show(struct seq_file *m, void *v)
 {
+    char ver[64];
     struct nv_rs_proc_params_live live = {
         .device_file_uid = device_file_uid,
         .device_file_gid = device_file_gid,
@@ -1460,10 +1471,12 @@ static int nv_rs_proc_params_show(struct seq_file *m, void *v)
         .nvlink = nv_rs_nvlink_enabled(),
         .enable_resizable_bar = nv_rs_pci_resizable_bar_enabled(),
         .enable_pcie_relaxed_ordering = nv_rs_pci_relaxed_ordering_mode(),
-        .profile_major = nv_rs_parse_major_version(nv_rs_profile_or_abi_version()),
     };
 
     (void)v;
+    /* The table of the release /proc/driver/nvidia/version reports, so the two files always agree. */
+    nv_rs_active_driver_version(ver, sizeof(ver));
+    live.profile_major = nv_rs_parse_major_version(ver);
     live.enable_msi = nv_rs_registry_msi_options(&live.registry_dwords, &live.registry_dwords_per_device);
     nv_rs_proc_params_render(m, &live);
     return 0;
@@ -1487,17 +1500,9 @@ static int nv_rs_proc_registry_show(struct seq_file *m, void *v)
 static int nv_rs_proc_version_show(struct seq_file *m, void *v)
 {
     char ver[64];
-    size_t len = 0;
 
     (void)v;
-    memset(ver, 0, sizeof(ver));
-    if (nv_rs_rmapi_state) {
-        nv_rs_rmapi_lock_acquire();
-        len = nv_rs_rmapi_get_driver_version(ver, sizeof(ver));
-        mutex_unlock(&nv_rs_rmapi_lock);
-    }
-    if (len == 0 || ver[0] == '\0')
-        strscpy(ver, nv_rs_profile_or_abi_version(), sizeof(ver));
+    nv_rs_active_driver_version(ver, sizeof(ver));
     seq_printf(m, "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  %s  Release Build  (nvdriver clean-room Rust)\n", ver);
     seq_printf(m, "GCC version:  %s\n", NV_RS_COMPILER_STRING);
     return 0;
