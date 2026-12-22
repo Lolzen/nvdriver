@@ -14,6 +14,7 @@ def iowr(nr, size):
     return (3 << 30) | (size << 16) | (ord('F') << 8) | nr
 
 ESC_FREE, ESC_CONTROL, ESC_ALLOC = 0x29, 0x2a, 0x2b
+ESC_ATTACH_GPUS_TO_FD = 200 + 12  # NV_IOCTL_BASE + 12; without it the device alloc is refused (0x1b), nv.c:2780
 NVOS64, NVOS54, NVOS00 = "<IIIIQQIIII", "<IIIIQII", "<IIII"
 
 def ioctl(fd, nr, fmt, *vals):
@@ -40,7 +41,8 @@ def control(fd, client, obj, cmd, params):
     return r[6], bytes(p)
 
 def main():
-    out = {"driver": "nvidia_rs" if os.path.exists("/sys/module/nvidia_rs") else "stock"}
+    mods = {l.split()[0] for l in open("/proc/modules")}
+    out = {"driver": "nvidia_rs" if "nvidia_rs" in mods else "stock" if "nvidia" in mods else "unknown"}
     fd = os.open("/dev/nvidiactl", os.O_RDWR)
     st, client = alloc(fd, 0, 0, 0, 0)
     if st:
@@ -52,6 +54,8 @@ def main():
         att = bytearray(b"\xff" * 132); struct.pack_into("<I", att, 0, gpu); struct.pack_into("<I", att, 128, 0)
         st, _ = control(fd, client, client, 0x215, bytes(att))
         out["attach_status"] = st
+        a = bytearray(struct.pack("<I", gpu))
+        fcntl.ioctl(fd, iowr(ESC_ATTACH_GPUS_TO_FD, len(a)), a, True)
         dev, sub = 0x10001, 0x20001
         st, _ = alloc(fd, client, client, dev, 0x80, bytes(56))
         out["device_status"] = st
