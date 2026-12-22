@@ -1119,17 +1119,7 @@ tty|reload)
     MODE=${2:-desk}; RUNS=${3:-3}
     case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
     case "$RUNS" in ''|*[!0-9]*) echo "Läufe: eine Zahl"; exit 1 ;; esac
-    if [ "$MODE" = tty ]; then
-        # sudo (use_pty) gives the script a pty of its own, so `tty` says /dev/pts/N on the console too: walk the
-        # callers up to the first one on a virtual console; in a desktop terminal none is (they are all on a pts).
-        T=; Q=$$
-        while [ -n "$Q" ] && [ "$Q" -gt 1 ]; do
-            T=$(ps -o tty= -p "$Q" | tr -d ' ')
-            case "$T" in tty[0-9]*) break ;; esac
-            T=; Q=$(ps -o ppid= -p "$Q" | tr -d ' ')
-        done
-        [ -n "$T" ] || { echo "tty-Modus nur auf der Konsole (Strg-Alt-F2), nicht im Desktop-Terminal"; exit 1; }
-    fi
+    [ "$MODE" = tty ] && nv_need_console
     DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
     OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
     N="30-$DRV-$MODE"; D=/home/gee/nvrs-diag$N; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
@@ -1137,12 +1127,7 @@ tty|reload)
     CU12=$(ls -d $P/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
     if [ ! -x "$PY" ]; then echo "kein venv-Python unter $PY"; exit 1; fi
     nv_env "$D"
-    if [ "$MODE" = tty ]; then
-        sv stop sddm; sleep 5
-        { echo "Modus tty"; pgrep -a Xorg || echo "kein Xorg"; } >> "$D/env.txt"
-    else
-        { echo "Modus desk"; pgrep -a Xorg; } >> "$D/env.txt"
-    fi
+    nv_desk_off "$MODE" "$D"
     nv_health start > "$D/health.txt"
     timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-vorher.txt" 2>&1
     sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/ce-vorher.json" 2> "$D/ce-vorher.err"
@@ -1159,7 +1144,7 @@ tty|reload)
     sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/ce-nachher.json" 2> "$D/ce-nachher.err"
     nv_health ende >> "$D/health.txt"
     dmesg | grep -iE 'nvidia|ga10x|NVRM|drm|oops|BUG|WARN|Xid|fault' | tail -800 > "$D/dmesg.txt"
-    [ "$MODE" = tty ] && sv start sddm
+    nv_desk_on "$MODE"
     O=/home/gee/nvrs-diag30-$OTHER-$MODE/perf.jsonl
     if [ -s "$D/perf.jsonl" ] && [ -s "$O" ]; then
         if [ "$DRV" = stock ]; then NVJ=$O; STJ=$D/perf.jsonl; else NVJ=$D/perf.jsonl; STJ=$O; fi
@@ -1169,6 +1154,42 @@ tty|reload)
     nv_pack "$N"
     echo "fertig: $(wc -l < "$D/perf.jsonl" 2>/dev/null || echo 0) Läufe; Archiv /home/gee/nvrs-diag$N.tar.gz"
     [ -f "$D/report.html" ] && echo "Vergleich: $D/report.html"
+    ;;
+31)
+    # Welche GPU-Kernels cuBLAS/PyTorch für FP16 GEMM, FP32 GEMM und Transformer fwd+bwd wählen und wie lange jeder
+    # läuft (wip/nvrs-kprof.py, torch.profiler; dieselben Formen wie nvrs-perf), mit cuBLAS-Log der gewählten
+    # Konfiguration. Unter nvdriver oder Stock, kein Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" wie Fall 30.
+    # Archiv nvrs-diag31-<treiber>-<desk|tty>.tar.gz; liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    MODE=${2:-desk}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    [ "$MODE" = tty ] && nv_need_console
+    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
+    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
+    N="31-$DRV-$MODE"; D=/home/gee/nvrs-diag$N; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    P=/home/gee/nvdriver-baseline/nvrs-ada; PY=$P/venv-cu128/bin/python
+    CU12=$(ls -d $P/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
+    if [ ! -x "$PY" ]; then echo "kein venv-Python unter $PY"; exit 1; fi
+    nv_env "$D"
+    nv_desk_off "$MODE" "$D"
+    nv_health start > "$D/health.txt"
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" CUBLAS_LOGINFO_DBG=1 CUBLAS_LOGDEST_DBG="$D/cublas.log" \
+        CUBLASLT_LOG_LEVEL=2 CUBLASLT_LOG_FILE="$D/cublaslt.log" \
+        timeout 600 "$PY" "$NVW/nvrs-kprof.py" "$D/prof" > "$D/kprof.out" 2> "$D/kprof.err"
+    echo "kprof rc=$?" > "$D/rc.txt"
+    nv_health ende >> "$D/health.txt"
+    dmesg | grep -iE 'nvidia|ga10x|NVRM|drm|oops|BUG|WARN|Xid|fault' | tail -800 > "$D/dmesg.txt"
+    nv_desk_on "$MODE"
+    O=/home/gee/nvrs-diag31-$OTHER-$MODE/prof/kprof.json
+    if [ -s "$D/prof/kprof.json" ] && [ -s "$O" ]; then
+        if [ "$DRV" = stock ]; then SJ=$D/prof/kprof.json; NJ=$O; else SJ=$O; NJ=$D/prof/kprof.json; fi
+        python3 -I "$NVW/nvrs-kprof.py" --compare "$SJ" "$NJ" > "$D/vergleich.md" 2>&1
+        cp "$O" "$D/kprof-$OTHER.json"
+    fi
+    nv_pack "$N"
+    cat "$D/kprof.out" "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    [ -f "$D/vergleich.md" ] && echo "Vergleich: $D/vergleich.md"
     ;;
 help)
     cat <<'EOF'
@@ -1225,12 +1246,15 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
          smi -q und CE-Probe; mit beiden Treibern gelaufen: Vergleichsreport
   nvt30  dasselbe auf der Konsole ohne Desktop (beendet sddm, startet es   nvdriver oder Stock
          danach wieder; kein Laden, kein Neustart)
+  nvd31  Kernel-Profil: welche cuBLAS/PyTorch-Kernels FP16/FP32 GEMM und  nvdriver oder Stock
+         Transformer wählen, mit Zeiten; mit beiden Treibern: vergleich.md
+  nvt31  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
 Unter Stock heißt das Archiv nvrs-diagNN-stock.tar.gz (Vergleichsbasis), Trace-Schalter entfallen.
 
 Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-30)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-31)"
     ;;
 esac

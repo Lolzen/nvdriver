@@ -81,6 +81,9 @@ alias nvd22='sync; sudo setsid -f bash "$NVDIAG" 22 "$DISPLAY" "${XAUTHORITY:-$H
 # startet es wieder). Archiv /home/gee/nvrs-diag30-<treiber>-<desk|tty>.tar.gz, mit Vergleichsreport, sobald beide Treiber gelaufen sind.
 nvd30() { sudo bash "$NVDIAG" 30 desk "${1:-3}"; }
 nvt30() { sudo bash "$NVDIAG" 30 tty "${1:-3}"; }
+# Kernel-Profil (welche cuBLAS/PyTorch-Kernels, wie lange): nvd31 im Desktop-Terminal, nvt31 auf der Konsole.
+alias nvd31='sudo bash "$NVDIAG" 31 desk'
+alias nvt31='sudo bash "$NVDIAG" 31 tty'
 # nvdriver oder Stock; optional Ausgang und Position: nvd23 DP-2 3840x0
 nvd23() { sudo bash "$NVDIAG" 23 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" "${1:-DP-2}" "${2:-3840x0}"; }
 

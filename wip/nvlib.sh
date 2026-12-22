@@ -120,3 +120,31 @@ nv_reboot() {
         reboot
     fi
 }
+
+# Helpers of cases 30 and 31 (benchmark and kernel profile, desktop or console).
+# nv_need_console: exits unless called from a virtual console. sudo (use_pty) gives the script a pty of its own, so
+# `tty` says /dev/pts/N on the console too: walk the callers up to the first one on a virtual console; in a desktop
+# terminal none is (they are all on a pts).
+nv_need_console() {
+    local t q=$$
+    while [ -n "$q" ] && [ "$q" -gt 1 ]; do
+        t=$(ps -o tty= -p "$q" | tr -d ' ')
+        case "$t" in tty[0-9]*) return 0 ;; esac
+        q=$(ps -o ppid= -p "$q" | tr -d ' ')
+    done
+    echo "tty-Modus nur auf der Konsole (Strg-Alt-F2), nicht im Desktop-Terminal"; exit 1
+}
+# nv_desk_off MODE DIR: in tty mode stops sddm; records the mode and whether Xorg runs in DIR/env.txt.
+nv_desk_off() {
+    if [ "$1" = tty ]; then
+        sv stop sddm; sleep 5
+        { echo "Modus tty"; pgrep -a Xorg || echo "kein Xorg"; } >> "$2/env.txt"
+    else
+        { echo "Modus desk"; pgrep -a Xorg; } >> "$2/env.txt"
+    fi
+}
+# nv_desk_on MODE: in tty mode starts sddm again.
+nv_desk_on() {
+    [ "$1" = tty ] && sv start sddm
+    true
+}
