@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """nvrs-perf: master's CUDA transfer and PyTorch benchmarks in the running session, one JSON object on stdout.
 
     python3 nvrs-perf.py <repo> [--stock FILE] [--report FILE]
