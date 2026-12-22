@@ -1191,6 +1191,50 @@ tty|reload)
     echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
     [ -f "$D/vergleich.md" ] && echo "Vergleich: $D/vergleich.md"
     ;;
+32)
+    # Anhaltende Last (wip/nvrs-sustain.py): FP16-GEMM mit Tensor-Cores und zur Kontrolle FP32-GEMM ohne, je 15 s,
+    # Durchsatz je ~100 ms; nvidia-smi tastet alle 100 ms Takt, Leistung, Temperatur und Drosselgründe ab. Klärt, ob
+    # nvdriver bei gleichem Takt weniger leistet oder kurz drosselt. Unter nvdriver oder Stock, kein Neuladen, kein
+    # Neustart; "desk" (Vorgabe) oder "tty" wie Fall 30. Archiv nvrs-diag32-<treiber>-<desk|tty>.tar.gz; liegt das
+    # Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    MODE=${2:-desk}; SECS=${3:-15}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    case "$SECS" in ''|*[!0-9]*) echo "Sekunden: eine Zahl"; exit 1 ;; esac
+    [ "$MODE" = tty ] && nv_need_console
+    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
+    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
+    N="32-$DRV-$MODE"; D=/home/gee/nvrs-diag$N; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    P=/home/gee/nvdriver-baseline/nvrs-ada; PY=$P/venv-cu128/bin/python
+    CU12=$(ls -d $P/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
+    if [ ! -x "$PY" ]; then echo "kein venv-Python unter $PY"; exit 1; fi
+    nv_env "$D"
+    nv_desk_off "$MODE" "$D"
+    nv_health start > "$D/health.txt"
+    timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-vorher.txt" 2>&1
+    timeout $((SECS * 2 + 120)) nvidia-smi --query-gpu=timestamp,pstate,clocks.gr,clocks.sm,clocks.mem,power.draw,power.limit,enforced.power.limit,temperature.gpu,clocks_throttle_reasons.active --format=csv -lms 100 > "$D/clocks.csv" 2>&1 &
+    SMI=$!
+    sleep 2
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout $((SECS * 2 + 100)) "$PY" "$NVW/nvrs-sustain.py" run "$D" "$SECS" > "$D/sustain.out" 2> "$D/sustain.err"
+    echo "sustain rc=$?" > "$D/rc.txt"
+    sleep 2
+    kill "$SMI" 2>/dev/null; wait "$SMI" 2>/dev/null
+    timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-nachher.txt" 2>&1
+    nv_health ende >> "$D/health.txt"
+    dmesg | grep -iE 'nvidia|ga10x|NVRM|drm|oops|BUG|WARN|Xid|fault' | tail -800 > "$D/dmesg.txt"
+    nv_desk_on "$MODE"
+    [ -s "$D/sustain.json" ] && python3 -I "$NVW/nvrs-sustain.py" summary "$D" > "$D/summary.out" 2>&1
+    O=/home/gee/nvrs-diag32-$OTHER-$MODE
+    if [ -s "$D/summary.json" ] && [ -s "$O/summary.json" ]; then
+        if [ "$DRV" = stock ]; then SD=$D; ND=$O; else SD=$O; ND=$D; fi
+        python3 -I "$NVW/nvrs-sustain.py" --compare "$SD" "$ND" > "$D/vergleich.md" 2>&1
+        cp "$O/summary.json" "$D/summary-$OTHER.json"
+    fi
+    nv_pack "$N"
+    cat "$D/sustain.out" "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
+    ;;
 help)
     cat <<'EOF'
 nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
@@ -1249,12 +1293,15 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd31  Kernel-Profil: welche cuBLAS/PyTorch-Kernels FP16/FP32 GEMM und  nvdriver oder Stock
          Transformer wählen, mit Zeiten; mit beiden Treibern: vergleich.md
   nvt31  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
+  nvd32  Anhaltende Last: FP16 (Tensor-Cores) und FP32 je 15 s, Takt,      nvdriver oder Stock
+         Leistung, Drosselgründe alle 100 ms; mit beiden Treibern: vergleich.md
+  nvt32  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
 Unter Stock heißt das Archiv nvrs-diagNN-stock.tar.gz (Vergleichsbasis), Trace-Schalter entfallen.
 
 Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-31)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-32)"
     ;;
 esac
