@@ -168,7 +168,9 @@ read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "${NV_RS_FORM}" "${DRIVER_VER}
 # The caller's diagnostic switches, checked now, before anything is torn down.
 # name=value pattern per switch (quoted: a pattern is a regex, never a glob): the booleans take 0, 1, Y or N;
 # uvm_r620_faults only 0 (off) or 2 (register and service, needs uvm_kchan=1), the modes ga10x_adapter.c documents.
-RS_EXTRA_ALLOWED=('gsp_route_trace=[01YNyn]' 'open_trace=[01YNyn]' 'uvm_kchan=[01YNyn]' 'uvm_r620_faults=[02]')
+# dyn_bar1_p2p=0 and unpriv_profiling=0 only leave their keys out of GSP-RM's boot registry (as stock boots it).
+RS_EXTRA_ALLOWED=('gsp_route_trace=[01YNyn]' 'open_trace=[01YNyn]' 'uvm_kchan=[01YNyn]' 'uvm_r620_faults=[02]'
+    'dyn_bar1_p2p=[01YNyn]' 'unpriv_profiling=[01YNyn]')
 # The parameters the nvidia_rs.ko about to be loaded declares: a switch it does not know would be ignored by the load.
 RS_KO_PARAMS="$(modinfo -F parm "${RS_KO}" 2>/dev/null | cut -d: -f1 || true)"
 # The value each switch ends up with: the kernel applies module parameters in order, so the last word of a name wins.
