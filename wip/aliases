@@ -77,6 +77,10 @@ alias nvd19='sudo bash "$NVDIAG" 19 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}
 alias nvd20='sync; sudo setsid -f bash "$NVDIAG" 20 </dev/null >/home/gee/nvdiag20.out 2>&1'
 # nvdriver oder Stock; Desktop geht in den Suspend (abgekoppelt)
 alias nvd22='sync; sudo setsid -f bash "$NVDIAG" 22 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" </dev/null >/home/gee/nvdiag22.out 2>&1'
+# Benchmark nvdriver vs. Stock: nvd30 [Läufe] im Desktop-Terminal, nvt30 [Läufe] auf der Konsole (beendet sddm und
+# startet es wieder). Archiv /home/gee/nvrs-diag30-<treiber>-<desk|tty>.tar.gz, mit Vergleichsreport, sobald beide Treiber gelaufen sind.
+nvd30() { sudo bash "$NVDIAG" 30 desk "${1:-3}"; }
+nvt30() { sudo bash "$NVDIAG" 30 tty "${1:-3}"; }
 # nvdriver oder Stock; optional Ausgang und Position: nvd23 DP-2 3840x0
 nvd23() { sudo bash "$NVDIAG" 23 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" "${1:-DP-2}" "${2:-3840x0}"; }
 

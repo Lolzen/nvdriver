@@ -1109,6 +1109,59 @@ tty|reload)
         nv_stuck
     fi
     ;;
+30)
+    # Benchmark nvdriver vs. Stock (wip/nvrs-perf.py): N Läufe (Vorgabe 3) mit Taktaufzeichnung (1 s), nvidia-smi -q
+    # vor und nach den Läufen, CE-Probe (wip/nvrs-ce-probe.py) vor und nach den Läufen, Kernel-Log. Unter nvdriver oder
+    # Stock, kein Neuladen, kein Neustart. "desk" (Vorgabe): im Desktop-Terminal. "tty": auf der Konsole, beendet sddm
+    # vor den Läufen und startet es danach wieder. Archiv nvrs-diag30-<treiber>-<desk|tty>.tar.gz; liegt das Gegenstück
+    # des anderen Treibers schon vor, auch ein Vergleichsreport (report.html) im Archiv.
+    nv_preflight any
+    MODE=${2:-desk}; RUNS=${3:-3}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    case "$RUNS" in ''|*[!0-9]*) echo "Läufe: eine Zahl"; exit 1 ;; esac
+    if [ "$MODE" = tty ]; then
+        case "$(tty)" in /dev/tty[0-9]*) ;; *) echo "tty-Modus nur auf der Konsole (Strg-Alt-F2), nicht im Desktop-Terminal"; exit 1 ;; esac
+    fi
+    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
+    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
+    N="30-$DRV-$MODE"; D=/home/gee/nvrs-diag$N; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    R=/home/gee/nvdriver; P=/home/gee/nvdriver-baseline/nvrs-ada; PY=$P/venv-cu128/bin/python
+    CU12=$(ls -d $P/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
+    if [ ! -x "$PY" ]; then echo "kein venv-Python unter $PY"; exit 1; fi
+    nv_env "$D"
+    if [ "$MODE" = tty ]; then
+        sv stop sddm; sleep 5
+        { echo "Modus tty"; pgrep -a Xorg || echo "kein Xorg"; } >> "$D/env.txt"
+    else
+        { echo "Modus desk"; pgrep -a Xorg; } >> "$D/env.txt"
+    fi
+    nv_health start > "$D/health.txt"
+    timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-vorher.txt" 2>&1
+    sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/ce-vorher.json" 2> "$D/ce-vorher.err"
+    timeout $((RUNS * 600 + 120)) nvidia-smi --query-gpu=timestamp,pstate,clocks.gr,clocks.sm,clocks.mem,power.draw,power.limit,enforced.power.limit,temperature.gpu,clocks_throttle_reasons.active --format=csv -l 1 > "$D/clocks.csv" 2>&1 &
+    SMI=$!
+    for i in $(seq "$RUNS"); do
+        echo "== Lauf $i/$RUNS $(date +%T)"
+        sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout 600 "$PY" "$NVW/nvrs-perf.py" "$R" --report /dev/null >> "$D/perf.jsonl" 2>> "$D/perf.err"
+        rc=$?; echo "Lauf $i rc=$rc" >> "$D/rc.txt"
+        if [ "$rc" -ne 0 ]; then echo "Lauf $i rc=$rc, Abbruch der Läufe"; break; fi
+    done
+    kill "$SMI" 2>/dev/null; wait "$SMI" 2>/dev/null
+    timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-nachher.txt" 2>&1
+    sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/ce-nachher.json" 2> "$D/ce-nachher.err"
+    nv_health ende >> "$D/health.txt"
+    dmesg | grep -iE 'nvidia|ga10x|NVRM|drm|oops|BUG|WARN|Xid|fault' | tail -800 > "$D/dmesg.txt"
+    [ "$MODE" = tty ] && sv start sddm
+    O=/home/gee/nvrs-diag30-$OTHER-$MODE/perf.jsonl
+    if [ -s "$D/perf.jsonl" ] && [ -s "$O" ]; then
+        if [ "$DRV" = stock ]; then NVJ=$O; STJ=$D/perf.jsonl; else NVJ=$D/perf.jsonl; STJ=$O; fi
+        python3 -I "$NVW/nvrs-perf.py" --compare "$NVJ" --stock "$STJ" --report "$D/report.html" >> "$D/perf.err" 2>&1
+        cp "$STJ" "$D/perf-stock.jsonl"; cp "$NVJ" "$D/perf-nvdriver.jsonl"
+    fi
+    nv_pack "$N"
+    echo "fertig: $(wc -l < "$D/perf.jsonl" 2>/dev/null || echo 0) Läufe; Archiv /home/gee/nvrs-diag$N.tar.gz"
+    [ -f "$D/report.html" ] && echo "Vergleich: $D/report.html"
+    ;;
 help)
     cat <<'EOF'
 nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
@@ -1160,12 +1213,16 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd20  Entladen und Neuladen (Desktop geht weg, Login kommt wieder)     nur nvdriver
   nvd22  Suspend mit Desktop (Desktop geht weg)                           nvdriver oder Stock
   nvd23  DP-Ausgang dunkel nach Monitor-aus (fragt nach)                  nvdriver oder Stock
+  nvd30  Benchmark (nvrs-perf, 3 Läufe; "nvd30 5": 5 Läufe) mit Takten,   nvdriver oder Stock
+         smi -q und CE-Probe; mit beiden Treibern gelaufen: Vergleichsreport
+  nvt30  dasselbe auf der Konsole ohne Desktop (beendet sddm, startet es   nvdriver oder Stock
+         danach wieder; kein Laden, kein Neustart)
 Unter Stock heißt das Archiv nvrs-diagNN-stock.tar.gz (Vergleichsbasis), Trace-Schalter entfallen.
 
 Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-29)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-30)"
     ;;
 esac
