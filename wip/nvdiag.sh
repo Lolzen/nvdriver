@@ -1399,6 +1399,7 @@ tty|reload)
     ;;
 39)
     # Was CUDA außerhalb der ioctls liest (Attribut 113, MIG-Monitor-Allokation 0xc640): /proc/driver/nvidia/params,
+    # dazu die RM-Probe mit den Kontextpuffer-Eigenschaften (GR_GET_CTX_BUFFER_SIZE),
     # die Capability-Dateien und -Knoten (nvidia-caps, Major-Nummern), und welche /proc/driver/nvidia- und
     # /dev/nvidia*-Dateien ein CUDA-Start öffnet, mit Ergebnis (strace, nur openat/open/access/stat). Liest nur,
     # Sekunden. Archiv nvrs-diag39-<treiber>.tar.gz; liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
@@ -1410,6 +1411,7 @@ tty|reload)
     P=/home/gee/nvdriver-baseline/nvrs-ada; PY=$P/venv-cu128/bin/python
     CU12=$(ls -d $P/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
     cat /proc/driver/nvidia/params > "$D/params.txt" 2>&1
+    sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/probe.json" 2> "$D/probe.err"
     {
         echo "== /proc/driver/nvidia/capabilities"; find /proc/driver/nvidia/capabilities -type f 2>&1 | sort
         for f in $(find /proc/driver/nvidia/capabilities -type f 2>/dev/null | sort); do echo "-- $f"; cat "$f"; done
@@ -1433,6 +1435,8 @@ tty|reload)
             echo; echo "## Capabilities und Knoten: Stock -> nvdriver"; diff "$SD/caps.txt" "$ND/caps.txt"
             echo; echo "## Datei-Zugriffe beim CUDA-Start (Anzahl, Aufruf, Ergebnis): Stock -> nvdriver"
             diff "$SD/opens.txt" "$ND/opens.txt"
+            echo; echo "## RM-Probe (GR-Info, Copy-Engines, Kontextpuffer-Eigenschaften): nur Abweichungen, dann die Tabelle"
+            python3 -I "$NVW/nvrs-ce-probe.py" --compare "$SD/probe.json" "$ND/probe.json"
         } > "$D/vergleich.md"
         cp "$O/params.txt" "$D/params-$OTHER.txt"; cp "$O/caps.txt" "$D/caps-$OTHER.txt"; cp "$O/opens.txt" "$D/opens-$OTHER.txt"
     fi

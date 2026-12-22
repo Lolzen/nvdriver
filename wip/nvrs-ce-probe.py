@@ -6,7 +6,9 @@ For each copy engine COPY0..COPY19 (NV2080_ENGINE_TYPE_COPY0 = 9) it asks NV2080
 capsTbl[2] + padding); then NV2080_CTRL_CMD_CE_GET_ALL_CAPS (0x20802a0a, 136 B) once. Also the graphics engine's
 info list, NV2080_CTRL_CMD_GR_GET_INFO_V2 (0x20801228, 528 B: grInfoListSize, grInfoList[0x3f] {index, data},
 grRouteInfo), every index 0..0x3e, and NV2080_CTRL_CMD_GR_GET_CAPS_V2 (0x20801227, 48 B: capsTbl[23], grRouteInfo,
-bCapsPopulated). Only controls that read state, on a client of its own that it frees again: what nvidia-smi does
+bCapsPopulated). And on the device, NV0080_CTRL_CMD_FIFO_GET_ENGINE_CONTEXT_PROPERTIES (0x801707, 12 B: engineId,
+alignment, size; NON_PRIVILEGED) for every context buffer id 0..0x19: the sizes and alignments the GR context
+buffers are created from (ctrl0080fifo.h). Only controls that read state, on a client of its own that it frees again: what nvidia-smi does
 too. Layouts: OGKM 615.71.09 ctrl2080ce.h, ctrl0080gr.h.
 
     python3 nvrs-ce-probe.py > ~/ce-$(lsmod | grep -q '^nvidia_rs' && echo nvdriver || echo stock).json
@@ -95,6 +97,11 @@ def main():
         out["gr_info_status"] = st
         if st == 0:
             out["gr_info"] = {f"{i:#04x}": struct.unpack_from("<I", p, 8 + 8 * i)[0] for i in range(0x3f)}
+        props = {}
+        for e in range(0x1a):
+            st, p = control(fd, client, dev, 0x801707, struct.pack("<III", e, 0, 0))
+            props[f"{e:#04x}"] = [st] + (list(struct.unpack_from("<II", p, 4)) if st == 0 else [])
+        out["ctx_props"] = props
         st, p = control(fd, client, sub, 0x20801227, bytes(48))
         out["gr_caps_status"] = st
         if st == 0:
@@ -115,13 +122,24 @@ def compare(a, b):
     s, n = (json.load(open(x)) for x in (a, b))
     print("| Feld | Stock | nvdriver |\n|---|---|---|")
     for k in sorted(set(s) | set(n)):
-        if k in ("driver", "ce", "gr_info"):
+        if k in ("driver", "ce", "gr_info", "ctx_props"):
             continue
         if s.get(k) != n.get(k):
             print(f"| {k} | {s.get(k)} | {n.get(k)} |")
     for c in sorted(set(s.get("ce", {})) | set(n.get("ce", {})), key=lambda x: int(x[4:])):
         if s.get("ce", {}).get(c) != n.get("ce", {}).get(c):
             print(f"| ce.{c} | {s.get('ce', {}).get(c)} | {n.get('ce', {}).get(c)} |")
+    pnames = {0x00: "GRAPHICS (main)", 0x08: "ZCULL", 0x09: "PM", 0x0a: "COMPUTE_PREEMPT", 0x0b: "GRAPHICS_PREEMPT",
+              0x0c: "SPILL", 0x0d: "PAGEPOOL", 0x0e: "BETACB", 0x0f: "RTV", 0x10: "PATCH", 0x11: "BUNDLE_CB",
+              0x12: "PAGEPOOL_GLOBAL", 0x13: "ATTRIBUTE_CB", 0x14: "RTV_CB_GLOBAL", 0x15: "GFXP_POOL",
+              0x16: "GFXP_CTRL_BLK", 0x17: "FECS_EVENT", 0x18: "PRIV_ACCESS_MAP", 0x19: "SETUP"}
+    ps, pn = s.get("ctx_props", {}), n.get("ctx_props", {})
+    if ps or pn:
+        print("\n## FIFO_GET_ENGINE_CONTEXT_PROPERTIES: [Status, Ausrichtung, Größe]\n| ID | Puffer | Stock | nvdriver | |\n|---|---|---|---|---|")
+        for k in sorted(set(ps) | set(pn), key=lambda x: int(x, 16)):
+            a, b = ps.get(k), pn.get(k)
+            fmt = lambda v: "-" if v is None else (f"{v[0]:#x}" if len(v) == 1 else f"{v[0]}, {v[1]:#x}, {v[2]:#x}")
+            print(f"| {k} | {pnames.get(int(k, 16), '')} | {fmt(a)} | {fmt(b)} | {'' if a == b else 'ABWEICHEND'} |")
     gs, gn = s.get("gr_info", {}), n.get("gr_info", {})
     for k in sorted(set(gs) | set(gn), key=lambda x: int(x, 16)):
         if gs.get(k) != gn.get(k):
