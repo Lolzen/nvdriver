@@ -435,13 +435,15 @@ impl<const N: usize> VblankEdgeTable<N> {
     ///
     /// PREEMPT_RT: the top half (`nv_rs_irq_top`, requested without `IRQF_NO_THREAD`) runs as a forced IRQ thread,
     /// and its `spin_lock_irqsave` does not disable preemption there. A registration caller that preempts that
-    /// thread on the same CPU between `begin_count` and `finish_count` spins here until the thread runs again. With
-    /// the default policies that cannot last: the caller is `SCHED_OTHER`, the IRQ thread `SCHED_FIFO`, so the
-    /// thread is scheduled ahead of it. Only a caller with a real-time priority above the IRQ thread's would keep
-    /// the thread off this CPU, while it also holds the RM API node lock. nvdriver gives its callers no such
-    /// priority; a setup that runs an RM API client above the IRQ thread's priority needs this wait in a form that
-    /// lets the counting thread finish (e.g. sleeping until the count drops) without giving up the stale-edge
-    /// exclusion above.
+    /// thread on the same CPU between `begin_count` and `finish_count` spins here until the thread runs again. What
+    /// decides is the caller's effective priority: its own policy, or a priority inherited while it holds the RM API
+    /// node lock (`nv_rs_rmapi_lock`, a `struct mutex`, which inherits priority on PREEMPT_RT) and a higher-priority
+    /// task waits for that lock. With the default policies and no real-time task using the RM API, the caller is
+    /// `SCHED_OTHER` and the IRQ thread `SCHED_FIFO`, so the thread is scheduled ahead of it and the wait ends. A
+    /// caller whose effective priority is above the IRQ thread's, by its own policy or inherited from a real-time
+    /// waiter on the node lock, keeps the thread off this CPU and spins. A setup that runs RM API clients at a
+    /// real-time priority above the IRQ thread's needs this wait in a form that lets the counting thread finish
+    /// (e.g. sleeping until the count drops) without giving up the stale-edge exclusion above.
     fn arm(&self, gpu_id: u32, head: u32) -> Option<u64> {
         if head >= MAX_DISP_HEADS {
             return None;
