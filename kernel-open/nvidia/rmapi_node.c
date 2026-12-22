@@ -1441,6 +1441,15 @@ static void nv_rs_caps_chrdev_exit(void)
     nv_rs_caps_registered = false;
 }
 
+static unsigned int nv_rs_parse_major_version(const char *s);
+
+/* The driver version the module serves: the profile picked at probe, else the gsp_abi default (what
+ * /proc/driver/nvidia/version prints before RM answers). */
+static const char *nv_rs_profile_or_abi_version(void)
+{
+    return nv_rs_profile_version[0] ? nv_rs_profile_version : (gsp_abi == 580) ? "580.178.04" : "620.73.04";
+}
+
 static int nv_rs_proc_params_show(struct seq_file *m, void *v)
 {
     struct nv_rs_proc_params_live live = {
@@ -1451,6 +1460,7 @@ static int nv_rs_proc_params_show(struct seq_file *m, void *v)
         .nvlink = nv_rs_nvlink_enabled(),
         .enable_resizable_bar = nv_rs_pci_resizable_bar_enabled(),
         .enable_pcie_relaxed_ordering = nv_rs_pci_relaxed_ordering_mode(),
+        .profile_major = nv_rs_parse_major_version(nv_rs_profile_or_abi_version()),
     };
 
     (void)v;
@@ -1487,8 +1497,7 @@ static int nv_rs_proc_version_show(struct seq_file *m, void *v)
         mutex_unlock(&nv_rs_rmapi_lock);
     }
     if (len == 0 || ver[0] == '\0')
-        strscpy(ver, nv_rs_profile_version[0] ? nv_rs_profile_version : (gsp_abi == 580) ? "580.178.04" : "620.73.04",
-                sizeof(ver));
+        strscpy(ver, nv_rs_profile_or_abi_version(), sizeof(ver));
     seq_printf(m, "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  %s  Release Build  (nvdriver clean-room Rust)\n", ver);
     seq_printf(m, "GCC version:  %s\n", NV_RS_COMPILER_STRING);
     return 0;
@@ -2500,7 +2509,8 @@ static inline bool nv_rs_boot0_uses_gsp_rm(u32 boot0)
     return architecture >= 0x160U;
 }
 
-#ifndef NV_RS_PCI_TEST_EDU
+/* Defined here, next to the WB pool rules that also read it (tests/offline/test_rmapi_wb_ho_pool.py extracts this
+ * region); /proc/driver/nvidia/params, above, reads it through the declaration before nv_rs_proc_params_show. */
 static unsigned int nv_rs_parse_major_version(const char *s)
 {
     unsigned int major = 0;
@@ -2515,7 +2525,6 @@ static unsigned int nv_rs_parse_major_version(const char *s)
     }
     return major;
 }
-#endif
 
 static bool nv_rs_wb_ho_r620_auto_active(void)
 {
