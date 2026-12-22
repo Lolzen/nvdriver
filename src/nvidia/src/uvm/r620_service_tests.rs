@@ -1757,7 +1757,7 @@ fn a_deferred_fault_is_replayed_neither_cancelled_nor_mapped() {
     // the batch's replay
     assert!(p.deferred);
     assert_eq!(p.batches, 1);
-    assert_eq!(h.st.stats.deferred, 1);
+    assert_eq!(h.w.num_deferred, 1);
     assert!(h.st.stats.serviced >= 1);
     assert!(!h
         .gpu
