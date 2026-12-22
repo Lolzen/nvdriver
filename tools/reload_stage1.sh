@@ -595,8 +595,12 @@ fi
 # with stock's nvidia-caps major, and nvidia_rs reports DeviceFileModify 0, so nvidia-modprobe does not create them
 # either. bind_dev_nodes.sh makes them for nvidia_rs's major (and keeps /dev/nvidiactl, which is nvidia_rs's 195:255);
 # it refuses while stock nvidia-drm is loaded, so this runs before the Stage 1 modules below.
-if ! bash "${REPO_ROOT}/tools/bind_dev_nodes.sh" --bind --only nvidiactl; then
-    echo "warning: the /dev/nvidia-caps nodes were not created; CUDA starts without its MIG monitor session" >&2
+# The outcome is checked on the nodes themselves: the helper skips the caps without an error when nvidia_rs did not
+# register nvidia-caps (/proc/driver/nvidia-caps already present, or alloc_chrdev_region failed), and set -e can stop
+# it after the first node.
+bash "${REPO_ROOT}/tools/bind_dev_nodes.sh" --bind --only nvidiactl || true
+if [ ! -c /dev/nvidia-caps/nvidia-cap1 ] || [ ! -c /dev/nvidia-caps/nvidia-cap2 ]; then
+    echo "warning: the /dev/nvidia-caps nodes are missing or incomplete; CUDA may start without its MIG monitor session" >&2
 fi
 
 for mod in nvidia_rs_modeset_bridge nvidia_modeset nvidia_drm; do
