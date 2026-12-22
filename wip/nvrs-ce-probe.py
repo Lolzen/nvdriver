@@ -44,6 +44,9 @@ def main():
     mods = {l.split()[0] for l in open("/proc/modules")}
     out = {"driver": "nvidia_rs" if "nvidia_rs" in mods else "stock" if "nvidia" in mods else "unknown"}
     fd = os.open("/dev/nvidiactl", os.O_RDWR)
+    # deviceConstruct refuses (0x1b) unless this process holds an open fd on the GPU's node:
+    # osIsGpuAccessible -> nv_is_gpu_accessible (iterate_fd over current->files), nv.c:6086, device.c:143
+    gfd = os.open("/dev/nvidia0", os.O_RDWR)
     st, client = alloc(fd, 0, 0, 0, 0)
     if st:
         sys.exit(f"client alloc status {st:#x}")
@@ -83,6 +86,7 @@ def main():
     finally:
         ioctl(fd, ESC_FREE, NVOS00, client, 0, client, 0)
         os.close(fd)
+        os.close(gfd)
     print(json.dumps(out, indent=1))
 
 main()
