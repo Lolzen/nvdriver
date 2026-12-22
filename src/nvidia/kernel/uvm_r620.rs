@@ -21,8 +21,9 @@
 //!   be another channel's (`uvm_deferred_free_object_channel`, uvm_va_space.c:2043-2068); a GPU VA space's channels
 //!   leave with its page tree.
 //!
-//! Off by default (`uvm_r620_faults=0`); 2 registers and services; 1 and 3 are not implemented here (1 is treated as
-//! 0, 3 as 2, both noted). Needs `uvm_kchan=1`.
+//! Off by default (`uvm_r620_faults=0`); 2 registers and services cancel-only; 3 also offers each non-fatal fault to
+//! the driver, which services pageable (HMM) addresses only ([`crate::uvm_node::r620_hmm_fault`], H3b), managed ranges
+//! staying mapped eagerly; 1 is not implemented here (treated as 0, noted). Needs `uvm_kchan=1`.
 
 use core::ptr;
 use core::sync::atomic::{fence, Ordering};
@@ -289,6 +290,13 @@ impl ServiceIo for Hw<'_> {
         ga10x_gsp::now_ns()
     }
 
+    /// Mode 3 for pageable addresses only (HMM H3b): [`crate::uvm_node::r620_hmm_fault`]. Managed ranges stay mapped
+    /// eagerly, so nothing else is serviced here.
+    fn service_fault(&mut self, pdb: u64, f: &rf::Fault) -> rs::Serviced {
+        // SAFETY: the pass runs from the fault poll worker under `nv_rs_uvm_lock` (`nv_rs_uvm_service_replayable_faults`).
+        unsafe { crate::uvm_node::r620_hmm_fault(self.g.gpu_id, pdb, f.fault_address, f.access) }
+    }
+
     fn event(&mut self, e: Event<'_>) {
         if let Event::Cancelled(f, how) = e {
             let (kind, at) = match how {
@@ -335,16 +343,6 @@ pub(crate) fn link(g: &mut Ga10xGpu) {
             0,
         );
         return;
-    }
-    if m == 3 {
-        ga10x_gsp::note(
-            g.pci,
-            b"uvm r620: mode 3 not implemented, running cancel-only (mode 2)\0",
-            0,
-            0,
-            0,
-            0,
-        );
     }
     let mut info = [0u8; rf::GMMU_GET_STATIC_INFO_PARAMS];
     let geo = match g.internal_control_status(rf::GMMU_GET_STATIC_INFO_CMD, &mut info) {
@@ -408,6 +406,10 @@ pub(crate) fn link(g: &mut Ga10xGpu) {
     // SAFETY: `svc` came from `into_raw` of the live `Heap<Service>` above and is not yet published (`r.svc`), so this
     // is its only user.
     unsafe { (*svc).st = ServiceState::new(geo.max_faults, ctx) };
+    // mode 3 offers each non-fatal fault to `Hw::service_fault`, which services pageable addresses only (HMM H3b);
+    // every other fault is handled as in mode 2
+    // SAFETY: as above, `svc` is not yet published.
+    unsafe { (*svc).st.servicing = m == 3 };
     let r = &mut g.uvm_r620;
     r.gsp_holds = true;
     r.svc = svc;

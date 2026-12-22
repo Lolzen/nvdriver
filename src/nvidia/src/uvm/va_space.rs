@@ -1371,6 +1371,17 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
             && self.flags & ioctl::INIT_FLAGS_DISABLE_PAGEABLE_ACCESS == 0
     }
 
+    /// Whether a GPU fault at `address` takes `service_fault_batch_dispatch`'s HMM path ([OGKM 615]
+    /// uvm_gpu_replayable_faults.c:1961-1974): no GMMU-mappable VA range holds it (every range kind nvidia_rs has is
+    /// one; only `UVM_VA_RANGE_TYPE_DEVICE_P2P` is not, uvm_va_range.h:789-792), the VA space has its mm (the block
+    /// context's `mm`, from `uvm_va_space_mm_or_current_retain_lock`), and HMM is enabled for it
+    /// (`uvm_hmm_is_enabled`, checked first by `hmm_va_block_find_create`, uvm_hmm.c): pageable memory access.
+    fn pageable_fault(&self, environment: &Environment, address: u64) -> bool {
+        self.pageable_access(environment)
+            && self.mm_state == MmState::Alive
+            && self.find(address).is_none()
+    }
+
     pub fn ranges(&self) -> impl Iterator<Item = &Range> {
         self.ranges[..self.range_count].iter().flatten()
     }
@@ -4394,6 +4405,12 @@ impl<const R: usize, const C: usize> KernelFile<R, C> {
     /// the MMU notifiers on its mm (`uvm_va_space_mm_register`, HMM H3a).
     pub fn pageable_access(&self, environment: &Environment) -> bool {
         self.kind == 1 && self.va_space.pageable_access(environment)
+    }
+
+    /// [`VaSpace::pageable_fault`]: a GPU fault at `address` in this VA space goes to HMM (H3b). False for a file
+    /// that is not a VA space.
+    pub fn pageable_fault(&self, environment: &Environment, address: u64) -> bool {
+        self.kind == 1 && self.va_space.pageable_fault(environment, address)
     }
 
     /// The mm file bound to this VA space goes (`uvm_release_mm` -> `uvm_va_space_mm_unregister`):

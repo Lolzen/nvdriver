@@ -849,8 +849,10 @@ impl SysmemPageTree {
 
     fn destroy(&mut self, pools: &mut SemaphorePoolTable) {
         if self.active && self.root_phys != 0 {
-            // the GPU VA space's channels leave the fault handler's instance table with its tree
+            // the GPU VA space's channels leave the fault handler's instance table with its tree, its deferred
+            // pageable pages with it (HMM H3b)
             r620_table::va_space_gone(self.gpu_id, self.va_space_key());
+            unsafe { (*ptr::addr_of_mut!(HMM_DEFERRED)).forget_va_space(self.gpu_id, self.va_space_key()) };
         }
         self.release_reserved_pages();
         for &pin in self.deferred_external_pins.iter() {
@@ -5406,6 +5408,58 @@ pub unsafe extern "C" fn nv_rs_uvm_service_replayable_faults(
             r620
         }
     }
+}
+
+/// HMM H3b: the pageable pages the R620 fault servicer deferred ([`r620_hmm_fault`]), for all GPUs. Changed only under
+/// `nv_rs_uvm_lock`.
+static mut HMM_DEFERRED: nv_rs_core::uvm::hmm_faults::DeferredPages =
+    nv_rs_core::uvm::hmm_faults::DeferredPages::EMPTY;
+
+/// `ServiceIo::service_fault` of the R620 replayable servicer in mode 3 (`uvm_r620`, HMM H3b): stock's
+/// `service_fault_batch_dispatch` choice for the fault at `address` in the GPU VA space `va_space` (the instance table's
+/// name of its tree) on `gpu_id`. A fault outside every VA range of a VA space with its mm and pageable access goes to
+/// HMM: answered from [`HMM_DEFERRED`] (deferred, or the outcome of an earlier deferral). Any other fault is not
+/// serviced here ([`Serviced::NotManaged`]: managed ranges are mapped eagerly), and one of a VA space whose tree is not
+/// active, or whose owner is gone, is [`Serviced::Gone`]. A prefetch fault is never deferred: it is not replayed.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock` (the fault poll worker's pass, [`nv_rs_uvm_service_replayable_faults`]): the page
+/// trees, their owners' files and [`HMM_DEFERRED`] change only under it.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn r620_hmm_fault(
+    gpu_id: u32,
+    va_space: u64,
+    address: u64,
+    access: nv_rs_core::uvm::r620_faults::Access,
+) -> nv_rs_core::uvm::r620_service::Serviced {
+    use nv_rs_core::uvm::r620_faults::Access;
+    use nv_rs_core::uvm::r620_service::Serviced;
+    // SAFETY: the caller holds `nv_rs_uvm_lock`, under which alone the trees and the deferred pages change.
+    let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
+    let Some(tree) = trees
+        .as_slice()
+        .iter()
+        .find(|t| t.active && t.gpu_id == gpu_id && t.va_space_key() == va_space)
+    else {
+        return Serviced::Gone;
+    };
+    let file = tree.owner as *mut UvmFile;
+    if tree.owner == KEPT_OWNER || !valid(file) {
+        return Serviced::Gone;
+    }
+    // SAFETY: an active tree's owner other than `KEPT_OWNER` is a live file: `nv_rs_uvm_file_release` destroys or
+    // keeps (`KEPT_OWNER`) every tree of a file under `nv_rs_uvm_lock` before the file's memory goes.
+    if access == Access::Prefetch || !unsafe { &*file }.pageable_fault(&environment(), address) {
+        return Serviced::NotManaged;
+    }
+    let key = nv_rs_core::uvm::hmm_faults::PageKey {
+        gpu: gpu_id,
+        va_space,
+        page: address & !0xfff,
+    };
+    let write = matches!(access, Access::Write | Access::AtomicWeak | Access::AtomicStrong);
+    // SAFETY: as above, under `nv_rs_uvm_lock`.
+    unsafe { (*ptr::addr_of_mut!(HMM_DEFERRED)).on_fault(key, write) }
 }
 
 #[cfg(not(nv_rs_edu_guest))]
