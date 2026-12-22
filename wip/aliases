@@ -102,6 +102,7 @@ alias nvt36='sudo bash "$NVDIAG" 36 tty'
 alias nvd37='sudo bash "$NVDIAG" 37 desk'
 alias nvt37='sudo bash "$NVDIAG" 37 tty'
 alias nvd37v='sudo bash "$NVDIAG" 37 vergleich'   # ohne GPU: welche Antworten sich unterscheiden
+alias nvd38='sudo bash "$NVDIAG" 38'   # GR-Info/Caps und Copy-Engines gegen Stock, Sekunden
 # nvdriver oder Stock; optional Ausgang und Position: nvd23 DP-2 3840x0
 nvd23() { sudo bash "$NVDIAG" 23 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" "${1:-DP-2}" "${2:-3840x0}"; }
 

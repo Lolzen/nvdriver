@@ -1373,6 +1373,28 @@ tty|reload)
     echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
     if [ -f "$D/vergleich.md" ]; then head -60 "$D/vergleich.md"; echo "Mit Nutzdaten, ohne GPU: nvd37v"; fi
     ;;
+38)
+    # Was nvidia_rs CUDA über die Grafik-Engine meldet (wip/nvrs-ce-probe.py: GR_GET_INFO_V2 mit allen Indizes, darunter
+    # TENSOR_CORE_COUNT, GR_GET_CAPS_V2, dazu die Copy-Engines), gegen Stock. Liest nur, Sekunden; kein Neuladen, kein
+    # Neustart. Archiv nvrs-diag38-<treiber>.tar.gz; liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
+    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
+    D=/home/gee/nvrs-diag38-$DRV; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/probe.json" 2> "$D/probe.err"
+    echo "probe rc=$?" > "$D/rc.txt"
+    O=/home/gee/nvrs-diag38-$OTHER/probe.json
+    if [ -s "$D/probe.json" ] && [ -s "$O" ]; then
+        if [ "$DRV" = stock ]; then SJ=$D/probe.json; NJ=$O; else SJ=$O; NJ=$D/probe.json; fi
+        python3 -I "$NVW/nvrs-ce-probe.py" --compare "$SJ" "$NJ" > "$D/vergleich.md" 2>&1
+        cp "$O" "$D/probe-$OTHER.json"
+    fi
+    nv_pack "38-$DRV"
+    cat "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag38-$DRV.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
+    ;;
 help)
     cat <<'EOF'
 nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
@@ -1446,6 +1468,8 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
          welche RM-Controls CUDA schickt, Status-Vergleich
   nvd37v Vergleich der beiden lokalen Mitschnitte mit Nutzdaten (welche    ohne GPU
          Antwort sich unterscheidet); braucht nvd37 unter beiden Treibern
+  nvd38  GR-Info (alle Indizes, Tensor-Core-Zahl), GR-Caps, Copy-Engines   nvdriver oder Stock
+         gegen Stock; Sekunden
   nvd36  ALLE Leistungstests (37, 34, 35, 33, 31, 32, 30) in einem Durchgang, nvdriver oder Stock
          ~5 min; im zweiten Durchgang mit zusammenfassung.md des Vergleichs
   nvt36  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
@@ -1455,6 +1479,6 @@ Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-37)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-38)"
     ;;
 esac

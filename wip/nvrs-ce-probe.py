@@ -3,10 +3,14 @@
 
 For each copy engine COPY0..COPY19 (NV2080_ENGINE_TYPE_COPY0 = 9) it asks NV2080_CTRL_CMD_CE_GET_CE_PCE_MASK
 (0x20802a02, 8 B: ceEngineType, pceMask) and NV2080_CTRL_CMD_CE_GET_CAPS_V2 (0x20802a03, 8 B: ceEngineType,
-capsTbl[2] + padding); then NV2080_CTRL_CMD_CE_GET_ALL_CAPS (0x20802a0a, 136 B) once. Only controls that read state, on a
-client of its own that it frees again: what nvidia-smi does too. Layouts: OGKM 615.71.09 ctrl2080ce.h.
+capsTbl[2] + padding); then NV2080_CTRL_CMD_CE_GET_ALL_CAPS (0x20802a0a, 136 B) once. Also the graphics engine's
+info list, NV2080_CTRL_CMD_GR_GET_INFO_V2 (0x20801228, 528 B: grInfoListSize, grInfoList[0x3f] {index, data},
+grRouteInfo), every index 0..0x3e, and NV2080_CTRL_CMD_GR_GET_CAPS_V2 (0x20801227, 48 B: capsTbl[23], grRouteInfo,
+bCapsPopulated). Only controls that read state, on a client of its own that it frees again: what nvidia-smi does
+too. Layouts: OGKM 615.71.09 ctrl2080ce.h, ctrl0080gr.h.
 
     python3 nvrs-ce-probe.py > ~/ce-$(lsmod | grep -q '^nvidia_rs' && echo nvdriver || echo stock).json
+    python3 nvrs-ce-probe.py --compare STOCK.json NVDRIVER.json     (the fields that differ, as a table)
 """
 import fcntl, json, os, struct, sys
 
@@ -83,10 +87,48 @@ def main():
         out["all_caps_status"] = st
         if st == 0:
             out["all_caps"] = p.hex()
+        gi = bytearray(528)
+        struct.pack_into("<I", gi, 0, 0x3f)
+        for i in range(0x3f):
+            struct.pack_into("<II", gi, 4 + 8 * i, i, 0)
+        st, p = control(fd, client, sub, 0x20801228, bytes(gi))
+        out["gr_info_status"] = st
+        if st == 0:
+            out["gr_info"] = {f"{i:#04x}": struct.unpack_from("<I", p, 8 + 8 * i)[0] for i in range(0x3f)}
+        st, p = control(fd, client, sub, 0x20801227, bytes(48))
+        out["gr_caps_status"] = st
+        if st == 0:
+            out["gr_caps"] = p[:23].hex()
+            out["gr_caps_populated"] = p[40]
     finally:
         ioctl(fd, ESC_FREE, NVOS00, client, 0, client, 0)
         os.close(fd)
         os.close(gfd)
     print(json.dumps(out, indent=1))
 
-main()
+def compare(a, b):
+    """Prints every field of two probe results (stock, nvdriver) that differs, GR info indices by name."""
+    names = {0x0c: "SM_VERSION", 0x0d: "MAX_WARPS_PER_SM", 0x13: "MAX_SP_PER_SM", 0x14: "LITTER_NUM_GPCS",
+             0x17: "LITTER_NUM_TPC_PER_GPC", 0x1a: "TIMESLICE_ENABLED", 0x1d: "GPU_CORE_COUNT",
+             0x20: "LITTER_NUM_SM_PER_TPC", 0x22: "RT_CORE_COUNT", 0x23: "TENSOR_CORE_COUNT",
+             0x2c: "MAX_SUBCONTEXT_COUNT", 0x34: "GFX_CAPABILITIES"}
+    s, n = (json.load(open(x)) for x in (a, b))
+    print("| Feld | Stock | nvdriver |\n|---|---|---|")
+    for k in sorted(set(s) | set(n)):
+        if k in ("driver", "ce", "gr_info"):
+            continue
+        if s.get(k) != n.get(k):
+            print(f"| {k} | {s.get(k)} | {n.get(k)} |")
+    for c in sorted(set(s.get("ce", {})) | set(n.get("ce", {})), key=lambda x: int(x[4:])):
+        if s.get("ce", {}).get(c) != n.get("ce", {}).get(c):
+            print(f"| ce.{c} | {s.get('ce', {}).get(c)} | {n.get('ce', {}).get(c)} |")
+    gs, gn = s.get("gr_info", {}), n.get("gr_info", {})
+    for k in sorted(set(gs) | set(gn), key=lambda x: int(x, 16)):
+        if gs.get(k) != gn.get(k):
+            print(f"| gr_info {k} {names.get(int(k, 16), '')} | {gs.get(k)} | {gn.get(k)} |")
+
+
+if len(sys.argv) == 4 and sys.argv[1] == "--compare":
+    compare(sys.argv[2], sys.argv[3])
+else:
+    main()
