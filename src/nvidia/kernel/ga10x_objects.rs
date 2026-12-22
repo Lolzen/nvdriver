@@ -3394,6 +3394,12 @@ pub(crate) fn rc_triggered(
             return RcOutcome::Stopped(st);
         }
     }
+    // The channel the record named was freed or retired while it waited: stock handled the record with the channel
+    // still there and woke its error context DMA too. A DMA that outlives the channel is still woken (`wake_ctxdma`
+    // checks the object id); the channel's own RC event went with it.
+    if found.is_none() && rc.gone.err_ctxdma != 0 {
+        let _ = wake_ctxdma(g, client, rc.gone.err_ctxdma, rc.gone.err_ctxdma_id);
+    }
     // krcErrorSendEventNotificationsCtxDma_FWCLIENT: the scope's channels in list order
     let mut notify = |g: &Ga10xGpu, i: usize| {
         let ch = &g.objs.chan[i];
@@ -3403,12 +3409,6 @@ pub(crate) fn rc_triggered(
             let _ = wake_channel(g, client, ch.handle);
         }
     };
-    // The channel the record named was freed or retired while it waited: stock handled the record with the channel
-    // still there and woke its error context DMA too. A DMA that outlives the channel is still woken (`wake_ctxdma`
-    // checks the object id); the channel's own RC event went with it.
-    if found.is_none() && rc.gone.err_ctxdma != 0 {
-        let _ = wake_ctxdma(g, client, rc.gone.err_ctxdma, rc.gone.err_ctxdma_id);
-    }
     if each_in_tsg && tsg != 0 {
         let mut prev_seq = 0u64;
         while let Some((seq, i)) = g.objs.next_tsg_member(client, tsg, prev_seq, rc.tsg_limit) {
