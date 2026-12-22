@@ -17,6 +17,27 @@ Sie geht nie in einen Upstream-PR.
 **`wip-rebase3` ist überholt** (209 master-Commits und alle Review-Fixes vom 18./19. fehlen; ein Nachziehen ergab
 26 Konfliktdateien). Ab jetzt wird **`wip-rebase4`** gebaut und getestet; `wip-rebase3` bleibt als Rückfall unverändert.
 
+### Zurückgestellt bis zum Merge von #1206 (Nutzer, 2026-12-22)
+
+Beide Punkte bauen auf #1206 (rm-share, Will Sparks) auf: erst nach dessen Merge angehen.
+
+1. **#2227 `pr/rm-share-v4`** (bbd44af7, Draft; Neuaufbau von #1206 auf master b2e8705d). Runde 1 (Review
+   6453305593) hat Sicherheitsbefunde: `share_object` liest die `accessMask` (+12) nicht, Share-Ziele und ALL-Share
+   speichern keine Maske. Stock (OGKM 580.178.04): jede Policy trägt eine Maske, ein neuer Share vereinigt, Revoke
+   zieht ab, leere Policy fällt weg (`rs_access_map.c` `rsShareListInsert`/`Remove`); ohne COMPOSE wird die Liste
+   vorher geleert (`rs_client.c` `clientShareResource_IMPL`); fremde Rechte = Vereinigung passender Allow-Masken minus
+   fehlgeschlagener Require-Masken (`_rsAccessGetSharedRights`), Liste: eigene geänderte, sonst Vorfahr, sonst
+   Server-Default. Wenn #1206 das nicht selbst löst, als Folge-PR nach dessen Merge.
+2. **Debugger-Recht auf master** (kein PR, keine Branch). `Server::debugger_target` (`server.rs`) prüft
+   `may_dup_from`; das lässt Eigentümer, Admin, gleiche PID, ALL-Share und PID-Share (ohne Maske) durch. Stock
+   verlangt `RS_ACCESS_DEBUG` (Bit 2; `kernel_sm_debugger_session.c:274-301`, CPU-RM-Zweig): Eigentümer ja
+   (`ALLOW_OWNER`), Admin nein (kein `ALLOW_PRIVILEGED`, `rs_access_rights.c`), gleiche PID nein (Default-PID-Policy
+   nur `DUP_OBJECT`, `sharing.c` `serverInitGlobalSharePolicies`), sonst nur über eine Share-Policy mit Bit 2
+   (`NV_ESC_RM_SHARE` oder 0xd04). **Offen:** wie libcuda/`libcudadebugger` `DEBUG` teilt (Typ, Weg, Maske); ohne das
+   bricht ein stock-genauer Fix cuda-gdb/compute-sanitizer. Beleg [T] per nvdiag: Mini-CUDA-Programm unter `cuda-gdb`
+   mit `nv_ioctl_capture.so` auf dem Stock-Treiber (der Nutzer hat derzeit kein CUDA-Toolkit). Danach Fix: Rechte als
+   Maske prüfen (Dup Bit 0, Debugger Bit 2), Admin und gleiche PID kein Freibrief für `DEBUG`, Tests.
+
 ### PR-Stand upstream (nvdriver/nvdriver)
 
 | PR | Branch (Fork) | Stand |
