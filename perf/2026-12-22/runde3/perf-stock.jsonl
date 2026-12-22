@@ -1,0 +1,1 @@
+{"device": "NVIDIA GeForce RTX 4090", "torch": "2.11.0+cu128", "hbm_d2d_gbps": 865.71, "pcie_h2d_gbps": 23.34, "pcie_d2h_gbps": 23.43, "stream_triad_gbps": 831.77, "fp16_gemm_tflops": 173.02, "fp32_gemm_tflops": 53.99, "eager_launch_us": 4.79, "cuda_graph_50ops_us": 47.74, "membound_ln_gelu_ms": 2.329, "transformer_fwdbwd_ms": 5.545}

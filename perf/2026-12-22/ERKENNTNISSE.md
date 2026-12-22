@@ -82,3 +82,32 @@ Display-Manager, unter beiden Treibern.
 
 Vor Runde 2 ist der Desktop unter nvdriver abgestürzt, mit anschließendem Neustart. Es gab kein persistentes
 Kernel-Log (kein socklog), daher ist die Ursache nicht erfasst. Seither läuft `dmesg -w` in eine Datei mit.
+
+## Runde 3 (`runde3/`): Einzelläufe und CE-Probe
+
+- Stock, 1 Lauf (`perf-stock.jsonl`): D2D 865,7 GB/s, FP16 173,0 TFLOPS, Transformer 5,545 ms.
+- nvdriver, 2 Läufe nach frischem Laden (`perf-nvdriver.jsonl`): D2D 829,8 / 843,6 GB/s, FP16 153,0 / 154,0 TFLOPS,
+  Transformer 6,541 / 6,526 ms.
+- **FP16 und Transformer** sind damit in allen 6 nvdriver-Läufen gleich schlecht, ab dem ersten Lauf: ein fester
+  Effekt.
+- **D2D** bricht diesmal auch im zweiten Lauf nicht ein. Der Abfall auf ~766 GB/s (R2, Läufe 2 und 3) tritt also
+  nur zeitweise auf. Mit einer festen Zuordnung ist das kaum vereinbar.
+- **CE-Probe unter nvdriver** (`ce-nvdriver-nach-lauf2.json`):
+
+  | LCE | PCE-Maske | Caps |
+  |---|---|---|
+  | COPY0 | 0x20 | e303 |
+  | COPY1 | 0x10 | e303 |
+  | COPY2 | 0x10 | e203 |
+  | COPY3 | 0x20 | e203 |
+  | COPY4–7 | 0x0c, 0x30, 0x40, 0x80 | NOT_SUPPORTED |
+  | COPY8–9 | NOT_SUPPORTED | NOT_SUPPORTED |
+  | COPY10–19 | INVALID_ARGUMENT | NOT_SUPPORTED |
+
+  `GET_ALL_CAPS` meldet `present` = 0xf.
+  - Die Masken von COPY4–7 sind genau die Einträge 4–7 der festen GV100-Tabelle in
+    `src/nvidia/src/rmapi/ctrl_ext3.rs:911`.
+  - `0x2080_2a02` wird in nvidia_rs lokal beantwortet (`rmapi/gpu.rs:13651`, `CeState::Loaded`, sonst der
+    Fallback in `ctrl_ext3.rs`). Diese Werte stammen also nicht von GSP-RM.
+  - Unter nvdriver sieht CUDA für COPY4–7 Volta-Werte, obwohl diese LCEs laut `present` gar nicht existieren.
+  - Die Stock-Probe mit der korrigierten Version fehlt noch; erst dann ist klar, was Stock hier liefert.
