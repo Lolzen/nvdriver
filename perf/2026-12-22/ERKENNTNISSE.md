@@ -188,3 +188,29 @@ FP32-GEMM zur Kontrolle: 51,5 gegen 50,0 TFLOPS, 21,9 gegen 21,4 TFLOPS pro GHz,
   Latenz hinter seiner langsameren Rechnung. Unbelegt.
 - Test dafür: FP16-GEMM über mehrere Größen (kleine Matrizen passen in die TLB-Abdeckung, dann müsste die Lücke
   verschwinden) und ein Zugriffsmuster mit festen Sprüngen von 64 KiB und 2 MiB über einen großen Puffer.
+
+## nvdiag 33 (`nvdiag33/`): Seitengröße/TLB, Desktop
+
+| FP16-GEMM n | 1024 | 2048 | 4096 | 6144 | 8192 | 12288 | 16384 |
+|---|---|---|---|---|---|---|---|
+| Stock TFLOPS | 119,4 | 184,2 | **235,1** | 228,4 | 164,4 | 175,9 | 181,1 |
+| nvdriver TFLOPS | 100,6 | 144,3 | **158,2** | 161,8 | 156,8 | 160,4 | 156,5 |
+| nvdriver/Stock | 0,84 | 0,78 | **0,67** | 0,71 | 0,95 | 0,91 | 0,86 |
+
+Zufällige 4-Byte-Zugriffe über 128 MiB bis 8 GiB: nvdriver/Stock 0,89–1,01, also gleich oder nvdriver schneller.
+Bis 64 MiB (L2) streuen die Werte (1,05–1,32), sind aber zu klein für eine Aussage (0,01–0,06 ns).
+
+- **Die TLB-These ist widerlegt.** Zugriffe weit über die TLB-Abdeckung hinaus sind gleich schnell, und die Lücke ist
+  nicht bei großen, sondern bei mittleren Matrizen am größten.
+- **nvdriver hat eine feste Obergrenze von etwa 160 TFLOPS** für jedes n ab 4096. Stock erreicht bei kurzen Läufen
+  bis 235 TFLOPS (4096 und 6144: die Matrizen passen weitgehend in den L2, der Lauf ist kurz genug für vollen Boost)
+  und fällt erst bei anhaltender Last ans Power-Limit (8192: 164).
+- Damit sieht es nach einer **Begrenzung des Tensor-Core-Durchsatzes pro Takt** aus, unabhängig von Speicher und
+  Leistung. Unter nvdiag 32 lag nvdriver bei 56 TFLOPS/GHz, und 2,775 GHz × 57 ergibt ≈ 158, genau die
+  Obergrenze. Stock schafft bei kurzen Läufen ≈ 85 TFLOPS/GHz.
+- In nvdiag 32 war unter nvdriver während der FP16-Phase zeitweise zusätzlich der Drosselgrund 0x400 aktiv (51 von
+  146 Proben), unter Stock nie. Laut `smi -q` ist das wahrscheinlich „Reliability“. Ob es mit der Grenze
+  zusammenhängt, ist offen.
+- Nächster Schritt: den tatsächlichen SM-Takt während der Tensor-Last *im Kernel* messen (`clock64` gegen
+  `%globaltimer`), statt den gemeldeten Takt zu nehmen. Ist der effektive Takt niedriger als gemeldet, wird
+  unsichtbar gedrosselt. Ist er gleich, ist die Tensor-Ausführung selbst begrenzt.
