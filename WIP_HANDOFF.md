@@ -46,6 +46,35 @@ Beide Punkte bauen auf #1206 (rm-share, Will Sparks) auf: erst nach dessen Merge
    mit `nv_ioctl_capture.so` auf dem Stock-Treiber (der Nutzer hat derzeit kein CUDA-Toolkit). Danach Fix: Rechte als
    Maske prüfen (Dup Bit 0, Debugger Bit 2), Admin und gleiche PID kein Freibrief für `DEBUG`, Tests.
 
+### Zurückgestellt bis der Plan bis auf Kleinigkeiten gemergt ist (Nutzer, 2026-12-22)
+
+**`GR_GET_CTX_BUFFER_SIZE` (0x20801218): Recherche und Entscheidung zurückgestellt.** Grund des Nutzers: großes
+Unterfangen, zwei Baustellen sind bereits offen. Stand der Recherche, damit beim Wiederaufnehmen nichts neu entsteht:
+
+- Befund [O] (nvdiag 37, `nvrs-capdecode.py`): Stock 615 meldet pro CUDA-Kanal 44.146.688 B, nvidia_rs 39.890.944 B
+  (−0x40F000), bei allen 8 Aufrufen gleich. Die Eingangswerte sind identisch: `FIFO_GET_ENGINE_CONTEXT_PROPERTIES`
+  (0x801707) liefert unter beiden Treibern dieselbe Größe und Ausrichtung für alle 26 Puffer-Typen (nvdiag 39).
+- nvidia_rs (`kernel/gsp_route.rs`, `0x2080_1218` → `objs::channel_info`): MAIN/PM/PATCH auf 4 KiB gerundet plus
+  globale IDs 3, 4, 5, 6, 9, 10, 11, einfach summiert.
+- Stock (OGKM 615): `subdeviceCtrlCmdKGrGetCtxBufferSize_IMPL` (`kernel_graphics.c`) sortiert die Puffer aus
+  `kgrctxGetCtxBuffers` (MAIN, PATCH, PM nur falls angelegt, jeder angelegte globale Puffer) nach Ausrichtung und
+  zählt die Ausrichtung bei jedem Wechsel einmal dazu. Pro Puffer zählt er `align_up(ActualSize, Ausrichtung)`, die
+  Ausrichtung ist `align_up(memdesc Alignment, Seitengröße)` (`kgrctxFillCtxBufferInfo`).
+  - Globale Puffer: Ohne MIG gibt es keinen GR-Pufferpool (`kgraphicsInitCtxBufPool` nur aus
+    `kernel_mig_manager.c:7396`). Die Seitengröße ist dann die Vorgabe aus `memmgrSetMemDescPageSize_GM107`: 2 MiB
+    bei Größe ≥ 2 MiB und 2 MiB-ausgerichteter physischer Adresse, sonst 64 KiB bei Größe ≥ 64 KiB (oder
+    komprimierbarer Art) und 64 KiB-Ausrichtung, sonst 4 KiB. **Sie hängt also von der Platzierung durch PMA ab.**
+  - MAIN/PATCH kommen aus dem TSG-Pufferpool (`kernel_channel_group_api.c:258`, Bare-Metal, nicht-interne Clients):
+    Seitenvergabe über `ctxBufPoolGetSizeAndPageSize` → `memmgrAllocDetermineAlignment`, **nicht zu Ende verfolgt**.
+- Modellsuche: Mit 4 KiB für alle Puffer passt keine Auswahl. Genau eine Klasse trifft 44.146.688: MAIN mit 2 MiB,
+  PATCH mit 64 KiB, PM angelegt mit 4 KiB, globale Puffer mit 64 KiB, zwei Priv-Access-Maps, FECS-Event und
+  GFXP-Kontrollblock. Das passt zur Zahl, ist aber nicht hergeleitet.
+- Offen: Seitenvergabe des TSG-Pools; legt Stock für CUDA einen PM-Puffer an; welche globalen Puffer gezählt werden
+  (FECS-Event, GFXP-Kontrollblock, dritte Priv-Access-Map).
+- Kern der Entscheidung: Weil die Seitengröße von der physischen Platzierung abhängt, ist Gleichheit im **Wert** nicht
+  erreichbar, nur in der **Regel**. Optionen: Regel-Parität umsetzen (mehrere Stunden REA plus Umbau) oder als
+  bekannte Abweichung SD-33 in `docs/STOCK_DIVERGENCES.md` dokumentieren. Kein bekannter Einfluss auf die Leistung.
+
 ### PR-Stand upstream (nvdriver/nvdriver)
 
 | PR | Branch (Fork) | Stand |
