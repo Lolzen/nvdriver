@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""nvrs-ce-probe: read-only copy-engine map of GPU 0 under whichever driver is loaded, one JSON object on stdout.
+
+For each copy engine COPY0..COPY19 (NV2080_ENGINE_TYPE_COPY0 = 9) it asks NV2080_CTRL_CMD_CE_GET_CE_PCE_MASK
+(0x20802a02, 8 B: ceEngineType, pceMask) and NV2080_CTRL_CMD_CE_GET_CAPS_V2 (0x20802a03, 8 B: ceEngineType,
+capsTbl[2] + padding); then NV2080_CTRL_CMD_CE_GET_ALL_CAPS (0x20802a0a, 136 B) once. Only controls that read state, on a
+client of its own that it frees again: what nvidia-smi does too. Layouts: OGKM 615.71.09 ctrl2080ce.h.
+
+    python3 nvrs-ce-probe.py > ~/ce-$(lsmod | grep -q '^nvidia_rs' && echo nvdriver || echo stock).json
+"""
+import fcntl, json, os, struct, sys
+
+def iowr(nr, size):
+    return (3 << 30) | (size << 16) | (ord('F') << 8) | nr
+
+ESC_FREE, ESC_CONTROL, ESC_ALLOC = 0x29, 0x2a, 0x2b
+NVOS64, NVOS54, NVOS00 = "<IIIIQQIIII", "<IIIIQII", "<IIII"
+
+def ioctl(fd, nr, fmt, *vals):
+    buf = bytearray(struct.pack(fmt, *vals))
+    fcntl.ioctl(fd, iowr(nr, len(buf)), buf, True)
+    return struct.unpack(fmt, buf)
+
+def alloc(fd, root, parent, new, cls, params=b""):
+    p = bytearray(params) if params else None
+    addr = 0
+    if p is not None:
+        import ctypes
+        cbuf = (ctypes.c_char * len(p)).from_buffer(p)
+        addr = ctypes.addressof(cbuf)
+    r = ioctl(fd, ESC_ALLOC, NVOS64, root, parent, new, cls, addr, 0, len(p) if p else 0, 0, 0, 0)
+    return r[8], r[2]
+
+def control(fd, client, obj, cmd, params):
+    import ctypes
+    p = bytearray(params)
+    cbuf = (ctypes.c_char * len(p)).from_buffer(p)
+    r = ioctl(fd, ESC_CONTROL, NVOS54, client, obj, cmd, 0, ctypes.addressof(cbuf), len(p), 0)
+    del cbuf
+    return r[6], bytes(p)
+
+def main():
+    out = {"driver": "nvidia_rs" if os.path.exists("/sys/module/nvidia_rs") else "stock"}
+    fd = os.open("/dev/nvidiactl", os.O_RDWR)
+    st, client = alloc(fd, 0, 0, 0, 0)
+    if st:
+        sys.exit(f"client alloc status {st:#x}")
+    try:
+        st, ids = control(fd, client, client, 0x214, b"\xff" * 384)
+        gpu = struct.unpack_from("<I", ids)[0]
+        out["gpu_ids_status"] = st
+        att = bytearray(b"\xff" * 132); struct.pack_into("<I", att, 0, gpu); struct.pack_into("<I", att, 128, 0)
+        st, _ = control(fd, client, client, 0x215, bytes(att))
+        out["attach_status"] = st
+        dev, sub = 0x10001, 0x20001
+        st, _ = alloc(fd, client, client, dev, 0x80, bytes(56))
+        out["device_status"] = st
+        st, _ = alloc(fd, client, dev, sub, 0x2080, bytes(4))
+        out["subdevice_status"] = st
+        if st:
+            print(json.dumps(out, indent=1)); return
+        ces = {}
+        for i in range(20):
+            e = {}
+            st, p = control(fd, client, sub, 0x20802a02, struct.pack("<II", 9 + i, 0))
+            e["pce_mask_status"] = st
+            if st == 0:
+                e["pce_mask"] = hex(struct.unpack_from("<I", p, 4)[0])
+            st, p = control(fd, client, sub, 0x20802a03, struct.pack("<I", 9 + i) + bytes(4))
+            e["caps_status"] = st
+            if st == 0:
+                e["caps"] = p[4:6].hex()
+            ces[f"COPY{i}"] = e
+        out["ce"] = ces
+        st, p = control(fd, client, sub, 0x20802a0a, bytes(136))
+        out["all_caps_status"] = st
+        if st == 0:
+            out["all_caps"] = p.hex()
+    finally:
+        ioctl(fd, ESC_FREE, NVOS00, client, 0, client, 0)
+        os.close(fd)
+    print(json.dumps(out, indent=1))
+
+main()
