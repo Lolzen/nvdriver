@@ -144,3 +144,21 @@ Kernel-Log (kein socklog), daher ist die Ursache nicht erfasst. Seither läuft `
 - Damit bleibt die Ursache im Compute-Pfad selbst. Nächster Schritt: prüfen, ob cuBLAS und PyTorch unter beiden
   Treibern dieselben Kernels wählen (`torch.profiler`, Kernel-Namen und -Zeiten). Sind es dieselben Kernels und sie
   laufen langsamer, liegt es an der Kontext- und Hardware-Konfiguration; sind es andere, an der Heuristik.
+
+## nvdiag 31 (`nvdiag31/`): Kernel-Profil, Desktop
+
+`vergleich.md` im nvdriver-Ordner. Die Chrome-Traces sind nicht eingecheckt, `kprof.json` enthält ihre Auswertung.
+
+- **Dieselben Kernels mit denselben Startparametern** (Grid, Block, Register, Shared Memory, Occupancy) unter
+  beiden Treibern, in jeder Messung. cuBLAS und PyTorch wählen also nicht anders; die Heuristik ist ausgeschlossen.
+- **Tensor-Core-Kernels laufen unter nvdriver langsamer, sonst nichts:**
+  - FP16 GEMM `ampere_fp16_s16816gemm_fp16_128x64_ldg8_f2f_nn`: 6209 → 6850 µs (×1,10).
+  - Transformer: alle HMMA-GEMMs (`s1688`/`s16816`) ×1,14–1,36, FlashAttention fwd/bwd ×1,29–1,35.
+    Einzelne kleine Kernels sind stärker betroffen: `flash_bwd_dot_do_o` ×1,70, `GammaBetaBackward` ×1,69.
+  - SIMT-FP32-GEMM (`cutlass_80_simt_sgemm`) ×0,96, elementweise Kernels ×0,77–1,04: gleich oder schneller.
+- Damit liegt die Ursache bei gleicher Kernel-Auswahl in der Ausführung auf der GPU, und sie trifft
+  Tensor-Core-Arbeit. Der 1-s-Takt sieht gleich aus. Auch die Drosselzähler erklären es nicht: Nach den
+  tty-Läufen stehen bei Stock mehr Mikrosekunden „SW Power Capping“ (1,99 s) als bei nvdriver (1,45 s).
+- Nächster Schritt: anhaltende FP16-Last über mehrere Sekunden mit 100-ms-Abtastung von Takt, Leistung und
+  Drosselgründen, unter beiden Treibern. Dabei wird geklärt, ob nvdriver unter Tensor-Last bei gleichem gemeldetem
+  Takt weniger leistet (Durchsatz pro Takt) oder der Takt kurzzeitig einbricht.

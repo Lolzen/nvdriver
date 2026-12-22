@@ -1,0 +1,508 @@
+{
+ "device": "NVIDIA GeForce RTX 4090",
+ "torch": "2.11.0+cu128",
+ "cuda": "12.8",
+ "cublas_env": {
+  "CUBLAS_LOGINFO_DBG": "1",
+  "CUBLAS_LOGDEST_DBG": "~/nvrs-diag31-stock-desk/cublas.log",
+  "CUBLASLT_LOG_LEVEL": "2",
+  "CUBLASLT_LOG_FILE": "~/nvrs-diag31-stock-desk/cublaslt.log"
+ },
+ "workloads": {
+  "fp16_gemm": {
+   "wall_ms_per_iter": 6.6036,
+   "kernels": {
+    "ampere_fp16_s16816gemm_fp16_128x64_ldg8_f2f_nn": {
+     "count": 10,
+     "total_us": 62094.023,
+     "args": {
+      "grid": [
+       64,
+       128,
+       1
+      ],
+      "block": [
+       64,
+       1,
+       1
+      ],
+      "registers per thread": 213,
+      "shared memory": 24576,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 6209.402
+    }
+   }
+  },
+  "fp32_gemm": {
+   "wall_ms_per_iter": 19.7526,
+   "kernels": {
+    "void cutlass::Kernel2<cutlass_80_simt_sgemm_256x128_8x4_nn_align1>(cutlass_80_simt_sgemm_256x128_8x4_nn_align1::Params)": {
+     "count": 10,
+     "total_us": 202530.331,
+     "args": {
+      "grid": [
+       512,
+       4,
+       1
+      ],
+      "block": [
+       256,
+       1,
+       1
+      ],
+      "registers per thread": 202,
+      "shared memory": 49152,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 20253.033
+    }
+   }
+  },
+  "transformer": {
+   "wall_ms_per_iter": 5.616,
+   "kernels": {
+    "void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{lambda()#3}::operator()() const::{lambda()#10}::operator()() const::{lambda(c10::Half)#1}>(at::TensorIteratorBase&, at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{lambda()#3}::operator()() const::{lambda()#10}::operator()() const::{lambda(c10::Half)#1} const&)::{lambda(int)#1}>(int, at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{lambda()#3}::operator()() const::{lambda()#10}::operator()() const::{lambda(c10::Half)#1}>(at::TensorIteratorBase&, at::native::direct_copy_kernel_cuda(at::TensorIteratorBase&)::{lambda()#3}::operator()() const::{lambda()#10}::operator()() const::{lambda(c10::Half)#1} const&)::{lambda(int)#1})": {
+     "count": 70,
+     "total_us": 2640.322,
+     "args": {
+      "grid": [
+       16384,
+       1,
+       1
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 16,
+      "shared memory": 0,
+      "est. achieved occupancy %": 100
+     },
+     "mean_us": 37.719
+    },
+    "ampere_fp16_s16816gemm_fp16_128x64_ldg8_f2f_tn": {
+     "count": 10,
+     "total_us": 2776.713,
+     "args": {
+      "grid": [
+       24,
+       128,
+       1
+      ],
+      "block": [
+       64,
+       1,
+       1
+      ],
+      "registers per thread": 210,
+      "shared memory": 24576,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 277.671
+    },
+    "void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<c10::Half> >(at::TensorIteratorBase&, at::native::CUDAFunctor_add<c10::Half> const&)::{lambda(int)#1}>(int, at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<c10::Half> >(at::TensorIteratorBase&, at::native::CUDAFunctor_add<c10::Half> const&)::{lambda(int)#1})": {
+     "count": 30,
+     "total_us": 2177.814,
+     "args": {
+      "grid": [
+       49152,
+       1,
+       1
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 16,
+      "shared memory": 0,
+      "est. achieved occupancy %": 100
+     },
+     "mean_us": 72.594
+    },
+    "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<64, 128, 128, 4, false, false, cutlass::half_t, Flash_kernel_traits<64, 128, 128, 4, cutlass::half_t> >, false, false, false, false, true, true, false, false>(pytorch_flash::Flash_fwd_params)": {
+     "count": 10,
+     "total_us": 874.037,
+     "args": {
+      "grid": [
+       4,
+       16,
+       16
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 255,
+      "shared memory": 49152,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 87.404
+    },
+    "ampere_fp16_s1688gemm_fp16_128x128_ldg8_relu_f2f_stages_32x1_tn": {
+     "count": 30,
+     "total_us": 7756.838,
+     "args": {
+      "grid": [
+       8,
+       64,
+       1
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 240,
+      "shared memory": 32768,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 258.561
+    },
+    "void at::native::(anonymous namespace)::vectorized_layer_norm_kernel<c10::Half, float, false>(int, float, c10::Half const*, c10::Half const*, c10::Half const*, float*, float*, c10::Half*)": {
+     "count": 20,
+     "total_us": 327.626,
+     "args": {
+      "grid": [
+       8192,
+       1,
+       1
+      ],
+      "block": [
+       32,
+       4,
+       1
+      ],
+      "registers per thread": 30,
+      "shared memory": 24,
+      "est. achieved occupancy %": 100
+     },
+     "mean_us": 16.381
+    },
+    "void at::native::vectorized_elementwise_kernel<4, at::native::(anonymous namespace)::launch_clamp_scalar(at::TensorIteratorBase&, c10::Scalar, c10::Scalar, at::native::detail::ClampLimits)::{lambda()#1}::operator()() const::{lambda()#8}::operator()() const::{lambda(c10::Half)#1}, std::array<char*, 2ul> >(int, at::native::(anonymous namespace)::launch_clamp_scalar(at::TensorIteratorBase&, c10::Scalar, c10::Scalar, at::native::detail::ClampLimits)::{lambda()#1}::operator()() const::{lambda()#8}::operator()() const::{lambda(c10::Half)#1}, std::array<char*, 2ul>)": {
+     "count": 10,
+     "total_us": 1622.795,
+     "args": {
+      "grid": [
+       32768,
+       1,
+       1
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 24,
+      "shared memory": 0,
+      "est. achieved occupancy %": 100
+     },
+     "mean_us": 162.28
+    },
+    "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctor_add<c10::Half>, std::array<char*, 3ul> >(int, at::native::CUDAFunctor_add<c10::Half>, std::array<char*, 3ul>)": {
+     "count": 40,
+     "total_us": 3732.957,
+     "args": {
+      "grid": [
+       8192,
+       1,
+       1
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 37,
+      "shared memory": 0,
+      "est. achieved occupancy %": 100
+     },
+     "mean_us": 93.324
+    },
+    "void at::native::reduce_kernel<512, 1, at::native::ReduceOp<c10::Half, at::native::func_wrapper_t<c10::Half, at::native::sum_functor<c10::Half, float, c10::Half>::operator()(at::TensorIterator&)::{lambda(float, float)#1}>, unsigned int, c10::Half, 4, 8> >(at::native::ReduceOp<c10::Half, at::native::func_wrapper_t<c10::Half, at::native::sum_functor<c10::Half, float, c10::Half>::operator()(at::TensorIterator&)::{lambda(float, float)#1}>, unsigned int, c10::Half, 4, 8>)": {
+     "count": 10,
+     "total_us": 72.449,
+     "args": {
+      "grid": [
+       1,
+       384,
+       1
+      ],
+      "block": [
+       512,
+       1,
+       1
+      ],
+      "registers per thread": 30,
+      "shared memory": 2064,
+      "est. achieved occupancy %": 100
+     },
+     "mean_us": 7.245
+    },
+    "void at::native::vectorized_elementwise_kernel<4, at::native::FillFunctor<c10::Half>, std::array<char*, 1ul> >(int, at::native::FillFunctor<c10::Half>, std::array<char*, 1ul>)": {
+     "count": 40,
+     "total_us": 1551.207,
+     "args": {
+      "grid": [
+       1,
+       1,
+       1
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 16,
+      "shared memory": 0,
+      "est. achieved occupancy %": 0
+     },
+     "mean_us": 38.78
+    },
+    "void at::native::(anonymous namespace)::layer_norm_grad_input_kernel_vectorized<c10::Half, float, false>(c10::Half const*, c10::Half const*, float const*, float const*, c10::Half const*, c10::Half*, int)": {
+     "count": 20,
+     "total_us": 361.036,
+     "args": {
+      "grid": [
+       8192,
+       1,
+       1
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 40,
+      "shared memory": 16,
+      "est. achieved occupancy %": 100
+     },
+     "mean_us": 18.052
+    },
+    "void at::native::(anonymous namespace)::GammaBetaBackwardCUDAKernelTemplate<c10::Half, float, 32u, 32u, 256u, false, true, false>(long, long, c10::Half const*, c10::Half const*, float const*, float const*, c10::Half*, c10::Half*)": {
+     "count": 20,
+     "total_us": 548.238,
+     "args": {
+      "grid": [
+       32,
+       1,
+       1
+      ],
+      "block": [
+       32,
+       32,
+       1
+      ],
+      "registers per thread": 48,
+      "shared memory": 8448,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 27.412
+    },
+    "ampere_fp16_s16816gemm_fp16_128x64_ldg8_f2f_nn": {
+     "count": 10,
+     "total_us": 3266.613,
+     "args": {
+      "grid": [
+       32,
+       128,
+       1
+      ],
+      "block": [
+       64,
+       1,
+       1
+      ],
+      "registers per thread": 213,
+      "shared memory": 24576,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 326.661
+    },
+    "ampere_fp16_s1688gemm_fp16_128x128_ldg8_f2f_stages_32x1_nt": {
+     "count": 20,
+     "total_us": 6876.177,
+     "args": {
+      "grid": [
+       32,
+       8,
+       5
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 234,
+      "shared memory": 32768,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 343.809
+    },
+    "void at::native::reduce_kernel<128, 4, at::native::ReduceOp<c10::Half, at::native::func_wrapper_t<c10::Half, at::native::sum_functor<c10::Half, float, c10::Half>::operator()(at::TensorIterator&)::{lambda(float, float)#1}>, unsigned int, c10::Half, 4, 8> >(at::native::ReduceOp<c10::Half, at::native::func_wrapper_t<c10::Half, at::native::sum_functor<c10::Half, float, c10::Half>::operator()(at::TensorIterator&)::{lambda(float, float)#1}>, unsigned int, c10::Half, 4, 8>)": {
+     "count": 40,
+     "total_us": 1137.408,
+     "args": {
+      "grid": [
+       8,
+       128,
+       1
+      ],
+      "block": [
+       32,
+       4,
+       1
+      ],
+      "registers per thread": 44,
+      "shared memory": 2064,
+      "est. achieved occupancy %": 67
+     },
+     "mean_us": 28.435
+    },
+    "void at::native::vectorized_elementwise_kernel<4, at::native::BinaryFunctor<c10::Half, c10::Half, c10::Half, at::native::(anonymous namespace)::threshold_kernel_impl<c10::Half>(at::TensorIteratorBase&, c10::Half, c10::Half)::{lambda(c10::Half, c10::Half)#1}>, std::array<char*, 3ul> >(int, at::native::BinaryFunctor<c10::Half, c10::Half, c10::Half, at::native::(anonymous namespace)::threshold_kernel_impl<c10::Half>(at::TensorIteratorBase&, c10::Half, c10::Half)::{lambda(c10::Half, c10::Half)#1}>, std::array<char*, 3ul>)": {
+     "count": 10,
+     "total_us": 1915.183,
+     "args": {
+      "grid": [
+       32768,
+       1,
+       1
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 38,
+      "shared memory": 0,
+      "est. achieved occupancy %": 100
+     },
+     "mean_us": 191.518
+    },
+    "void cutlass::Kernel2<cutlass_80_tensorop_f16_s16816gemm_relu_f16_64x64_32x6_nn_align8>(cutlass_80_tensorop_f16_s16816gemm_relu_f16_64x64_32x6_nn_align8::Params)": {
+     "count": 10,
+     "total_us": 4514.996,
+     "args": {
+      "grid": [
+       1024,
+       2,
+       1
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 96,
+      "shared memory": 49152,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 451.5
+    },
+    "ampere_fp16_s1688gemm_fp16_256x64_ldg8_f2f_nn": {
+     "count": 20,
+     "total_us": 3175.313,
+     "args": {
+      "grid": [
+       4,
+       128,
+       1
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 234,
+      "shared memory": 40960,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 158.766
+    },
+    "ampere_fp16_s1688gemm_fp16_64x128_sliced1x2_ldg8_f2f_nt": {
+     "count": 20,
+     "total_us": 3292.215,
+     "args": {
+      "grid": [
+       16,
+       8,
+       2
+      ],
+      "block": [
+       128,
+       1,
+       1
+      ],
+      "registers per thread": 226,
+      "shared memory": 32768,
+      "est. achieved occupancy %": 17
+     },
+     "mean_us": 164.611
+    },
+    "void pytorch_flash::flash_bwd_dot_do_o_kernel<true, Flash_bwd_kernel_traits<64, 64, 128, 8, 2, 4, 4, true, false, cutlass::half_t, Flash_kernel_traits<64, 64, 128, 8, cutlass::half_t> > >(pytorch_flash::Flash_bwd_params)": {
+     "count": 10,
+     "total_us": 355.656,
+     "args": {
+      "grid": [
+       8,
+       16,
+       16
+      ],
+      "block": [
+       256,
+       1,
+       1
+      ],
+      "registers per thread": 36,
+      "shared memory": 0,
+      "est. achieved occupancy %": 100
+     },
+     "mean_us": 35.566
+    },
+    "void pytorch_flash::flash_bwd_dq_dk_dv_loop_seqk_parallel_kernel<Flash_bwd_kernel_traits<64, 64, 128, 8, 2, 4, 4, true, false, cutlass::half_t, Flash_kernel_traits<64, 64, 128, 8, cutlass::half_t> >, false, false, false, false, true, true, false>(pytorch_flash::Flash_bwd_params)": {
+     "count": 10,
+     "total_us": 2584.736,
+     "args": {
+      "grid": [
+       4,
+       16,
+       16
+      ],
+      "block": [
+       256,
+       1,
+       1
+      ],
+      "registers per thread": 255,
+      "shared memory": 73728,
+      "est. achieved occupancy %": 0
+     },
+     "mean_us": 258.474
+    },
+    "void pytorch_flash::flash_bwd_convert_dq_kernel<Flash_bwd_kernel_traits<64, 64, 128, 8, 2, 4, 4, true, false, cutlass::half_t, Flash_kernel_traits<64, 64, 128, 8, cutlass::half_t> > >(pytorch_flash::Flash_bwd_params, int)": {
+     "count": 10,
+     "total_us": 342.57,
+     "args": {
+      "grid": [
+       8,
+       16,
+       16
+      ],
+      "block": [
+       256,
+       1,
+       1
+      ],
+      "registers per thread": 40,
+      "shared memory": 8192,
+      "est. achieved occupancy %": 100
+     },
+     "mean_us": 34.257
+    }
+   }
+  }
+ }
+}
