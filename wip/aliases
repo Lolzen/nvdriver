@@ -111,4 +111,8 @@ alias nv1='sudo bash "$NVDIAG" 1'
 alias nv2='sudo bash "$NVDIAG" 2'
 alias nvcheck='cat /sys/module/nvidia/initstate'
 alias nvstartx='nv1 && nvstart'
+# wie nvstartx, aber GSP-RM bekommt die Registry wie unter Stock: ohne RMDynBar1P2PEnable/RMDisableFeatureDisablement/
+# RMForceP2PType (dyn_bar1_p2p=0) und ohne RMRestrictProfilingToAdminUsers=0 (unpriv_profiling=0). Prüfen:
+# cat /sys/module/nvidia_rs/parameters/{dyn_bar1_p2p,unpriv_profiling} -> N N
+alias nvstartxreg='sudo NV_RS_EXTRA_ARGS="dyn_bar1_p2p=0 unpriv_profiling=0" bash "$NVDIAG" 1 && nvstart'
 alias nvstartxl='{ nv1 && nvstart; } 2>&1 | tee ~/nvstartx.log; sleep 15; sudo dmesg > ~/nvstartx-dmesg.log'   # wie nvstartx; Ausgabe in ~/nvstartx.log, Kernel-Log (auch Konsolenmeldungen beim Laden) 15 s nach dem sddm-Start in ~/nvstartx-dmesg.log

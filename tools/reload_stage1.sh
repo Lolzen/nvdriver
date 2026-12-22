@@ -13,7 +13,8 @@
 # RS_EXTRA_ALLOWED below are taken, each as name=value with the values listed there (booleans 0, 1, Y or N; the UVM
 # fault service only its documented modes), so the load cannot fail on them: the trace switches leave the release,
 # the GPU path and the hardware the script prepared alone, the UVM pair (uvm_kchan=1 uvm_r620_faults=2) only adds
-# the UVM kernel channel and the replayable fault service after GSP-RM is up. Anything else is refused before
+# the UVM kernel channel and the replayable fault service after GSP-RM is up; dyn_bar1_p2p=0 and unpriv_profiling=0
+# only leave their keys out of GSP-RM's boot registry (as stock boots it). Anything else is refused before
 # anything is torn down.
 # Exit status: 0 the reload completed. A failure before the teardown changes nothing and exits 1. A failure after it
 # restores the removed modules and exits 1 when the stack (and a display manager that was running) is back, 2 when the
@@ -163,7 +164,8 @@ read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "${NV_RS_FORM}" "${DRIVER_VER}
 # The caller's diagnostic switches, checked now, before anything is torn down.
 # name=value pattern per switch: the booleans take 0, 1, Y or N; uvm_r620_faults only 0 (off) or 2 (register and
 # service, needs uvm_kchan=1), the modes ga10x_adapter.c documents.
-RS_EXTRA_ALLOWED=(gsp_route_trace=[01YNyn] open_trace=[01YNyn] uvm_kchan=[01YNyn] uvm_r620_faults=[02])
+RS_EXTRA_ALLOWED=(gsp_route_trace=[01YNyn] open_trace=[01YNyn] uvm_kchan=[01YNyn] uvm_r620_faults=[02]
+    dyn_bar1_p2p=[01YNyn] unpriv_profiling=[01YNyn])
 _extra_args="${NV_RS_EXTRA_ARGS:-}"
 read -r -a EXTRA_ARGS <<< "${_extra_args//$'\n'/ }"
 for _extra in "${EXTRA_ARGS[@]}"; do
