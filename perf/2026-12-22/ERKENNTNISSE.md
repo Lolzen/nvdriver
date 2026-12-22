@@ -12,8 +12,7 @@ Werkzeug: `wip/nvrs-perf.py` (master `tools/perf_bench.py` + `tools/cuda_transfe
 | `runde2/` | Report aus je 3 Läufen (Median), Taktaufzeichnung (`clocks-*.csv`, 1 s), `nvidia-smi -q -d POWER,CLOCK,PERFORMANCE`, CUDA-Geräteattribute, gefilterter Kernel-Log unter nvdriver |
 | `referenz/` | ältere Messung `reference-perf-bar256.jsonl`: andere Bedingungen, keine saubere Referenz |
 
-Die Rohdaten der Runde 2 (`perf-stock-clean.jsonl`, `perf-nvdriver-clean.jsonl`) liegen noch nicht hier; der
-Report enthält die Mediane. Aus den Attribut-Dateien ist die GPU-UUID entfernt; der Kernel-Log enthält nur die
+Rohdaten der Runde 2: `runde2/perf-stock.jsonl` und `runde2/perf-nvdriver.jsonl`, je 3 Läufe in Reihenfolge. Aus den Attribut-Dateien ist die GPU-UUID entfernt; der Kernel-Log enthält nur die
 Zeilen zu nvidia/drm, mit geschwärzten UUIDs.
 
 ## Ergebnis
@@ -55,6 +54,11 @@ Leistung relativ zu Stock (Stock = 100 %; Werte unter 100 % sind schlechter):
     PCIe-Zuordnung selbst fest.
   - Mit Objekt: der Standardeintrag von `nvLinkCeAutoConfigTable_GA100` (PCE 16→LCE 2, PCE 17→LCE 3,
     Maske 0xF).
+- **Einschränkung aus den Einzelläufen der Runde 2:** Unter nvdriver liegt D2D im ersten Lauf bei 844,7 GB/s, also
+  auf Stock-Niveau (Stock 825,7–848,0). Erst im zweiten und dritten Lauf fällt es auf 765,6 bzw. 766,6 GB/s. Eine
+  feste PCE-LCE-Zuordnung müsste in allen Läufen gleich wirken. Entweder ist die Zuordnung also nicht oder nicht
+  allein die Ursache, oder sich ändernder Zustand (Kanal-/CE-Auswahl je Kontext, Takt der Copy-Engines) spielt
+  mit. Die Probe klärt die Zuordnung; danach D2D gezielt mehrfach hintereinander messen.
 - Nächster Schritt: `wip/nvrs-ce-probe.py` unter beiden Treibern laufen lassen. Das Skript liest nur
   (`CE_GET_CE_PCE_MASK`, `CE_GET_CAPS_V2`, `CE_GET_ALL_CAPS`) und liefert Soll und Ist der Zuordnung. Wichtig:
   `rmapi/ctrl_ext3.rs:911` beantwortet `0x20802a02` mit einer festen GV100-Tabelle. Zeigt die Probe diese Werte
