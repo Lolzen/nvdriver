@@ -1120,7 +1120,15 @@ tty|reload)
     case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
     case "$RUNS" in ''|*[!0-9]*) echo "Läufe: eine Zahl"; exit 1 ;; esac
     if [ "$MODE" = tty ]; then
-        case "$(tty)" in /dev/tty[0-9]*) ;; *) echo "tty-Modus nur auf der Konsole (Strg-Alt-F2), nicht im Desktop-Terminal"; exit 1 ;; esac
+        # sudo (use_pty) gives the script a pty of its own, so `tty` says /dev/pts/N on the console too: walk the
+        # callers up to the first one on a virtual console; in a desktop terminal none is (they are all on a pts).
+        T=; Q=$$
+        while [ -n "$Q" ] && [ "$Q" -gt 1 ]; do
+            T=$(ps -o tty= -p "$Q" | tr -d ' ')
+            case "$T" in tty[0-9]*) break ;; esac
+            T=; Q=$(ps -o ppid= -p "$Q" | tr -d ' ')
+        done
+        [ -n "$T" ] || { echo "tty-Modus nur auf der Konsole (Strg-Alt-F2), nicht im Desktop-Terminal"; exit 1; }
     fi
     DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
     OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
