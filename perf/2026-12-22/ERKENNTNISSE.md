@@ -1,0 +1,80 @@
+# nvdriver vs. Stock 615.71.09: Leistungsvergleich RTX 4090 (AD102), 2026-12-22
+
+Desktop-Maschine, Void Linux, Kernel 7.3.1, X11. nvdriver = Stage 1 (nvidia_rs + Modeset-Bridge, Profil 615.71.09),
+Stock = NVIDIA 615.71.09. Beide Runden unter denselben Bedingungen: Boot, Chromium offen, Befehle ausführen.
+Werkzeug: `wip/nvrs-perf.py` (master `tools/perf_bench.py` + `tools/cuda_transfer_bench.py`).
+
+## Dateien
+
+| Ordner | Inhalt |
+|---|---|
+| `runde1/` | 6 Stock-Läufe (`perf-stock.jsonl`), 1 nvdriver-Lauf, Report |
+| `runde2/` | Report aus je 3 Läufen (Median), Taktaufzeichnung (`clocks-*.csv`, 1 s), `nvidia-smi -q -d POWER,CLOCK,PERFORMANCE`, CUDA-Geräteattribute, gefilterter Kernel-Log unter nvdriver |
+| `referenz/` | ältere Messung `reference-perf-bar256.jsonl`: andere Bedingungen, keine saubere Referenz |
+
+Die Rohdaten der Runde 2 (`perf-stock-clean.jsonl`, `perf-nvdriver-clean.jsonl`) liegen noch nicht hier; der
+Report enthält die Mediane. Aus den Attribut-Dateien ist die GPU-UUID entfernt; der Kernel-Log enthält nur die
+Zeilen zu nvidia/drm, mit geschwärzten UUIDs.
+
+## Ergebnis
+
+Leistung relativ zu Stock (Stock = 100 %; Werte unter 100 % sind schlechter):
+
+| Messwert | Runde 1 | Runde 2 | Stock-Streuung R2 | Befund |
+|---|---|---|---|---|
+| Transformer fwd+bwd | 86,1 % | 83,2 % | 98,7–100,2 % | **reproduzierbar ~16 % langsamer** |
+| FP16 GEMM | 90,8 % | 88,9 % | 98,2–100,1 % | **reproduzierbar ~10 % langsamer** |
+| D2D copy | 90,2 % | 91,9 % | 99,0–101,6 % | **reproduzierbar ~9 % langsamer** |
+| STREAM Triad | 100,9 % | 95,4 % | 98,2–100,9 % | schwankt |
+| LayerNorm+GELU | 104,0 % | 95,7 % | 99,9–100,1 % | dreht zwischen den Runden |
+| CUDA Graph | 94,1 % | 105,9 % | 99,6–103,9 % | dreht zwischen den Runden |
+| PCIe H2D / D2H | 110 / 110 % | 102 / 100 % | 93–101 % | gleich; R1-Vorsprung nicht bestätigt |
+| FP32 GEMM, Kernel-Launch | 99 / 101 % | 99 / 101 % | im Band | gleich |
+
+## Ausgeschlossen
+
+- **Takt und Power-Limit.** Unter Last bei beiden Treibern 2520–2775 MHz Grafik, 10251–10501 MHz Speicher,
+  Spitze 437 W (Stock) bzw. 453 W (nvdriver), Limit 500 W, 73–78 °C, dieselben Drosselgründe (0x4, 0x400).
+  `smi -q` ebenfalls gleich.
+- **Geräteattribute als Grund für andere cuBLAS-Kernels.** SM-Anzahl, L2 (72 MiB), Shared Memory, Takte sind
+  identisch. Abweichungen gibt es nur bei drei Attributen, siehe unten.
+- **Fehler im Kernel-Log.** Unter nvdriver keine Xid-, Oops- oder Warnmeldungen von nvidia_rs während der Läufe.
+
+## Spuren
+
+### D2D: PCE-LCE-Zuordnung (aus OGKM 615.71.09 belegt, Wirkung noch nicht gemessen)
+
+- Stock schickt beim Laden der Copy-Engines auf jeder Nicht-Tegra-GPU, auch AD10x,
+  `NV2080_CTRL_CMD_CE_UPDATE_PCE_LCE_MAPPINGS_V2` an GSP-RM: `kceStateLoad_GP100` →
+  `kceTopLevelPceLceMappingsUpdate_IMPL` (`kernel_ce.c:722`), HAL-Auswahl `g_kernel_ce_nvoc.c:342-350`.
+- nvidia_rs schickt ihn nur auf GA100 (`src/nvidia/kernel/ga10x.rs`, `ce_pce_lce_update`, `if ga100`).
+  Unter nvdriver meldet der Log `runlists COPY0, COPY1, COPY4; copy engines not exposed (mask) … 10`.
+- Offen ist, welchen Inhalt Stock auf AD102 schickt. Es gibt zwei Fälle, je nachdem, ob das KernelNvlink-Objekt
+  existiert. `kern_gpu_ad102.c` sieht es vor; `PDB_PROP_GPU_SKIP_CE_MAPPINGS_NO_NVLINK` ist auf AD102 gesetzt.
+  - Ohne Objekt: `NOT_SUPPORTED`, also eine leere Zuordnung mit `bUpdateNvlinkPceLce = 0`; GSP-RM legt die
+    PCIe-Zuordnung selbst fest.
+  - Mit Objekt: der Standardeintrag von `nvLinkCeAutoConfigTable_GA100` (PCE 16→LCE 2, PCE 17→LCE 3,
+    Maske 0xF).
+- Nächster Schritt: `wip/nvrs-ce-probe.py` unter beiden Treibern laufen lassen. Das Skript liest nur
+  (`CE_GET_CE_PCE_MASK`, `CE_GET_CAPS_V2`, `CE_GET_ALL_CAPS`) und liefert Soll und Ist der Zuordnung. Wichtig:
+  `rmapi/ctrl_ext3.rs:911` beantwortet `0x20802a02` mit einer festen GV100-Tabelle. Zeigt die Probe diese Werte
+  unter nvdriver, ist das ein eigener Fehler.
+
+### FP16 GEMM / Transformer: offen
+
+Takt, Power und Attribute sind ausgeschlossen. Die naheliegende These ist das Scheduling neben dem Desktop:
+Timeslice, Interleave-Level, Preemption. Sie ist nicht belegt. Test dafür: Läufe auf der Textkonsole ohne
+Display-Manager, unter beiden Treibern.
+
+### Attribut-Abweichungen (eigene kleine Paritätspunkte)
+
+| `CUdevice_attribute` | Stock | nvdriver | Einordnung |
+|---|---|---|---|
+| 17 `KERNEL_EXEC_TIMEOUT` | 1 | 0 | nvidia_rs meldet kein Watchdog-Limit, obwohl ein Display hängt |
+| 88 `PAGEABLE_MEMORY_ACCESS` | 1 | 0 | erwartet: HMM, kommt mit H2/H3 |
+| 113 `READ_ONLY_HOST_REGISTER_SUPPORTED` | 0 | 1 | nvidia_rs meldet eine Fähigkeit, die Stock nicht meldet |
+
+## Desktop-Absturz unter nvdriver
+
+Vor Runde 2 ist der Desktop unter nvdriver abgestürzt, mit anschließendem Neustart. Es gab kein persistentes
+Kernel-Log (kein socklog), daher ist die Ursache nicht erfasst. Seither läuft `dmesg -w` in eine Datei mit.
