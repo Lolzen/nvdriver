@@ -1,0 +1,38 @@
+[    0.000000] Command line: BOOT_IMAGE=/boot/vmlinuz-7.3.1_1 root=UUID=<uuid> ro loglevel=4 nvidia_drm.modeset=1 gpu_unlock.targets=0000:0d:00.0 quiet split_lock_detect=off
+[    0.045849] Kernel command line: BOOT_IMAGE=/boot/vmlinuz-7.3.1_1 root=UUID=<uuid> ro loglevel=4 nvidia_drm.modeset=1 gpu_unlock.targets=0000:0d:00.0 quiet split_lock_detect=off
+[    0.471153] pid_max: default: 32768 minimum: 301
+[    0.644447] ACPI: [Firmware Bug]: BIOS _OSI(Linux) query ignored
+[    0.651093] PCI: Using host bridge windows from ACPI; if necessary, use "pci=nocrs" and report a bug
+[    0.694539] iommu: Default domain type: Translated
+[    0.695115] NetLabel:  unlabeled traffic allowed by default
+[    0.713331] PCI: CLS 64 bytes, default 64
+[    0.771633] nvme nvme0: 16/0/0 default/read/poll queues
+[    0.780990] nvme nvme1: 16/0/0 default/read/poll queues
+[    0.786880] nvme nvme2: 16/0/0 default/read/poll queues
+[    1.075632] pci 0000:0d:00.0: asset request: gpu-unlock/610.43.03/gsp_ga10x.bin
+[    1.163438] pci 0000:0d:00.0: asset result: gpu-unlock/610.43.03/gsp_ga10x.bin error=0 bytes=84277400
+[    1.163443] pci 0000:0d:00.0: asset cache cleanup: gpu-unlock/610.43.03/gsp_ga10x.bin devres_released=1
+[    1.408763] pci 0000:0d:00.0: Falcon pre-reset timeout tolerated per HW bug 3419321
+[    1.519740] pci 0000:0d:00.0: Falcon pre-reset timeout tolerated per HW bug 3419321
+[    1.592777] pci 0000:0d:00.0: AD102 payload result: boot=0 halt=0 marker=0x67b00001 expected=0x67b00001 marker_ok=1 required_permissions=1 cpuctl=0x10 halted=1 debug=0xda550000 ss0=0x0 ss1=0x0
+[    2.244665] ACPI: bus type drm_connector registered
+[    2.755999] ata8.00: supports DRM functions and may not be fully accessible
+[    2.757215] ata9.00: supports DRM functions and may not be fully accessible
+[    2.758397] ata9.00: supports DRM functions and may not be fully accessible
+[    2.760885] ata8.00: supports DRM functions and may not be fully accessible
+[    3.021038] nvidia-nvlink: Nvlink Core is being initialized, major device number 235
+[    3.025273] nvidia 0000:0d:00.0: vgaarb: VGA decodes changed: olddecodes=io+mem,decodes=none:owns=none
+[    4.227679] NVRM: loading NVIDIA UNIX Open Kernel Module for x86_64  615.71.09  Release Build  (dvs-builder@U22-I3-F05-2-4)  Fri Sep  4 22:33:33 UTC 2026
+[    4.259576] nvidia-modeset: Loading NVIDIA UNIX Open Kernel Mode Setting Driver for x86_64  615.71.09  Release Build  (dvs-builder@U22-I3-F05-2-4)  Fri Sep  4 22:15:27 UTC 2026
+[    4.264105] [drm] [nvidia-drm] [GPU ID 0x00000d00] Loading driver
+[    4.521293] [drm] Initialized nvidia-drm 0.0.0 for 0000:0d:00.0 on minor 0
+[    4.521312] nvidia 0000:0d:00.0: vgaarb: deactivate vga console
+[    4.631095] fbcon: nvidia-drmdrmfb (fb0) is primary device
+[    4.747168] nvidia 0000:0d:00.0: [drm] fb0: nvidia-drmdrmfb frame buffer device
+[    5.390997] r8169 0000:08:00.0 eth1: RTL8125B, <mac>, XID 641, IRQ 158
+[    5.504960] input: HDA NVidia HDMI/DP,pcm=3 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input32
+[    5.505070] input: HDA NVidia HDMI/DP,pcm=7 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input33
+[    5.505138] input: HDA NVidia HDMI/DP,pcm=8 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input34
+[    5.506976] input: HDA NVidia HDMI/DP,pcm=9 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input35
+[    6.058969] usb 1-5.1: Warning! Unlikely big volume step count (=32767), linear volume or wrong cval->res?
+[    9.761715] bridge: filtering via arp/ip/ip6tables is no longer available by default. Update your scripts to load br_netfilter if you need this.

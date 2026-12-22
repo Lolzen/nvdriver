@@ -1,0 +1,46 @@
+{
+ "idle": {
+  "probes": 20,
+  "effective_mhz_median": 2609.4,
+  "effective_mhz_min": 2608.7,
+  "effective_mhz_max": 2609.7,
+  "reported_mhz_median": 2610.0,
+  "effective_over_reported": 1.0,
+  "tflops": null,
+  "tflops_per_effective_ghz": null,
+  "sms_seen": 1,
+  "reasons": {
+   "0x0000000000000000": 8
+  }
+ },
+ "fp16_gemm": {
+  "probes": 183,
+  "effective_mhz_median": 2563.5,
+  "effective_mhz_min": 2510.1,
+  "effective_mhz_max": 2667.5,
+  "reported_mhz_median": 2565.0,
+  "effective_over_reported": 0.999,
+  "tflops": 160.44,
+  "tflops_per_effective_ghz": 62.59,
+  "sms_seen": 6,
+  "reasons": {
+   "0x0000000000000000": 3,
+   "0x0000000000000004": 91
+  }
+ },
+ "fp32_gemm": {
+  "probes": 60,
+  "effective_mhz_median": 2353.2,
+  "effective_mhz_min": 2294.3,
+  "effective_mhz_max": 2562.5,
+  "reported_mhz_median": 2355.0,
+  "effective_over_reported": 0.999,
+  "tflops": 52.43,
+  "tflops_per_effective_ghz": 22.28,
+  "sms_seen": 1,
+  "reasons": {
+   "0x0000000000000004": 9,
+   "0x0000000000000020": 88
+  }
+ }
+}

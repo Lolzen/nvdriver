@@ -214,3 +214,51 @@ Bis 64 MiB (L2) streuen die Werte (1,05–1,32), sind aber zu klein für eine Au
 - Nächster Schritt: den tatsächlichen SM-Takt während der Tensor-Last *im Kernel* messen (`clock64` gegen
   `%globaltimer`), statt den gemeldeten Takt zu nehmen. Ist der effektive Takt niedriger als gemeldet, wird
   unsichtbar gedrosselt. Ist er gleich, ist die Tensor-Ausführung selbst begrenzt.
+
+## nvdiag 36 (`nvdiag36/`): alle Thesentests in einem Durchgang, Desktop (nvdriver zuerst, dann Stock)
+
+`zusammenfassung.md` im Stock-Ordner enthält alle Vergleiche. Das `rc=1` für Fall 34 und 35 im nvdriver-Durchgang
+war kein Fehler: Die letzte Zeile dieser Fälle meldete „falsch“, solange kein Vergleich vorlag (seither behoben).
+
+### Fall 34: SM-Takt im Kernel gemessen
+
+| Phase | effektiv Stock | effektiv nvdriver | effektiv/gemeldet | TFLOPS je effektivem GHz S / N |
+|---|---|---|---|---|
+| Leerlauf | 2609 MHz | 2610 MHz | 1,000 / 1,000 | – |
+| FP16-Last | 2564 MHz | 2639 MHz | 0,999 / 0,999 | 62,6 / **56,7** |
+| FP32-Last | 2353 MHz | 2339 MHz | 0,999 / 0,999 | 22,3 / 21,4 |
+
+**Es wird nicht unsichtbar gedrosselt.** Der effektive Takt entspricht in jeder Phase und bei beiden Treibern dem
+gemeldeten. Damit ist die Tensor-Arbeit selbst begrenzt.
+Nebenbefund: Unter FP16-Last lief die Probe mit hoher Priorität unter Stock auf 6 verschiedenen SMs, unter
+nvdriver auf 63. Die Kernels landen also anders auf den SMs (Priorität/Preemption?).
+
+### Fall 35: Durchsatz je Präzision
+
+| Präzision | n=4096 S / N | Verhältnis | n=8192 S / N | Verhältnis |
+|---|---|---|---|---|
+| FP16, FP16-Reduktion | 253,3 / 144,3 | **0,57** | 173,7 / 151,9 | 0,87 |
+| FP16, FP32-Reduktion | 134,8 / 136,0 | 1,01 | 174,1 / 149,6 | 0,86 |
+| BF16 | 146,7 / 140,4 | 0,96 | 183,7 / 153,7 | 0,84 |
+| TF32 | 151,0 / 78,0 | **0,52** | 145,4 / 77,7 | **0,53** |
+| FP8 e4m3 | 458,9 / 283,5 | **0,62** | 513,5 / 294,3 | **0,57** |
+| INT8 | 519,9 / 492,1 | 0,95 | 540,8 / 571,4 | 1,06 |
+| FP32 (ohne Tensor-Cores) | 55,9 / 54,2 | 0,97 | 57,1 / 56,5 | 0,99 |
+
+- **TF32 und FP8 laufen unter nvdriver mit genau der halben Rate**, bei jeder Größe. FP16 mit FP16-Reduktion bei
+  kurzem Lauf ebenso (0,57). INT8 und FP32 sind gleich.
+- Die Werte unter nvdriver liegen auf den veröffentlichten GeForce-Ada-Raten (TF32 ≈ 82,6, FP8 mit
+  FP32-Akkumulation ≈ 330, FP16 mit FP32-Akkumulation ≈ 165 TFLOPS dicht). Stock liegt bei TF32 und FP8 etwa beim
+  Doppelten.
+- Ein Faktor von genau 2 ist keine Abnutzung oder Drosselung, sondern ein **Betriebsmodus**: Die Tensor-Cores
+  laufen für bestimmte Datentypen unter nvdriver in einer Halbraten-Einstellung. Diese Einstellung wird demnach
+  vom Treiber gesetzt (Kontext, Konfiguration an GSP-RM, oder eine Abfrage von CUDA, die nvdriver anders
+  beantwortet), nicht von der Hardware erzwungen.
+- Nächster Schritt: Fall 37 zeichnet auf, welche RM-Controls CUDA dabei schickt und mit welchem Status sie
+  zurückkommen. Das ist ein reiner Userspace-Mitschnitt (`tools/ioctl_capture`, LD_PRELOAD), unter beiden
+  Treibern. Gesucht ist eine Abfrage oder Einstellung, die unter nvdriver anders beantwortet wird.
+
+### Fälle 33, 31, 32: bestätigen die bisherigen Ergebnisse
+
+FP16-Obergrenze unter nvdriver ≈ 155 TFLOPS. Dieselben Kernels sind unter nvdriver um ×1,18 bis ×1,51 langsamer.
+Bei anhaltender Last sind es 56,9 gegen 65,3 TFLOPS pro GHz.

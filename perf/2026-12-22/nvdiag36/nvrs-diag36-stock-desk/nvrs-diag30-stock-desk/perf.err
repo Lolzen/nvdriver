@@ -1,0 +1,10 @@
+~/nvdriver-baseline/nvrs-ada/venv-cu128/lib/python3.14/site-packages/torch/_subclasses/functional_tensor.py:307: UserWarning: Failed to initialize NumPy: No module named 'numpy' (Triggered internally at /pytorch/torch/csrc/utils/tensor_numpy.cpp:84.)
+  cpu = _conversion_method_template(device=torch.device("cpu"))
+nvrs-perf: no stock reference, no comparison report
+~/nvdriver-baseline/nvrs-ada/venv-cu128/lib/python3.14/site-packages/torch/_subclasses/functional_tensor.py:307: UserWarning: Failed to initialize NumPy: No module named 'numpy' (Triggered internally at /pytorch/torch/csrc/utils/tensor_numpy.cpp:84.)
+  cpu = _conversion_method_template(device=torch.device("cpu"))
+nvrs-perf: no stock reference, no comparison report
+~/nvdriver-baseline/nvrs-ada/venv-cu128/lib/python3.14/site-packages/torch/_subclasses/functional_tensor.py:307: UserWarning: Failed to initialize NumPy: No module named 'numpy' (Triggered internally at /pytorch/torch/csrc/utils/tensor_numpy.cpp:84.)
+  cpu = _conversion_method_template(device=torch.device("cpu"))
+nvrs-perf: no stock reference, no comparison report
+nvrs-perf: comparison report ~/nvrs-diag30-stock-desk/report.html (stock: ~/nvrs-diag30-stock-desk/perf.jsonl)

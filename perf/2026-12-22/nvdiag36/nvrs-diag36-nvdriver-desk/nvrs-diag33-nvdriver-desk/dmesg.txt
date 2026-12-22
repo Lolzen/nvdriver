@@ -1,0 +1,118 @@
+[    0.000000] Command line: BOOT_IMAGE=/boot/vmlinuz-7.3.1_1 root=UUID=<uuid> ro loglevel=4 module_blacklist=nvidia,nvidia_uvm,nouveau modprobe.blacklist=nvidia_drm,nvidia_modeset panic=30 sysrq_always_enabled=1
+[    0.046097] Kernel command line: BOOT_IMAGE=/boot/vmlinuz-7.3.1_1 root=UUID=<uuid> ro loglevel=4 module_blacklist=nvidia,nvidia_uvm,nouveau modprobe.blacklist=nvidia_drm,nvidia_modeset panic=30 sysrq_always_enabled=1
+[    0.470820] pid_max: default: 32768 minimum: 301
+[    0.641648] ACPI: [Firmware Bug]: BIOS _OSI(Linux) query ignored
+[    0.648240] PCI: Using host bridge windows from ACPI; if necessary, use "pci=nocrs" and report a bug
+[    0.692010] iommu: Default domain type: Translated
+[    0.692866] NetLabel:  unlabeled traffic allowed by default
+[    0.710212] PCI: CLS 64 bytes, default 64
+[    0.764963] nvme nvme0: 16/0/0 default/read/poll queues
+[    0.774318] nvme nvme1: 16/0/0 default/read/poll queues
+[    0.780461] nvme nvme2: 16/0/0 default/read/poll queues
+[    1.184771] ACPI: bus type drm_connector registered
+[    1.271463] Module nvidia is blacklisted
+[    1.674634] ata8.00: supports DRM functions and may not be fully accessible
+[    1.676138] ata9.00: supports DRM functions and may not be fully accessible
+[    1.677337] ata9.00: supports DRM functions and may not be fully accessible
+[    1.679520] ata8.00: supports DRM functions and may not be fully accessible
+[    8.234971] r8169 0000:08:00.0 eth0: RTL8125B, <mac>, XID 641, IRQ 156
+[    8.288487] Module nvidia is blacklisted
+[    8.379643] input: HDA NVidia HDMI/DP,pcm=3 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input28
+[    8.382649] input: HDA NVidia HDMI/DP,pcm=7 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input29
+[    8.440403] input: HDA NVidia HDMI/DP,pcm=8 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input30
+[    8.440727] input: HDA NVidia HDMI/DP,pcm=9 as /devices/pci0000:00/0000:00:03.1/0000:0d:00.1/sound/card1/input31
+[    8.612353] usb 1-5.1: Warning! Unlikely big volume step count (=32767), linear volume or wrong cval->res?
+[   12.699281] bridge: filtering via arp/ip/ip6tables is no longer available by default. Update your scripts to load br_netfilter if you need this.
+[   29.402865] nvidia_rs: ga10x_gsp_rm=615.71.09: driver profile 615.71.09
+[   29.403660] nvidia_rs 0000:0d:00.0: Rust PCI/DMA preparation complete; runtime engines armed for first open
+[   29.403718] nvidia_rs: /dev/nvidia-rsctl protocol 2 (runtime_engines=1)
+[   29.407705] nvidia_rs_modeset_bridge: loaded (615.71.09 RM<->Modeset bridge, interface 615)
+[   29.437559] nvidia-modeset: Loading NVIDIA UNIX Open Kernel Mode Setting Driver for x86_64  615.71.09  Release Build  (dvs-builder@U22-I3-F05-2-4)  Fri Sep  4 22:15:27 UTC 2026
+[   29.443550] [drm] [nvidia-drm] [GPU ID 0x00000d00] Loading driver
+[   29.443591] nvidia_rs 0000:0d:00.0: bringup note 47530002 00000005
+[   29.443595] nvidia_rs 0000:0d:00.0: bringup note 47530001 00000001
+[   29.443673] nvidia_rs 0000:0d:00.0: ga10x: gmc: GSP-RM of the driver profile (ga10x_gsp_rm) with its RM API 0 0 0 0
+[   29.443677] nvidia_rs 0000:0d:00.0: streaming DMA mask raised to 47 bits (DMA leases and the coherent mask stay at 32)
+[   29.443680] nvidia_rs 0000:0d:00.0: DMA ownership pins nvidia_rs; unbind this GPU before unloading
+[   29.443686] nvidia_rs 0000:0d:00.0: ga10x: GSP-RM release (580.196.07 = 1, else 580.178.04) 0 0 0 0
+[   29.443690] nvidia_rs 0000:0d:00.0: ga10x: PMC_BOOT_0, GFW boot, WPR2 hi, GSP debug fuse 192000a1 3ff 0 0
+[   29.606424] nvidia_rs 0000:0d:00.0: ga10x: VBIOS: image0, image 0xe0 at, FWSEC desc, ucode id fc00 24a00 4515c 9
+[   29.614674] nvidia_rs 0000:0d:00.0: ga10x: FWSEC built (command, cmd buffer at DMEM, IMEM, DMEM) 19 d40 f500 d80
+[   29.614679] nvidia_rs 0000:0d:00.0: ga10x: ucode signature patched (engine, ucode, index of count) 400 9 1 2
+[   29.614685] nvidia_rs 0000:0d:00.0: ga10x: sysmem flush buffer programmed (dma, hi, lo) fff9f000 0 fff9f0 0
+[   29.651944] nvidia_rs 0000:0d:00.0: ga10x: gsp_ga10x.bin: .fwimage bytes, pages, table pages, signature bytes 19be000 19be d 1000
+[   29.733986] nvidia_rs 0000:0d:00.0: ga10x: ucodes_ga10x.bin: bytes, pages, table pages, radix3 3784e00 3785 1c cdd0f000
+[   29.734193] nvidia_rs 0000:0d:00.0: ga10x: gmc: LibOS args, queues (dma, PTEs, msgCount, entryOff) cdd0e000 cdc00000 3f 1000
+[   29.734196] nvidia_rs 0000:0d:00.0: ga10x: WPR2: start, heap, ELF, FRTS 5f5600000 5f5700000 5fd830000 5ff200000
+[   29.734206] nvidia_rs 0000:0d:00.0: ga10x: pre-GSP tensor speed-select probe (rate, plm, ss0, readout) 1 ffffff8f 0 410080
+[   29.735383] nvidia_rs 0000:0d:00.0: ga10x: fwsec-frts (halted, mbox0, mbox1, falcon) 1 0 0 840000
+[   29.735389] nvidia_rs 0000:0d:00.0: ga10x: ad10x scrubber done (mbox0, mbox1, scratch15) 0 0 621041b3 0
+[   29.735408] nvidia_rs 0000:0d:00.0: ga10x: FWSEC built (command, cmd buffer at DMEM, IMEM, DMEM) 15 d40 f500 d80
+[   29.735412] nvidia_rs 0000:0d:00.0: ga10x: ucode signature patched (engine, ucode, index of count) 400 9 1 2
+[   29.843643] nvidia_rs 0000:0d:00.0: ga10x: fwsec-frts (halted, mbox0, mbox1, falcon) 1 0 0 110000
+[   29.843652] nvidia_rs 0000:0d:00.0: ga10x: fwsec-frts: result, error, WPR2 lo, hi 0 0 5ff2000 5ff2e00
+[   29.889068] nvidia_rs 0000:0d:00.0: ga10x: booter-load (halted, mbox0, mbox1, falcon) 1 0 0 840000
+[   30.938882] nvidia_rs 0000:0d:00.0: ga10x: gmc: status queue linked (ms after booter-load, msgCount) 4b4 3f 0 0
+[   30.938919] nvidia_rs 0000:0d:00.0: ga10x: ACPI sysinfo: primary=1 dod=ffff(n=0) jt=ffff(caps=0) opt=ffff(caps=0)
+[   30.938935] nvidia_rs 0000:0d:00.0: ga10x: gmc: automatic 580 feature switches not sent (disable_ecc, dyn_bar1_p2p, unpriv_profiling); explicit NVreg_RegistryDwords still forwarded 0 1 1 0
+[   30.939203] nvidia_rs 0000:0d:00.0: ga10x: gmc: GSP_INIT sent (system info bytes, sequence) 258 0 0 0
+[   31.292568] nvidia_rs 0000:0d:00.0: ga10x: gmc: EXEC_HS_BINARY (imem FB address, dmem FB address, imem|dmem size, engine mask|ucode id) 5f5243000 5f5247200 410000002500 40000000001
+[   31.296804] nvidia_rs 0000:0d:00.0: ga10x: gmc: EXEC_HS_BINARY done, GSP core resumed (mailbox0) cdd0e000 0 0 0
+[   31.325660] nvidia_rs 0000:0d:00.0: ga10x: boot msg (function, length, w0, w1) 100c 18 f3d72200 10
+[   31.326056] nvidia_rs 0000:0d:00.0: ga10x: boot msg (function, length, w0, w1) 100c 20 f3d72200 18
+[   31.425137] nvidia_rs 0000:0d:00.0: ga10x: gmc: GSP_INIT answered (ms after booter-load, NV_STATUS, static info bytes) 69a 0 3e8 0
+[   31.425154] nvidia_rs 0000:0d:00.0: ga10x: gmc: static info: GPU name (FB regions, engine caps 0, 1) 7 805846530 524356: NVIDIA GeForce RTX 4090
+[   31.425499] nvidia_rs 0000:0d:00.0: ga10x: gmc: static info (fb_length, bar1 PDE base, bar2 PDE base, client|device handles) 5ff400000 5f376d000 5f5492000 c2000007abcd0080
+[   31.425511] nvidia_rs 0000:0d:00.0: ga10x: static info: FB length, heap base, limit, BAR1 root 5ff400000 65a0000 5f242ffff 5f376d000
+[   31.425514] nvidia_rs 0000:0d:00.0: ga10x: static info: internal client, device, subdevice, engineCaps[0] c2000007 abcd0080 abcd2080 30083e02
+[   31.430249] nvidia_rs 0000:0d:00.0: ga10x: GR0 context buffers: main, PM, patch, FECS event 237000 18700 6000 10000
+[   31.430743] nvidia_rs 0000:0d:00.0: ga10x: user register access map (bytes) 80000 0 0 0
+[   31.430745] nvidia_rs 0000:0d:00.0: ga10x: heap split: user video memory from, to, kernel-side from, to 65a0000 5e71fffff 5e7200000 5f2400000
+[   31.430747] nvidia_rs 0000:0d:00.0: ga10x: heap split: stock CPU-RM heap size 5e6010000 0 0 0
+[   31.443387] nvidia_rs 0000:0d:00.0: ga10x: BAR1 check: window->BAR1, BAR1->window (want 6a102b1a, 51de0ba1) 6a102b1a 51de0ba1 0 0
+[   31.443396] nvidia_rs 0000:0d:00.0: ga10x: BAR1 PT pool WC map (floor, bytes, rc) 5e7200000 b200000 0 0
+[   31.443398] nvidia_rs 0000:0d:00.0: ga10x: BAR1 window: VRAM 1:1 (bytes, PD1, PD0, root) 600000000 5f23fe000 5f23ce000 5f376d000
+[   31.447283] nvidia_rs 0000:0d:00.0: ga10x: GR0 global buffers: bundle CB, pagepool, attribute CB, RTV CB 3000 20000 2202000 80000
+[   31.447783] nvidia_rs 0000:0d:00.0: ga10x: runlists: GR0, CE2, NVDEC0, NVENC0 0 1 3 ffffffffffffffff
+[   31.447951] nvidia_rs 0000:0d:00.0: ga10x: display instmem: pa, size, rc 5e95b0000 10000 0 0
+[   31.447953] nvidia_rs 0000:0d:00.0: ga10x: gmc: telemetry (PMGR/CLK/PERF/thermal controls) off: their GMCAPI-release layouts are not verified 0 0 0 0
+[   31.448277] nvidia_rs 0000:0d:00.0: ga10x: CE class DB (stubbed CE mask, status, error), engineCaps[0] 10 0 0 30083e02
+[   31.448279] nvidia_rs 0000:0d:00.0: ga10x: runlists COPY0, COPY1, COPY4; copy engines not exposed (mask) 0 0 10 10
+[   31.448452] nvidia_rs 0000:0d:00.0: ga10x: events: GR0, CE2, CE3 non-stall vectors, leaf registers 0 7 8 2
+[   31.448454] nvidia_rs 0000:0d:00.0: ga10x: events: GSP, DISP_LOW stall vectors 9b 9a 0 0
+[   31.448583] nvidia_rs 0000:0d:00.0: ga10x: gmc: GSP-RM and kernel-side RM up; GPU published with the profile's RM API 0 0 0 0
+[   31.452033] nvidia_rs 0000:0d:00.0: ga10x: CE scrubber active (engine, class, chid, token) b c7b5 8 10008
+[   31.452199] nvidia_rs 0000:0d:00.0: ga10x: CE scrubber: client heap zero queued, allocs wait for its chunks (bytes, chunks, last seq, base) 5e0c60000 18 19 65a0000
+[   31.452592] nvidia_rs 0000:0d:00.0: ga10x: RUSD buffer linked (DMA address, status, default poll interval ms, 620 shadow) cd6ff000 0 1f4 0
+[   31.456499] nvidia_rs 0000:0d:00.0: ga10x: events: on (rc, GPU, TOP_EN) 0 d00 5 0
+[   31.737937] [drm] Initialized nvidia-drm 0.0.0 for 0000:0d:00.0 on minor 0
+[   31.738116] nvidia_rs 0000:0d:00.0: vgaarb: deactivate vga console
+[   31.924667] fbcon: nvidia-drmdrmfb (fb0) is primary device
+[   31.978756] nvidia_rs 0000:0d:00.0: ga10x: events: msi#, top, nleaf 1 5 2 0
+[   32.077191] nvidia_rs 0000:0d:00.0: ga10x: events: msi#, top, nleaf 2 5 2 0
+[   32.089518] nvidia_rs 0000:0d:00.0: ga10x: events: msi#, top, nleaf 3 5 2 0
+[   32.090328] nvidia_rs 0000:0d:00.0: [drm] fb0: nvidia-drmdrmfb frame buffer device
+[   32.135611] nvidia_rs 0000:0d:00.0: ga10x: events: msi#, top, nleaf 4 5 2 0
+[   32.145987] nvidia_rs 0000:0d:00.0: ga10x: events: msi#, top, nleaf 5 5 2 0
+[   32.237792] nvidia_rs 0000:0d:00.0: ga10x: events: msi#, top, nleaf 6 5 2 0
+[   32.243166] nvidia_rs: rt RM_CONTROL cmd=0x12a status=0x56 size=28
+[   32.277490] nvidia_rs 0000:0d:00.0: ga10x: events: msi#, top, nleaf 7 5 2 0
+[   32.277643] nvidia_rs 0000:0d:00.0: ga10x: events: msi#, top, nleaf 8 5 2 0
+[   32.642224] nvidia_rs 0000:0d:00.0: ga10x: golden: channel (chid, instance, root, status) 1 5e9809000 5e980b000 0
+[   32.647778] nvidia_rs 0000:0d:00.0: ga10x: golden: promote (buffers, status) 9 0 0 0
+[   32.650657] nvidia_rs 0000:0d:00.0: ga10x: golden: 3D class (class, status) c997 0 0 0
+[   38.898470] nvidia_rs: rt RM_CONTROL cmd=0x12a status=0x56 size=28
+[   57.600166] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[   57.653387] nvidia_rs 0000:0d:00.0: ga10x: UVM page directory (VA space, root, sysmem, status) 5c000007 5ea203000 0 0
+[   57.746601] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[   57.750709] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[  525.193800] warning: `QThread' uses wireless extensions which will stop working for Wi-Fi 7 hardware; use nl80211
+[  608.679443] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[  613.086688] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[  613.088149] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[  659.859579] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[  660.014544] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[  660.016611] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[  683.785152] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[  683.918957] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
+[  683.920923] nvidia_rs: rt RM_CONTROL cmd=0x3d0e status=0x56 size=1032
