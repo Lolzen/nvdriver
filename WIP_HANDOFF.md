@@ -17,6 +17,14 @@ Sie geht nie in einen Upstream-PR.
 **`wip-rebase3` ist überholt** (209 master-Commits und alle Review-Fixes vom 18./19. fehlen; ein Nachziehen ergab
 26 Konfliktdateien). Ab jetzt wird **`wip-rebase4`** gebaut und getestet; `wip-rebase3` bleibt als Rückfall unverändert.
 
+### HMM-Serie: Regel (Nutzer, 2026-12-22)
+
+Jeder HMM-Schritt (H1, H2, H3, H4 …) wird erst begonnen, wenn sein Vorgänger in master gemergt ist, und dann **neu auf
+dem aktuellen master implementiert**, nicht aus `review/uvm-hmm-h4` per Cherry-Pick mitgeschleppt. Die alte Serie
+(`review/uvm-hmm-h4` 64cdadf9) und `reports/hmm-rea/` sind nur Referenz für Stock-Belege [OGKM 615] und
+Hardware-Erfahrung. Stand: H1 als `review/uvm-hmm-h1` (e8a6a2d6, Neuaufbau auf master b2e8705d); H2 erst nach dessen
+Merge.
+
 ### Zurückgestellt bis zum Merge von #1206 (Nutzer, 2026-12-22)
 
 Beide Punkte bauen auf #1206 (rm-share, Will Sparks) auf: erst nach dessen Merge angehen.
