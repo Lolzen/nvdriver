@@ -1,0 +1,103 @@
+{
+ "driver": "nvidia_rs",
+ "gpu_ids_status": 0,
+ "attach_status": 0,
+ "device_status": 0,
+ "subdevice_status": 0,
+ "ce": {
+  "COPY0": {
+   "pce_mask_status": 0,
+   "pce_mask": "0x20",
+   "caps_status": 0,
+   "caps": "e303"
+  },
+  "COPY1": {
+   "pce_mask_status": 0,
+   "pce_mask": "0x10",
+   "caps_status": 0,
+   "caps": "e303"
+  },
+  "COPY2": {
+   "pce_mask_status": 0,
+   "pce_mask": "0x10",
+   "caps_status": 0,
+   "caps": "e203"
+  },
+  "COPY3": {
+   "pce_mask_status": 0,
+   "pce_mask": "0x20",
+   "caps_status": 0,
+   "caps": "e203"
+  },
+  "COPY4": {
+   "pce_mask_status": 0,
+   "pce_mask": "0xc",
+   "caps_status": 86
+  },
+  "COPY5": {
+   "pce_mask_status": 0,
+   "pce_mask": "0x30",
+   "caps_status": 86
+  },
+  "COPY6": {
+   "pce_mask_status": 0,
+   "pce_mask": "0x40",
+   "caps_status": 86
+  },
+  "COPY7": {
+   "pce_mask_status": 0,
+   "pce_mask": "0x80",
+   "caps_status": 86
+  },
+  "COPY8": {
+   "pce_mask_status": 86,
+   "caps_status": 86
+  },
+  "COPY9": {
+   "pce_mask_status": 86,
+   "caps_status": 86
+  },
+  "COPY10": {
+   "pce_mask_status": 31,
+   "caps_status": 86
+  },
+  "COPY11": {
+   "pce_mask_status": 31,
+   "caps_status": 86
+  },
+  "COPY12": {
+   "pce_mask_status": 31,
+   "caps_status": 86
+  },
+  "COPY13": {
+   "pce_mask_status": 31,
+   "caps_status": 86
+  },
+  "COPY14": {
+   "pce_mask_status": 31,
+   "caps_status": 86
+  },
+  "COPY15": {
+   "pce_mask_status": 31,
+   "caps_status": 86
+  },
+  "COPY16": {
+   "pce_mask_status": 31,
+   "caps_status": 86
+  },
+  "COPY17": {
+   "pce_mask_status": 31,
+   "caps_status": 86
+  },
+  "COPY18": {
+   "pce_mask_status": 31,
+   "caps_status": 86
+  },
+  "COPY19": {
+   "pce_mask_status": 31,
+   "caps_status": 86
+  }
+ },
+ "all_caps_status": 0,
+ "all_caps": "e303e303e203e2030000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f00000000000000"
+}

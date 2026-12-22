@@ -123,3 +123,24 @@ Kernel-Log (kein socklog), daher ist die Ursache nicht erfasst. Seither läuft `
   `gpu.rs` meldet für eine LCE ohne PCE `NOT_SUPPORTED`, danach greift die Tabelle. Der genaue Weg ist vor einem
   Fix noch zu verfolgen. Auf die Messwerte hat er vermutlich keinen Einfluss, weil `present` diese LCEs ausschließt.
 - COPY8–19: bei beiden Treibern gleich (0x56 bzw. 0x1f).
+
+## nvdiag 30 (`nvdiag30/`): Desktop gegen Konsole, je 3 Läufe pro Treiber
+
+| Messwert (Median) | Stock desk | nvdriver desk | Stock tty | nvdriver tty |
+|---|---|---|---|---|
+| FP16 GEMM (TFLOPS) | 167,5 | 153,1 (91,4 %) | 183,7 | 169,6 (92,3 %) |
+| Transformer (ms) | 5,537 | 6,535 (84,7 %) | 5,002 | 5,956 (84,0 %) |
+| D2D (GB/s) | 839 | 836,9 | 917,2 | 915,5 |
+| FP32 GEMM (TFLOPS) | 52,0 | 54,8 | 60,2 | 59,9 |
+
+- **Die These „Scheduling neben dem Desktop“ ist widerlegt.** Ohne X (sddm beendet, kein Xorg) bleibt die Lücke
+  bei FP16 und Transformer gleich groß (92 % bzw. 84 %). Der Desktop kostet beide Treiber gleich viel, etwa 9 %
+  bei FP16 und 10 % bei Transformer.
+- D2D und FP32 sind ohne Desktop bei beiden Treibern gleich. Der sporadische D2D-Einbruch trat in keinem
+  nvdiag-30-Lauf auf.
+- Takte unter Last sind gleich: 2460–2775 MHz, Speicher 10251–10501 MHz, Drosselgründe 0x4/0x400.
+  `smi -q` nach den tty-Läufen zeigt unter nvdriver 112 ms „SW Thermal Slowdown“, unter Stock 0. Gemessen an rund
+  10 s Last ist das zu wenig für 8–16 %, aber ein Unterschied.
+- Damit bleibt die Ursache im Compute-Pfad selbst. Nächster Schritt: prüfen, ob cuBLAS und PyTorch unter beiden
+  Treibern dieselben Kernels wählen (`torch.profiler`, Kernel-Namen und -Zeiten). Sind es dieselben Kernels und sie
+  laufen langsamer, liegt es an der Kontext- und Hardware-Konfiguration; sind es andere, an der Heuristik.
