@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """nvrs-kprof: which GPU kernels cuBLAS/PyTorch run for master's FP16 GEMM, FP32 GEMM and Transformer fwd+bwd
-(tools/perf_bench.py bench_pytorch, same shapes), and how long each takes, under whichever driver is loaded.
+(tools/perf_bench.py bench_pytorch, same shapes), and for FP16, TF32 and FP8 GEMMs of 4096^2 (the precisions that
+run at half rate under nvdriver, nvdiag 35), and how long each takes, under whichever driver is loaded.
 
     python3 nvrs-kprof.py OUTDIR                     (needs the CUDA venv; nvdiag 31 runs it)
     python3 nvrs-kprof.py --compare STOCK.json NVDRIVER.json
@@ -33,8 +34,27 @@ def workloads(torch):
         inp.grad = None
         enc(inp).sum().backward()
 
-    return [("fp16_gemm", lambda: torch.mm(x16, y16)), ("fp32_gemm", lambda: torch.mm(x32, y32)),
-            ("transformer", tx)]
+    n4 = 4096
+    a4, b4 = torch.randn((n4, n4), dtype=torch.float16, device=dev), torch.randn((n4, n4), dtype=torch.float16, device=dev)
+    t4a, t4b = a4.float(), b4.float()
+    mm = torch.backends.cuda.matmul
+
+    def tf32():
+        old = mm.allow_tf32
+        mm.allow_tf32 = True
+        try:
+            torch.mm(t4a, t4b)
+        finally:
+            mm.allow_tf32 = old
+
+    out = [("fp16_gemm", lambda: torch.mm(x16, y16)), ("fp32_gemm", lambda: torch.mm(x32, y32)),
+           ("transformer", tx), ("fp16_gemm_4096", lambda: torch.mm(a4, b4)), ("tf32_gemm_4096", tf32)]
+    if hasattr(torch, "float8_e4m3fn") and hasattr(torch, "_scaled_mm"):
+        f8a = a4.to(torch.float8_e4m3fn)
+        f8b = b4.to(torch.float8_e4m3fn).t().contiguous().t()
+        one = torch.ones((), dtype=torch.float32, device=dev)
+        out.append(("fp8_gemm_4096", lambda: torch._scaled_mm(f8a, f8b, scale_a=one, scale_b=one, out_dtype=torch.float16)))
+    return out
 
 
 def run(out: Path):
