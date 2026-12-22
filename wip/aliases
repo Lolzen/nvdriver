@@ -117,3 +117,17 @@ alias nvstartx='nv1 && nvstart'
 # cat /sys/module/nvidia_rs/parameters/{dyn_bar1_p2p,unpriv_profiling} -> N N
 alias nvstartxreg='sudo NV_RS_EXTRA_ARGS="dyn_bar1_p2p=0 unpriv_profiling=0" bash "$NVDIAG" 1 && nvstart'
 alias nvstartxl='{ nv1 && nvstart; } 2>&1 | tee ~/nvstartx.log; sleep 15; sudo dmesg > ~/nvstartx-dmesg.log'   # wie nvstartx; Ausgabe in ~/nvstartx.log, Kernel-Log (auch Konsolenmeldungen beim Laden) 15 s nach dem sddm-Start in ~/nvstartx-dmesg.log
+# wie nvstartxl, aber der Kernel-Log läuft vom ersten Moment an mit (dmesg -w, ungepuffert in ~/dmesg-live-<zeit>.txt), damit ein
+# Oops beim Laden erhalten bleibt; danach Taint, D-Prozesse und sync. Ergebnis: ~/nvstartx.log und die dmesg-live-Datei.
+nvstartxd() {
+    local t log; t=$(date +%H%M%S); log="/home/gee/dmesg-live-$t.txt"
+    sudo -v || return 1
+    sudo setsid sh -c "exec dmesg -w > '$log' 2>&1" </dev/null >/dev/null 2>&1 &
+    sleep 1
+    { nv1 && nvstart; } 2>&1 | tee ~/nvstartx.log
+    sleep 15
+    echo "== tainted: $(cat /proc/sys/kernel/tainted) (Oops = Bit 128)"
+    echo "== Prozesse im Zustand D:"; ps -eo stat,pid,comm,wchan:32 | awk '$1 ~ /^D/'
+    sync
+    echo "Kernel-Log: $log (läuft weiter mit), Ausgabe: ~/nvstartx.log"
+}
