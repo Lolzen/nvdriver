@@ -75,6 +75,27 @@ Unterfangen, zwei Baustellen sind bereits offen. Stand der Recherche, damit beim
   erreichbar, nur in der **Regel**. Optionen: Regel-Parität umsetzen (mehrere Stunden REA plus Umbau) oder als
   bekannte Abweichung SD-33 in `docs/STOCK_DIVERGENCES.md` dokumentieren. Kein bekannter Einfluss auf die Leistung.
 
+**Weitere Parity-Punkte, zurückgestellt (Nutzer, 2026-12-22).** Gemessen unter nvdriver auf `wip4-testing` eae78e70
+(Stage 1 lief; nvdiag 39 und Attribut-Einzeiler, RTX 4090, Profil 615.71.09), gegen Stock 615.71.09 [O]:
+
+- **Attribut 113** (`CU_DEVICE_ATTRIBUTE_READ_ONLY_HOST_REGISTER_SUPPORTED`): Stock 0, nvdriver 1. Nicht die
+  params-Tabelle (seit #2312 gleich bis auf `ModifyDeviceFiles`, `RmProfilingAdminOnly`, `EnableResizableBar`).
+  Kandidaten: (1) die zwei Unlock-Werte `RmProfilingAdminOnly 0` / `EnableResizableBar 1` (Modulparameter
+  `unpriv_profiling=1`, `enable_resizable_bar=1`); Gegenlauf: Stage 1 ohne beide, dann Einzeiler. (2) eine RM- oder
+  Kernel-Antwort, etwa der `0x71`-Pfad für angeheftete Benutzerseiten (schreibgeschützte Seiten). Quelle unbekannt.
+- **Fehlende 615-Fähigkeiten:** `profiler-device`, `profiler-context`, `trace-device`, `wpps-access` (Stock
+  `/proc/driver/nvidia-caps/sys-minors` 4324–4327, Knoten unter `/proc/driver/nvidia/capabilities/`). nvidia_rs hat
+  nur `fabric-imex-mgmt` 4323 und `mig/config`, `mig/monitor`. Für Profiling-Werkzeuge (Nsight).
+- **`/dev/nvidia-uvm-tools` fehlt** (Stock 508:1; CUDA macht unter Stock 4× `stat`). Für Profiling-Werkzeuge.
+- **`/proc/devices`:** nvidia_rs `nvidia-gpu`/`nvidia-ctl` statt `nvidia`/`nvidiactl`; es fehlen `nvidia-nvlink`,
+  `nvidia-nvswitch`, `nvidia-caps-imex-channels`; UVM ist Misc (10:268, `/dev/nvidia-uvm` ist ein Symlink) statt
+  eigener Major `nvidia-uvm`. Betrifft Werkzeuge, die die Major-Nummer per Name lesen (`nvidia-modprobe`,
+  Container-Runtimes).
+- **CUDA-Start liest öfter:** `mig/config` und `mig/monitor` (je 2 statt 1 `access`, 6 statt 2 `open`),
+  `/sys/module/nvidia/initstate` (5 statt 3), `nvidia_uvm/initstate` (4 statt 2). Deutet auf einen wiederholten
+  Teil der Initialisierung; Grund unbekannt.
+- Unverändert offen (Features): Attribut 17 (RC-Watchdog) 0 statt 1, Attribut 88 (HMM) 0 statt 1.
+
 ### PR-Stand upstream (nvdriver/nvdriver)
 
 | PR | Branch (Fork) | Stand |
