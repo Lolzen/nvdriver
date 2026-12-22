@@ -40,7 +40,7 @@ def run(out: Path):
     for n in SIZES:
         x = torch.randn((n, n), dtype=torch.float16, device=dev); y = torch.randn((n, n), dtype=torch.float16, device=dev)
         iters = max(3, min(2000, int(1.6e13 / (2.0 * n ** 3))))  # ~100 ms of work at 160 TFLOPS, at least 3 calls
-        dt = timed(torch, lambda: torch.mm(x, y), 3, iters)
+        dt = timed(torch, lambda x=x, y=y: torch.mm(x, y), 3, iters)
         res["gemm_fp16_tflops"][str(n)] = round(2.0 * n ** 3 / dt / 1e12, 2)
         del x, y
     torch.cuda.empty_cache()
@@ -49,7 +49,7 @@ def run(out: Path):
     for r in REGIONS_MIB:
         elems = r * 1024 * 1024 // 4
         idx = torch.randint(0, elems, (GATHERS,), dtype=torch.int64, device=dev)
-        dt = timed(torch, lambda: torch.take(buf, idx), 2, 10)
+        dt = timed(torch, lambda buf=buf, idx=idx: torch.take(buf, idx), 2, 10)
         res["gather_ns"][str(r)] = round(dt / GATHERS * 1e9, 4)
         del idx
     del buf
