@@ -279,3 +279,25 @@ Bei anhaltender Last sind es 56,9 gegen 65,3 TFLOPS pro GHz.
 Beim ersten Lauf von nvdiag 38 unter nvdriver startete die Maschine von selbst neu. Ein zweiter Lauf nach dem
 Neustart lief durch. Es ist der zweite selbsttätige Neustart unter nvdriver an diesem Tag (der erste: der
 Desktop-Absturz vor Runde 2). Ein persistentes Kernel-Log gab es nicht; die Ursache ist nicht erfasst.
+
+## GR_GET_CTX_BUFFER_SIZE (nvd37v, `nvdiag37/nvrs-diag37-vergleich/decode.md`)
+
+Bei allen 8 Aufrufen meldet Stock 44.146.688 Bytes (42,10 MiB), nvdriver 39.890.944 (38,04 MiB): 0x40F000 weniger.
+
+- Stock (`subdeviceCtrlCmdKGrGetCtxBufferSize_IMPL`, `kernel_graphics.c`) sortiert die Kontextpuffer des Kanals
+  (MAIN, PATCH, PM falls vorhanden, dazu jeder angelegte globale Puffer) nach Ausrichtung. Dann richtet es jeden
+  Puffer auf seine Ausrichtung auf und zählt bei jedem Wechsel der Ausrichtung die Ausrichtung selbst noch einmal
+  dazu, als Spielraum für die VA-Abbildung.
+- nvidia_rs (`kernel/gsp_route.rs:3095` mit `objs::channel_info`) summiert MAIN, PM und PATCH (auf 4 KiB
+  aufgerundet) sowie die globalen Puffer 3, 4, 5, 6, 9, 10, 11 ohne diesen Ausrichtungszuschlag.
+- Die Differenz kommt also zumindest größtenteils aus der **Rechenformel**, nicht aus anderen Puffern. Das ist ein
+  Paritätsfehler der Antwort (eigener Folgepunkt; die Ausrichtungen pro Puffer müssen dafür aus den statischen
+  GR-Infos kommen). Als Ursache der halben Tensor-Rate kommt es kaum infrage.
+- Ob Stock zusätzlich globale Puffer anlegt, die nvidia_rs nicht zählt (GFXP-Pool und GFXP-Kontrollblock, IDs 7
+  und 8), lässt sich aus der Summe nicht trennen.
+
+## Nächster Schritt
+
+Kernel-Profil auch für FP16, TF32 und FP8 bei 4096² (nvrs-kprof, nvd31). Dabei wird geklärt, ob cuBLAS für die
+Präzisionen mit halber Rate unter nvdriver andere Kernels wählt, wie bisher nur für FP16 8192 und den Transformer
+geprüft.
