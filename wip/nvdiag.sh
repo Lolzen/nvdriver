@@ -1397,6 +1397,50 @@ tty|reload)
     echo "Archiv /home/gee/nvrs-diag38-$DRV.tar.gz"
     if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
     ;;
+39)
+    # Was CUDA außerhalb der ioctls liest (Attribut 113, MIG-Monitor-Allokation 0xc640): /proc/driver/nvidia/params,
+    # die Capability-Dateien und -Knoten (nvidia-caps, Major-Nummern), und welche /proc/driver/nvidia- und
+    # /dev/nvidia*-Dateien ein CUDA-Start öffnet, mit Ergebnis (strace, nur openat/open/access/stat). Liest nur,
+    # Sekunden. Archiv nvrs-diag39-<treiber>.tar.gz; liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
+    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
+    D=/home/gee/nvrs-diag39-$DRV; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    P=/home/gee/nvdriver-baseline/nvrs-ada; PY=$P/venv-cu128/bin/python
+    CU12=$(ls -d $P/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
+    cat /proc/driver/nvidia/params > "$D/params.txt" 2>&1
+    {
+        echo "== /proc/driver/nvidia/capabilities"; find /proc/driver/nvidia/capabilities -type f 2>&1 | sort
+        for f in $(find /proc/driver/nvidia/capabilities -type f 2>/dev/null | sort); do echo "-- $f"; cat "$f"; done
+        echo "== /proc/driver/nvidia-caps"; for f in /proc/driver/nvidia-caps/*; do echo "-- $f"; cat "$f"; done 2>&1
+        echo "== /proc/devices"; grep -E 'nvidia' /proc/devices
+        echo "== /dev/nvidia-caps"; ls -l /dev/nvidia-caps 2>&1
+        echo "== /dev/nvidia*"; ls -l /dev/nvidia* 2>&1 | grep -v '^total'
+    } > "$D/caps.txt" 2>&1
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout 120 strace -f -e trace=openat,open,access,faccessat,faccessat2,stat,newfstatat,statx \
+        -o "$D/strace.raw" "$PY" -c "import torch; torch.zeros(1, device='cuda'); torch.cuda.synchronize(); print(torch.cuda.get_device_properties(0).name)" \
+        > "$D/cuda.out" 2>&1
+    echo "strace rc=$?" > "$D/rc.txt"
+    grep -E '"/(proc/driver/nvidia|dev/nvidia|sys/module/nvidia)' "$D/strace.raw" | sed -E 's/^[0-9]+ +//; s/0x[0-9a-f]{6,}/<addr>/g' \
+        | sort | uniq -c | sort -k2 > "$D/opens.txt"
+    rm -f "$D/strace.raw"
+    O=/home/gee/nvrs-diag39-$OTHER
+    if [ -s "$D/opens.txt" ] && [ -s "$O/opens.txt" ]; then
+        if [ "$DRV" = stock ]; then SD=$D; ND=$O; else SD=$O; ND=$D; fi
+        {
+            echo "## /proc/driver/nvidia/params: Stock -> nvdriver"; diff "$SD/params.txt" "$ND/params.txt"
+            echo; echo "## Capabilities und Knoten: Stock -> nvdriver"; diff "$SD/caps.txt" "$ND/caps.txt"
+            echo; echo "## Datei-Zugriffe beim CUDA-Start (Anzahl, Aufruf, Ergebnis): Stock -> nvdriver"
+            diff "$SD/opens.txt" "$ND/opens.txt"
+        } > "$D/vergleich.md"
+        cp "$O/params.txt" "$D/params-$OTHER.txt"; cp "$O/caps.txt" "$D/caps-$OTHER.txt"; cp "$O/opens.txt" "$D/opens-$OTHER.txt"
+    fi
+    nv_pack "39-$DRV"
+    cat "$D/rc.txt" "$D/cuda.out"
+    echo "Archiv /home/gee/nvrs-diag39-$DRV.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
+    ;;
 help)
     cat <<'EOF'
 nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
@@ -1472,6 +1516,8 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
          Antwort sich unterscheidet); braucht nvd37 unter beiden Treibern
   nvd38  GR-Info (alle Indizes, Tensor-Core-Zahl), GR-Caps, Copy-Engines   nvdriver oder Stock
          gegen Stock; Sekunden
+  nvd39  params, Capability-Dateien/-Knoten und Datei-Zugriffe beim     nvdriver oder Stock
+         CUDA-Start gegen Stock (Attribut 113, MIG-Monitor); Sekunden
   nvd36  ALLE Leistungstests (37, 34, 35, 33, 31, 32, 30) in einem Durchgang, nvdriver oder Stock
          ~5 min; im zweiten Durchgang mit zusammenfassung.md des Vergleichs
   nvt36  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
@@ -1481,6 +1527,6 @@ Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-38)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-39)"
     ;;
 esac
