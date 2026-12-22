@@ -148,3 +148,25 @@ nv_desk_on() {
     [ "$1" = tty ] && sv start sddm
     true
 }
+# nv_bench_begin CASE MODE: result directory and venv of cases 30-33. Sets DRV (stock|nvdriver), OTHER, N
+# (CASE-DRV-MODE), D (/home/gee/nvrs-diagN, emptied), PY and CU12; checks the console in tty mode, records the
+# environment, stops the desktop in tty mode, writes the first health line.
+nv_bench_begin() {
+    [ "$2" = tty ] && nv_need_console
+    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
+    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
+    N="$1-$DRV-$2"; D=/home/gee/nvrs-diag$N; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    local p=/home/gee/nvdriver-baseline/nvrs-ada
+    PY=$p/venv-cu128/bin/python
+    CU12=$(ls -d $p/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
+    if [ ! -x "$PY" ]; then echo "kein venv-Python unter $PY"; exit 1; fi
+    nv_env "$D"
+    nv_desk_off "$2" "$D"
+    nv_health start > "$D/health.txt"
+}
+# nv_bench_end MODE: last health line and the kernel log into $D, the desktop back in tty mode.
+nv_bench_end() {
+    nv_health ende >> "$D/health.txt"
+    dmesg | grep -iE 'nvidia|ga10x|NVRM|drm|oops|BUG|WARN|Xid|fault' | tail -800 > "$D/dmesg.txt"
+    nv_desk_on "$1"
+}

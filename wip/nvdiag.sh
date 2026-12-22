@@ -1119,32 +1119,21 @@ tty|reload)
     MODE=${2:-desk}; RUNS=${3:-3}
     case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
     case "$RUNS" in ''|*[!0-9]*) echo "Läufe: eine Zahl"; exit 1 ;; esac
-    [ "$MODE" = tty ] && nv_need_console
-    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
-    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
-    N="30-$DRV-$MODE"; D=/home/gee/nvrs-diag$N; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
-    R=/home/gee/nvdriver; P=/home/gee/nvdriver-baseline/nvrs-ada; PY=$P/venv-cu128/bin/python
-    CU12=$(ls -d $P/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
-    if [ ! -x "$PY" ]; then echo "kein venv-Python unter $PY"; exit 1; fi
-    nv_env "$D"
-    nv_desk_off "$MODE" "$D"
-    nv_health start > "$D/health.txt"
+    nv_bench_begin 30 "$MODE"
     timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-vorher.txt" 2>&1
     sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/ce-vorher.json" 2> "$D/ce-vorher.err"
     timeout $((RUNS * 600 + 120)) nvidia-smi --query-gpu=timestamp,pstate,clocks.gr,clocks.sm,clocks.mem,power.draw,power.limit,enforced.power.limit,temperature.gpu,clocks_throttle_reasons.active --format=csv -l 1 > "$D/clocks.csv" 2>&1 &
     SMI=$!
     for i in $(seq "$RUNS"); do
         echo "== Lauf $i/$RUNS $(date +%T)"
-        sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout 600 "$PY" "$NVW/nvrs-perf.py" "$R" --report /dev/null >> "$D/perf.jsonl" 2>> "$D/perf.err"
+        sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout 600 "$PY" "$NVW/nvrs-perf.py" "$NVR" --report /dev/null >> "$D/perf.jsonl" 2>> "$D/perf.err"
         rc=$?; echo "Lauf $i rc=$rc" >> "$D/rc.txt"
         if [ "$rc" -ne 0 ]; then echo "Lauf $i rc=$rc, Abbruch der Läufe"; break; fi
     done
     kill "$SMI" 2>/dev/null; wait "$SMI" 2>/dev/null
     timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-nachher.txt" 2>&1
     sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/ce-nachher.json" 2> "$D/ce-nachher.err"
-    nv_health ende >> "$D/health.txt"
-    dmesg | grep -iE 'nvidia|ga10x|NVRM|drm|oops|BUG|WARN|Xid|fault' | tail -800 > "$D/dmesg.txt"
-    nv_desk_on "$MODE"
+    nv_bench_end "$MODE"
     O=/home/gee/nvrs-diag30-$OTHER-$MODE/perf.jsonl
     if [ -s "$D/perf.jsonl" ] && [ -s "$O" ]; then
         if [ "$DRV" = stock ]; then NVJ=$O; STJ=$D/perf.jsonl; else NVJ=$D/perf.jsonl; STJ=$O; fi
@@ -1163,23 +1152,12 @@ tty|reload)
     nv_preflight any
     MODE=${2:-desk}
     case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
-    [ "$MODE" = tty ] && nv_need_console
-    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
-    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
-    N="31-$DRV-$MODE"; D=/home/gee/nvrs-diag$N; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
-    P=/home/gee/nvdriver-baseline/nvrs-ada; PY=$P/venv-cu128/bin/python
-    CU12=$(ls -d $P/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
-    if [ ! -x "$PY" ]; then echo "kein venv-Python unter $PY"; exit 1; fi
-    nv_env "$D"
-    nv_desk_off "$MODE" "$D"
-    nv_health start > "$D/health.txt"
+    nv_bench_begin 31 "$MODE"
     sudo -u gee env LD_LIBRARY_PATH="$CU12" CUBLAS_LOGINFO_DBG=1 CUBLAS_LOGDEST_DBG="$D/cublas.log" \
         CUBLASLT_LOG_LEVEL=2 CUBLASLT_LOG_FILE="$D/cublaslt.log" \
         timeout 600 "$PY" "$NVW/nvrs-kprof.py" "$D/prof" > "$D/kprof.out" 2> "$D/kprof.err"
     echo "kprof rc=$?" > "$D/rc.txt"
-    nv_health ende >> "$D/health.txt"
-    dmesg | grep -iE 'nvidia|ga10x|NVRM|drm|oops|BUG|WARN|Xid|fault' | tail -800 > "$D/dmesg.txt"
-    nv_desk_on "$MODE"
+    nv_bench_end "$MODE"
     O=/home/gee/nvrs-diag31-$OTHER-$MODE/prof/kprof.json
     if [ -s "$D/prof/kprof.json" ] && [ -s "$O" ]; then
         if [ "$DRV" = stock ]; then SJ=$D/prof/kprof.json; NJ=$O; else SJ=$O; NJ=$D/prof/kprof.json; fi
@@ -1201,16 +1179,7 @@ tty|reload)
     MODE=${2:-desk}; SECS=${3:-15}
     case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
     case "$SECS" in ''|*[!0-9]*) echo "Sekunden: eine Zahl"; exit 1 ;; esac
-    [ "$MODE" = tty ] && nv_need_console
-    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
-    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
-    N="32-$DRV-$MODE"; D=/home/gee/nvrs-diag$N; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
-    P=/home/gee/nvdriver-baseline/nvrs-ada; PY=$P/venv-cu128/bin/python
-    CU12=$(ls -d $P/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
-    if [ ! -x "$PY" ]; then echo "kein venv-Python unter $PY"; exit 1; fi
-    nv_env "$D"
-    nv_desk_off "$MODE" "$D"
-    nv_health start > "$D/health.txt"
+    nv_bench_begin 32 "$MODE"
     timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-vorher.txt" 2>&1
     timeout $((SECS * 2 + 120)) nvidia-smi --query-gpu=timestamp,pstate,clocks.gr,clocks.sm,clocks.mem,power.draw,power.limit,enforced.power.limit,temperature.gpu,clocks_throttle_reasons.active --format=csv -lms 100 > "$D/clocks.csv" 2>&1 &
     SMI=$!
@@ -1220,9 +1189,7 @@ tty|reload)
     sleep 2
     kill "$SMI" 2>/dev/null; wait "$SMI" 2>/dev/null
     timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-nachher.txt" 2>&1
-    nv_health ende >> "$D/health.txt"
-    dmesg | grep -iE 'nvidia|ga10x|NVRM|drm|oops|BUG|WARN|Xid|fault' | tail -800 > "$D/dmesg.txt"
-    nv_desk_on "$MODE"
+    nv_bench_end "$MODE"
     [ -s "$D/sustain.json" ] && python3 -I "$NVW/nvrs-sustain.py" summary "$D" > "$D/summary.out" 2>&1
     O=/home/gee/nvrs-diag32-$OTHER-$MODE
     if [ -s "$D/summary.json" ] && [ -s "$O/summary.json" ]; then
@@ -1233,6 +1200,29 @@ tty|reload)
     nv_pack "$N"
     cat "$D/sustain.out" "$D/rc.txt"
     echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
+    ;;
+33)
+    # Seitengröße/TLB als Ursache der Tensor-Core-Lücke (wip/nvrs-tlb.py): FP16-GEMM n x n für n = 1024..16384 und
+    # zufällige 4-Byte-Zugriffe in Bereichen von 8 MiB bis 8 GiB einer Allokation. Unter nvdriver oder Stock, kein
+    # Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" wie Fall 30. Archiv nvrs-diag33-<treiber>-<desk|tty>.tar.gz;
+    # liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    MODE=${2:-desk}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    nv_bench_begin 33 "$MODE"
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout 600 "$PY" "$NVW/nvrs-tlb.py" "$D" > "$D/tlb.out" 2> "$D/tlb.err"
+    echo "tlb rc=$?" > "$D/rc.txt"
+    nv_bench_end "$MODE"
+    O=/home/gee/nvrs-diag33-$OTHER-$MODE/tlb.json
+    if [ -s "$D/tlb.json" ] && [ -s "$O" ]; then
+        if [ "$DRV" = stock ]; then SJ=$D/tlb.json; NJ=$O; else SJ=$O; NJ=$D/tlb.json; fi
+        python3 -I "$NVW/nvrs-tlb.py" --compare "$SJ" "$NJ" > "$D/vergleich.md" 2>&1
+        cp "$O" "$D/tlb-$OTHER.json"
+    fi
+    nv_pack "33-$DRV-$MODE"
+    cat "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag33-$DRV-$MODE.tar.gz"
     [ -f "$D/vergleich.md" ] && cat "$D/vergleich.md"
     ;;
 help)
@@ -1296,12 +1286,15 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd32  Anhaltende Last: FP16 (Tensor-Cores) und FP32 je 15 s, Takt,      nvdriver oder Stock
          Leistung, Drosselgründe alle 100 ms; mit beiden Treibern: vergleich.md
   nvt32  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
+  nvd33  Seitengröße/TLB: FP16-GEMM 1024..16384 und Zufallszugriffe in      nvdriver oder Stock
+         8 MiB..8 GiB; mit beiden Treibern: vergleich.md
+  nvt33  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
 Unter Stock heißt das Archiv nvrs-diagNN-stock.tar.gz (Vergleichsbasis), Trace-Schalter entfallen.
 
 Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-32)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-33)"
     ;;
 esac
