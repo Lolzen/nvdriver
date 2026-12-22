@@ -331,3 +331,21 @@ PCIe.
   after `UVM_INITIALIZE`, with no lock held, `nv_rs_hmm_register_mm` when the VA space has pageable access
   (`nv_rs_uvm_file_pageable_access`, false until H3d); a failed registration leaves the VA space out of the
   pageable-fault service.
+
+## 12. H3 on master's AD10x fault path (re-plan 2026-12-22)
+
+The steps in §11.4 were written for the old H0 (`kernel/ga10x_faults.rs` handing faults to `ManagedFaultMapper`).
+master replaced that with `uvm_r620` on `nv_rs_core::uvm::r620_service` (#2071, #2140), which services
+**cancel-only** (`uvm_r620_faults=2`; mode 3 is "not implemented", no `ServiceIo::service_fault` in the kernel) and
+pushes replays, cancels and invalidates on the UVM kernel channel (`uvm_kchan`). H3 therefore brings its own mode 3,
+for pageable addresses only (managed ranges stay eagerly mapped, as today):
+
+| Step | Content |
+|---|---|
+| **H3a** | as §11.4 (done, `hmm_adapter.c`, mm retainers). |
+| **H3b-1** | Model: `Serviced::Deferred` in `r620_service` (done): neither mapped nor cancelled, replayed with the batch, the pass ends after it (`Pass::deferred`); the non-replayable servicer treats it as `NotManaged`. **Deviation:** stock services the page inside the pass under `mmap_lock`; here the GPU faults once more after the driver resolved it. |
+| **H3b-2** | Kernel: `ServiceIo::service_fault` in `uvm_r620.rs` finds the faulting tree by PDB (`PAGE_TREES`), its owner's VA space; an address outside every managed and external range of a VA space with pageable access and a registered notifier is looked up in a per-GPU HMM page table: resolved and mapped -> `Mapped`, failed -> `NotManaged` (cancel), else queued -> `Deferred`. `uvm_r620_faults=3` turns `ServiceState::servicing` on. |
+| **H3b-3** | The poll worker, after a pass with `Pass::deferred` and with the RM API and UVM locks dropped: per queued page retain the mm (`nv_rs_uvm_mm_retain`), `mmap_read_lock`, VMA check (`uvm_hmm_vma_is_valid`), block notifier, `hmm_range_fault`, `dma_map_page`; then the locks, the notifier sequence check, the sysmem PTE in the VA space's tree (`ga10x_kind`), the TLB invalidate (MEM_OP push on `uvm_kchan`), the page marked resolved; then the next pass. |
+| **H3c** | Invalidation as §11.4, with the TLB invalidate issued without the RM API lock (the VF invalidate register under one host spinlock, as the old H3c did on the card), since the notifier can run while a thread holds that lock. |
+| **H3d** | Switch on (`HMM_SUPPORT.pageable_faults` while `uvm_r620_faults=3` has the buffer registered), as §11.4. |
+| **H4** | Migration on top: device-private pages and the CE copy on `uvm_kchan` instead of the old own CE channel. |
