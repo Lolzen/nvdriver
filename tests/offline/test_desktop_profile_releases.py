@@ -121,7 +121,7 @@ class DesktopProfileReleaseTests(unittest.TestCase):
             d = _fake_profiles(Path(tmp), ["615.71.09"])
             cases = [
                 # the registry without its directory, and the directory without its registry
-                ({}, Path(tmp) / "absent"),
+                ({"NV_RS_PROFILE_RS": str(Path(tmp) / "profile.rs")}, Path(tmp) / "absent"),
                 ({"NV_RS_PROFILE_RS": str(Path(tmp) / "absent.rs")}, d),
             ]
             for env, profile_dir in cases:
