@@ -35,8 +35,9 @@ endif
 ifeq ($(shell grep -qs 'page_pgmap' $(srctree)/include/linux/mmzone.h && echo y),y)
 ccflags-y += -DNV_RS_HAVE_PAGE_PGMAP
 endif
-# zone_device_page_init(page, pgmap, order) (6.19, stock conftest NV_ZONE_DEVICE_PAGE_INIT_HAS_PGMAP_AND_ORDER_ARGS)
-ifeq ($(shell grep -Eqs 'zone_device_page_init\(struct page \*page, *struct dev_pagemap' $(srctree)/include/linux/memremap.h && echo y),y)
+# zone_device_page_init(page, pgmap, order) (6.19, stock conftest NV_ZONE_DEVICE_PAGE_INIT_HAS_PGMAP_AND_ORDER_ARGS); the
+# pattern has no comma, which would end ifeq's first argument
+ifeq ($(shell grep -Eqs 'zone_device_page_init\(struct page \*page[^)]*struct dev_pagemap' $(srctree)/include/linux/memremap.h && echo y),y)
 ccflags-y += -DNV_RS_ZONE_DEVICE_PAGE_INIT_HAS_PGMAP
 endif
 # migrate_device_range() (6.1): part of stock UVM's UVM_IS_CONFIG_HMM() (conftest NV_MIGRATE_DEVICE_RANGE_PRESENT)
