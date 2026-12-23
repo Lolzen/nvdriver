@@ -68,5 +68,9 @@ bool nv_rs_hmm_devmem_take_empty_root(struct nv_rs_hmm_devmem *devmem, u64 *offs
 /* Rust (uvm_node.rs): a 2 MiB root out of the RM video allocator, and its release; caller holds the RM API node lock */
 int nv_rs_uvm_hmm_vram_root_alloc(u32 gpu_id, u64 *offset, u32 *handle);
 void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle);
+/* Rust (uvm_node.rs): one page copy, or a zero fill of a video page, on the GPU's UVM kernel channel, waited for;
+ * video memory by offset when the flag is set, else system memory by DMA address; caller holds the RM API node lock */
+int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_video, u64 size);
+int nv_rs_uvm_hmm_zero(u32 gpu_id, u64 offset, u64 size);
 
 #endif

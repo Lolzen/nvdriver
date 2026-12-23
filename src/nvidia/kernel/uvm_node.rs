@@ -5743,6 +5743,83 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_vram_root_alloc(
     }
 }
 
+/// One push on `gpu_id`'s UVM kernel channel for HMM migration (`uvm_kchan`, the channel the replayable fault
+/// servicer already pushes on): `f` writes the copy or the fill, and the call waits for it. 0 or a negative errno
+/// (`-ENODEV` without the GPU, else [`crate::uvm_kchan::push_wait`]'s).
+///
+/// # Safety
+/// Caller holds the RM API node lock, as every `uvm_kchan` push does.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_push(
+    gpu_id: u32,
+    f: impl FnOnce(&mut nv_rs_core::gpu::uvm_push::Push<crate::uvm_kchan::Slot<'_>>) -> nv_rs_core::gpu::uvm_push::Result<()>,
+) -> i32 {
+    let Some(g) = crate::ga10x::get(gpu_id) else {
+        return -19; // -ENODEV
+    };
+    // `Push::memcopy` and `memset_*` encode Ampere's and Ada's CE ops (DISABLE_PLC); Turing's
+    // (`uvm_hal_turing_ce_plc_mode`, uvm_turing_ce.c:217, no such bit) are not encoded yet
+    if g.boot_id().arch_family() == Some(nv_rs_core::gpu::chip_arch::ArchFamily::Turing) {
+        return -95; // -EOPNOTSUPP
+    }
+    match crate::uvm_kchan::push_wait(g, f) {
+        Ok(()) => 0,
+        Err(e) => e,
+    }
+}
+
+/// `size` bytes (a page) copied for HMM migration on `gpu_id` and waited for: from `src` to `dst`, each video memory
+/// by offset when its `_video` flag is set, else system memory by DMA address (`uvm_hal_*_ce_memcopy` with physical
+/// addresses, as stock's `uvm_va_block_service_copy` for an HMM page). 0 or a negative errno.
+///
+/// # Safety
+/// Caller holds the RM API node lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_copy(
+    gpu_id: u32,
+    dst: u64,
+    dst_video: bool,
+    src: u64,
+    src_video: bool,
+    size: u64,
+) -> i32 {
+    #[cfg(not(nv_rs_edu_guest))]
+    {
+        use nv_rs_core::gpu::uvm_push::{Address, Aperture};
+        let at = |address, video: bool| {
+            Address::Physical(if video { Aperture::Vid } else { Aperture::Sys }, address)
+        };
+        // SAFETY: the caller holds the RM API node lock.
+        unsafe { hmm_push(gpu_id, |p| p.memcopy(at(dst, dst_video), at(src, src_video), size)) }
+    }
+    #[cfg(nv_rs_edu_guest)]
+    {
+        let _ = (gpu_id, dst, dst_video, src, src_video, size);
+        -19 // -ENODEV
+    }
+}
+
+/// `size` bytes (a page, a multiple of 8) of video memory at `offset` on `gpu_id` zeroed and waited for: the device
+/// page of an HMM page that had no source (an untouched anonymous page, which stock also starts zeroed). 0 or a
+/// negative errno.
+///
+/// # Safety
+/// Caller holds the RM API node lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_zero(gpu_id: u32, offset: u64, size: u64) -> i32 {
+    #[cfg(not(nv_rs_edu_guest))]
+    {
+        use nv_rs_core::gpu::uvm_push::{Address, Aperture};
+        // SAFETY: the caller holds the RM API node lock.
+        unsafe { hmm_push(gpu_id, |p| p.memset_8(Address::Physical(Aperture::Vid, offset), 0, size)) }
+    }
+    #[cfg(nv_rs_edu_guest)]
+    {
+        let _ = (gpu_id, offset, size);
+        -19 // -ENODEV
+    }
+}
+
 /// Gives a root of [`nv_rs_uvm_hmm_vram_root_alloc`] back.
 ///
 /// # Safety
