@@ -167,8 +167,12 @@ fi
 read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "${NV_RS_FORM}" "${DRIVER_VER}")"
 # The caller's diagnostic switches, checked now, before anything is torn down.
 # name=value pattern per switch (quoted: a pattern is a regex, never a glob): the booleans take 0, 1, Y or N;
-# uvm_r620_faults only 0 (off) or 2 (register and service, needs uvm_kchan=1), the modes ga10x_adapter.c documents.
-RS_EXTRA_ALLOWED=('gsp_route_trace=[01YNyn]' 'open_trace=[01YNyn]' 'uvm_kchan=[01YNyn]' 'uvm_r620_faults=[02]')
+# uvm_r620_faults only 0 (off), 2 (register and service cancel-only) or 3 (also pageable faults, HMM), both needing
+# uvm_kchan=1, the modes ga10x_adapter.c documents.
+# dyn_bar1_p2p=0 and unpriv_profiling=0 only leave their keys out of GSP-RM's boot registry (as stock boots it).
+# uvm_hmm_migration=1 (HMM H4) migrates pageable pages to the faulting GPU; it acts only with uvm_r620_faults=3.
+RS_EXTRA_ALLOWED=('gsp_route_trace=[01YNyn]' 'open_trace=[01YNyn]' 'uvm_kchan=[01YNyn]' 'uvm_r620_faults=[023]'
+    'dyn_bar1_p2p=[01YNyn]' 'unpriv_profiling=[01YNyn]' 'uvm_hmm_migration=[01YNyn]')
 # The parameters the nvidia_rs.ko about to be loaded declares: a switch it does not know would be ignored by the load.
 RS_KO_PARAMS="$(modinfo -F parm "${RS_KO}" 2>/dev/null | cut -d: -f1 || true)"
 # The value each switch ends up with: the kernel applies module parameters in order, so the last word of a name wins.
@@ -195,8 +199,8 @@ for _extra in "${EXTRA_ARGS[@]}"; do
     fi
     EXTRA_VALUE["${_name}"]="${_extra#*=}"
 done
-if [ "${EXTRA_VALUE[uvm_r620_faults]:-0}" = 2 ] && [[ ! "${EXTRA_VALUE[uvm_kchan]:-0}" =~ ^[1Yy]$ ]]; then
-    echo "error: NV_RS_EXTRA_ARGS uvm_r620_faults=2 needs uvm_kchan=1 (the last uvm_kchan word, default 0, gives" \
+if [[ "${EXTRA_VALUE[uvm_r620_faults]:-0}" =~ ^[23]$ ]] && [[ ! "${EXTRA_VALUE[uvm_kchan]:-0}" =~ ^[1Yy]$ ]]; then
+    echo "error: NV_RS_EXTRA_ARGS uvm_r620_faults=${EXTRA_VALUE[uvm_r620_faults]} needs uvm_kchan=1 (the last uvm_kchan word, default 0, gives" \
         "${EXTRA_VALUE[uvm_kchan]:-0}): the fault buffer would not be registered; refusing to reload" >&2
     exit 1
 fi
