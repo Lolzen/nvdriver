@@ -96,6 +96,11 @@ Unterfangen, zwei Baustellen sind bereits offen. Stand der Recherche, damit beim
   Teil der Initialisierung; Grund unbekannt.
 - Unverändert offen (Features): Attribut 17 (RC-Watchdog) 0 statt 1, Attribut 88 (HMM) 0 statt 1.
 
+### Commit-Trailer (Nutzer, 2026-12-23)
+
+Neue Commits ohne `Co-Authored-By: Claude …` und ohne `Claude-Session: …`, nur mit `Signed-off-by: Lolzen` (Anlass:
+Review-Kommentar auf #2313). Bestehende PRs behalten ihre Commits; nur #2313 wurde umgeschrieben.
+
 ### Beschlossen, wartet auf Merges (Nutzer, 2026-12-23)
 
 - **Aktionstabelle wachsend** (nach dem Merge von #2228 und #2319): `NONSTALL_ACTIONS` (`gsp_route.rs`, fest 128,
