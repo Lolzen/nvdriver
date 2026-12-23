@@ -79,6 +79,7 @@ unsafe extern "C" {
         root: *mut u32,
         gpu_ctrl_status: *mut u32,
         root_ctrl_status: *mut u32,
+        irq: *mut u32,
     );
     fn nv_rs_runtime_park(pci: *mut c_void) -> i32;
     fn nv_rs_rm_api_lock();
@@ -1022,6 +1023,8 @@ pub(crate) struct Ga10xGpu {
     pub golden_done: bool,
     /// A golden attempt whose client free failed: its temporaries, kept until a later free of that client succeeds.
     pub golden_held: GoldenTemps,
+    /// The TU10x GR scrubber channel is up in GSP-RM (`ga10x_objects::gr_scrubber_start`).
+    pub gr_scrubber: bool,
     /// Runlist of each RM engine type (`NV2080_ENGINE_TYPE`: GR0 1, COPY0.. 9..), from GSP-RM's device info.
     pub runlist: [u8; 0x40],
     pub runlist_valid: [bool; 0x40],
@@ -1556,6 +1559,31 @@ impl Ga10xGpu {
                     force_gpc_zero,
                     force_mem_zero,
                 );
+                for (tag, range, asked_khz, applied_khz) in [
+                    (
+                        &b"GSP clock offset gpc limited by the VBIOS (asked, clamped, min, max kHz)\0"[..],
+                        domains.gpc,
+                        i64::from(req_gpc) * 1000,
+                        applied.gpc_khz,
+                    ),
+                    (
+                        &b"GSP clock offset mclk limited by the VBIOS (asked, clamped, min, max kHz)\0"[..],
+                        domains.mclk,
+                        i64::from(req_mem) * 500,
+                        applied.mclk_khz,
+                    ),
+                ] {
+                    if let Some((min_khz, max_khz)) = co::limited_by(range, asked_khz, applied_khz) {
+                        ga10x_gsp::note(
+                            self.pci,
+                            tag,
+                            asked_khz as u64,
+                            i64::from(applied_khz) as u64,
+                            i64::from(min_khz) as u64,
+                            i64::from(max_khz) as u64,
+                        );
+                    }
+                }
                 if domains.gpc.is_none() {
                     self.clk_gpc_tracker.yield_ownership();
                 }
@@ -2332,8 +2360,8 @@ impl Ga10xGpu {
         !self.gsp.is_null() && unsafe { (*self.gsp).ecc_ack_owed() }
     }
 
-    /// Sends an owed `ECC_NOTIFIER_WRITE_ACK` now (`Ga10xGsp::flush_async`, with its retry limit and fatal guard): the
-    /// deferred pass of a GPU whose events are off, where no GSP slot is posted to send it.
+    /// Sends the owed `ECC_NOTIFIER_WRITE_ACK`s now (`Ga10xGsp::flush_async`, with its retry limit and fatal guard): the
+    /// deferred pass of a GPU whose events are off, where no GSP slot is posted to send them.
     pub(crate) fn flush_ecc_ack(&self) {
         if !self.gsp.is_null() {
             // SAFETY: a non-null `self.gsp` is this GPU's `Ga10xGsp`, freed by teardown only after it set the pointer
@@ -2341,6 +2369,14 @@ impl Ga10xGpu {
             // (`ga10x_events::retry`, under `nv_rs_rmapi_node_lock`) holds no other reference to it, so the unique
             // borrow `flush_async` takes lasts only for the call.
             unsafe { (*self.gsp).flush_async() };
+        }
+    }
+
+    /// Sends the acks whose RCs were just handled (`Ga10xGsp::flush_new_ecc_acks`).
+    pub(crate) fn flush_new_ecc_acks(&mut self) {
+        if !self.gsp.is_null() {
+            // SAFETY: as in `pop_rc_notify`.
+            unsafe { (*self.gsp).flush_new_ecc_acks() };
         }
     }
 
@@ -2353,6 +2389,12 @@ impl Ga10xGpu {
         nv_rs_core::gpu::gsp_engine_topology::EngineTopology::new(
             &self.runlist, &self.runlist_valid, &self.mem.info.engine_caps,
         )
+    }
+
+    /// Reports a runlist for `NV2080_ENGINE_TYPE_*` `engine`.
+    #[cfg(test)]
+    pub(crate) fn test_report_engine(&mut self, engine: usize) {
+        self.runlist_valid[engine] = true;
     }
 
     pub fn boot_id(&self) -> nv_rs_core::gpu::chip_arch::BootId {
@@ -2450,6 +2492,7 @@ impl Ga10xGpu {
     /// read now (`cpu_rm_info`).
     pub(crate) fn link_caps_for_pci(pci: *mut c_void) -> nv_rs_core::gpu::cpu_rm_info::LinkCaps {
         let (mut gpu, mut root, mut gpu_ctrl_status, mut root_ctrl_status) = (0u32, 0u32, 0u32, 0u32);
+        let mut irq = 0u32;
         unsafe {
             nv_rs_ga10x_link_caps(
                 pci,
@@ -2457,6 +2500,7 @@ impl Ga10xGpu {
                 &mut root,
                 &mut gpu_ctrl_status,
                 &mut root_ctrl_status,
+                &mut irq,
             )
         };
         nv_rs_core::gpu::cpu_rm_info::LinkCaps {
@@ -2464,6 +2508,7 @@ impl Ga10xGpu {
             root,
             gpu_ctrl_status,
             root_ctrl_status,
+            irq,
         }
     }
 
@@ -3314,6 +3359,33 @@ impl Ga10xGpu {
                 .then_some(self.hwmon_therm_hotspot_ch),
             vram_junc: ((self.hwmon_therm_valid_bits & (1 << 2)) != 0)
                 .then_some(self.hwmon_therm_mem_ch),
+        }
+    }
+
+    /// Shutdown temperature in millidegrees Celsius from the cached thermal limits, running the
+    /// lazy hwmon probe when the limits are still pending. On R580 GSP-RM
+    /// `0x2080_8546` answers the shutdown event with `NOT_SUPPORTED`; the
+    /// `0x2080_852a`/`0x2080_852c` policy fallback supplies the threshold (94 C on a
+    /// CMP 50HX). The probe honours the shared `HwmonDiscovery::should_probe()` retry
+    /// schedule so a transient failure backs off instead of repeating discovery RPCs on
+    /// every query; the first request (no backoff yet) probes immediately. Callers encoding
+    /// the `0x2080_8546` event reply (whole degrees) divide by 1000; the hwmon sample keeps
+    /// the cached millidegrees so it matches what ordinary polling publishes (`94500` mC is
+    /// not truncated to `94000` mC).
+    pub(crate) fn thermal_shutdown_mc(&mut self) -> Option<i32> {
+        use nv_rs_core::gpu::hwmon_telemetry as ht;
+        let pending = self.hwmon_disc.temp_crit_state == ht::PROBE_PENDING
+            || (self.hwmon_disc.temp_crit_state != ht::PROBE_READY
+                && self.hwmon_disc.therm_pol_state == ht::PROBE_PENDING);
+        if pending && self.hwmon_disc.should_probe() {
+            self.probe_hwmon_static();
+        }
+        if self.hwmon_disc.temp_crit_state == ht::PROBE_READY
+            && (30_000..=150_000).contains(&self.hwmon_temp_crit_mc)
+        {
+            Some(self.hwmon_temp_crit_mc)
+        } else {
+            None
         }
     }
 
@@ -5734,6 +5806,11 @@ impl Ga10xGpu {
             self.rusd_linked = false;
             rusd_session_end(self.gpu_id);
         }
+        // before anything below takes memory or services from them; the error first, so that it is there when a
+        // program can see its channel end (stock divergence SD-48: stock saves the state for a system sleep)
+        // SAFETY: a teardown runs under `nv_rs_rmapi_node_lock`, without a reference to the node
+        unsafe { crate::rmapi_node::fail_user_channels_locked(self) };
+        crate::gsp_route::free_firmware_clients(self);
         // GSP-RM teardown (`gsp.fini()`) tears down the entire internal client; reset only local
         // tracking state here to avoid adding a blocking synchronous `rm_free` wait on suspend.
         self.hwmon_i2c_handle = 0;
@@ -5744,6 +5821,7 @@ impl Ga10xGpu {
         self.hwmon_i2c_alloc_uncertain = false;
         crate::uvm_r620::unlink(self);
         crate::uvm_kchan::tear_down(self);
+        crate::ga10x_objects::gr_scrubber_stop(self);
         crate::ga10x_events::stop(self, true);
         let down = crate::ga10x_scrub::teardown(self);
         self.apply_scrub_release(down);
