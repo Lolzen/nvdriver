@@ -984,6 +984,10 @@ struct nv_rs_hmm_block {
     /* pages the GPU may still translate to although their PTE or TLB entry could not be retired: their page is
      * referenced (nv_rs_hmm_pfn_get) and their dma kept until the tree goes (nv_rs_uvm_hmm_tree_gone) */
     DECLARE_BITMAP(held, NV_RS_HMM_BLOCK_PAGES);
+    /* by page, the dma and hmm pfn a new PTE replaced while its TLB invalidate was not confirmed: referenced and
+     * mapped until the page's next confirmed retirement or the tree's end drops them with the page */
+    u64 stale_dma[NV_RS_HMM_BLOCK_PAGES];
+    u64 stale_pfn[NV_RS_HMM_BLOCK_PAGES];
     /* the tree's GPU VA space is kept whole or held (an unconfirmed channel stop): its PTEs are not changed, so its
      * pages are held instead of unmapped (nv_rs_uvm_hmm_tree_held) */
     bool kept;
@@ -992,6 +996,31 @@ struct nv_rs_hmm_block {
 extern bool nv_rs_uvm_hmm_clear_pte(const struct nv_rs_hmm_pte_slot *slot);
 extern bool nv_rs_uvm_hmm_tlb_invalidate(u32 gpu_id);
 extern void nv_rs_uvm_hmm_prepare(u32 gpu_id, u64 va_space, u64 address);
+
+/* Page i's stale page (nv_rs_uvm_hmm_page_replaced) goes: the GPU's translation to it is retired. Under
+ * nv_rs_hmm_lock. */
+static void nv_rs_uvm_hmm_stale_drop(struct nv_rs_hmm_block *block, u64 i)
+{
+    if (block->stale_dma[i])
+        nv_rs_hmm_dma_unmap(block->dev, block->stale_dma[i]);
+    nv_rs_hmm_pfn_put(block->stale_pfn[i]);
+    block->stale_dma[i] = 0;
+    block->stale_pfn[i] = 0;
+}
+
+/* Page i's PTE now points at a new page, but its TLB invalidate was not confirmed: the page it replaced (`dma`,
+ * `pfn`) stays referenced and mapped as page i's stale page until the next confirmed retirement of page i. An older
+ * stale page there is kept for good (the GPU may still reach either). Under nv_rs_hmm_lock. */
+static void nv_rs_uvm_hmm_page_replaced(struct nv_rs_hmm_block *block, u64 i, u64 dma, u64 pfn)
+{
+    nv_rs_hmm_pfn_get(pfn);
+    if (block->stale_dma[i] || block->stale_pfn[i]) {
+        /* leaked: referenced and mapped with nothing left to release them */
+        return;
+    }
+    block->stale_dma[i] = dma;
+    block->stale_pfn[i] = pfn;
+}
 
 /* Page i of block: its dma unmapped and forgotten, and a hold on it dropped. The caller holds nv_rs_hmm_lock, and the
  * GPU no longer translates to it. */
@@ -1004,6 +1033,7 @@ static void nv_rs_uvm_hmm_page_drop(struct nv_rs_hmm_block *block, u64 i)
         nv_rs_hmm_pfn_put(block->pfn[i]);
     block->dma[i] = 0;
     block->pfn[i] = 0;
+    nv_rs_uvm_hmm_stale_drop(block, i);
 }
 
 /* Page i of block stays allocated and DMA-mapped while the GPU may still translate to it: the CPU side may unmap,
@@ -1082,22 +1112,22 @@ static void nv_rs_uvm_hmm_blocks_free(struct nv_rs_uvm_handle *va)
     LIST_HEAD(blocks);
     u64 i;
 
-    /* the list changes under nv_rs_hmm_lock; mmu_interval_notifier_remove waits for a running invalidate, which
-     * takes that lock, so it runs after the lock is dropped */
+    /* uvm_hmm_va_space_destroy: the GPU unmaps every page first, as an invalidation does, while the blocks are still
+     * on the file's list, so that a tree that goes or is kept meanwhile (nv_rs_uvm_hmm_tree_gone / _held, both under
+     * nv_rs_hmm_lock) is seen; a page the GPU may still translate to (a kept tree, a failed TLB invalidate) keeps its
+     * reference and dma, leaked with the block rather than reused. Then the list is emptied under the same lock: no
+     * slot of a spliced block is written again. */
     nv_rs_hmm_lock();
+    list_for_each_entry(block, &va->hmm_blocks, link)
+        nv_rs_uvm_hmm_retire(block, 0, NV_RS_HMM_BLOCK_PAGES - 1);
     list_splice_init(&va->hmm_blocks, &blocks);
     nv_rs_hmm_unlock();
+    /* mmu_interval_notifier_remove waits for a running invalidate, which takes nv_rs_hmm_lock: after it is dropped */
     list_for_each_entry_safe(block, next, &blocks, link) {
         list_del(&block->link);
         nv_rs_hmm_notifier_remove(block->notifier);
-        /* uvm_hmm_va_space_destroy: the GPU unmaps every page first, as an invalidation does; a page it may still
-         * translate to (a kept tree, a failed TLB invalidate) keeps its reference and dma: freed with the block, the
-         * block can no longer release them, so they are leaked rather than reused */
-        nv_rs_hmm_lock();
-        nv_rs_uvm_hmm_retire(block, 0, NV_RS_HMM_BLOCK_PAGES - 1);
-        nv_rs_hmm_unlock();
         for (i = 0; i < NV_RS_HMM_BLOCK_PAGES; i++) {
-            if (block->dma[i] && !test_bit(i, block->held))
+            if (block->dma[i] && !test_bit(i, block->held) && !test_bit(i, block->mapped))
                 nv_rs_hmm_dma_unmap(block->dev, block->dma[i]);
         }
         kvfree(block);
@@ -1204,6 +1234,17 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
     return block;
 }
 
+extern void nv_rs_uvm_file_refuse_pageable(void *file);
+
+/* The mm's MMU notifier could not be registered for the VA space of `va`: it no longer advertises or services
+ * pageable access (uvm_node.rs). Takes nv_rs_uvm_lock; called with none of our locks held. */
+static void nv_rs_uvm_refuse_pageable(struct nv_rs_uvm_handle *va)
+{
+    mutex_lock(&nv_rs_uvm_lock);
+    nv_rs_uvm_file_refuse_pageable(va->state);
+    mutex_unlock(&nv_rs_uvm_lock);
+}
+
 /* One deferred page through the worker's pass. */
 struct nv_rs_uvm_deferred {
     /* the VA-space file with its mm retained; NULL when it has no live mm (the page fails) */
@@ -1278,8 +1319,16 @@ static void nv_rs_uvm_hmm_fault(struct nv_rs_uvm_deferred *d)
     /* uvm_va_space_mm_register's __mmu_notifier_register, if UVM_INITIALIZE did not do it (no GPU serviced pageable
      * faults yet then, or it failed): pageable access may have come on since, and blocks need it; none of our locks
      * is held here (it takes the mmap_lock for write) */
-    if (!READ_ONCE(d->va->mm_notifier) && !nv_rs_hmm_register_mm(d->mm))
-        WRITE_ONCE(d->va->mm_notifier, true);
+    if (!READ_ONCE(d->va->mm_notifier)) {
+        if (!nv_rs_hmm_register_mm(d->mm)) {
+            WRITE_ONCE(d->va->mm_notifier, true);
+        } else {
+            /* no notifier, no block: the VA space stops advertising pageable access, and the page fails */
+            nv_rs_uvm_refuse_pageable(d->va);
+            d->err = -ENOMEM;
+            return;
+        }
+    }
     mmap_read_lock(d->mm);
     d->err = nv_rs_hmm_vma_check(d->mm, d->addr, &vm_start, &vm_end, &writable, &io_pfnmap);
     if (!d->err && (io_pfnmap || (d->write && !writable)))
@@ -1340,9 +1389,13 @@ static u64 nv_rs_uvm_hmm_map(struct nv_rs_uvm_deferred *d)
     set_bit(page, block->mapped);
     block->dma[page] = dma;
     block->pfn[page] = d->pfn;
+    /* a confirmed invalidate after this PTE also retires what an earlier unconfirmed one left */
+    if (res == NV_RS_HMM_MAPPED)
+        nv_rs_uvm_hmm_stale_drop(block, page);
     if (old_dma && res == NV_RS_HMM_WRITTEN) {
-        /* the GPU may still translate to the replaced page: it stays allocated and mapped for DMA (leaked) */
-        nv_rs_hmm_pfn_get(old_pfn);
+        /* the GPU may still translate to the replaced page: it stays referenced and mapped until page's next
+         * confirmed retirement */
+        nv_rs_uvm_hmm_page_replaced(block, page, old_dma, old_pfn);
         return 0;
     }
     return old_dma;
@@ -1697,6 +1750,8 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
         int nrc = nv_rs_hmm_register_mm(register_mm);
 
         WRITE_ONCE(handle->mm_notifier, nrc == 0);
+        if (nrc)
+            nv_rs_uvm_refuse_pageable(handle);
         if (nrc)
             pr_warn_ratelimited("nvidia_rs: UVM: mmu notifier registration failed (%d); no pageable faults for this VA space\n",
                                 nrc);

@@ -3604,12 +3604,9 @@ impl Backend for KernelUvmBackend {
         if slots.retain(uuid).is_none() {
             return Ok(Err(status::INSUFFICIENT_RESOURCES));
         }
-        Ok(Ok(GpuProperties::for_arch_impl(
-            minor,
-            *uuid,
-            arch,
-            implementation,
-        )))
+        let mut properties = GpuProperties::for_arch_impl(minor, *uuid, arch, implementation);
+        properties.pageable_faults = gpu_services_pageable_faults(uuid);
+        Ok(Ok(properties))
     }
 
     fn release_gpu(&mut self, _gpu: u8, uuid: &[u8; 16]) -> Result<(), Unavailable> {
@@ -5742,7 +5739,9 @@ unsafe fn hmm_tree(gpu_id: u32, va_space: u64) -> Option<(&'static mut SysmemPag
     let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
     let tree = trees
         .iter_mut()
-        .find(|t| t.active && t.gpu_id == gpu_id && t.va_space_key() == va_space)?;
+        // a tree that lost its video memory keeps its root address until its file goes, and a new tree may get the same
+        // address: only a tree that still has its tables answers for it
+        .find(|t| t.active && !t.vid_lost && t.gpu_id == gpu_id && t.va_space_key() == va_space)?;
     let file = tree.owner as *mut UvmFile;
     (tree.owner != KEPT_OWNER && valid(file)).then_some((tree, file))
 }
@@ -5861,7 +5860,13 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
                     tree.flush_tlb_checked().is_ok()
                 })
             });
-        deferred.resolved(key, write, mapped || written);
+        if written && !mapped {
+            // the PTE is there but its invalidate unconfirmed: resolved again by the next pass until it is, so the
+            // GPU's next fault there is not answered Mapped before the GPU is known to see the PTE
+            deferred.requeue(key);
+        } else {
+            deferred.resolved(key, write, mapped);
+        }
         if mapped {
             HMM_MAPPED
         } else if written {
@@ -5947,6 +5952,19 @@ fn hmm_support() -> HmmSupport {
         va_space_mm: true,
         pageable_faults: r620_hmm_ready(),
     }
+}
+
+/// Whether the GPU of `uuid` services faults on pageable addresses itself (HMM H3: mode 3 and a flush the
+/// invalidation callback can issue, [`crate::uvm_r620::gpu_hmm`]).
+#[cfg(not(nv_rs_edu_guest))]
+fn gpu_services_pageable_faults(uuid: &[u8; 16]) -> bool {
+    // SAFETY: the RM API node lock is held by the UVM ioctl that registers the GPU.
+    unsafe { rmapi_node::lookup_gpu_by_uuid(uuid) }.is_some_and(|(_, gpu_id)| crate::uvm_r620::gpu_hmm(gpu_id))
+}
+
+#[cfg(nv_rs_edu_guest)]
+fn gpu_services_pageable_faults(_uuid: &[u8; 16]) -> bool {
+    false
 }
 
 #[cfg(not(nv_rs_edu_guest))]
@@ -6386,6 +6404,20 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mm_enabled(file: *mut UvmFile) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_file_pageable_access(file: *mut UvmFile) -> bool {
     unsafe { valid(file) && (&*file).pageable_access(&environment()) }
+}
+
+/// The mm's MMU notifier registration failed (`uvm_node.c`): no pageable access for this VA space from now on
+/// ([`KernelFile::refuse_pageable`]).
+///
+/// # Safety
+/// `file` was initialized; the caller holds `nv_rs_uvm_lock`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_file_refuse_pageable(file: *mut UvmFile) {
+    unsafe {
+        if valid(file) {
+            (&mut *file).refuse_pageable();
+        }
+    }
 }
 
 /// Whether `file` became the holder of another file's mm (`UVM_FD_MM`) in `UVM_MM_INITIALIZE`.
