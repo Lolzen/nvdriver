@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /*
  * HMM (615-H step H3a), see hmm_adapter.h. After OGKM 615.71.09 kernel-open/nvidia-uvm/uvm_hmm.c and
- * uvm_va_space_mm.c; no caller yet (H3b).
+ * uvm_va_space_mm.c; used by the fault worker's pass for deferred pageable faults (uvm_node.c, H3b-3).
  */
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
@@ -162,6 +162,11 @@ bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned long seq
     return !notifier || mmu_interval_read_retry(&notifier->mni, seq);
 }
 
+bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
+{
+    return (hmm_pfn & HMM_PFN_VALID) && (hmm_pfn & HMM_PFN_WRITE);
+}
+
 u64 nv_rs_hmm_dma_map(u32 gpu_id, u64 hmm_pfn, void **dev_out)
 {
     struct device *dev;
@@ -228,6 +233,11 @@ int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 np
 bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned long seq)
 {
     return true;
+}
+
+bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
+{
+    return false;
 }
 
 u64 nv_rs_hmm_dma_map(u32 gpu_id, u64 hmm_pfn, void **dev_out)

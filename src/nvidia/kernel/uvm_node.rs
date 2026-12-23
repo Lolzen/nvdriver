@@ -5435,18 +5435,9 @@ pub(crate) unsafe fn r620_hmm_fault(
     use nv_rs_core::uvm::r620_faults::Access;
     use nv_rs_core::uvm::r620_service::Serviced;
     // SAFETY: the caller holds `nv_rs_uvm_lock`, under which alone the trees and the deferred pages change.
-    let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
-    let Some(tree) = trees
-        .as_slice()
-        .iter()
-        .find(|t| t.active && t.gpu_id == gpu_id && t.va_space_key() == va_space)
-    else {
+    let Some((_, file)) = (unsafe { hmm_tree(gpu_id, va_space) }) else {
         return Serviced::Gone;
     };
-    let file = tree.owner as *mut UvmFile;
-    if tree.owner == KEPT_OWNER || !valid(file) {
-        return Serviced::Gone;
-    }
     // SAFETY: an active tree's owner other than `KEPT_OWNER` is a live file: `nv_rs_uvm_file_release` destroys or
     // keeps (`KEPT_OWNER`) every tree of a file under `nv_rs_uvm_lock` before the file's memory goes.
     if access == Access::Prefetch || !unsafe { &*file }.pageable_fault(&environment(), address) {
@@ -5460,6 +5451,128 @@ pub(crate) unsafe fn r620_hmm_fault(
     let write = matches!(access, Access::Write | Access::AtomicWeak | Access::AtomicStrong);
     // SAFETY: as above, under `nv_rs_uvm_lock`.
     unsafe { (*ptr::addr_of_mut!(HMM_DEFERRED)).on_fault(key, write) }
+}
+
+/// The tree of the GPU VA space `va_space` on `gpu_id` and its owner's file, if both are live (see [`r620_hmm_fault`]).
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_tree(gpu_id: u32, va_space: u64) -> Option<(&'static mut SysmemPageTree, *mut UvmFile)> {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`, under which alone the trees change.
+    let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
+    let tree = trees
+        .iter_mut()
+        .find(|t| t.active && t.gpu_id == gpu_id && t.va_space_key() == va_space)?;
+    let file = tree.owner as *mut UvmFile;
+    (tree.owner != KEPT_OWNER && valid(file)).then_some((tree, file))
+}
+
+/// HMM H3b-3: the next deferred page for the fault worker's pass (now being resolved), with the file of its VA
+/// space (`state`, the C handle's `state`), the GPU, the VA space's key, its address and whether a write faulted.
+/// A page whose tree or owner went meanwhile fails at once and is skipped. False when none is queued.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`; the out pointers are writable.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_next(
+    state: *mut *mut UvmFile,
+    gpu_id: *mut u32,
+    va_space: *mut u64,
+    address: *mut u64,
+    write: *mut bool,
+) -> bool {
+    unsafe {
+        // SAFETY: the caller holds `nv_rs_uvm_lock`.
+        let deferred = &mut *ptr::addr_of_mut!(HMM_DEFERRED);
+        while let Some((key, w)) = deferred.next_queued() {
+            let Some((_, file)) = hmm_tree(key.gpu, key.va_space) else {
+                deferred.resolved(key, w, false);
+                continue;
+            };
+            ptr::write(state, file);
+            ptr::write(gpu_id, key.gpu);
+            ptr::write(va_space, key.va_space);
+            ptr::write(address, key.page);
+            ptr::write(write, w);
+            return true;
+        }
+        false
+    }
+}
+
+/// HMM H3b-3: the fault worker's outcome for a page [`nv_rs_uvm_hmm_next`] gave it. `dma` 0: the page could not be
+/// made resident (no valid VMA, `hmm_range_fault` failed, no DMA mapping), and the GPU's next fault there is
+/// cancelled. Otherwise the page is mapped in the VA space's tree at `address` (read-only unless `writable`), the
+/// tree's TLB invalidated, and the GPU's next fault there replayed. A write fault on a page that is not writable
+/// fails, as stock's write `hmm_range_fault` would. `requeue`: the worker could not finish the page now (the
+/// notifier's sequence moved): queued again. Returns whether the page is mapped.
+///
+/// # Safety
+/// The caller holds the RM API node lock and `nv_rs_uvm_lock` (the TLB invalidate is an RM operation).
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
+    gpu_id: u32,
+    va_space: u64,
+    address: u64,
+    write: bool,
+    dma: u64,
+    writable: bool,
+    requeue: bool,
+) -> bool {
+    unsafe {
+        let key = nv_rs_core::uvm::hmm_faults::PageKey {
+            gpu: gpu_id,
+            va_space,
+            page: address & !0xfff,
+        };
+        // SAFETY: the caller holds `nv_rs_uvm_lock`.
+        let deferred = &mut *ptr::addr_of_mut!(HMM_DEFERRED);
+        if requeue {
+            deferred.requeue(key);
+            return false;
+        }
+        let mapped = dma != 0
+            && (writable || !write)
+            && hmm_tree(gpu_id, va_space).is_some_and(|(tree, _)| {
+                let prot = if writable {
+                    Protection::ReadWriteAtomic
+                } else {
+                    Protection::ReadOnly
+                };
+                with_rmapi_lock(|| {
+                    tree.map_page_4k_in(key.page, dma, prot, false, SplitTlb::Locked)
+                        && tree.flush_tlb_checked().is_ok()
+                })
+            });
+        deferred.resolved(key, write, mapped);
+        mapped
+    }
+}
+
+/// Every deferred page an earlier pass of the fault worker took without answering goes back to the queue
+/// ([`nv_rs_core::uvm::hmm_faults::DeferredPages::requeue_resolving`]); the pass calls it before it takes pages.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_requeue_resolving() {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    unsafe { (*ptr::addr_of_mut!(HMM_DEFERRED)).requeue_resolving() }
+}
+
+/// Whether a deferred page waits for the fault worker's pass.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_pending() -> bool {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    unsafe { (*ptr::addr_of!(HMM_DEFERRED)).has_queued() }
 }
 
 #[cfg(not(nv_rs_edu_guest))]

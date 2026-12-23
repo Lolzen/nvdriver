@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * HMM (615-H step H3a): the kernel facilities the pageable-fault service needs, after OGKM 615.71.09
- * kernel-open/nvidia-uvm/uvm_hmm.c and uvm_va_space_mm.c. No caller yet (H3b); reports/hmm-rea/README.md section 11.
+ * kernel-open/nvidia-uvm/uvm_hmm.c and uvm_va_space_mm.c, for the fault worker's pass over deferred pageable faults
+ * (uvm_node.c, H3b-3); reports/hmm-rea/README.md sections 11 and 12.
  *
  * Lock rules (section 11.3): none of these is called with the RM API node lock or nv_rs_uvm_lock held, except
  * nv_rs_hmm_read_retry and the dma helpers, which take nothing that touches the mm. The invalidate callback takes
@@ -44,6 +45,9 @@ bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned long seq
 /* The mutex the invalidate callback holds; hold it from nv_rs_hmm_read_retry until the GPU mapping is written. */
 void nv_rs_hmm_lock(void);
 void nv_rs_hmm_unlock(void);
+
+/* The page hmm_range_fault returned may be written through (HMM_PFN_WRITE). */
+bool nv_rs_hmm_pfn_writable(u64 hmm_pfn);
 
 /* The GPU's DMA address of the page behind an HMM pfn, and its release. No page reference is taken: the mapping is
  * valid until the notifier's invalidation, which unmaps it (uvm_hmm.c: struct page pointers dropped there). */

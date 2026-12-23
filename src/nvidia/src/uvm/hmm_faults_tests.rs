@@ -96,3 +96,27 @@ fn a_full_table_still_defers() {
     assert_eq!(d.on_fault(late, false), Serviced::Deferred);
     assert_eq!(d.state(&late), None);
 }
+
+#[test]
+fn a_page_the_driver_could_not_finish_is_queued_again() {
+    let mut d = DeferredPages::EMPTY;
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.requeue(K);
+    assert_eq!(d.state(&K), Some(State::Queued));
+    assert_eq!(d.next_queued(), Some((K, false)));
+    // only a page being resolved goes back to the queue
+    d.resolved(K, false, true);
+    d.requeue(K);
+    assert_eq!(d.state(&K), Some(State::Mapped));
+    // a pass that ended without answering: all its pages are queued again
+    let other = PageKey {
+        page: K.page + 0x2000,
+        ..K
+    };
+    assert_eq!(d.on_fault(other, true), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((other, true)));
+    d.requeue_resolving();
+    assert_eq!(d.state(&other), Some(State::Queued));
+    assert_eq!(d.state(&K), Some(State::Mapped));
+}

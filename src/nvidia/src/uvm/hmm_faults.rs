@@ -140,6 +140,27 @@ impl DeferredPages {
         };
     }
 
+    /// A page the driver took but could not finish now (its locks were busy, or the page changed while it was
+    /// resolved): queued again, for the next pass.
+    pub fn requeue(&mut self, key: PageKey) {
+        if let Some(i) = self.find(&key)
+            && let Some(e) = self.entries[i].as_mut()
+            && e.state == State::Resolving
+        {
+            e.state = State::Queued;
+        }
+    }
+
+    /// Every page still being resolved goes back to the queue: the driver's pass that took them ended without
+    /// answering them (its locks were busy). The driver calls it before it takes pages again.
+    pub fn requeue_resolving(&mut self) {
+        for e in self.entries.iter_mut().flatten() {
+            if e.state == State::Resolving {
+                e.state = State::Queued;
+            }
+        }
+    }
+
     /// The page's mapping went (an invalidation): a later fault there is deferred and resolved again.
     pub fn invalidated(&mut self, key: PageKey) {
         if let Some(i) = self.find(&key)
