@@ -1,6 +1,7 @@
 //! Host tests of the handle database that do not need the oracle record.
 use super::client::tests::Table;
 use super::client::UserWrites;
+use super::client::{ACCESS_DEBUG, ACCESS_DUP_OBJECT};
 use super::control_table::ControlMethod;
 use super::server::*;
 use super::status;
@@ -687,12 +688,73 @@ fn gsp_dup_forwarding_follows_the_dup_share_policy() {
     assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(theirs, shared)));
     assert_eq!(
         node.server
-            .share_resource(&other, theirs, shared, 100, 4, 0),
+            .share_resource(&other, theirs, shared, 100, 4, 0, ACCESS_DUP_OBJECT),
         status::OK
     );
     assert!(node.gsp_forward_allowed(&caller, 0x34, &dup(theirs, shared)));
     // Too short to carry the source handles.
     assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(theirs, shared)[..16]));
+}
+
+#[test]
+fn a_client_share_lets_only_the_named_client_dup() {
+    let mut node = std::boxed::Box::new(super::node::ControlNode::<4, 16>::new());
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let caller = Caller { pid: 100, ..CALLER };
+    let other = Caller {
+        owner: 8,
+        pid: 200,
+        ..CALLER
+    };
+    let mine = client_for(&mut node.server, &mut objects, &caller);
+    let second = client_for(&mut node.server, &mut objects, &caller);
+    let theirs = client_for(&mut node.server, &mut objects, &other);
+    let dup = |dst: u32| escape_top(&[dst, dst, 0, theirs, 0xcb33_0001, 0, 0]);
+    let size = resources::parameter_size(0xcb33, true).unwrap() as usize;
+    let mut params = std::vec![0u8; size];
+    let mut request = Alloc {
+        root: theirs,
+        parent: theirs,
+        new: 0xcb33_0001,
+        class: 0xcb33,
+        flags: 0,
+    };
+    assert_eq!(
+        node.server
+            .alloc(&other, &mut request, true, &mut params, &mut objects),
+        status::OK
+    );
+    // RS_SHARE_TYPE_CLIENT (3) names a live client; a handle that is no client is refused.
+    assert_eq!(
+        node.server.share_resource(
+            &other,
+            theirs,
+            0xcb33_0001,
+            0xc1d0_7777,
+            3,
+            0,
+            ACCESS_DUP_OBJECT
+        ),
+        status::INVALID_OBJECT_HANDLE
+    );
+    assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(mine)));
+    assert_eq!(
+        node.server
+            .share_resource(&other, theirs, 0xcb33_0001, mine, 3, 0, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    // Only the named client may dup it, not another client of the same process.
+    assert!(node.gsp_forward_allowed(&caller, 0x34, &dup(mine)));
+    assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(second)));
+    // A revoke withdraws it.
+    assert_eq!(
+        node.server
+            .share_resource(&other, theirs, 0xcb33_0001, mine, 3, 1, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert!(!node.gsp_forward_allowed(&caller, 0x34, &dup(mine)));
 }
 #[test]
 fn may_share_follows_the_dup_share_policy() {
@@ -754,7 +816,7 @@ fn may_share_follows_the_dup_share_policy() {
     // NV_ESC_RM_SHARE (rs_access.h: action 0 = share, NVBIT(0) = revoke; type 1 = ALL, 4 = PID)
     // to one PID, then to everyone, then revoked
     assert_eq!(
-        server.share_resource(&CALLER, root, 0x200, 99, 4, 0),
+        server.share_resource(&CALLER, root, 0x200, 99, 4, 0, ACCESS_DUP_OBJECT),
         status::OK
     );
     assert_eq!(server.may_share(&stranger, root, 0x200), Ok(()));
@@ -770,7 +832,7 @@ fn may_share_follows_the_dup_share_policy() {
         Err(status::INSUFFICIENT_PERMISSIONS)
     );
     assert_eq!(
-        server.share_resource(&CALLER, root, 0x200, 0, 1, 0),
+        server.share_resource(&CALLER, root, 0x200, 0, 1, 0, ACCESS_DUP_OBJECT),
         status::OK
     );
     assert_eq!(
@@ -785,7 +847,7 @@ fn may_share_follows_the_dup_share_policy() {
         Ok(())
     );
     assert_eq!(
-        server.share_resource(&CALLER, root, 0x200, 0, 1, 1),
+        server.share_resource(&CALLER, root, 0x200, 0, 1, 1, ACCESS_DUP_OBJECT),
         status::OK
     );
     assert_eq!(
@@ -794,41 +856,165 @@ fn may_share_follows_the_dup_share_policy() {
     );
     // Invalid action, zero-PID share, and unsupported share_type must never fall through to shared_all.
     assert_eq!(
-        server.share_resource(&CALLER, root, 0x200, 0, 1, 8),
+        server.share_resource(&CALLER, root, 0x200, 0, 1, 8, ACCESS_DUP_OBJECT),
         status::INVALID_ARGUMENT
     );
     assert_eq!(
-        server.share_resource(&CALLER, root, 0x200, 0, 4, 0),
+        server.share_resource(&CALLER, root, 0x200, 0, 4, 0, ACCESS_DUP_OBJECT),
         status::INVALID_ARGUMENT
     );
     assert_eq!(
-        server.share_resource(&CALLER, root, 0x200, 0, 99, 0),
+        server.share_resource(&CALLER, root, 0x200, 0, 99, 0, ACCESS_DUP_OBJECT),
         status::NOT_SUPPORTED
     );
-    // REQUIRE and COMPOSE are refused and leave the grants alone; an unsupported type is
-    // refused before a revoke clears anything.
+    // REQUIRE (0x2, 0x6) is refused and leaves the grants alone; COMPOSE (0x4, 0x5) adds/revokes
+    // policies cleanly including RS_SHARE_TYPE_CLIENT (3). An unsupported type is refused first.
     assert_eq!(
-        server.share_resource(&CALLER, root, 0x200, 0, 1, 0),
+        server.share_resource(&CALLER, root, 0x200, 0, 1, 0, ACCESS_DUP_OBJECT),
         status::OK
     );
-    for action in [2u16, 4, 5, 6] {
+    for action in [2u16, 6] {
         assert_eq!(
-            server.share_resource(&CALLER, root, 0x200, 99, 4, action),
+            server.share_resource(&CALLER, root, 0x200, 99, 4, action, ACCESS_DUP_OBJECT),
             status::NOT_SUPPORTED
         );
     }
     assert_eq!(
-        server.share_resource(&CALLER, root, 0x200, 0, 99, 1),
+        server.share_resource(&CALLER, root, 0x200, 0, 99, 1, ACCESS_DUP_OBJECT),
         status::NOT_SUPPORTED
     );
     assert_eq!(server.may_share(&stranger, root, 0x200), Ok(()));
     assert_eq!(
-        server.share_resource(&CALLER, root, 0x200, 0, 1, 1),
+        server.share_resource(&CALLER, root, 0x200, 0, 1, 1, ACCESS_DUP_OBJECT),
         status::OK
     );
+    // Sharing to a nonexistent client is refused.
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 0xc1d0_9999, 3, 4, ACCESS_DUP_OBJECT),
+        status::INVALID_OBJECT_HANDLE
+    );
+    // Allocate destination client 0xc1d0_9999 owned by `stranger`.
+    let mut dst_req = Alloc {
+        root: 0xc1d0_9999,
+        parent: 0,
+        new: 0,
+        class: 0x41,
+        flags: 0,
+    };
+    assert_eq!(
+        server.alloc(&stranger, &mut dst_req, false, &mut [], &mut objects),
+        status::OK
+    );
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 0xc1d0_9999, 3, 4, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert!(server.may_dup_from(&stranger, 0xc1d0_9999, root, 0x200));
+    assert!(!server.may_dup_from(&stranger, 0xc1d0_8888, root, 0x200));
+    // Freeing 0xc1d0_9999 removes incoming CLIENT grants so handle reuse cannot inherit them.
+    assert!(server.free_client_by_handle(0xc1d0_9999, &mut objects));
+    assert_eq!(
+        server.alloc(&stranger, &mut dst_req, false, &mut [], &mut objects),
+        status::OK
+    );
+    assert!(!server.may_dup_from(&stranger, 0xc1d0_9999, root, 0x200));
+    // Re-grant and revoke via COMPOSE|REVOKE (5).
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 0xc1d0_9999, 3, 4, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert!(server.may_dup_from(&stranger, 0xc1d0_9999, root, 0x200));
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 0xc1d0_9999, 3, 5, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert!(!server.may_dup_from(&stranger, 0xc1d0_9999, root, 0x200));
+    // COMPOSE PID grants retain prior PIDs.
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 99, 4, 4, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 100, 4, 4, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert_eq!(server.may_share(&stranger, root, 0x200), Ok(()));
+    assert_eq!(
+        server.may_share(
+            &Caller {
+                pid: 100,
+                ..stranger
+            },
+            root,
+            0x200
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 99, 4, 5, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert_eq!(
+        server.may_share(&stranger, root, 0x200),
+        Err(status::INSUFFICIENT_PERMISSIONS)
+    );
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 100, 4, 5, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    // Inherited CLIENT share policy honors access_mask revocation and client teardown.
+    let set_share =
+        |srv: &mut Server<4, 64>, objs: &mut AnyClass, target: u32, mask: u32, action: u8| {
+            let mut p = [0u8; 12];
+            p[0..4].copy_from_slice(&target.to_le_bytes());
+            p[4..8].copy_from_slice(&mask.to_le_bytes());
+            p[8..10].copy_from_slice(&3u16.to_le_bytes());
+            p[10] = action;
+            srv.control(
+                &CALLER,
+                &Control {
+                    client: root,
+                    object: root,
+                    cmd: 0xd04,
+                    flags: 0,
+                    params_size: 12,
+                    pointer_nonnull: true,
+                },
+                &mut p,
+                &EMPTY,
+                objs,
+                &mut UserWrites::default(),
+            )
+        };
+    assert_eq!(
+        set_share(&mut server, &mut objects, 0xc1d0_8888, 0xffff_ffff, 4),
+        status::INVALID_OBJECT_HANDLE
+    );
+    assert!(!server.may_dup_from(&stranger, 0xc1d0_8888, root, 0x200));
+    assert_eq!(
+        set_share(&mut server, &mut objects, 0xc1d0_9999, 0xffff_ffff, 4),
+        status::OK
+    );
+    assert!(server.may_dup_from(&stranger, 0xc1d0_9999, root, 0x200));
+    assert_eq!(
+        set_share(&mut server, &mut objects, 0xc1d0_9999, 0xffff_ffff, 5),
+        status::OK
+    );
+    assert!(!server.may_dup_from(&stranger, 0xc1d0_9999, root, 0x200));
+    assert_eq!(
+        set_share(&mut server, &mut objects, 0xc1d0_9999, 1, 4),
+        status::OK
+    );
+    assert!(server.may_dup_from(&stranger, 0xc1d0_9999, root, 0x200));
+    assert!(server.free_client_by_handle(0xc1d0_9999, &mut objects));
+    assert_eq!(
+        server.alloc(&stranger, &mut dst_req, false, &mut [], &mut objects),
+        status::OK
+    );
+    assert!(!server.may_dup_from(&stranger, 0xc1d0_9999, root, 0x200));
     // RS_SHARE_TYPE_SMC_PARTITION (5) is not a PID share.
     assert_eq!(
-        server.share_resource(&CALLER, root, 0x200, 7, 5, 0),
+        server.share_resource(&CALLER, root, 0x200, 7, 5, 0, ACCESS_DUP_OBJECT),
         status::NOT_SUPPORTED
     );
     assert_eq!(
@@ -1218,7 +1404,7 @@ fn debugger_alloc_returns_invalid_client_for_a_missing_app_client() {
 }
 
 #[test]
-fn debugger_alloc_keeps_own_client_and_admin() {
+fn debugger_alloc_keeps_own_client_not_admin() {
     let mut server = Server::<4, 64>::new();
     let mut objects = AnyClass {
         destroyed: Vec::new(),
@@ -1242,6 +1428,7 @@ fn debugger_alloc_keeps_own_client_and_admin() {
         admin: true,
         ..CALLER
     };
+    // RS_ACCESS_DEBUG has no RS_ACCESS_FLAG_ALLOW_PRIVILEGED (rs_access_rights.c): an administrator needs a share too
     let (st, _) = alloc_as(
         &mut server,
         &mut objects,
@@ -1249,7 +1436,155 @@ fn debugger_alloc_keeps_own_client_and_admin() {
         (own, 0x100, 0x201, 0x83de),
         &mut params,
     );
-    assert_eq!(st, status::OK);
+    assert_eq!(st, status::INSUFFICIENT_PERMISSIONS);
+}
+
+// `ksmdbgssnConstruct_IMPL` checks RS_ACCESS_DEBUG: a share that grants only RS_ACCESS_DUP_OBJECT, direct
+// (`NV_ESC_RM_SHARE`) or inherited (0xd04), admits no debugger; one that includes the debug right does.
+#[test]
+fn debugger_alloc_needs_the_debug_right_of_a_share() {
+    let mut server = Server::<4, 64>::new();
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let victim_caller = Caller { owner: 8, ..CALLER };
+    let victim = subdevice_tree(&mut server, &mut objects, &victim_caller);
+    let attacker = subdevice_tree(&mut server, &mut objects, &CALLER);
+    let mut params = [0u8; 12];
+    params[4..8].copy_from_slice(&victim.to_le_bytes());
+    params[8..12].copy_from_slice(&0x101u32.to_le_bytes());
+    let mut debugger = |server: &mut Server<4, 64>, objects: &mut AnyClass, handle: u32| {
+        alloc_as(
+            server,
+            objects,
+            &CALLER,
+            (attacker, 0x100, handle, 0x83de),
+            &mut params,
+        )
+        .0
+    };
+    // direct CLIENT share with the dup right only, then the debug right composed onto it
+    assert_eq!(
+        server.share_resource(
+            &victim_caller,
+            victim,
+            0x101,
+            attacker,
+            3,
+            0,
+            ACCESS_DUP_OBJECT
+        ),
+        status::OK
+    );
+    assert_eq!(
+        debugger(&mut server, &mut objects, 0x200),
+        status::INSUFFICIENT_PERMISSIONS
+    );
+    assert_eq!(
+        server.share_resource(&victim_caller, victim, 0x101, attacker, 3, 4, ACCESS_DEBUG),
+        status::OK
+    );
+    assert_eq!(debugger(&mut server, &mut objects, 0x201), status::OK);
+    // revoking the debug right leaves the dup right
+    assert_eq!(
+        server.share_resource(&victim_caller, victim, 0x101, attacker, 3, 5, ACCESS_DEBUG),
+        status::OK
+    );
+    assert_eq!(
+        debugger(&mut server, &mut objects, 0x202),
+        status::INSUFFICIENT_PERMISSIONS
+    );
+    assert!(server.may_dup_from(&CALLER, attacker, victim, 0x101));
+    // the inherited policy of the victim's client, dup right only, then with the debug right
+    assert_eq!(
+        server.share_resource(&victim_caller, victim, 0x101, 0, 1, 1, 0),
+        status::OK
+    );
+    let inherit = |server: &mut Server<4, 64>, objects: &mut AnyClass, mask: u32| {
+        let mut p = [0u8; 12];
+        p[0..4].copy_from_slice(&attacker.to_le_bytes());
+        p[4..8].copy_from_slice(&mask.to_le_bytes());
+        p[8..10].copy_from_slice(&3u16.to_le_bytes());
+        p[10] = 0;
+        server.control(
+            &victim_caller,
+            &Control {
+                client: victim,
+                object: victim,
+                cmd: 0xd04,
+                flags: 0,
+                params_size: 12,
+                pointer_nonnull: true,
+            },
+            &mut p,
+            &EMPTY,
+            objects,
+            &mut UserWrites::default(),
+        )
+    };
+    assert_eq!(
+        inherit(&mut server, &mut objects, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert_eq!(
+        debugger(&mut server, &mut objects, 0x203),
+        status::INSUFFICIENT_PERMISSIONS
+    );
+    assert_eq!(inherit(&mut server, &mut objects, ACCESS_DEBUG), status::OK);
+    assert_eq!(debugger(&mut server, &mut objects, 0x204), status::OK);
+}
+
+// A direct share keeps its access mask (`rsShareListInsert` / `rsShareListRemove`): a policy without the dup right
+// admits no duplication, a compose grant adds rights to the policy, a revoke takes them away and a policy left
+// with no right goes.
+#[test]
+fn a_direct_share_grants_only_the_rights_of_its_mask() {
+    let mut server = Server::<4, 64>::new();
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let owner = Caller { owner: 8, ..CALLER };
+    let root = subdevice_tree(&mut server, &mut objects, &owner);
+    let dst = subdevice_tree(&mut server, &mut objects, &CALLER);
+    let stranger = Caller {
+        owner: 9,
+        pid: 99,
+        ..CALLER
+    };
+    // ALL with the debug right only: no duplication
+    assert_eq!(
+        server.share_resource(&owner, root, 0x101, 0, 1, 0, ACCESS_DEBUG),
+        status::OK
+    );
+    assert!(!server.may_dup_from(&stranger, dst, root, 0x101));
+    // a compose grant adds the dup right to the same ALL policy, a revoke of it takes it away again
+    assert_eq!(
+        server.share_resource(&owner, root, 0x101, 0, 1, 4, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert!(server.may_dup_from(&stranger, dst, root, 0x101));
+    assert_eq!(
+        server.share_resource(&owner, root, 0x101, 0, 1, 5, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert!(!server.may_dup_from(&stranger, dst, root, 0x101));
+    // a CLIENT target with a zero mask grants nothing; composing the dup right onto it does
+    assert_eq!(
+        server.share_resource(&owner, root, 0x101, dst, 3, 0, 0),
+        status::OK
+    );
+    assert!(!server.may_dup_from(&stranger, dst, root, 0x101));
+    assert_eq!(
+        server.share_resource(&owner, root, 0x101, dst, 3, 4, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert!(server.may_dup_from(&stranger, dst, root, 0x101));
+    // revoking its only right removes the target
+    assert_eq!(
+        server.share_resource(&owner, root, 0x101, dst, 3, 5, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert!(!server.may_dup_from(&stranger, dst, root, 0x101));
 }
 
 #[test]
@@ -2121,4 +2456,111 @@ fn constructor_internal_children_enforce_max_resource_depth() {
     assert!(pos(mid) < pos(depth6));
     assert!(pos(depth7) < pos(depth6));
     assert!(pos(depth6) < pos(client));
+}
+
+/// The PID targets of `NV_ESC_RM_SHARE` stop at 16 per resource: a 17th compose grant is refused and leaves the
+/// earlier grants in place, while a plain share starts the list over.
+#[test]
+fn share_targets_stop_at_sixteen_and_a_refusal_changes_nothing() {
+    let mut server = std::boxed::Box::new(Server::<4, 64>::new());
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let mut request = Alloc {
+        root: 0,
+        parent: 0,
+        new: 0,
+        class: 0x41,
+        flags: 0,
+    };
+    assert_eq!(
+        server.alloc(&CALLER, &mut request, false, &mut [], &mut objects),
+        status::OK
+    );
+    let root = request.new;
+    assert_eq!(
+        child(&mut server, &mut objects, root, root, 0x200, 0xcb33),
+        status::OK
+    );
+    let pid = |pid: u32| Caller {
+        owner: 8,
+        pid,
+        ..CALLER
+    };
+    for p in 1000..1016 {
+        assert_eq!(
+            server.share_resource(&CALLER, root, 0x200, p, 4, 4, ACCESS_DUP_OBJECT),
+            status::OK
+        );
+    }
+    // Already present: no new entry needed.
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 1003, 4, 4, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 1016, 4, 4, ACCESS_DUP_OBJECT),
+        status::INSUFFICIENT_RESOURCES
+    );
+    for p in 1000..1016 {
+        assert_eq!(server.may_share(&pid(p), root, 0x200), Ok(()));
+    }
+    assert_eq!(
+        server.may_share(&pid(1016), root, 0x200),
+        Err(status::INSUFFICIENT_PERMISSIONS)
+    );
+    // A plain share replaces the list.
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 1016, 4, 0, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert_eq!(server.may_share(&pid(1016), root, 0x200), Ok(()));
+    assert_eq!(
+        server.may_share(&pid(1000), root, 0x200),
+        Err(status::INSUFFICIENT_PERMISSIONS)
+    );
+}
+
+/// The share targets of a freed resource go with it: an object that later takes its handle (and slot) is not shared.
+#[test]
+fn a_freed_resource_takes_its_share_targets_along() {
+    let mut server = std::boxed::Box::new(Server::<4, 64>::new());
+    let mut objects = AnyClass {
+        destroyed: Vec::new(),
+    };
+    let mut request = Alloc {
+        root: 0,
+        parent: 0,
+        new: 0,
+        class: 0x41,
+        flags: 0,
+    };
+    assert_eq!(
+        server.alloc(&CALLER, &mut request, false, &mut [], &mut objects),
+        status::OK
+    );
+    let root = request.new;
+    assert_eq!(
+        child(&mut server, &mut objects, root, root, 0x200, 0xcb33),
+        status::OK
+    );
+    let stranger = Caller {
+        owner: 8,
+        pid: 99,
+        ..CALLER
+    };
+    assert_eq!(
+        server.share_resource(&CALLER, root, 0x200, 99, 4, 4, ACCESS_DUP_OBJECT),
+        status::OK
+    );
+    assert_eq!(server.may_share(&stranger, root, 0x200), Ok(()));
+    server.free(&CALLER, root, 0x200, &mut objects);
+    assert_eq!(
+        child(&mut server, &mut objects, root, root, 0x200, 0xcb33),
+        status::OK
+    );
+    assert_eq!(
+        server.may_share(&stranger, root, 0x200),
+        Err(status::INSUFFICIENT_PERMISSIONS)
+    );
 }
