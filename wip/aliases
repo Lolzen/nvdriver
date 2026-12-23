@@ -119,6 +119,16 @@ alias nvstartxreg='sudo NV_RS_EXTRA_ARGS="dyn_bar1_p2p=0 unpriv_profiling=0" bas
 # wie nvstartx, mit HMM (H1-H3d): UVM-Kernel-Kanal und Replayable Faults in Modus 3, der Fehler auf normalem Speicher
 # (malloc/mmap) bedient; danach nvhmm
 alias nvstartxhmm='sudo NV_RS_EXTRA_ARGS="uvm_kchan=1 uvm_r620_faults=3" bash "$NVDIAG" 1 && nvstart'
+# wie nvstartxhmm, aber der Kernel-Log läuft vom ersten Moment an mit (dmesg -w nach ~/dmesg-live-hmm-<zeit>.txt),
+# damit ein Oops beim Laden oder im HMM-Test erhalten bleibt; danach nvhmm
+nvstartxhmmd() {
+    local log; log="/home/gee/dmesg-live-hmm-$(date +%H%M%S).txt"
+    sudo -v || return 1
+    sudo setsid sh -c "exec dmesg -w > '$log' 2>&1" </dev/null >/dev/null 2>&1 &
+    sleep 1
+    sudo NV_RS_EXTRA_ARGS="uvm_kchan=1 uvm_r620_faults=3" bash "$NVDIAG" 1 && nvstart
+    echo "Kernel-Log: $log (läuft weiter mit); jetzt nvhmm"
+}
 # HMM-Test: CUDA-Kernel auf malloc/mmap-Speicher (klein, 64 MiB, nach MADV_DONTNEED); nur unter nvstartxhmm sinnvoll
 alias nvhmm='P=~/nvdriver-baseline/nvrs-ada; CU12=$(ls -d $P/cu12libs/nvidia/*/lib | paste -sd: -); LD_LIBRARY_PATH=$CU12 timeout 120 $P/venv-cu128/bin/python ~/nvdriver/wip/nvrs-hmm.py; echo "rc=$?"; sudo dmesg | grep -iE "hmm|uvm r620|Xid" | tail -20'
 alias nvstartxl='{ nv1 && nvstart; } 2>&1 | tee ~/nvstartx.log; sleep 15; sudo dmesg > ~/nvstartx-dmesg.log'   # wie nvstartx; Ausgabe in ~/nvstartx.log, Kernel-Log (auch Konsolenmeldungen beim Laden) 15 s nach dem sddm-Start in ~/nvstartx-dmesg.log
