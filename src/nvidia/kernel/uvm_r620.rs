@@ -76,6 +76,11 @@ pub(crate) struct UvmR620 {
 /// invalidation callback issues one without the RM API lock): pageable memory access is on while any is (H3d).
 static HMM_SERVICERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
+/// Whether the GPU `gpu_id` services faults on pageable addresses (counted in [`HMM_SERVICERS`]).
+pub(crate) fn gpu_hmm(gpu_id: u32) -> bool {
+    crate::ga10x::get(gpu_id).is_some_and(|g| g.uvm_r620.hmm)
+}
+
 /// Whether a GPU services faults on pageable addresses ([`HMM_SERVICERS`]).
 pub(crate) fn hmm_ready() -> bool {
     HMM_SERVICERS.load(Ordering::Acquire) != 0
