@@ -21,8 +21,9 @@
 //!   be another channel's (`uvm_deferred_free_object_channel`, uvm_va_space.c:2043-2068); a GPU VA space's channels
 //!   leave with its page tree.
 //!
-//! Off by default (`uvm_r620_faults=0`); 2 registers and services; 1 and 3 are not implemented here (1 is treated as
-//! 0, 3 as 2, both noted). Needs `uvm_kchan=1`.
+//! Off by default (`uvm_r620_faults=0`); 2 registers and services cancel-only; 3 also offers each non-fatal fault to
+//! the driver, which services pageable (HMM) addresses only ([`crate::uvm_node::r620_hmm_fault`], H3b), managed ranges
+//! staying mapped eagerly; 1 is not implemented here (treated as 0, noted). Needs `uvm_kchan=1`.
 
 use core::ptr;
 use core::sync::atomic::{fence, Ordering};
@@ -67,6 +68,17 @@ pub(crate) struct UvmR620 {
     cpu: *mut u32,
     bytes: u32,
     svc: *mut Service,
+    /// Counted in [`HMM_SERVICERS`]: mode 3 services pageable faults on this GPU (H3d).
+    hmm: bool,
+}
+
+/// GPUs whose replayable buffer is registered in mode 3 and whose TLB invalidate needs no GSP-RM RPC (the HMM
+/// invalidation callback issues one without the RM API lock): pageable memory access is on while any is (H3d).
+static HMM_SERVICERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Whether a GPU services faults on pageable addresses ([`HMM_SERVICERS`]).
+pub(crate) fn hmm_ready() -> bool {
+    HMM_SERVICERS.load(Ordering::Acquire) != 0
 }
 
 /// `BufferIo` on a GPU: its internal controls and the buffer's pages.
@@ -289,6 +301,13 @@ impl ServiceIo for Hw<'_> {
         ga10x_gsp::now_ns()
     }
 
+    /// Mode 3 for pageable addresses only (HMM H3b): [`crate::uvm_node::r620_hmm_fault`]. Managed ranges stay mapped
+    /// eagerly, so nothing else is serviced here.
+    fn service_fault(&mut self, pdb: u64, f: &rf::Fault) -> rs::Serviced {
+        // SAFETY: the pass runs from the fault poll worker under `nv_rs_uvm_lock` (`nv_rs_uvm_service_replayable_faults`).
+        unsafe { crate::uvm_node::r620_hmm_fault(self.g.gpu_id, pdb, f.fault_address, f.access) }
+    }
+
     fn event(&mut self, e: Event<'_>) {
         if let Event::Cancelled(f, how) = e {
             let (kind, at) = match how {
@@ -335,16 +354,6 @@ pub(crate) fn link(g: &mut Ga10xGpu) {
             0,
         );
         return;
-    }
-    if m == 3 {
-        ga10x_gsp::note(
-            g.pci,
-            b"uvm r620: mode 3 not implemented, running cancel-only (mode 2)\0",
-            0,
-            0,
-            0,
-            0,
-        );
     }
     let mut info = [0u8; rf::GMMU_GET_STATIC_INFO_PARAMS];
     let geo = match g.internal_control_status(rf::GMMU_GET_STATIC_INFO_CMD, &mut info) {
@@ -408,9 +417,19 @@ pub(crate) fn link(g: &mut Ga10xGpu) {
     // SAFETY: `svc` came from `into_raw` of the live `Heap<Service>` above and is not yet published (`r.svc`), so this
     // is its only user.
     unsafe { (*svc).st = ServiceState::new(geo.max_faults, ctx) };
+    // mode 3 offers each non-fatal fault to `Hw::service_fault`, which services pageable addresses only (HMM H3b);
+    // every other fault is handled as in mode 2
+    // SAFETY: as above, `svc` is not yet published.
+    unsafe { (*svc).st.servicing = m == 3 };
+    // the GH100/GB100/GB102 flush is a GSP-RM control, which the HMM invalidation callback cannot send
+    let hmm = m == 3 && g.mem.flush_mode != nv_rs_core::gpu::ga10x_gsp::SysmembarFlush::GspControl;
     let r = &mut g.uvm_r620;
     r.gsp_holds = true;
     r.svc = svc;
+    if hmm && !r.hmm {
+        r.hmm = true;
+        HMM_SERVICERS.fetch_add(1, Ordering::AcqRel);
+    }
     let lock = ServiceLock::taken();
     let started = rs::start(
         &mut Hw {
@@ -512,6 +531,10 @@ pub(crate) fn unlink(g: &mut Ga10xGpu) {
     let r = &mut g.uvm_r620;
     r.svc = ptr::null_mut();
     r.failed = false;
+    if r.hmm {
+        r.hmm = false;
+        HMM_SERVICERS.fetch_sub(1, Ordering::AcqRel);
+    }
     if !svc.is_null() {
         // SAFETY: `svc` came from `Heap::into_raw` in `link`; `r.svc` was nulled above, so it is not used again.
         drop(unsafe { Heap::from_raw(svc) });
@@ -675,6 +698,10 @@ pub(crate) fn abandon(g: &mut Ga10xGpu) {
         (r.token, r.cpu, r.bytes) = (0, ptr::null_mut(), 0);
     }
     r.gsp_holds = false;
+    if r.hmm {
+        r.hmm = false;
+        HMM_SERVICERS.fetch_sub(1, Ordering::AcqRel);
+    }
     let svc = r.svc;
     r.svc = ptr::null_mut();
     if !svc.is_null() {

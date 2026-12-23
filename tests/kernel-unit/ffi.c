@@ -138,6 +138,10 @@ u32 nv_rs_test_last_xid_line(uint8_t *out, u32 len)
 {
     return take_line(last_xid_line, &last_xid_len, out, len);
 }
+/* An error-notifier write answers what the test set. */
+static u32 kernel_write_status;
+void nv_rs_test_kernel_write_status(u32 status) { kernel_write_status = status; }
+u32 nv_rs_rmapi_os_kernel_write(u32, u64, u64, const uint8_t *, size_t) { return kernel_write_status; }
 u32 nv_rs_pci_gpu_id(void *) { return UINT32_MAX; }
 void nv_rs_gsp_falcon_stop_error(void *, u32) {}
 void nv_rs_nvlink_hshub_log(u32, u32, u32, u32, u32, u32) {}
@@ -392,6 +396,7 @@ void nv_rs_rmapi_os_sleep_us(u32) {}
 bool nv_rs_rmapi_userd_block_available(u32, u32, u64) { return false; }
 void nv_rs_uvm_fault_poll_start(void) {}
 void nv_rs_uvm_fault_poll_r620(bool on) { (void)on; }
+void nv_rs_uvm_hmm_tree_gone(u32 gpu_id, u64 va_space) { (void)gpu_id; (void)va_space; }
 void nv_rs_uvm_schedule_deferred_drain(void) {}
 
 #define UNEXPECTED_KERNEL_CALL(result, name, ...) \
@@ -556,6 +561,17 @@ int nv_rs_pci_read32_irq(void *pci, u64 offset, u32 *value)
     *value = *gsp_reg(offset);
     return 0;
 }
+/* The VF invalidate lock (pci_adapter.c): the unit tests run one thread on a fake adapter. */
+unsigned long nv_rs_pci_mmu_invalidate_lock(void *pci)
+{
+    (void)pci;
+    return 0;
+}
+void nv_rs_pci_mmu_invalidate_unlock(void *pci, unsigned long flags)
+{
+    (void)pci;
+    (void)flags;
+}
 int nv_rs_pci_write32_irq(void *pci, u64 offset, u32 value)
 {
     if (pci)
@@ -595,7 +611,6 @@ UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_kernel_unmap, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_kernel_unmap_io, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_kernel_unmap_video, u64)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_kernel_video_phys, u32, u64, u64, u64 *)
-UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_kernel_write, u32, u64, u64, const uint8_t *, size_t)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_lock_user_pages, u64, u64, bool, u64 *)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_map_doorbell, u32, u64, u64, int, u64 *)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_map_pascal_userd, u32, u64, u64, int, u64, u32, u64 *, u64 *)
