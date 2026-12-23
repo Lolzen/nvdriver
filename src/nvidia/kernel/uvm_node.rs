@@ -5723,12 +5723,29 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_tlb_invalidate(gpu_id: u32) -> bool {
 pub unsafe extern "C" fn nv_rs_uvm_hmm_prepare(gpu_id: u32, va_space: u64, address: u64) {
     unsafe {
         let page = address & !0xfff;
-        if let Some((tree, _)) = hmm_tree(gpu_id, va_space)
+        // only a page that still is pageable: a range created meanwhile (an external 2 MiB mapping, say) is left as
+        // it is, rather than split to make room for a PTE that will not be written
+        if let Some(tree) = hmm_page_tree(gpu_id, va_space, page)
             && tree.hmm_pte_slot(page).is_none()
         {
             with_rmapi_lock(|| tree.write_pte_4k_in(page, 0, SplitTlb::Locked));
         }
     }
+}
+
+/// The tree of the GPU VA space `va_space` on `gpu_id`, if it is live and `page` still is a pageable address of its
+/// owner's VA space: the worker dropped the UVM lock while it resolved the page, and a range (an external mapping, say)
+/// may own the address now, whose PTEs are not this page's to change.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_page_tree(gpu_id: u32, va_space: u64, page: u64) -> Option<&'static mut SysmemPageTree> {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`; an active tree's owner other than `KEPT_OWNER` is a live file (as in
+    // `r620_hmm_fault`).
+    let (tree, file) = unsafe { hmm_tree(gpu_id, va_space) }?;
+    let file = unsafe { &*file };
+    file.pageable_fault(&environment(file), page).then_some(tree)
 }
 
 /// The tree of the GPU VA space `va_space` on `gpu_id` and its owner's file, if both are live (see [`r620_hmm_fault`]).
@@ -5832,13 +5849,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
         let mut written = false;
         let mapped = dma != 0
             && (writable || !write)
-            && hmm_tree(gpu_id, va_space).is_some_and(|(tree, file)| {
-                // the worker dropped the UVM lock while it resolved the page: a range (an external mapping, say)
-                // may own the address now, and its PTE is not this page's to replace
-                // SAFETY: an active tree's owner other than `KEPT_OWNER` is a live file (as in `r620_hmm_fault`).
-                if !(&*file).pageable_fault(&environment(&*file), key.page) {
-                    return false;
-                }
+            && hmm_page_tree(gpu_id, va_space, key.page).is_some_and(|tree| {
                 let prot = if writable {
                     Protection::ReadWriteAtomic
                 } else {
