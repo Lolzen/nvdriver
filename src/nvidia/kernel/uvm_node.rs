@@ -5707,6 +5707,57 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_tlb_invalidate(gpu_id: u32) -> bool {
     crate::ga10x::get(gpu_id).is_some_and(|g| g.mem.fb_flush().is_ok() & g.mem.tlb_invalidate(0).is_ok())
 }
 
+/// A 2 MiB root of video memory for HMM device pages on `gpu_id` out of the RM video allocator (stock UVM's PMM
+/// takes its root chunks from the PMA): 0 with its offset and handle, or a negative errno (`-ENODEV` without an
+/// RM API node or GPU, `-ENOMEM` when the heap has no room).
+///
+/// # Safety
+/// Caller holds the RM API node lock; `offset` and `handle` are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_vram_root_alloc(
+    gpu_id: u32,
+    offset: *mut u64,
+    handle: *mut u32,
+) -> i32 {
+    if offset.is_null() || handle.is_null() {
+        return -22; // -EINVAL
+    }
+    #[cfg(not(nv_rs_edu_guest))]
+    // SAFETY: the caller holds the RM API node lock, as hmm_vram_root_alloc requires.
+    let root = unsafe { crate::rmapi_node::hmm_vram_root_alloc(gpu_id) };
+    #[cfg(nv_rs_edu_guest)]
+    let root: Result<(u64, u32), i32> = {
+        let _ = gpu_id;
+        Err(-19) // -ENODEV
+    };
+    match root {
+        Ok((at, h)) => {
+            // SAFETY: both pointers were checked non-null and the caller made them writable.
+            unsafe {
+                *offset = at;
+                *handle = h;
+            }
+            0
+        }
+        Err(e) => e,
+    }
+}
+
+/// Gives a root of [`nv_rs_uvm_hmm_vram_root_alloc`] back.
+///
+/// # Safety
+/// Caller holds the RM API node lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_vram_root_free(gpu_id: u32, handle: u32) {
+    #[cfg(not(nv_rs_edu_guest))]
+    // SAFETY: the caller holds the RM API node lock, as hmm_vram_root_free requires.
+    unsafe {
+        crate::rmapi_node::hmm_vram_root_free(gpu_id, handle)
+    };
+    #[cfg(nv_rs_edu_guest)]
+    let _ = (gpu_id, handle);
+}
+
 /// HMM H3c: before the fault worker takes `nv_rs_hmm_lock`, the 4 KiB table that will hold the PTE of `address`
 /// exists (an invalid PTE written there), so mapping the page under that lock allocates nothing: an allocation could
 /// reclaim into the HMM invalidation callback, which takes the lock.
