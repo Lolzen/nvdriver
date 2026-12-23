@@ -5751,16 +5751,30 @@ mod r620_table {
 /// ([`ModuleConfig::from_bits`]); 0 until then.
 static MODULE_CONFIG: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// The HMM steps of `reports/hmm-rea/README.md` §6 this kernel side implements. H2 is here: a VA space
-/// of a 6xx profile on a kernel with MMU notifiers takes a reference on its mm at `UVM_INITIALIZE`,
-/// `UVM_MM_INITIALIZE` binds it (`NV_OK` as stock, not `NV_WARN_NOTHING_TO_DO`), and closing that file
-/// shuts the VA space down ([`nv_rs_uvm_file_mm_shutdown`], `uvm_node.c`). H3 (GPU faults on pageable
-/// addresses) is not, so `UVM_PAGEABLE_MEM_ACCESS` stays 0 whatever the profile and kernel would give
-/// stock.
-const HMM_SUPPORT: HmmSupport = HmmSupport {
-    va_space_mm: true,
-    pageable_faults: false,
-};
+/// The HMM steps of `reports/hmm-rea/README.md` §6 and §12 this kernel side implements:
+/// - H2 always: a VA space of a 6xx profile on a kernel with MMU notifiers takes a reference on its mm at
+///   `UVM_INITIALIZE`, `UVM_MM_INITIALIZE` binds it (`NV_OK` as stock), and closing that file shuts the VA space
+///   down ([`nv_rs_uvm_file_mm_shutdown`], `uvm_node.c`);
+/// - H3 (GPU faults on pageable addresses, H3d) while a GPU services its replayable faults in mode 3
+///   (`uvm_r620_faults=3`, [`crate::uvm_r620::hmm_ready`]): without a service no GPU fault reaches nvidia_rs, and
+///   `UVM_PAGEABLE_MEM_ACCESS` stays 0 as on the 580 path. The pages are mapped where the CPU has them; migration to
+///   video memory is H4.
+fn hmm_support() -> HmmSupport {
+    HmmSupport {
+        va_space_mm: true,
+        pageable_faults: r620_hmm_ready(),
+    }
+}
+
+#[cfg(not(nv_rs_edu_guest))]
+fn r620_hmm_ready() -> bool {
+    crate::uvm_r620::hmm_ready()
+}
+
+#[cfg(nv_rs_edu_guest)]
+fn r620_hmm_ready() -> bool {
+    false
+}
 
 /// Called once by `nv_rs_uvm_node_init` before the device node exists: the `ModuleConfig` bits.
 #[unsafe(no_mangle)]
@@ -5770,13 +5784,13 @@ pub extern "C" fn nv_rs_uvm_set_module_config(bits: u32) {
 
 /// The environment of every UVM request: what the stock module of the active release has on this
 /// kernel with these parameters ([`Environment::stock`]; 580.178.04 without a driver profile),
-/// limited to [`HMM_SUPPORT`].
+/// limited to [`hmm_support`].
 fn environment() -> Environment {
     let config = ModuleConfig::from_bits(
         MODULE_CONFIG.load(core::sync::atomic::Ordering::Acquire),
         nv_rs_core::profile::active().is_some(),
     );
-    Environment::stock(config).limited_to(HMM_SUPPORT)
+    Environment::stock(config).limited_to(hmm_support())
 }
 
 #[unsafe(no_mangle)]
@@ -6183,7 +6197,7 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mm_enabled(file: *mut UvmFile) -> bool {
 }
 
 /// Whether `file` is a VA space with pageable memory access: the C side then registers the MMU notifiers on its mm
-/// after `UVM_INITIALIZE` (`uvm_va_space_mm_register`, HMM H3a). False until H3 is switched on ([`HMM_SUPPORT`]).
+/// after `UVM_INITIALIZE` (`uvm_va_space_mm_register`, HMM H3a). False while H3 is off ([`hmm_support`]).
 ///
 /// # Safety
 /// `file` was initialized; the caller holds the UVM lock.

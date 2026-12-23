@@ -349,3 +349,10 @@ for pageable addresses only (managed ranges stay eagerly mapped, as today):
 | **H3c** | Invalidation as §11.4, with the TLB invalidate issued without the RM API lock (the VF invalidate register under one host spinlock, as the old H3c did on the card), since the notifier can run while a thread holds that lock. |
 | **H3d** | Switch on (`HMM_SUPPORT.pageable_faults` while `uvm_r620_faults=3` has the buffer registered), as §11.4. |
 | **H4** | Migration on top: device-private pages and the CE copy on `uvm_kchan` instead of the old own CE channel. |
+
+### 12.1 Status (2026-12-23)
+
+H3a, H3b-1..3, H3c and H3d are on `review/uvm-hmm-h3`, gate-green. To try it on a GA10x/AD10x GPU: load with
+`uvm_kchan=1 uvm_r620_faults=3` on a 6xx driver profile and a kernel with `CONFIG_HMM_MIRROR`, `CONFIG_DEVICE_PRIVATE`
+and MMU notifiers. `UVM_PAGEABLE_MEM_ACCESS` then reports 1 (CUDA attribute 88), and a kernel on `malloc()` memory
+faults, is deferred, resolved by the fault worker and replayed. Pages stay in system memory (H4: migration).

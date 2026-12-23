@@ -68,6 +68,17 @@ pub(crate) struct UvmR620 {
     cpu: *mut u32,
     bytes: u32,
     svc: *mut Service,
+    /// Counted in [`HMM_SERVICERS`]: mode 3 services pageable faults on this GPU (H3d).
+    hmm: bool,
+}
+
+/// GPUs whose replayable buffer is registered in mode 3 and whose TLB invalidate needs no GSP-RM RPC (the HMM
+/// invalidation callback issues one without the RM API lock): pageable memory access is on while any is (H3d).
+static HMM_SERVICERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Whether a GPU services faults on pageable addresses ([`HMM_SERVICERS`]).
+pub(crate) fn hmm_ready() -> bool {
+    HMM_SERVICERS.load(Ordering::Acquire) != 0
 }
 
 /// `BufferIo` on a GPU: its internal controls and the buffer's pages.
@@ -410,9 +421,15 @@ pub(crate) fn link(g: &mut Ga10xGpu) {
     // every other fault is handled as in mode 2
     // SAFETY: as above, `svc` is not yet published.
     unsafe { (*svc).st.servicing = m == 3 };
+    // the GH100/GB100/GB102 flush is a GSP-RM control, which the HMM invalidation callback cannot send
+    let hmm = m == 3 && g.mem.flush_mode != nv_rs_core::gpu::ga10x_gsp::SysmembarFlush::GspControl;
     let r = &mut g.uvm_r620;
     r.gsp_holds = true;
     r.svc = svc;
+    if hmm && !r.hmm {
+        r.hmm = true;
+        HMM_SERVICERS.fetch_add(1, Ordering::AcqRel);
+    }
     let lock = ServiceLock::taken();
     let started = rs::start(
         &mut Hw {
@@ -514,6 +531,10 @@ pub(crate) fn unlink(g: &mut Ga10xGpu) {
     let r = &mut g.uvm_r620;
     r.svc = ptr::null_mut();
     r.failed = false;
+    if r.hmm {
+        r.hmm = false;
+        HMM_SERVICERS.fetch_sub(1, Ordering::AcqRel);
+    }
     if !svc.is_null() {
         // SAFETY: `svc` came from `Heap::into_raw` in `link`; `r.svc` was nulled above, so it is not used again.
         drop(unsafe { Heap::from_raw(svc) });
@@ -677,6 +698,10 @@ pub(crate) fn abandon(g: &mut Ga10xGpu) {
         (r.token, r.cpu, r.bytes) = (0, ptr::null_mut(), 0);
     }
     r.gsp_holds = false;
+    if r.hmm {
+        r.hmm = false;
+        HMM_SERVICERS.fetch_sub(1, Ordering::AcqRel);
+    }
     let svc = r.svc;
     r.svc = ptr::null_mut();
     if !svc.is_null() {
