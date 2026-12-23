@@ -626,6 +626,12 @@ bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m)
     return !!(m->src & MIGRATE_PFN_MIGRATE);
 }
 
+/* The video memory offset of the device page a _SAME migration found. */
+u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem)
+{
+    return PFN_PHYS(m->src >> MIGRATE_PFN_SHIFT) - devmem->pagemap.range.start;
+}
+
 /* migrate_vma_finalize: the pages are unlocked and the source (moved) or the destination (not moved) released.
  * The GPU mapping of the new page is written before this (uvm_hmm_gpu_fault_finalize_and_map). */
 void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m)
@@ -709,6 +715,11 @@ bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m)
 
 void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m)
 {
+}
+
+u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem)
+{
+    return 0;
 }
 
 void nv_rs_hmm_devmem_exit(void)
