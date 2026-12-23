@@ -105,6 +105,15 @@ Unterfangen, zwei Baustellen sind bereits offen. Stand der Recherche, damit beim
   `0x2080_0301` speichert bei voller Tabelle still nichts und meldet 0 (vorher schon so) -> dieselbe Prüfung.
 - **Serie `/dev/nvidia-uvm-tools`** (T1-T3, Plan in `reports/uvm-tools-rea/README.md` auf `review/uvm-tools-t1`):
   PRs vorerst nicht nötig, falls die Serie sehr groß wird; erst Branches.
+- **Spätere Serie: Managed-Memory-Pfad auf AD10x** (Nutzer 2026-12-23, nach HMM und uvm-tools). Ziel:
+  `cudaMallocManaged` wie bei Stock, mit Fehlerbehandlung, Migration und Überbelegung des VRAM (Auslagern).
+  Das ist der Hebel für KI-Modelle größer als der VRAM (z. B. llama.cpp `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1`), nicht
+  HMM. Stand: Managed-Bereiche werden fest und vollständig abgebildet (`uvm_managed`), der R620-Servicer bedient im
+  Modus 3 nur HMM-Adressen (H3b). Bausteine im Master: das Modell `nv_rs_core::uvm::managed` (S1-S6,
+  CE-Migration), `r620_service` Modus 3 (`service_fault`/`service_fault_block`), `uvm_kchan`. Der „pending S4-S7
+  managed/KChan kernel stack" anderer Autoren (#1556) ist öffentlich nicht auffindbar; vor dem Start prüfen, ob
+  jemand daran arbeitet. Vorarbeiten: HMM H4 (Gerätespeicher-Seiten und CE-Kopie über `uvm_kchan`) teilt sich die
+  Kopier- und Migrationsmechanik.
 
 ### PR-Stand upstream (nvdriver/nvdriver)
 
