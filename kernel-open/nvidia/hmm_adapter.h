@@ -65,6 +65,21 @@ int nv_rs_hmm_devmem_add_root(struct nv_rs_hmm_devmem *devmem, u64 offset, u32 h
 int nv_rs_hmm_devmem_alloc_page(struct nv_rs_hmm_devmem *devmem, u64 *offset);
 void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset);
 bool nv_rs_hmm_devmem_take_empty_root(struct nv_rs_hmm_devmem *devmem, u64 *offset, u32 *handle);
+/* HMM H4c: one page's migration to a GPU (uvm_hmm_va_block_service_locked); the caller holds mmap_lock from setup to
+ * finalize */
+#define NV_RS_HMM_MIGRATE_NONE 0
+#define NV_RS_HMM_MIGRATE_COPY 1
+#define NV_RS_HMM_MIGRATE_SAME 2
+struct nv_rs_hmm_migration;
+bool nv_rs_hmm_must_use_sysmem(struct mm_struct *mm, u64 addr);
+struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(void);
+void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m);
+int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem, struct mm_struct *mm,
+                            u64 addr);
+u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, void **dev_out);
+void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset);
+bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m);
+void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m);
 /* Rust (uvm_node.rs): a 2 MiB root out of the RM video allocator, and its release; caller holds the RM API node lock */
 int nv_rs_uvm_hmm_vram_root_alloc(u32 gpu_id, u64 *offset, u32 *handle);
 void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle);
