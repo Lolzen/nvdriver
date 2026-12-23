@@ -3618,12 +3618,9 @@ impl Backend for KernelUvmBackend {
         if slots.retain(uuid).is_none() {
             return Ok(Err(status::INSUFFICIENT_RESOURCES));
         }
-        Ok(Ok(GpuProperties::for_arch_impl(
-            minor,
-            *uuid,
-            arch,
-            implementation,
-        )))
+        let mut properties = GpuProperties::for_arch_impl(minor, *uuid, arch, implementation);
+        properties.pageable_faults = gpu_services_pageable_faults(uuid);
+        Ok(Ok(properties))
     }
 
     fn release_gpu(&mut self, _gpu: u8, uuid: &[u8; 16]) -> Result<(), Unavailable> {
@@ -5613,7 +5610,9 @@ pub(crate) unsafe fn r620_hmm_fault(
     };
     // SAFETY: an active tree's owner other than `KEPT_OWNER` is a live file: `nv_rs_uvm_file_release` destroys or
     // keeps (`KEPT_OWNER`) every tree of a file under `nv_rs_uvm_lock` before the file's memory goes.
-    if access == Access::Prefetch || !unsafe { &*file }.pageable_fault(&environment(), address) {
+    // SAFETY: as above, a live file.
+    let file = unsafe { &*file };
+    if access == Access::Prefetch || !file.pageable_fault(&environment(file), address) {
         return Serviced::NotManaged;
     }
     let key = nv_rs_core::uvm::hmm_faults::PageKey {
@@ -5885,12 +5884,29 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_vram_root_free(gpu_id: u32, handle: u32) 
 pub unsafe extern "C" fn nv_rs_uvm_hmm_prepare(gpu_id: u32, va_space: u64, address: u64) {
     unsafe {
         let page = address & !0xfff;
-        if let Some((tree, _)) = hmm_tree(gpu_id, va_space)
+        // only a page that still is pageable: a range created meanwhile (an external 2 MiB mapping, say) is left as
+        // it is, rather than split to make room for a PTE that will not be written
+        if let Some(tree) = hmm_page_tree(gpu_id, va_space, page)
             && tree.hmm_pte_slot(page).is_none()
         {
             with_rmapi_lock(|| tree.write_pte_4k_in(page, 0, SplitTlb::Locked));
         }
     }
+}
+
+/// The tree of the GPU VA space `va_space` on `gpu_id`, if it is live and `page` still is a pageable address of its
+/// owner's VA space: the worker dropped the UVM lock while it resolved the page, and a range (an external mapping, say)
+/// may own the address now, whose PTEs are not this page's to change.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_page_tree(gpu_id: u32, va_space: u64, page: u64) -> Option<&'static mut SysmemPageTree> {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`; an active tree's owner other than `KEPT_OWNER` is a live file (as in
+    // `r620_hmm_fault`).
+    let (tree, file) = unsafe { hmm_tree(gpu_id, va_space) }?;
+    let file = unsafe { &*file };
+    file.pageable_fault(&environment(file), page).then_some(tree)
 }
 
 /// The tree of the GPU VA space `va_space` on `gpu_id` and its owner's file, if both are live (see [`r620_hmm_fault`]).
@@ -5903,7 +5919,9 @@ unsafe fn hmm_tree(gpu_id: u32, va_space: u64) -> Option<(&'static mut SysmemPag
     let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
     let tree = trees
         .iter_mut()
-        .find(|t| t.active && t.gpu_id == gpu_id && t.va_space_key() == va_space)?;
+        // a tree that lost its video memory keeps its root address until its file goes, and a new tree may get the same
+        // address: only a tree that still has its tables answers for it
+        .find(|t| t.active && !t.vid_lost && t.gpu_id == gpu_id && t.va_space_key() == va_space)?;
     let file = tree.owner as *mut UvmFile;
     (tree.owner != KEPT_OWNER && valid(file)).then_some((tree, file))
 }
@@ -5994,13 +6012,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
         let mut written = false;
         let mapped = (dma != 0 || video)
             && (writable || !write)
-            && hmm_tree(gpu_id, va_space).is_some_and(|(tree, file)| {
-                // the worker dropped the UVM lock while it resolved the page: a range (an external mapping, say)
-                // may own the address now, and its PTE is not this page's to replace
-                // SAFETY: an active tree's owner other than `KEPT_OWNER` is a live file (as in `r620_hmm_fault`).
-                if !(&*file).pageable_fault(&environment(), key.page) {
-                    return false;
-                }
+            && hmm_page_tree(gpu_id, va_space, key.page).is_some_and(|tree| {
                 let prot = if writable {
                     Protection::ReadWriteAtomic
                 } else {
@@ -6024,7 +6036,13 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
                     tree.flush_tlb_checked().is_ok()
                 })
             });
-        deferred.resolved(key, write, mapped || written);
+        if written && !mapped {
+            // the PTE is there but its invalidate unconfirmed: resolved again by the next pass until it is, so the
+            // GPU's next fault there is not answered Mapped before the GPU is known to see the PTE
+            deferred.requeue(key);
+        } else {
+            deferred.resolved(key, write, mapped);
+        }
         if mapped {
             HMM_MAPPED
         } else if written {
@@ -6112,6 +6130,19 @@ fn hmm_support() -> HmmSupport {
     }
 }
 
+/// Whether the GPU of `uuid` services faults on pageable addresses itself (HMM H3: mode 3 and a flush the
+/// invalidation callback can issue, [`crate::uvm_r620::gpu_hmm`]).
+#[cfg(not(nv_rs_edu_guest))]
+fn gpu_services_pageable_faults(uuid: &[u8; 16]) -> bool {
+    // SAFETY: the RM API node lock is held by the UVM ioctl that registers the GPU.
+    unsafe { rmapi_node::lookup_gpu_by_uuid(uuid) }.is_some_and(|(_, gpu_id)| crate::uvm_r620::gpu_hmm(gpu_id))
+}
+
+#[cfg(nv_rs_edu_guest)]
+fn gpu_services_pageable_faults(_uuid: &[u8; 16]) -> bool {
+    false
+}
+
 #[cfg(not(nv_rs_edu_guest))]
 fn r620_hmm_ready() -> bool {
     crate::uvm_r620::hmm_ready()
@@ -6128,13 +6159,17 @@ pub extern "C" fn nv_rs_uvm_set_module_config(bits: u32) {
     MODULE_CONFIG.store(bits, core::sync::atomic::Ordering::Release);
 }
 
-/// The environment of every UVM request: what the stock module of the active release has on this
-/// kernel with these parameters ([`Environment::stock`]; 580.178.04 without a driver profile),
-/// limited to [`hmm_support`].
-fn environment() -> Environment {
+/// The environment of a UVM request on `file`: what the stock module of the release this file's
+/// process expects has on this kernel with these parameters ([`Environment::stock`]). The release
+/// is open-module when a 6xx driver profile is active, or when the process negotiated RM major
+/// >= 610 ([`KernelFile::open_module`]; stock 610+ ships the open nvidia-uvm with HMM) - the
+/// latter covers Turing's 580 GSP-RM path with 610 userspace. No major negotiated yet: 580.178.04
+/// (proprietary) behaviour. Limited to [`hmm_support`].
+fn environment(file: &UvmFile) -> Environment {
+    let open = nv_rs_core::profile::active().is_some() || file.open_module();
     let config = ModuleConfig::from_bits(
         MODULE_CONFIG.load(core::sync::atomic::Ordering::Acquire),
-        nv_rs_core::profile::active().is_some(),
+        open,
     );
     Environment::stock(config).limited_to(hmm_support())
 }
@@ -6298,14 +6333,17 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
         };
         let mut backend = KernelUvmBackend::default();
         *ptr::addr_of_mut!(CURRENT_UVM_FILE) = file as usize;
+        let target_environment = other.as_deref().map(environment);
         let rc = with_rmapi_lock(|| {
+            let env = environment(&*file);
             match (&mut *file).ioctl(
-                &environment(),
+                &env,
                 &mut backend,
                 command,
                 slice,
                 mm_same,
                 other,
+                target_environment.as_ref(),
                 mm_live,
             ) {
                 Ok(rc) => rc,
@@ -6505,7 +6543,8 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mmap(
             shared_rw,
             same_mm,
         };
-        let rc = match (&mut *file).mmap(&environment(), &mut backend, &desc) {
+        let env = environment(&*file);
+        let rc = match (&mut *file).mmap(&env, &mut backend, &desc) {
             Ok(rc) => rc,
             Err(_) => EOPNOTSUPP,
         };
@@ -6538,7 +6577,7 @@ pub unsafe extern "C" fn nv_rs_uvm_file_vma_closed(file: *mut UvmFile, start: u6
 /// `file` was initialized; the caller holds the UVM lock.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_file_mm_enabled(file: *mut UvmFile) -> bool {
-    unsafe { valid(file) && (&*file).mm_enabled(&environment()) }
+    unsafe { valid(file) && (&*file).mm_enabled(&environment(&*file)) }
 }
 
 /// Whether `file` is a VA space with pageable memory access: the C side then registers the MMU notifiers on its mm
@@ -6548,7 +6587,21 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mm_enabled(file: *mut UvmFile) -> bool {
 /// `file` was initialized; the caller holds the UVM lock.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_file_pageable_access(file: *mut UvmFile) -> bool {
-    unsafe { valid(file) && (&*file).pageable_access(&environment()) }
+    unsafe { valid(file) && (&*file).pageable_access(&environment(&*file)) }
+}
+
+/// The mm's MMU notifier registration failed (`uvm_node.c`): no pageable access for this VA space from now on
+/// ([`KernelFile::refuse_pageable`]).
+///
+/// # Safety
+/// `file` was initialized; the caller holds `nv_rs_uvm_lock`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_file_refuse_pageable(file: *mut UvmFile) {
+    unsafe {
+        if valid(file) {
+            (&mut *file).refuse_pageable();
+        }
+    }
 }
 
 /// Whether `file` became the holder of another file's mm (`UVM_FD_MM`) in `UVM_MM_INITIALIZE`.
@@ -6891,12 +6944,13 @@ mod tests {
     /// access stays off while no GPU services its faults in mode 3 (H3d, [`hmm_support`]), as here.
     #[test]
     fn environment_follows_the_stock_mapping_limited_to_the_implemented_steps() {
+        let file = UvmFile::new();
         for profile in [None, Some(0)] {
             nv_rs_core::profile::select(profile);
             for bits in 0..16 {
                 nv_rs_uvm_set_module_config(bits);
-                let env = environment();
-                let open = nv_rs_core::profile::active().is_some();
+                let env = environment(&file);
+                let open = nv_rs_core::profile::active().is_some() || file.open_module();
                 let config = ModuleConfig::from_bits(bits, open);
                 assert_eq!(env, Environment::stock(config).limited_to(hmm_support()), "bits {bits:#x}");
                 let mm = open
@@ -6907,6 +6961,34 @@ mod tests {
             }
         }
         nv_rs_core::profile::select(None);
+        nv_rs_uvm_set_module_config(0);
+    }
+
+    /// A process that negotiated RM major >= 610 latches `INIT_FLAGS_MASK_R610` and expects the
+    /// open module's UVM (stock 610+ ships it with HMM), even under the 580 GSP-RM profile.
+    #[test]
+    fn environment_is_open_module_for_rm610_userspace_without_a_profile() {
+        nv_rs_core::profile::select(None);
+        nv_rs_uvm_set_module_config(0xf);
+        for (major, open) in [
+            (None, false),
+            (Some(580), false),
+            (Some(595), false),
+            (Some(610), true),
+            (Some(615), true),
+            (Some(620), true),
+        ] {
+            let mut file = UvmFile::new();
+            file.latch_init_flags_mask(major);
+            assert_eq!(file.open_module(), open, "major {major:?}");
+            let config = ModuleConfig::from_bits(0xf, open);
+            assert_eq!(
+                environment(&file),
+                Environment::stock(config).limited_to(hmm_support()),
+                "major {major:?}"
+            );
+            assert_eq!(environment(&file).va_space_mm, open, "major {major:?}");
+        }
         nv_rs_uvm_set_module_config(0);
     }
 

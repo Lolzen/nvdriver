@@ -403,3 +403,11 @@ everywhere and `hmm_migrate_check` timed out. No oops, taint unchanged. Migratio
 - [HW] nvidia_rs with `uvm_kchan=1 uvm_r620_faults=3 uvm_hmm_migration=1` after H4e: the same cases, Xid lines, taint.
 - Before H4b's first card run: one `memcopy` push on `uvm_kchan` alone (a test hook, sys -> vid -> sys and compare),
   one GPU, health-checked, since it is the channel's first copy.
+
+### H2 follow-up: open-module environment from the negotiated RM major
+
+H2 treats a UVM file as open-module when a 6xx driver profile is active. A process that negotiated RM
+major >= 610 latches `INIT_FLAGS_MASK_R610` (stock 610+ ships the open nvidia-uvm with HMM) while no 6xx
+profile may be active — the Turing case with stock 610.43.03 userspace on the 580 GSP-RM. `environment(file)`
+now also takes the open-module flag from [`KernelFile::open_module`]: such files see `mm_enabled` under the same
+kernel switches, while files without a negotiated major keep the 580.178.04 proprietary behaviour.
