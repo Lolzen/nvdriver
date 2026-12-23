@@ -57,7 +57,7 @@ u64 nv_rs_hmm_dma_map(u32 gpu_id, u64 hmm_pfn, void **dev_out);
 void nv_rs_hmm_dma_unmap(void *dev, u64 dma);
 /* HMM H4a: a GPU's device-private pages over `size` bytes of video memory (uvm_devmem.c) */
 struct nv_rs_hmm_devmem;
-int nv_rs_hmm_devmem_get(u64 size, struct nv_rs_hmm_devmem **out);
+int nv_rs_hmm_devmem_get(u32 gpu_id, u64 size, struct nv_rs_hmm_devmem **out);
 void nv_rs_hmm_devmem_put(struct nv_rs_hmm_devmem *devmem);
 u64 nv_rs_hmm_devmem_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset);
 const void *nv_rs_hmm_devmem_owner_id(void);
@@ -84,6 +84,11 @@ bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m);
 void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m);
 u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem);
 u64 nv_rs_hmm_devmem_hmm_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset);
+/* HMM H4d: the device page's block (its GPU PTE), the link dropped when the block goes, and a migration's destination
+ * given back when it does not reach migrate_vma_pages */
+void nv_rs_hmm_devmem_set_block(struct nv_rs_hmm_devmem *devmem, u64 offset, void *block);
+void nv_rs_hmm_pfn_unlink(u64 hmm_pfn, void *block);
+void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m);
 /* Rust (uvm_node.rs): a 2 MiB root out of the RM video allocator, and its release; caller holds the RM API node lock */
 int nv_rs_uvm_hmm_vram_root_alloc(u32 gpu_id, u64 *offset, u32 *handle);
 void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle);

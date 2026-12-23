@@ -1094,6 +1094,10 @@ static void nv_rs_uvm_hmm_blocks_free(struct nv_rs_uvm_handle *va)
          * translate to (a kept tree, a failed TLB invalidate) keeps its reference and dma: freed with the block, the
          * block can no longer release them, so they are leaked rather than reused */
         nv_rs_hmm_lock();
+        /* a device page still in the mm no longer names this block: its CPU fault finds no GPU PTE to retire (H4d);
+         * before retire, which forgets the pages */
+        for (i = 0; i < NV_RS_HMM_BLOCK_PAGES; i++)
+            nv_rs_hmm_pfn_unlink(block->pfn[i], block);
         nv_rs_uvm_hmm_retire(block, 0, NV_RS_HMM_BLOCK_PAGES - 1);
         nv_rs_hmm_unlock();
         for (i = 0; i < NV_RS_HMM_BLOCK_PAGES; i++) {
@@ -1307,7 +1311,7 @@ static struct nv_rs_hmm_devmem *nv_rs_uvm_devmem_get(u32 gpu_id)
         goto out;
     bytes = nv_rs_uvm_hmm_vram_bytes(gpu_id);
     nv_rs_rmapi_node_unlock();
-    if (!bytes || nv_rs_hmm_devmem_get(bytes, &devmem)) {
+    if (!bytes || nv_rs_hmm_devmem_get(gpu_id, bytes, &devmem)) {
         devmem = NULL;
         goto out;
     }
@@ -1385,19 +1389,24 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
         d->vid_held = false;
         src = nv_rs_hmm_migrate_src_dma(d->mig, d->gpu_id, &dev);
         if (!src)
-            goto finalize;
+            goto drop;
     }
     if (!nv_rs_rmapi_node_trylock()) {
         d->err = -EBUSY;
-        goto finalize;
+        goto drop;
     }
     if (!mutex_trylock(&nv_rs_uvm_lock)) {
         nv_rs_rmapi_node_unlock();
         d->err = -EBUSY;
-        goto finalize;
+        goto drop;
     }
-    if (what == NV_RS_HMM_MIGRATE_COPY &&
-        (nv_rs_uvm_hmm_copy(d->gpu_id, vid, true, src, false, PAGE_SIZE) || !nv_rs_hmm_migrate_commit(d->mig))) {
+    if (what == NV_RS_HMM_MIGRATE_COPY && nv_rs_uvm_hmm_copy(d->gpu_id, vid, true, src, false, PAGE_SIZE)) {
+        mutex_unlock(&nv_rs_uvm_lock);
+        nv_rs_rmapi_node_unlock();
+        goto drop;
+    }
+    /* the kernel may still decline the move: then finalize gives the destination back itself */
+    if (what == NV_RS_HMM_MIGRATE_COPY && !nv_rs_hmm_migrate_commit(d->mig)) {
         mutex_unlock(&nv_rs_uvm_lock);
         nv_rs_rmapi_node_unlock();
         goto finalize;
@@ -1416,8 +1425,10 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
         set_bit(page, block->mapped);
         stale = block->dma[page];
         block->dma[page] = 0;
-        /* the device page, so that a hold on it (nv_rs_uvm_hmm_page_hold) keeps its video memory from reuse */
+        /* the device page, so that a hold on it (nv_rs_uvm_hmm_page_hold) keeps its video memory from reuse, and its
+         * link to this block, so that a CPU fault on it retires this PTE (H4d) */
         block->pfn[page] = nv_rs_hmm_devmem_hmm_pfn(d->devmem, vid);
+        nv_rs_hmm_devmem_set_block(d->devmem, vid, block);
         if (stale && res == NV_RS_HMM_WRITTEN) {
             /* the GPU may still translate to the system page H3 had mapped: it outlives finalize (leaked) */
             nv_rs_hmm_pfn_get(old_pfn);
@@ -1428,6 +1439,11 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
     mutex_unlock(&nv_rs_uvm_lock);
     nv_rs_rmapi_node_unlock();
     d->migrated = true;
+    goto finalize;
+drop:
+    /* nothing copied: migrate_vma_finalize must not install the uncopied device page */
+    if (what == NV_RS_HMM_MIGRATE_COPY)
+        nv_rs_hmm_migrate_drop_dst(d->mig);
 finalize:
     nv_rs_hmm_migrate_finalize(d->mig);
     if (src)
