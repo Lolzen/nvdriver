@@ -1170,6 +1170,7 @@ fn kernel_mm_initialize_needs_a_live_mm() {
             &mut block,
             false,
             Some(target),
+            None,
             live,
         );
         assert_eq!(returned, Ok(0));
@@ -1194,6 +1195,69 @@ fn kernel_mm_initialize_needs_a_live_mm() {
     assert!(!second.is_mm());
 }
 
+/// Cross-file `UVM_MM_INITIALIZE` binds the target VA space under the **target file's**
+/// environment: a caller that negotiated no RM major (580 proprietary environment) can bind a
+/// target opened after negotiating RM 610 (open-module environment with an mm association).
+#[test]
+fn kernel_mm_initialize_uses_the_target_files_environment() {
+    let mut mock = Mock::default();
+    let mut target = KernelFile::<16, 4>::new();
+    let mut init = [0u8; 0x10];
+    put64(&mut init, 0, 0);
+    assert_eq!(
+        target.ioctl(
+            &MM_ENV,
+            &mut mock,
+            ioctl::UVM_INITIALIZE,
+            &mut init,
+            false,
+            None,
+            None,
+            false,
+        ),
+        Ok(0)
+    );
+    assert_eq!(ioctl::get32(&init, 8), 0);
+    assert!(target.mm_enabled(&MM_ENV));
+    // The caller's own (580 proprietary) environment would not bind the target.
+    assert!(!target.mm_enabled(&ENV));
+    let mut caller = KernelFile::<16, 4>::new();
+    let mut block = [9u8, 0, 0, 0, 0xee, 0xee, 0xee, 0xee];
+    assert_eq!(
+        caller.ioctl(
+            &ENV,
+            &mut mock,
+            ioctl::UVM_MM_INITIALIZE,
+            &mut block,
+            false,
+            Some(&mut target),
+            Some(&MM_ENV),
+            true,
+        ),
+        Ok(0)
+    );
+    assert_eq!(ioctl::get32(&block, 4), 0);
+    assert!(caller.is_mm());
+    // Without the target environment the same call is WARN_NOTHING_TO_DO.
+    let mut second = KernelFile::<16, 4>::new();
+    let mut block2 = [9u8, 0, 0, 0, 0xee, 0xee, 0xee, 0xee];
+    assert_eq!(
+        second.ioctl(
+            &ENV,
+            &mut mock,
+            ioctl::UVM_MM_INITIALIZE,
+            &mut block2,
+            false,
+            Some(&mut target),
+            None,
+            true,
+        ),
+        Ok(0)
+    );
+    assert_eq!(ioctl::get32(&block2, 4), status::WARN_NOTHING_TO_DO.0);
+    assert!(!second.is_mm());
+}
+
 /// HMM H3b: a GPU fault goes to HMM only outside every VA range of a VA space whose mm is bound and that has pageable
 /// access (`service_fault_batch_dispatch`, [OGKM 615] uvm_gpu_replayable_faults.c:1961-1974).
 #[test]
@@ -1214,6 +1278,7 @@ fn a_pageable_fault_needs_the_mm_pageable_access_and_no_range() {
             &mut block,
             false,
             Some(&mut target),
+            Some(&MM_ENV),
             true
         ),
         Ok(0)
@@ -1234,6 +1299,7 @@ fn a_pageable_fault_needs_the_mm_pageable_access_and_no_range() {
             ioctl::UVM_CREATE_EXTERNAL_RANGE,
             &mut range,
             false,
+            None,
             None,
             false
         ),
@@ -4659,6 +4725,7 @@ fn unregister_gpu_clears_peers_discard_unmaps_and_kernel_file_release_resets_sta
                 &mut kinit,
                 false,
                 None,
+                None,
                 false
             )
             .unwrap(),
@@ -4673,6 +4740,7 @@ fn unregister_gpu_clears_peers_discard_unmaps_and_kernel_file_release_resets_sta
                 ioctl::UVM_CREATE_RANGE_GROUP,
                 &mut rg,
                 false,
+                None,
                 None,
                 false
             )
@@ -4693,6 +4761,7 @@ fn unregister_gpu_clears_peers_discard_unmaps_and_kernel_file_release_resets_sta
                 &mut kinit,
                 false,
                 None,
+                None,
                 false
             )
             .unwrap(),
@@ -4708,6 +4777,7 @@ fn unregister_gpu_clears_peers_discard_unmaps_and_kernel_file_release_resets_sta
                 ioctl::UVM_DESTROY_RANGE_GROUP,
                 &mut destroy_old,
                 false,
+                None,
                 None,
                 false
             )
@@ -6632,6 +6702,7 @@ fn kernel_initialize<const R: usize, const C: usize>(
         &mut block,
         false,
         None,
+        None,
         false,
     );
     assert_eq!(returned, Ok(0));
@@ -6648,7 +6719,7 @@ fn managed_range_outlives_the_vma_of_a_dying_process() {
         put64(&mut block, 8, 0x20_0000);
         let command = ioctl::UVM_VALIDATE_VA_RANGE;
         assert_eq!(
-            file.ioctl(&ENV, mock, command, &mut block, false, None, false),
+            file.ioctl(&ENV, mock, command, &mut block, false, None, None, false),
             Ok(0)
         );
         ioctl::get32(&block, 16)
@@ -6891,6 +6962,7 @@ fn a_refused_notifier_registration_turns_pageable_access_off() {
         &mut block,
         false,
         None,
+        None,
         false,
     );
     assert_eq!((returned, ioctl::get32(&block, 8)), (Ok(0), 0));
@@ -6904,6 +6976,7 @@ fn a_refused_notifier_registration_turns_pageable_access_off() {
         ioctl::UVM_PAGEABLE_MEM_ACCESS,
         &mut query,
         false,
+        None,
         None,
         false,
     );
@@ -6934,6 +7007,7 @@ fn kernel_file_mmap_uses_the_shared_vma_rules() {
             ioctl::UVM_INITIALIZE,
             &mut init,
             false,
+            None,
             None,
             false
         )

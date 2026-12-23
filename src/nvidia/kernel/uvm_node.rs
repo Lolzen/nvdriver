@@ -5596,7 +5596,9 @@ pub(crate) unsafe fn r620_hmm_fault(
     };
     // SAFETY: an active tree's owner other than `KEPT_OWNER` is a live file: `nv_rs_uvm_file_release` destroys or
     // keeps (`KEPT_OWNER`) every tree of a file under `nv_rs_uvm_lock` before the file's memory goes.
-    if access == Access::Prefetch || !unsafe { &*file }.pageable_fault(&environment(), address) {
+    // SAFETY: as above, a live file.
+    let file = unsafe { &*file };
+    if access == Access::Prefetch || !file.pageable_fault(&environment(file), address) {
         return Serviced::NotManaged;
     }
     let key = nv_rs_core::uvm::hmm_faults::PageKey {
@@ -5834,7 +5836,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
                 // the worker dropped the UVM lock while it resolved the page: a range (an external mapping, say)
                 // may own the address now, and its PTE is not this page's to replace
                 // SAFETY: an active tree's owner other than `KEPT_OWNER` is a live file (as in `r620_hmm_fault`).
-                if !(&*file).pageable_fault(&environment(), key.page) {
+                if !(&*file).pageable_fault(&environment(&*file), key.page) {
                     return false;
                 }
                 let prot = if writable {
@@ -5983,13 +5985,17 @@ pub extern "C" fn nv_rs_uvm_set_module_config(bits: u32) {
     MODULE_CONFIG.store(bits, core::sync::atomic::Ordering::Release);
 }
 
-/// The environment of every UVM request: what the stock module of the active release has on this
-/// kernel with these parameters ([`Environment::stock`]; 580.178.04 without a driver profile),
-/// limited to [`hmm_support`].
-fn environment() -> Environment {
+/// The environment of a UVM request on `file`: what the stock module of the release this file's
+/// process expects has on this kernel with these parameters ([`Environment::stock`]). The release
+/// is open-module when a 6xx driver profile is active, or when the process negotiated RM major
+/// >= 610 ([`KernelFile::open_module`]; stock 610+ ships the open nvidia-uvm with HMM) - the
+/// latter covers Turing's 580 GSP-RM path with 610 userspace. No major negotiated yet: 580.178.04
+/// (proprietary) behaviour. Limited to [`hmm_support`].
+fn environment(file: &UvmFile) -> Environment {
+    let open = nv_rs_core::profile::active().is_some() || file.open_module();
     let config = ModuleConfig::from_bits(
         MODULE_CONFIG.load(core::sync::atomic::Ordering::Acquire),
-        nv_rs_core::profile::active().is_some(),
+        open,
     );
     Environment::stock(config).limited_to(hmm_support())
 }
@@ -6153,14 +6159,17 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
         };
         let mut backend = KernelUvmBackend::default();
         *ptr::addr_of_mut!(CURRENT_UVM_FILE) = file as usize;
+        let target_environment = other.as_deref().map(environment);
         let rc = with_rmapi_lock(|| {
+            let env = environment(&*file);
             match (&mut *file).ioctl(
-                &environment(),
+                &env,
                 &mut backend,
                 command,
                 slice,
                 mm_same,
                 other,
+                target_environment.as_ref(),
                 mm_live,
             ) {
                 Ok(rc) => rc,
@@ -6360,7 +6369,8 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mmap(
             shared_rw,
             same_mm,
         };
-        let rc = match (&mut *file).mmap(&environment(), &mut backend, &desc) {
+        let env = environment(&*file);
+        let rc = match (&mut *file).mmap(&env, &mut backend, &desc) {
             Ok(rc) => rc,
             Err(_) => EOPNOTSUPP,
         };
@@ -6393,7 +6403,7 @@ pub unsafe extern "C" fn nv_rs_uvm_file_vma_closed(file: *mut UvmFile, start: u6
 /// `file` was initialized; the caller holds the UVM lock.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_file_mm_enabled(file: *mut UvmFile) -> bool {
-    unsafe { valid(file) && (&*file).mm_enabled(&environment()) }
+    unsafe { valid(file) && (&*file).mm_enabled(&environment(&*file)) }
 }
 
 /// Whether `file` is a VA space with pageable memory access: the C side then registers the MMU notifiers on its mm
@@ -6403,7 +6413,7 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mm_enabled(file: *mut UvmFile) -> bool {
 /// `file` was initialized; the caller holds the UVM lock.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_file_pageable_access(file: *mut UvmFile) -> bool {
-    unsafe { valid(file) && (&*file).pageable_access(&environment()) }
+    unsafe { valid(file) && (&*file).pageable_access(&environment(&*file)) }
 }
 
 /// The mm's MMU notifier registration failed (`uvm_node.c`): no pageable access for this VA space from now on
@@ -6760,12 +6770,13 @@ mod tests {
     /// access stays off while no GPU services its faults in mode 3 (H3d, [`hmm_support`]), as here.
     #[test]
     fn environment_follows_the_stock_mapping_limited_to_the_implemented_steps() {
+        let file = UvmFile::new();
         for profile in [None, Some(0)] {
             nv_rs_core::profile::select(profile);
             for bits in 0..16 {
                 nv_rs_uvm_set_module_config(bits);
-                let env = environment();
-                let open = nv_rs_core::profile::active().is_some();
+                let env = environment(&file);
+                let open = nv_rs_core::profile::active().is_some() || file.open_module();
                 let config = ModuleConfig::from_bits(bits, open);
                 assert_eq!(env, Environment::stock(config).limited_to(hmm_support()), "bits {bits:#x}");
                 let mm = open
@@ -6776,6 +6787,34 @@ mod tests {
             }
         }
         nv_rs_core::profile::select(None);
+        nv_rs_uvm_set_module_config(0);
+    }
+
+    /// A process that negotiated RM major >= 610 latches `INIT_FLAGS_MASK_R610` and expects the
+    /// open module's UVM (stock 610+ ships it with HMM), even under the 580 GSP-RM profile.
+    #[test]
+    fn environment_is_open_module_for_rm610_userspace_without_a_profile() {
+        nv_rs_core::profile::select(None);
+        nv_rs_uvm_set_module_config(0xf);
+        for (major, open) in [
+            (None, false),
+            (Some(580), false),
+            (Some(595), false),
+            (Some(610), true),
+            (Some(615), true),
+            (Some(620), true),
+        ] {
+            let mut file = UvmFile::new();
+            file.latch_init_flags_mask(major);
+            assert_eq!(file.open_module(), open, "major {major:?}");
+            let config = ModuleConfig::from_bits(0xf, open);
+            assert_eq!(
+                environment(&file),
+                Environment::stock(config).limited_to(hmm_support()),
+                "major {major:?}"
+            );
+            assert_eq!(environment(&file).va_space_mm, open, "major {major:?}");
+        }
         nv_rs_uvm_set_module_config(0);
     }
 

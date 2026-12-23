@@ -356,3 +356,11 @@ H3a, H3b-1..3, H3c and H3d are on `review/uvm-hmm-h3`, gate-green. To try it on 
 `uvm_kchan=1 uvm_r620_faults=3` on a 6xx driver profile and a kernel with `CONFIG_HMM_MIRROR`, `CONFIG_DEVICE_PRIVATE`
 and MMU notifiers. `UVM_PAGEABLE_MEM_ACCESS` then reports 1 (CUDA attribute 88), and a kernel on `malloc()` memory
 faults, is deferred, resolved by the fault worker and replayed. Pages stay in system memory (H4: migration).
+
+### H2 follow-up: open-module environment from the negotiated RM major
+
+H2 treats a UVM file as open-module when a 6xx driver profile is active. A process that negotiated RM
+major >= 610 latches `INIT_FLAGS_MASK_R610` (stock 610+ ships the open nvidia-uvm with HMM) while no 6xx
+profile may be active — the Turing case with stock 610.43.03 userspace on the 580 GSP-RM. `environment(file)`
+now also takes the open-module flag from [`KernelFile::open_module`]: such files see `mm_enabled` under the same
+kernel switches, while files without a negotiated major keep the 580.178.04 proprietary behaviour.
