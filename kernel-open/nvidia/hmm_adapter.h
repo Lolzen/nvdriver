@@ -89,6 +89,8 @@ u64 nv_rs_hmm_devmem_hmm_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset);
 void nv_rs_hmm_devmem_set_block(struct nv_rs_hmm_devmem *devmem, u64 offset, void *block);
 void nv_rs_hmm_pfn_unlink(u64 hmm_pfn, void *block);
 void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m);
+/* HMM H4e: every used device page whose block `owned` claims goes back to system memory; how many could not now */
+u32 nv_rs_hmm_devmem_evict(struct nv_rs_hmm_devmem *devmem, bool (*owned)(void *block, void *ctx), void *ctx);
 /* Rust (uvm_node.rs): a 2 MiB root out of the RM video allocator, and its release; caller holds the RM API node lock */
 int nv_rs_uvm_hmm_vram_root_alloc(u32 gpu_id, u64 *offset, u32 *handle);
 void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle);
