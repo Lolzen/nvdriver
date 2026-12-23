@@ -8245,6 +8245,9 @@ unsafe fn kernel_vram_alloc(
             })
             .is_err()
         {
+            node.classes.memory.free_scatter_id(granted.scatter_id);
+            return Err(-12); // -ENOMEM
+        }
         Ok((granted, handle, gpu_gen))
     }
 }
