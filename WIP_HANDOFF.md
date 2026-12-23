@@ -96,6 +96,16 @@ Unterfangen, zwei Baustellen sind bereits offen. Stand der Recherche, damit beim
   Teil der Initialisierung; Grund unbekannt.
 - Unverändert offen (Features): Attribut 17 (RC-Watchdog) 0 statt 1, Attribut 88 (HMM) 0 statt 1.
 
+### Beschlossen, wartet auf Merges (Nutzer, 2026-12-23)
+
+- **Aktionstabelle wachsend** (nach dem Merge von #2228 und #2319): `NONSTALL_ACTIONS` (`gsp_route.rs`, fest 128,
+  geteilt über alle GPUs und Clients) wird ein `KernelVec`, das beim Scharfschalten wächst. Stock hält die Aktionen
+  pro Objekt (`Subdevice::notifyActions[202]`, Display-API `pNotifyActions` je Subdevice beim Anlegen,
+  `disp_objs.c` [OGKM 615]) und lehnt das Scharfschalten nie mangels Platz ab. Dazu: der Host-Non-Stall-Pfad von
+  `0x2080_0301` speichert bei voller Tabelle still nichts und meldet 0 (vorher schon so) -> dieselbe Prüfung.
+- **Serie `/dev/nvidia-uvm-tools`** (T1-T3, Plan in `reports/uvm-tools-rea/README.md` auf `review/uvm-tools-t1`):
+  PRs vorerst nicht nötig, falls die Serie sehr groß wird; erst Branches.
+
 ### PR-Stand upstream (nvdriver/nvdriver)
 
 | PR | Branch (Fork) | Stand |
