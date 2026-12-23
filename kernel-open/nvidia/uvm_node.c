@@ -1833,4 +1833,6 @@ void nv_rs_uvm_node_exit(void)
     nv_rs_rm_api_unlock();
     cancel_work_sync(&nv_rs_uvm_drain_work);
     nv_rs_uvm_drain_cpu_dma_ht();
+    /* uvm_devmem_exit: the kept device-private ranges go with the module */
+    nv_rs_hmm_devmem_exit();
 }
