@@ -652,8 +652,10 @@ pub const fn bar1_probe_va(client_base: u64, client_last: u64, mapped_len: u64) 
 /// - `[0, static_end)` remains permanently 1:1 identity-mapped in 2 MiB `PD0` entries for
 ///   GSP-RM reserved low VRAM, `Ga10xMem`'s internal `pt_wc` pool `[int_floor, int_top)`,
 ///   boot `bar1_check`, and static-BAR1 modeset allocations (such as display head LUTs).
-/// - `[dynamic_va_start, dynamic_va_end)` (`dynamic_va_start == static_end`) is managed by
-///   `DynamicBar1Hw`, remapping arbitrary physical VRAM addresses across the full VRAM heap.
+/// - `[static_end, dynamic_va_start)` is empty, or [`BAR1_PT_WINDOW`] over the top of an internal
+///   pool that lies above BAR1, so its page tables are CPU-writable there (`pt_wc`).
+/// - `[dynamic_va_start, dynamic_va_end)` is managed by `DynamicBar1Hw`, remapping arbitrary
+///   physical VRAM addresses across the full VRAM heap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GspDynamicBar1Plan {
     pub static_end: u64,
@@ -661,6 +663,9 @@ pub struct GspDynamicBar1Plan {
     pub dynamic_va_end: u64,
     pub force_64k: bool,
 }
+
+/// BAR1 space for page tables when the internal pool is not in the 1:1 prefix: 4096 tables.
+pub const BAR1_PT_WINDOW: u64 = 16 << 20;
 
 /// Plans a hybrid static-low + dynamic-high BAR1 layout for a GSP-RM GPU when its PCI BAR1
 /// aperture is smaller than usable client VRAM (`bar1_usable < client_last + 1`).
@@ -762,9 +767,16 @@ pub const fn plan_gsp_dynamic_bar1(
     {
         return None;
     }
+    let pt_window = if int_top > bar1_usable
+        && dynamic_va_end - static_end >= MIN_DYNAMIC_WITH_PREFIX + BAR1_PT_WINDOW
+    {
+        BAR1_PT_WINDOW
+    } else {
+        0
+    };
     Some(GspDynamicBar1Plan {
         static_end,
-        dynamic_va_start: static_end,
+        dynamic_va_start: static_end + pt_window,
         dynamic_va_end,
         force_64k: force_64k_for_aperture(bar1_usable),
     })
@@ -6408,14 +6420,23 @@ mod tests {
 
         // 2. Non-ReBAR AD102 / GA102 (24 GiB VRAM, 256 MiB BAR1, top-placed int_top > 256 MiB):
         //    preserves [0, 40 MiB) (client_base 31.5 MiB + 8 MiB prefix aligned to 2 MiB) and
-        //    gives ~216 MiB to dynamic BAR1.
+        //    gives ~200 MiB to dynamic BAR1, above 16 MiB for the page tables of the top-placed pool.
         let non_rebar_24g =
             plan_gsp_dynamic_bar1(256 * MIB, 23 * GIB, 0x01f8_0000, 22 * GIB - 1, false)
                 .expect("non-ReBAR 24 GiB GPU must enable dynamic BAR1");
         assert_eq!(non_rebar_24g.static_end, 40 * MIB);
-        assert_eq!(non_rebar_24g.dynamic_va_start, 40 * MIB);
+        assert_eq!(non_rebar_24g.dynamic_va_start, 40 * MIB + BAR1_PT_WINDOW);
         assert_eq!(non_rebar_24g.dynamic_va_end, 0x0fff_0000);
         assert!(non_rebar_24g.force_64k);
+
+        //    Quadro RTX 6000 (TU102, 24 GiB): GSP-RM's heap starts at 143.25 MiB, so the pool cannot
+        //    be below 256 MiB either; 87.9375 MiB stay dynamic.
+        let quadro =
+            plan_gsp_dynamic_bar1(256 * MIB, 0x5_f3a0_0000, 0x8f4_0000, 0x5_e64f_ffff, false)
+                .expect("Quadro RTX 6000 must enable dynamic BAR1");
+        assert_eq!(quadro.static_end, 152 * MIB);
+        assert_eq!(quadro.dynamic_va_start, 168 * MIB);
+        assert_eq!(quadro.dynamic_va_end, 0x0fff_0000);
 
         // 3. ReBAR AD102 RTX 4090 (24 GiB VRAM, 32 GiB BAR1 clamped to 24 GiB) -> static 1:1.
         assert_eq!(
@@ -9180,18 +9201,22 @@ mod tests {
         assert!(!method.contains("Some(0)"));
     }
 
-    /// Modeset `Fallback` frames are zeroed before they can be mapped.
+    /// Modeset (and HMM root) `Fallback` frames are zeroed before they can be mapped: both allocate through
+    /// `kernel_vram_alloc`.
     #[test]
     fn modeset_fallback_frames_are_zeroed() {
         let src = include_str!("../../kernel/rmapi_node.rs");
-        let alloc = src.split_once("fn modeset_vram_alloc(").unwrap().1;
+        let modeset = src.split_once("fn modeset_vram_alloc(").unwrap().1;
+        let modeset = modeset.split_once("fn kernel_vram_alloc(").unwrap().0;
+        assert!(modeset.contains("kernel_vram_alloc("));
+        let alloc = src.split_once("fn kernel_vram_alloc(").unwrap().1;
         let alloc = alloc.split_once("fn modeset_vram_free(").unwrap().0;
         let fallback = alloc.split_once("ScrubGrant::Fallback(video)").unwrap().1;
-        let fallback = fallback.split_once("Err(").unwrap().0;
+        let fallback = fallback.split_once("Err(st)").unwrap().0;
         assert!(fallback.contains("zero_granted_video"));
         assert!(fallback.contains(".is_err()"));
         assert!(fallback.contains("free_scatter_id(video.scatter_id)"));
-        assert!(fallback.contains("return -12; // -ENOMEM"));
+        assert!(fallback.contains("return Err(-12); // -ENOMEM"));
         let zero_pos = alloc.find("zero_granted_video").unwrap();
         let insert_pos = alloc
             .find(".insert(nv_rs_core::rmapi::memory::Object")
@@ -9206,11 +9231,15 @@ mod tests {
         assert!(zero.contains("scrub_video_memory_for_kind"));
     }
 
-    /// A modeset free must not scrub a scanout a dup or an export pin still holds.
+    /// A modeset free must not scrub a scanout a dup or an export pin still holds: it frees through
+    /// `kernel_vram_free`, which releases the frames only when unreferenced.
     #[test]
     fn modeset_free_releases_only_unreferenced_video() {
         let src = include_str!("../../kernel/rmapi_node.rs");
-        let free = src.split_once("fn modeset_vram_free(").unwrap().1;
+        let modeset = src.split_once("fn modeset_vram_free(").unwrap().1;
+        let modeset = modeset.split_once("\n}\n").unwrap().0;
+        assert!(modeset.contains("kernel_vram_free("));
+        let free = src.split_once("fn kernel_vram_free(").unwrap().1;
         let free = free.split_once("\n}\n").unwrap().0;
         assert!(free.contains("channel::release_video_if_unreferenced("));
         assert!(!free.contains("release_video_final"));

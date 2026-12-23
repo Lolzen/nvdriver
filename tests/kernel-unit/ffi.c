@@ -6,6 +6,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <string.h>
 #include "linux/types.h"
 
 struct nv_rs_irq_ops;
@@ -138,6 +139,10 @@ u32 nv_rs_test_last_xid_line(uint8_t *out, u32 len)
 {
     return take_line(last_xid_line, &last_xid_len, out, len);
 }
+/* An error-notifier write answers what the test set. */
+static u32 kernel_write_status;
+void nv_rs_test_kernel_write_status(u32 status) { kernel_write_status = status; }
+u32 nv_rs_rmapi_os_kernel_write(u32, u64, u64, const uint8_t *, size_t) { return kernel_write_status; }
 u32 nv_rs_pci_gpu_id(void *) { return UINT32_MAX; }
 void nv_rs_gsp_falcon_stop_error(void *, u32) {}
 void nv_rs_nvlink_hshub_log(u32, u32, u32, u32, u32, u32) {}
@@ -392,6 +397,9 @@ void nv_rs_rmapi_os_sleep_us(u32) {}
 bool nv_rs_rmapi_userd_block_available(u32, u32, u64) { return false; }
 void nv_rs_uvm_fault_poll_start(void) {}
 void nv_rs_uvm_fault_poll_r620(bool on) { (void)on; }
+void nv_rs_uvm_hmm_tree_gone(u32 gpu_id, u64 va_space) { (void)gpu_id; (void)va_space; }
+void nv_rs_uvm_hmm_tree_held(u32 gpu_id, u64 va_space) { (void)gpu_id; (void)va_space; }
+void nv_rs_uvm_gpu_unpublished(u32 gpu_id) { (void)gpu_id; }
 void nv_rs_uvm_schedule_deferred_drain(void) {}
 
 #define UNEXPECTED_KERNEL_CALL(result, name, ...) \
@@ -479,7 +487,7 @@ int nv_rs_runtime_request_gr_reset(void *pci)
 }
 UNEXPECTED_KERNEL_CALL(int, nv_rs_ga10x_bar0_write_sysmem_ptes, void *, u64, const u64 *, u64, u32)
 UNEXPECTED_KERNEL_CALL(int, nv_rs_ga10x_bar0_write_vram_ptes, void *, u64, u64, u64, u64, u32)
-UNEXPECTED_KERNEL_CALL(void, nv_rs_ga10x_link_caps, void *, u32 *, u32 *, u32 *, u32 *)
+UNEXPECTED_KERNEL_CALL(void, nv_rs_ga10x_link_caps, void *, u32 *, u32 *, u32 *, u32 *, u32 *)
 UNEXPECTED_KERNEL_CALL(int, nv_rs_irq_arm, void *)
 UNEXPECTED_KERNEL_CALL(int, nv_rs_irq_bind, void *, const struct nv_rs_irq_ops *, void *)
 UNEXPECTED_KERNEL_CALL(int, nv_rs_irq_close, void *)
@@ -556,6 +564,17 @@ int nv_rs_pci_read32_irq(void *pci, u64 offset, u32 *value)
     *value = *gsp_reg(offset);
     return 0;
 }
+/* The VF invalidate lock (pci_adapter.c): the unit tests run one thread on a fake adapter. */
+unsigned long nv_rs_pci_mmu_invalidate_lock(void *pci)
+{
+    (void)pci;
+    return 0;
+}
+void nv_rs_pci_mmu_invalidate_unlock(void *pci, unsigned long flags)
+{
+    (void)pci;
+    (void)flags;
+}
 int nv_rs_pci_write32_irq(void *pci, u64 offset, u32 value)
 {
     if (pci)
@@ -595,7 +614,6 @@ UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_kernel_unmap, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_kernel_unmap_io, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_kernel_unmap_video, u64)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_kernel_video_phys, u32, u64, u64, u64 *)
-UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_kernel_write, u32, u64, u64, const uint8_t *, size_t)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_lock_user_pages, u64, u64, bool, u64 *)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_map_doorbell, u32, u64, u64, int, u64 *)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_map_pascal_userd, u32, u64, u64, int, u64, u32, u64 *, u64 *)
@@ -610,7 +628,18 @@ UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_bar1_static_clear, u32)
 UNEXPECTED_KERNEL_CALL(bool, nv_rs_rmapi_dyn_bar1_is_live, u32)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_drop_revoked_dmabuf_pins, u32)
 UNEXPECTED_KERNEL_CALL(int, nv_rs_rmapi_os_acquire_kms_pages, u64, u64, void **, u32 *, u64 *)
-UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_page_dma_batch, u32, u64, u64, u64, u64 *)
+static _Thread_local bool test_page_dma_batch;
+void nv_rs_test_page_dma_batch(bool on) { test_page_dma_batch = on; }
+u32 nv_rs_rmapi_os_page_dma_batch(u32, u64 token, u64 start, u64 count, u64 *out)
+{
+    if (!test_page_dma_batch) {
+        fputs("unexpected kernel call: nv_rs_rmapi_os_page_dma_batch\n", stderr);
+        abort();
+    }
+    for (u64 i = 0; i < count; i++)
+        out[i] = token + (start + i) * 0x1000;
+    return 0;
+}
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_page_dma_peek_batch, u32, u64, u64, u64, u64 *)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_match_offset, u64, u64, u64 *)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_mem_check_atomic, u32, u64, u64, u64)
@@ -618,6 +647,8 @@ UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_mem_pin_atomic, u32, u64, u64, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_mem_unpin_atomic, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_release_cap, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_release_retained, u64)
+UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_set_power_cap_mw, u32, u32)
+UNEXPECTED_KERNEL_CALL(void, nv_rs_hwmon_set_limits, u32, u32, u32, u32)
 UNEXPECTED_KERNEL_CALL(u32, nv_rs_rmapi_os_retain_pages, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_unlock_user_pages, u64)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_os_unmap_pascal_userd, u64)
@@ -626,10 +657,28 @@ UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_retire_pci_dma, void *)
 UNEXPECTED_KERNEL_CALL(int, nv_rs_runtime_request_hshub_update, void *, u32, u32, u32, u32)
 bool nv_rs_runtime_gr_reset_in_flight(void *pci) { (void)pci; return test_gr_reset_in_flight; }
 UNEXPECTED_KERNEL_CALL(void, nv_rs_uvm_free_fault_ring, void *, void *, u64)
-UNEXPECTED_KERNEL_CALL(u64, nv_rs_uvm_cpu_to_dma, u32, void *)
+/* managed mmap: identity DMA; chunk allocation with an injectable failure after half of one chunk */
+u64 nv_rs_uvm_cpu_to_dma(u32 gpu_id, void *cpu) { (void)gpu_id; return (uintptr_t)cpu; }
+u32 test_uvm_insert_calls;
+u32 test_uvm_insert_fail_call; /* 1-based, 0 never */
+int nv_rs_uvm_alloc_insert_pages(void *vma, u64 addr, void **cpu_out, u32 count)
+{
+    bool fail = ++test_uvm_insert_calls == test_uvm_insert_fail_call;
+    u32 i, n = fail ? count / 2 : count;
+
+    (void)addr;
+    if (!vma || !count || count > 64)
+        abort();
+    for (i = 0; i < n; i++) {
+        if (cpu_out[i] || !(cpu_out[i] = aligned_alloc(4096, 4096)))
+            abort();
+        memset(cpu_out[i], 0, 4096);
+    }
+    return fail ? -ENOMEM : 0;
+}
 UNEXPECTED_KERNEL_CALL(int, nv_rs_uvm_insert_page, void *, u64, void *)
-UNEXPECTED_KERNEL_CALL(void, nv_rs_uvm_cond_resched, void)
-UNEXPECTED_KERNEL_CALL(u64, nv_rs_uvm_eager_budget_bytes, void)
+void nv_rs_uvm_cond_resched(void) {}
+u64 nv_rs_uvm_eager_budget_bytes(void) { return 1ull << 30; }
 
 static u32 test_os_pages_uc_calls;
 static u32 test_os_pages_wc_calls;
