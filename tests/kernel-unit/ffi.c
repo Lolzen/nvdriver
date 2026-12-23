@@ -398,6 +398,8 @@ bool nv_rs_rmapi_userd_block_available(u32, u32, u64) { return false; }
 void nv_rs_uvm_fault_poll_start(void) {}
 void nv_rs_uvm_fault_poll_r620(bool on) { (void)on; }
 void nv_rs_uvm_hmm_tree_gone(u32 gpu_id, u64 va_space) { (void)gpu_id; (void)va_space; }
+void nv_rs_uvm_hmm_tree_held(u32 gpu_id, u64 va_space) { (void)gpu_id; (void)va_space; }
+void nv_rs_uvm_gpu_unpublished(u32 gpu_id) { (void)gpu_id; }
 void nv_rs_uvm_schedule_deferred_drain(void) {}
 
 #define UNEXPECTED_KERNEL_CALL(result, name, ...) \

@@ -48,6 +48,8 @@ void nv_rs_hmm_unlock(void);
 
 /* The page hmm_range_fault returned may be written through (HMM_PFN_WRITE). */
 bool nv_rs_hmm_pfn_writable(u64 hmm_pfn);
+void nv_rs_hmm_pfn_get(u64 hmm_pfn);
+void nv_rs_hmm_pfn_put(u64 hmm_pfn);
 
 /* The GPU's DMA address of the page behind an HMM pfn, and its release. No page reference is taken: the mapping is
  * valid until the notifier's invalidation, which unmaps it (uvm_hmm.c: struct page pointers dropped there). */
@@ -81,6 +83,7 @@ void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devme
 bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m);
 void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m);
 u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem);
+u64 nv_rs_hmm_devmem_hmm_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset);
 /* Rust (uvm_node.rs): a 2 MiB root out of the RM video allocator, and its release; caller holds the RM API node lock */
 int nv_rs_uvm_hmm_vram_root_alloc(u32 gpu_id, u64 *offset, u32 *handle);
 void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle);
