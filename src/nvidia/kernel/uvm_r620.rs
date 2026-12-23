@@ -419,10 +419,11 @@ pub(crate) fn link(g: &mut Ga10xGpu) {
     unsafe { (*svc).st = ServiceState::new(geo.max_faults, ctx) };
     // mode 3 offers each non-fatal fault to `Hw::service_fault`, which services pageable addresses only (HMM H3b);
     // every other fault is handled as in mode 2
-    // SAFETY: as above, `svc` is not yet published.
-    unsafe { (*svc).st.servicing = m == 3 };
-    // the GH100/GB100/GB102 flush is a GSP-RM control, which the HMM invalidation callback cannot send
+    // the GH100/GB100/GB102 flush is a GSP-RM control, which the HMM invalidation callback cannot send: such a GPU
+    // keeps mode 2's cancel-only service and gets no HMM mapping, whatever another GPU enables
     let hmm = m == 3 && g.mem.flush_mode != nv_rs_core::gpu::ga10x_gsp::SysmembarFlush::GspControl;
+    // SAFETY: as above, `svc` is not yet published.
+    unsafe { (*svc).st.servicing = hmm };
     let r = &mut g.uvm_r620;
     r.gsp_holds = true;
     r.svc = svc;

@@ -74,7 +74,9 @@ impl DeferredPages {
     ///   invalidation, is deferred again);
     /// - a page the driver failed on: [`Serviced::NotManaged`], and the entry goes;
     /// - otherwise [`Serviced::Deferred`], the page queued (once; a write fault on a page queued for a read makes it a
-    ///   write).
+    ///   write). With every entry taken, an answered one (mapped or failed, which no later fault may come for) makes
+    ///   room; with every entry still queued or resolving, the page is not queued now and its next fault, after the
+    ///   replay, tries again.
     pub fn on_fault(&mut self, key: PageKey, write: bool) -> Serviced {
         if let Some(i) = self.find(&key) {
             let e = self.entries[i].as_mut().expect("found");
@@ -99,7 +101,12 @@ impl DeferredPages {
                 }
             };
         }
-        if let Some(slot) = self.entries.iter_mut().find(|e| e.is_none()) {
+        let free = self.entries.iter().position(|e| e.is_none()).or_else(|| {
+            self.entries
+                .iter()
+                .position(|e| e.is_some_and(|e| matches!(e.state, State::Mapped | State::Failed)))
+        });
+        if let Some(slot) = free.map(|i| &mut self.entries[i]) {
             *slot = Some(Entry {
                 key,
                 write,

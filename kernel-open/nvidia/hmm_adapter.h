@@ -48,6 +48,8 @@ void nv_rs_hmm_unlock(void);
 
 /* The page hmm_range_fault returned may be written through (HMM_PFN_WRITE). */
 bool nv_rs_hmm_pfn_writable(u64 hmm_pfn);
+void nv_rs_hmm_pfn_get(u64 hmm_pfn);
+void nv_rs_hmm_pfn_put(u64 hmm_pfn);
 
 /* The GPU's DMA address of the page behind an HMM pfn, and its release. No page reference is taken: the mapping is
  * valid until the notifier's invalidation, which unmaps it (uvm_hmm.c: struct page pointers dropped there). */

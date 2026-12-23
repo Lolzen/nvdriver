@@ -120,3 +120,28 @@ fn a_page_the_driver_could_not_finish_is_queued_again() {
     assert_eq!(d.state(&other), Some(State::Queued));
     assert_eq!(d.state(&K), Some(State::Mapped));
 }
+
+/// Every entry answered (mapped): a new page takes an answered entry's place instead of going unqueued.
+#[test]
+fn a_full_table_of_answered_pages_makes_room_for_a_new_one() {
+    let mut pages = DeferredPages::EMPTY;
+    let key = |page: u64| PageKey {
+        gpu: 1,
+        va_space: 2,
+        page: page << 12,
+    };
+    for page in 0..DEFERRED_PAGES as u64 {
+        assert_eq!(pages.on_fault(key(page), false), Serviced::Deferred);
+        let (taken, _) = pages.next_queued().unwrap();
+        pages.resolved(taken, false, true);
+    }
+    assert_eq!(pages.on_fault(key(1000), false), Serviced::Deferred);
+    assert_eq!(pages.next_queued(), Some((key(1000), false)));
+    // with every entry still queued, a new page is not queued
+    let mut busy = DeferredPages::EMPTY;
+    for page in 0..DEFERRED_PAGES as u64 {
+        busy.on_fault(key(page), false);
+    }
+    assert_eq!(busy.on_fault(key(1000), false), Serviced::Deferred);
+    assert_eq!(busy.state(&key(1000)), None);
+}

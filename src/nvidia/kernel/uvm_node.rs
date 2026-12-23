@@ -27,6 +27,9 @@ unsafe extern "C" {
     /// HMM H3c (`uvm_node.c`): the HMM blocks forget the PTE slots they recorded in the tree `(gpu_id, va_space)`,
     /// under `nv_rs_hmm_lock`, before its tables go or lose their video memory.
     fn nv_rs_uvm_hmm_tree_gone(gpu_id: u32, va_space: u64);
+    /// HMM (`uvm_node.c`): the tree `(gpu_id, va_space)` is kept whole from now on, so the HMM blocks mapped in it hold
+    /// their pages instead of unmapping them, until [`nv_rs_uvm_hmm_tree_gone`].
+    fn nv_rs_uvm_hmm_tree_held(gpu_id: u32, va_space: u64);
     fn nv_rs_uvm_dev_get(gpu_id: u32) -> *mut c_void;
     fn nv_rs_uvm_dev_put(dev_ptr: *mut c_void);
     fn nv_rs_uvm_alloc_pt_page_for_dev(
@@ -3699,6 +3702,9 @@ impl Backend for KernelUvmBackend {
         // UNSET, unmap or free, as for a failed UNSET above. Token 0 (no RM client handle is 0) keeps any later
         // lookup or `alloc_tree` from finding it again; `Kept` prevents changes to its mappings.
         if let Some(tree) = find_tree_mut(gpu_va_space) {
+            // its HMM pages stay as they are too: an invalidation holds them instead of clearing their PTEs
+            // SAFETY: the caller holds `nv_rs_uvm_lock`, as `nv_rs_uvm_hmm_tree_held` requires.
+            unsafe { nv_rs_uvm_hmm_tree_held(tree.gpu_id, tree.va_space_key()) };
             tree.token = 0;
             tree.hold = TreeHold::Kept;
             tree.quarantine_unset_pending = false;
@@ -5783,9 +5789,21 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next(
 /// notifier's sequence moved): queued again. Returns whether the page is mapped; then `slot` (if not null) holds
 /// where its PTE is, for the invalidation callback (HMM H3c).
 ///
+/// Returns [`HMM_MAPPED`], [`HMM_NOT_MAPPED`], or [`HMM_WRITTEN`] when the PTE is in the table but its TLB
+/// invalidate was not confirmed: the slot is returned all the same (the invalidation clears it), and the caller keeps
+/// the page the PTE replaced (the GPU may still translate to it). The address is checked again first: a range
+/// created while the worker resolved the page keeps its PTE.
+///
 /// # Safety
 /// The caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock`, after [`nv_rs_uvm_hmm_prepare`] for
 /// the page; `slot` is null or writable.
+/// [`nv_rs_uvm_hmm_resolved`]: not mapped (the page fails or is queued again).
+pub const HMM_NOT_MAPPED: u32 = 0;
+/// [`nv_rs_uvm_hmm_resolved`]: mapped and its TLB invalidate confirmed.
+pub const HMM_MAPPED: u32 = 1;
+/// [`nv_rs_uvm_hmm_resolved`]: the PTE is written but its TLB invalidate was not confirmed.
+pub const HMM_WRITTEN: u32 = 2;
+
 #[cfg(not(nv_rs_edu_guest))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
@@ -5797,7 +5815,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
     writable: bool,
     requeue: bool,
     slot: *mut HmmPteSlot,
-) -> bool {
+) -> u32 {
     unsafe {
         let key = nv_rs_core::uvm::hmm_faults::PageKey {
             gpu: gpu_id,
@@ -5808,11 +5826,18 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
         let deferred = &mut *ptr::addr_of_mut!(HMM_DEFERRED);
         if requeue {
             deferred.requeue(key);
-            return false;
+            return HMM_NOT_MAPPED;
         }
+        let mut written = false;
         let mapped = dma != 0
             && (writable || !write)
-            && hmm_tree(gpu_id, va_space).is_some_and(|(tree, _)| {
+            && hmm_tree(gpu_id, va_space).is_some_and(|(tree, file)| {
+                // the worker dropped the UVM lock while it resolved the page: a range (an external mapping, say)
+                // may own the address now, and its PTE is not this page's to replace
+                // SAFETY: an active tree's owner other than `KEPT_OWNER` is a live file (as in `r620_hmm_fault`).
+                if !(&*file).pageable_fault(&environment(), key.page) {
+                    return false;
+                }
                 let prot = if writable {
                     Protection::ReadWriteAtomic
                 } else {
@@ -5823,17 +5848,27 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
                 let Some(pte) = tree.hmm_pte_slot(key.page) else {
                     return false;
                 };
-                let mapped = with_rmapi_lock(|| {
-                    tree.map_page_4k_in(key.page, dma, prot, false, SplitTlb::Unavailable)
-                        && tree.flush_tlb_checked().is_ok()
-                });
-                if mapped && !slot.is_null() {
-                    ptr::write(slot, pte);
-                }
-                mapped
+                with_rmapi_lock(|| {
+                    if !tree.map_page_4k_in(key.page, dma, prot, false, SplitTlb::Unavailable) {
+                        return false;
+                    }
+                    // the PTE is in the table from here on: its slot goes back even if the flush fails, so the
+                    // invalidation callback still clears it
+                    written = true;
+                    if !slot.is_null() {
+                        ptr::write(slot, pte);
+                    }
+                    tree.flush_tlb_checked().is_ok()
+                })
             });
-        deferred.resolved(key, write, mapped);
-        mapped
+        deferred.resolved(key, write, mapped || written);
+        if mapped {
+            HMM_MAPPED
+        } else if written {
+            HMM_WRITTEN
+        } else {
+            HMM_NOT_MAPPED
+        }
     }
 }
 

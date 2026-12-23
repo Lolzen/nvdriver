@@ -169,6 +169,20 @@ bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
     return (hmm_pfn & HMM_PFN_VALID) && (hmm_pfn & HMM_PFN_WRITE);
 }
 
+/* A reference on the page of `hmm_pfn`, so it is not freed or reused while the GPU may still translate to it (its
+ * PTE or TLB entry could not be retired); dropped with nv_rs_hmm_pfn_put once it is. */
+void nv_rs_hmm_pfn_get(u64 hmm_pfn)
+{
+    if (hmm_pfn & HMM_PFN_VALID)
+        get_page(hmm_pfn_to_page((unsigned long)hmm_pfn));
+}
+
+void nv_rs_hmm_pfn_put(u64 hmm_pfn)
+{
+    if (hmm_pfn & HMM_PFN_VALID)
+        put_page(hmm_pfn_to_page((unsigned long)hmm_pfn));
+}
+
 u64 nv_rs_hmm_dma_map(u32 gpu_id, u64 hmm_pfn, void **dev_out)
 {
     struct device *dev;
@@ -240,6 +254,14 @@ bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned long seq
 bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
 {
     return false;
+}
+
+void nv_rs_hmm_pfn_get(u64 hmm_pfn)
+{
+}
+
+void nv_rs_hmm_pfn_put(u64 hmm_pfn)
+{
 }
 
 u64 nv_rs_hmm_dma_map(u32 gpu_id, u64 hmm_pfn, void **dev_out)
