@@ -162,10 +162,7 @@ fn write_rc_notifiers<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
             |g, client, err_ctxdma, err_ctxdma_id| {
                 notify_error_notifier_listeners(g, gpu, classes, client, err_ctxdma, err_ctxdma_id)
             },
-            |g, client, channel| {
-                let mut ring_full = false;
-                notify_object_events(g, gpu, classes, client, channel, 0, &Delivery::list(0, 0), &mut ring_full)
-            },
+            |g, client, channel| notify_channel_error_events(g, gpu, classes, client, channel),
         );
         if outcome == objs::RcOutcome::Busy {
             let hold = g.rc_busy_holds_xids(crate::ga10x_gsp::now_ns());
@@ -473,6 +470,19 @@ const NOTIFY_ACTION_SINGLE: u32 = 1;
 /// Posts the events of `client`'s object `source` with notify index `index` (`notifyEvents` on its list, e.g.
 /// `kchannelNotifyEvent` for a channel's RC event, `osEventNotificationWithInfo` on a notifier's list) as `d` says.
 #[allow(clippy::too_many_arguments)]
+/// The events a channel's error raises on its listeners (an RC, or the teardown's `fail_user_channels`): index 0, the
+/// list delivery's empty data, and a full callback ring only noted for this call.
+fn notify_channel_error_events<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
+    g: &Ga10xGpu,
+    gpu: u32,
+    classes: &nv_rs_core::rmapi::gpu::GpuClasses<N, A>,
+    client: u32,
+    channel: u32,
+) -> u32 {
+    let mut ring_full = false;
+    notify_object_events(g, gpu, classes, client, channel, 0, &Delivery::list(0, 0), &mut ring_full)
+}
+
 fn notify_object_events<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
     g: &Ga10xGpu,
     gpu: u32,
@@ -1837,7 +1847,7 @@ pub(crate) fn fail_user_channels<const N: usize, A: nv_rs_core::rmapi::slab::RmA
             classes.map_or(0, |c| notify_error_notifier_listeners(g, gpu, c, client, ctxdma, id))
         },
         |g, client, channel| {
-            classes.map_or(0, |c| notify_object_events(g, gpu, c, client, channel, 0, (0, 0)))
+            classes.map_or(0, |c| notify_channel_error_events(g, gpu, c, client, channel))
         },
     );
     if told != 0 {
