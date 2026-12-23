@@ -24,6 +24,9 @@ use nv_rs_core::uvm::va_space::{
 use nv_rs_core::uvm::{mmu_v2, mmu_v3, tools};
 
 unsafe extern "C" {
+    /// HMM H3c (`uvm_node.c`): the HMM blocks forget the PTE slots they recorded in the tree `(gpu_id, va_space)`,
+    /// under `nv_rs_hmm_lock`, before its tables go or lose their video memory.
+    fn nv_rs_uvm_hmm_tree_gone(gpu_id: u32, va_space: u64);
     fn nv_rs_uvm_dev_get(gpu_id: u32) -> *mut c_void;
     fn nv_rs_uvm_dev_put(dev_ptr: *mut c_void);
     fn nv_rs_uvm_alloc_pt_page_for_dev(
@@ -853,6 +856,8 @@ impl SysmemPageTree {
             // pageable pages with it (HMM H3b)
             r620_table::va_space_gone(self.gpu_id, self.va_space_key());
             unsafe { (*ptr::addr_of_mut!(HMM_DEFERRED)).forget_va_space(self.gpu_id, self.va_space_key()) };
+            // SAFETY: the caller holds `nv_rs_uvm_lock`, which ranks above `nv_rs_hmm_lock`.
+            unsafe { nv_rs_uvm_hmm_tree_gone(self.gpu_id, self.va_space_key()) };
         }
         self.release_reserved_pages();
         for &pin in self.deferred_external_pins.iter() {
@@ -5453,6 +5458,126 @@ pub(crate) unsafe fn r620_hmm_fault(
     unsafe { (*ptr::addr_of_mut!(HMM_DEFERRED)).on_fault(key, write) }
 }
 
+/// Where the 4 KiB PTE of one HMM page is (HMM H3c): the HMM invalidation callback clears it without
+/// `nv_rs_uvm_lock` or the RM API lock ([`nv_rs_uvm_hmm_clear_pte`]). A tree keeps every table until
+/// [`SysmemPageTree::destroy`], so the slot stays valid until `nv_rs_uvm_hmm_tree_gone` reports the tree, or its video
+/// memory, gone. The C side keeps it as opaque bytes (`struct nv_rs_hmm_pte_slot`, 64 bytes).
+#[derive(Clone, Copy)]
+pub struct HmmPteSlot {
+    table: HmmPteTable,
+}
+
+#[derive(Clone, Copy)]
+enum HmmPteTable {
+    /// A table in system memory: `nv_rs_uvm_write64_for_dev`'s arguments.
+    Sys {
+        dev: *mut c_void,
+        cpu: *mut c_void,
+        dma: u64,
+        coherent: bool,
+        offset: u32,
+    },
+    /// A table in the GPU's video memory, written through the tree's BAR1 window at `pa`.
+    #[cfg(not(nv_rs_edu_guest))]
+    Vid { window: PtWindow, pa: u64 },
+}
+
+const _: () = assert!(mem::size_of::<HmmPteSlot>() <= 64 && mem::align_of::<HmmPteSlot>() <= 8);
+
+impl SysmemPageTree {
+    /// The slot of the 4 KiB PTE of `va`, if a 4 KiB table covers it.
+    fn hmm_pte_slot(&self, va: u64) -> Option<HmmPteSlot> {
+        let (p0, i0) = self.pde0_of(va)?;
+        let pt = self.find_child(p0, i0)?;
+        let page = self.pages.as_slice().get(pt)?;
+        let offset = u32::from(self.indices(va).4) * 8;
+        let table = if page.vid() {
+            self.hmm_vid_table(page, offset)?
+        } else {
+            HmmPteTable::Sys {
+                dev: self.dev,
+                cpu: page.cpu,
+                dma: page.phys,
+                coherent: page.coherent,
+                offset,
+            }
+        };
+        Some(HmmPteSlot { table })
+    }
+
+    #[cfg(not(nv_rs_edu_guest))]
+    fn hmm_vid_table(&self, page: &PtPage, offset: u32) -> Option<HmmPteTable> {
+        let area = self.vid_write_area(page, offset, 1)?;
+        Some(HmmPteTable::Vid {
+            window: area.window,
+            pa: page.phys + u64::from(offset),
+        })
+    }
+
+    #[cfg(nv_rs_edu_guest)]
+    fn hmm_vid_table(&self, _page: &PtPage, _offset: u32) -> Option<HmmPteTable> {
+        None
+    }
+}
+
+/// HMM H3c: the HMM invalidation callback clears one PTE it recorded. True when written.
+///
+/// # Safety
+/// `slot` holds a slot [`nv_rs_uvm_hmm_resolved`] filled, of a tree `nv_rs_uvm_hmm_tree_gone` has not reported; the
+/// caller holds `nv_rs_hmm_lock` (which that report takes too).
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_clear_pte(slot: *const HmmPteSlot) -> bool {
+    // SAFETY: `slot` is a filled slot (see above).
+    match unsafe { ptr::read(slot) }.table {
+        HmmPteTable::Sys {
+            dev,
+            cpu,
+            dma,
+            coherent,
+            offset,
+        } => {
+            // SAFETY: the table is a live sysmem page-table page of the tree, kept until the tree is destroyed.
+            unsafe { nv_rs_uvm_write64_for_dev(dev, cpu, dma, coherent, offset, 0) };
+            true
+        }
+        HmmPteTable::Vid { window, pa } => vid_pt_wr64(&window, pa, 0),
+    }
+}
+
+/// HMM H3c: the TLB invalidate of every PDB of `gpu_id` after the HMM invalidation callback cleared PTEs, without the
+/// RM API lock: the FB flush and the VF invalidate registers (`ga10x_mem`, under its host invalidate lock), as
+/// `kgmmuCommitTlbInvalidate` writes them from CPU-RM. False when it did not complete, or the GPU flushes only through
+/// GSP-RM (GH100/GB100/GB102, an RPC that needs the RM API lock): HMM stays off on such a GPU (H3d).
+///
+/// # Safety
+/// The caller holds `nv_rs_hmm_lock`, and the GPU has a tree with an HMM mapping: a GPU's trees go before its
+/// `Ga10xGpu` does.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_tlb_invalidate(gpu_id: u32) -> bool {
+    crate::ga10x::get(gpu_id).is_some_and(|g| g.mem.fb_flush().is_ok() & g.mem.tlb_invalidate(0).is_ok())
+}
+
+/// HMM H3c: before the fault worker takes `nv_rs_hmm_lock`, the 4 KiB table that will hold the PTE of `address`
+/// exists (an invalid PTE written there), so mapping the page under that lock allocates nothing: an allocation could
+/// reclaim into the HMM invalidation callback, which takes the lock.
+///
+/// # Safety
+/// The caller holds the RM API node lock and `nv_rs_uvm_lock`, not `nv_rs_hmm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_prepare(gpu_id: u32, va_space: u64, address: u64) {
+    unsafe {
+        let page = address & !0xfff;
+        if let Some((tree, _)) = hmm_tree(gpu_id, va_space)
+            && tree.hmm_pte_slot(page).is_none()
+        {
+            with_rmapi_lock(|| tree.write_pte_4k_in(page, 0, SplitTlb::Locked));
+        }
+    }
+}
+
 /// The tree of the GPU VA space `va_space` on `gpu_id` and its owner's file, if both are live (see [`r620_hmm_fault`]).
 ///
 /// # Safety
@@ -5507,10 +5632,12 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next(
 /// cancelled. Otherwise the page is mapped in the VA space's tree at `address` (read-only unless `writable`), the
 /// tree's TLB invalidated, and the GPU's next fault there replayed. A write fault on a page that is not writable
 /// fails, as stock's write `hmm_range_fault` would. `requeue`: the worker could not finish the page now (the
-/// notifier's sequence moved): queued again. Returns whether the page is mapped.
+/// notifier's sequence moved): queued again. Returns whether the page is mapped; then `slot` (if not null) holds
+/// where its PTE is, for the invalidation callback (HMM H3c).
 ///
 /// # Safety
-/// The caller holds the RM API node lock and `nv_rs_uvm_lock` (the TLB invalidate is an RM operation).
+/// The caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock`, after [`nv_rs_uvm_hmm_prepare`] for
+/// the page; `slot` is null or writable.
 #[cfg(not(nv_rs_edu_guest))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
@@ -5521,6 +5648,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
     dma: u64,
     writable: bool,
     requeue: bool,
+    slot: *mut HmmPteSlot,
 ) -> bool {
     unsafe {
         let key = nv_rs_core::uvm::hmm_faults::PageKey {
@@ -5542,10 +5670,19 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
                 } else {
                     Protection::ReadOnly
                 };
-                with_rmapi_lock(|| {
-                    tree.map_page_4k_in(key.page, dma, prot, false, SplitTlb::Locked)
+                // the table exists ([`nv_rs_uvm_hmm_prepare`]), so nothing is allocated under `nv_rs_hmm_lock`; a page
+                // without a 4 KiB PTE slot could not be unmapped by the invalidation callback, so it is not mapped
+                let Some(pte) = tree.hmm_pte_slot(key.page) else {
+                    return false;
+                };
+                let mapped = with_rmapi_lock(|| {
+                    tree.map_page_4k_in(key.page, dma, prot, false, SplitTlb::Unavailable)
                         && tree.flush_tlb_checked().is_ok()
-                })
+                });
+                if mapped && !slot.is_null() {
+                    ptr::write(slot, pte);
+                }
+                mapped
             });
         deferred.resolved(key, write, mapped);
         mapped
@@ -6291,6 +6428,9 @@ pub unsafe extern "C" fn nv_rs_uvm_vid_area_lost(gpu_id: u32) {
 
 fn lose_vid_area(trees: &mut [SysmemPageTree], gpu_id: u32) {
     for tree in trees.iter_mut().filter(|tree| tree.active && tree.gpu_id == gpu_id && tree.vid.is_some()) {
+        // the HMM PTE slots in its video memory tables are not written again (HMM H3c)
+        // SAFETY: the caller holds `nv_rs_uvm_lock`, which ranks above `nv_rs_hmm_lock`.
+        unsafe { nv_rs_uvm_hmm_tree_gone(tree.gpu_id, tree.va_space_key()) };
         tree.vid = None;
         tree.vid_lost = true;
         #[cfg(not(nv_rs_edu_guest))]

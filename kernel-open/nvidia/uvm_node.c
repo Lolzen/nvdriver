@@ -864,26 +864,90 @@ bool nv_rs_uvm_vma_is_managed(struct vm_area_struct *vma)
 /* A uvm_va_block_t of an HMM range for one GPU (hmm_va_block_find_create, uvm_hmm.c [OGKM 615]): the 2 MiB-aligned
  * block around the fault clipped to its VMA and to the blocks beside it, with the MMU interval notifier over it and
  * the pages the GPU maps where the CPU has them (H3; migration is H4). */
+/* Where one page's 4 KiB GPU PTE is (uvm_node.rs HmmPteSlot, opaque here). */
+struct nv_rs_hmm_pte_slot {
+    u64 words[8];
+};
+
 struct nv_rs_hmm_block {
     struct list_head link;
     u64 start;
     u64 end;
     u32 gpu_id;
+    /* the GPU VA space (its tree's key in the fault buffer's instance table) the pages are mapped in */
+    u64 va_space;
     struct nv_rs_hmm_notifier *notifier;
     /* the device every dma below is mapped for, NULL until the first */
     void *dev;
-    /* by the page's place in its 2 MiB-aligned block: the hmm pfn and its dma address */
+    /* by the page's place in its 2 MiB-aligned block: the hmm pfn, its dma address and, while the GPU maps it, where
+     * its PTE is (HMM H3c: the invalidation clears it). All change under nv_rs_hmm_lock. */
     u64 pfn[NV_RS_HMM_BLOCK_PAGES];
     u64 dma[NV_RS_HMM_BLOCK_PAGES];
+    struct nv_rs_hmm_pte_slot slot[NV_RS_HMM_BLOCK_PAGES];
+    DECLARE_BITMAP(mapped, NV_RS_HMM_BLOCK_PAGES);
 };
+
+extern bool nv_rs_uvm_hmm_clear_pte(const struct nv_rs_hmm_pte_slot *slot);
+extern bool nv_rs_uvm_hmm_tlb_invalidate(u32 gpu_id);
+extern void nv_rs_uvm_hmm_prepare(u32 gpu_id, u64 va_space, u64 address);
+
+/* Page i of block: its dma unmapped and forgotten. The caller holds nv_rs_hmm_lock, and the GPU no longer maps it. */
+static void nv_rs_uvm_hmm_page_drop(struct nv_rs_hmm_block *block, u64 i)
+{
+    clear_bit(i, block->mapped);
+    if (block->dma[i])
+        nv_rs_hmm_dma_unmap(block->dev, block->dma[i]);
+    block->dma[i] = 0;
+    block->pfn[i] = 0;
+}
+
+/* hmm_invalidate's GPU side (uvm_hmm.c [OGKM 615]: the block's pages in the range unmapped from every GPU, and the
+ * unmap waited for, before the callback returns): the recorded PTEs cleared, one TLB invalidate of the GPU, then the
+ * pages' dma unmapped. Called by the notifier (hmm_adapter.c) under nv_rs_hmm_lock, without the UVM or RM API lock:
+ * the PTE writes and the invalidate need neither (nv_rs_uvm_hmm_clear_pte, nv_rs_uvm_hmm_tlb_invalidate). */
+void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end)
+{
+    struct nv_rs_hmm_block *block = (struct nv_rs_hmm_block *)(uintptr_t)cookie;
+    u64 first, last, i;
+    bool cleared = false;
+
+    if (!block)
+        return;
+    start = max(start, block->start);
+    end = min(end, block->end);
+    if (start >= end)
+        return;
+    first = (start - (block->start & ~(NV_RS_HMM_BLOCK_SIZE - 1))) >> PAGE_SHIFT;
+    last = (end - 1 - (block->start & ~(NV_RS_HMM_BLOCK_SIZE - 1))) >> PAGE_SHIFT;
+    for (i = first; i <= last && i < NV_RS_HMM_BLOCK_PAGES; i++) {
+        if (test_bit(i, block->mapped) && nv_rs_uvm_hmm_clear_pte(&block->slot[i]))
+            cleared = true;
+    }
+    if (cleared && !nv_rs_uvm_hmm_tlb_invalidate(block->gpu_id)) {
+        /* the GPU may still translate to these pages: keep their dma rather than hand the IOMMU entry back */
+        pr_err_ratelimited("nvidia_rs: UVM: HMM invalidate: TLB invalidate of GPU %x failed; pages kept mapped for DMA\n",
+                           block->gpu_id);
+        return;
+    }
+    for (i = first; i <= last && i < NV_RS_HMM_BLOCK_PAGES; i++) {
+        if (block->dma[i])
+            nv_rs_uvm_hmm_page_drop(block, i);
+    }
+}
 
 /* No lock that the notifier's invalidate takes may be held: mmu_interval_notifier_remove waits for it. */
 static void nv_rs_uvm_hmm_blocks_free(struct nv_rs_uvm_handle *va)
 {
     struct nv_rs_hmm_block *block, *next;
+    LIST_HEAD(blocks);
     u64 i;
 
-    list_for_each_entry_safe(block, next, &va->hmm_blocks, link) {
+    /* the list changes under nv_rs_hmm_lock; mmu_interval_notifier_remove waits for a running invalidate, which
+     * takes that lock, so it runs after the lock is dropped */
+    nv_rs_hmm_lock();
+    list_splice_init(&va->hmm_blocks, &blocks);
+    nv_rs_hmm_unlock();
+    list_for_each_entry_safe(block, next, &blocks, link) {
         list_del(&block->link);
         nv_rs_hmm_notifier_remove(block->notifier);
         for (i = 0; i < NV_RS_HMM_BLOCK_PAGES; i++) {
@@ -894,25 +958,55 @@ static void nv_rs_uvm_hmm_blocks_free(struct nv_rs_uvm_handle *va)
     }
 }
 
+/* HMM H3c: the tree (gpu_id, va_space) is destroyed or lost its video memory (uvm_node.rs): its tables are not written
+ * again, so every block page mapped in it forgets its PTE slot and its dma. The caller holds nv_rs_uvm_lock, which
+ * keeps the handle list. */
+void nv_rs_uvm_hmm_tree_gone(u32 gpu_id, u64 va_space)
+{
+    struct nv_rs_uvm_handle *handle;
+    struct nv_rs_hmm_block *block;
+    u64 i;
+
+    nv_rs_hmm_lock();
+    list_for_each_entry(handle, &nv_rs_uvm_handles, link) {
+        list_for_each_entry(block, &handle->hmm_blocks, link) {
+            if (block->gpu_id != gpu_id || block->va_space != va_space)
+                continue;
+            for (i = 0; i < NV_RS_HMM_BLOCK_PAGES; i++) {
+                if (block->dma[i] || test_bit(i, block->mapped))
+                    nv_rs_uvm_hmm_page_drop(block, i);
+            }
+        }
+    }
+    nv_rs_hmm_unlock();
+}
+
 /* The block of gpu_id that covers addr, created over the hole around it when there is none (uvm_hmm.c's
  * uvm_range_tree_find_hole_in). The caller holds the mmap_lock for read and retains the mm. */
 static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, struct mm_struct *mm, u32 gpu_id,
-                                                   u64 addr, u64 vm_start, u64 vm_end)
+                                                   u64 va_space, u64 addr, u64 vm_start, u64 vm_end)
 {
-    struct nv_rs_hmm_block *block;
+    struct nv_rs_hmm_block *block, *found = NULL;
     u64 start = max(vm_start, addr & ~(NV_RS_HMM_BLOCK_SIZE - 1));
     u64 end = min(vm_end, (addr & ~(NV_RS_HMM_BLOCK_SIZE - 1)) + NV_RS_HMM_BLOCK_SIZE);
 
+    /* only this worker adds blocks, but nv_rs_uvm_hmm_tree_gone walks the list under nv_rs_hmm_lock */
+    nv_rs_hmm_lock();
     list_for_each_entry(block, &va->hmm_blocks, link) {
         if (block->gpu_id != gpu_id)
             continue;
-        if (addr >= block->start && addr < block->end)
-            return block;
+        if (addr >= block->start && addr < block->end) {
+            found = block;
+            break;
+        }
         if (block->end <= addr)
             start = max(start, block->end);
         else if (block->start > addr)
             end = min(end, block->start);
     }
+    nv_rs_hmm_unlock();
+    if (found)
+        return found;
     /* mmu_interval_notifier_insert under the mmap_lock needs the notifier registered at UVM_INITIALIZE
      * (uvm_va_space_mm_register), as in the module */
     if (!READ_ONCE(va->mm_notifier) || start >= end)
@@ -923,11 +1017,14 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
     block->start = start;
     block->end = end;
     block->gpu_id = gpu_id;
+    block->va_space = va_space;
     if (nv_rs_hmm_notifier_insert(mm, start, end - start, (u64)(uintptr_t)block, &block->notifier)) {
         kvfree(block);
         return NULL;
     }
+    nv_rs_hmm_lock();
     list_add(&block->link, &va->hmm_blocks);
+    nv_rs_hmm_unlock();
     return block;
 }
 
@@ -955,7 +1052,7 @@ static struct nv_rs_uvm_deferred nv_rs_uvm_hmm_work[NV_RS_UVM_HMM_PASS_MAX];
 
 extern bool nv_rs_uvm_hmm_next(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write);
 extern bool nv_rs_uvm_hmm_resolved(u32 gpu_id, u64 va_space, u64 address, bool write, u64 dma, bool writable,
-                                   bool requeue);
+                                   bool requeue, struct nv_rs_hmm_pte_slot *slot);
 extern void nv_rs_uvm_hmm_requeue_resolving(void);
 extern bool nv_rs_uvm_hmm_pending(void);
 
@@ -1004,7 +1101,7 @@ static void nv_rs_uvm_hmm_fault(struct nv_rs_uvm_deferred *d)
     if (!d->err && (io_pfnmap || (d->write && !writable)))
         d->err = -EFAULT;
     if (!d->err) {
-        d->block = nv_rs_uvm_hmm_block(d->va, d->mm, d->gpu_id, d->addr, vm_start, vm_end);
+        d->block = nv_rs_uvm_hmm_block(d->va, d->mm, d->gpu_id, d->va_space, d->addr, vm_start, vm_end);
         if (!d->block)
             d->err = -ENOMEM;
     }
@@ -1024,7 +1121,7 @@ static u64 nv_rs_uvm_hmm_map(struct nv_rs_uvm_deferred *d)
 
     /* the mm file's release started: the VA space is shut down (UVM_VA_SPACE_MM_STATE_RELEASED) */
     if (d->err || !d->va || !READ_ONCE(d->va->mm_alive)) {
-        nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, false);
+        nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, false, NULL);
         return 0;
     }
     page = (d->addr >> PAGE_SHIFT) & (NV_RS_HMM_BLOCK_PAGES - 1);
@@ -1041,7 +1138,9 @@ static u64 nv_rs_uvm_hmm_map(struct nv_rs_uvm_deferred *d)
             block->pfn[page] = d->pfn;
         }
     }
-    nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, dma, nv_rs_hmm_pfn_writable(d->pfn), false);
+    if (nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, dma, nv_rs_hmm_pfn_writable(d->pfn), false,
+                               &block->slot[page]))
+        set_bit(page, block->mapped);
     return stale;
 }
 
@@ -1064,12 +1163,19 @@ static void nv_rs_uvm_hmm_pass(void)
     /* only tried, as the fault passes do: the RM API side may stop this worker while it holds the lock */
     if (nv_rs_rmapi_node_trylock()) {
         if (mutex_trylock(&nv_rs_uvm_lock)) {
+            /* the PTE tables exist before nv_rs_hmm_lock is taken: no allocation under it (H3c) */
+            for (i = 0; i < n; i++) {
+                struct nv_rs_uvm_deferred *d = &nv_rs_uvm_hmm_work[i];
+
+                if (!d->err)
+                    nv_rs_uvm_hmm_prepare(d->gpu_id, d->va_space, d->addr);
+            }
             nv_rs_hmm_lock();
             for (i = 0; i < n; i++) {
                 struct nv_rs_uvm_deferred *d = &nv_rs_uvm_hmm_work[i];
 
                 if (d->err == -EBUSY || (!d->err && nv_rs_hmm_read_retry(d->block->notifier, d->seq))) {
-                    nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, true);
+                    nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, true, NULL);
                     continue;
                 }
                 d->stale = nv_rs_uvm_hmm_map(d);
