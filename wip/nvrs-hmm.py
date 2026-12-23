@@ -2,12 +2,16 @@
 """nvrs-hmm: a CUDA kernel on ordinary (pageable, malloc/mmap) host memory, the HMM path (H3).
 
 Checks CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS (88), then runs p[i] = p[i] * 2 + 1 on host memory that CUDA never
-registered, in three cases:
-  small    4 pages of an anonymous mmap, filled by the CPU first
-  large    64 MiB of an anonymous mmap
-  zapped   the small buffer after madvise(MADV_DONTNEED): the CPU side drops the pages, so the GPU must see fresh
-           zero pages (result 1) and not the old ones it had mapped (that would mean the invalidation, H3c, did not
-           reach the GPU)
+registered, in four cases:
+  small    4 pages of a private anonymous mmap, filled by the CPU first
+  large    64 MiB of a private anonymous mmap
+  zapped   the small buffer after madvise(MADV_DONTNEED): a private anonymous mapping drops its pages, so the GPU must
+           see fresh zero pages (result 1) and not the old ones it had mapped (that would mean the invalidation, H3c,
+           did not reach the GPU)
+  shared   4 pages of a shared anonymous mmap (shmem), run, MADV_DONTNEED, run again: shmem keeps its contents
+           (madvise(2)), so the second run must see the first run's results (4i+3): the GPU and the CPU agree on
+           the page after the invalidation
+Python's mmap.mmap(-1, n) is MAP_SHARED: the private cases pass MAP_PRIVATE.
 Each case prints ok / FAIL with the CUDA status. Run under `timeout`: a fault the driver never resolves stalls the
 kernel.
 
@@ -94,17 +98,29 @@ def main():
               + (f"  first wrong index {bad}: {arr[bad]} != {expect(bad)}" if r == 0 and bad >= 0 else ""))
         del arr
 
-    small = mmap.mmap(-1, 4 * 4096)
+    small = mmap.mmap(-1, 4 * 4096, flags=mmap.MAP_PRIVATE)
     n_small = len(small) // 4
     a = (ctypes.c_int * n_small).from_buffer(small)
     for i in range(n_small):
         a[i] = i
     del a
     case("small", small, n_small, lambda i: i * 2 + 1)
-    large = mmap.mmap(-1, 64 << 20)
+    large = mmap.mmap(-1, 64 << 20, flags=mmap.MAP_PRIVATE)
     case("large", large, len(large) // 4, lambda i: 1)
     small.madvise(mmap.MADV_DONTNEED)
     case("zapped", small, n_small, lambda i: 1)
+    shared = mmap.mmap(-1, 4 * 4096)
+    a = (ctypes.c_int * n_small).from_buffer(shared)
+    for i in range(n_small):
+        a[i] = i
+    r, _ = run(ctypes.addressof(a), n_small)
+    del a
+    if r != 0:
+        print(f"shared  FAIL  status {r} (first run)")
+        failed += 1
+    else:
+        shared.madvise(mmap.MADV_DONTNEED)
+        case("shared", shared, n_small, lambda i: 4 * i + 3)
     print("result:", "all ok" if failed == 0 else f"{failed} failed")
     return 1 if failed else 0
 
