@@ -902,6 +902,26 @@ impl ReplayableFaultRing {
         Ok(rb)
     }
 
+    /// Takes the ring back after another servicer had it (stock nvidia-uvm.ko between
+    /// `nvUvmInterfaceOwnPageFaultIntr(TRUE)` and `(FALSE)`): GET and PUT are read again as
+    /// stock's `fault_buffer_init_replayable_faults` reads them when it starts servicing
+    /// (`uvm_gpu_replayable_faults.c:128-129`), and what this servicer had pending from before the
+    /// handover is dropped, as [`Self::enable`] starts without it. The packets the other servicer
+    /// consumed are behind the hardware GET and are not read again.
+    pub fn resync(&mut self, io: &mut impl RegisterIo) -> Result<(), NvStatus> {
+        if !self.enabled || self.max_entries == 0 {
+            return Ok(());
+        }
+        let get = read_get(io)?;
+        let put = read_put(io)?.index;
+        self.cached_get = get % self.max_entries;
+        self.cached_put = put % self.max_entries;
+        self.pending_get_sync = false;
+        self.clear_pending_replay_start();
+        self.clear_pending_cancel();
+        Ok(())
+    }
+
     /// Disables the hardware fault buffer and resets software enable state.
     pub fn disable(&mut self, io: &mut impl RegisterIo) -> Result<(), NvStatus> {
         self.enabled = false;

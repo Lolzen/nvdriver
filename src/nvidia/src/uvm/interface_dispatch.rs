@@ -1543,15 +1543,20 @@ impl<S: PmaStorage> UvmInterfaceRegistry<S> {
         })
     }
 
-    /// `nvUvmInterfaceOwnPageFaultIntr` (`nv_uvm_interface.c:832-846`).
-    pub fn own_page_fault_intr(&mut self, device: u64, own: bool) -> NvStatus {
+    /// `nvUvmInterfaceOwnPageFaultIntr` (`nv_uvm_interface.c:832-846`). Returns the device's GPU id, whose ring
+    /// the caller hands over (`kgmmuChangeReplayableFaultOwnership_GV100` acts per GPU).
+    pub fn own_page_fault_intr(&mut self, device: u64, own: bool) -> Result<u32, NvStatus> {
+        let gpu_id = self
+            .device_gpu(device)
+            .map_err(|_| NV_ERR_INVALID_OBJECT_HANDLE)?
+            .gpu_id;
         for d in self.devices.iter_mut().flatten() {
             if d.handle == device {
                 d.owns_page_fault_intr = own;
-                return NvStatus::OK;
+                return Ok(gpu_id);
             }
         }
-        NV_ERR_INVALID_OBJECT_HANDLE
+        Err(NV_ERR_INVALID_OBJECT_HANDLE)
     }
 
     /// `nvUvmInterfaceGetP2PCaps` (`nv_uvm_interface.c:379-398`).
@@ -4844,7 +4849,13 @@ mod tests {
             reg.get_nvlink_info(d0).unwrap().b_nvlink_recovery_enabled,
             0
         );
-        assert_eq!(reg.own_page_fault_intr(d0, true), NvStatus::OK);
+        let gpu0 = UvmGpuDescriptor::tesla_v100_32gb(uuid0).gpu_id;
+        assert_eq!(reg.own_page_fault_intr(d0, true), Ok(gpu0));
+        assert_eq!(reg.own_page_fault_intr(d0, false), Ok(gpu0));
+        assert_eq!(
+            reg.own_page_fault_intr(0x5555, true),
+            Err(NV_ERR_INVALID_OBJECT_HANDLE)
+        );
 
         // P2P NVLink2 caps between two V100s.
         let link = PeerLink {
