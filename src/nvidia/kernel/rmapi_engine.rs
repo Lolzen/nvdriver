@@ -2296,9 +2296,10 @@ impl LiveEngine {
             )
         };
         let mut io = IrqCheckedIo(self.pci);
-        // a give-back whose cursor reads failed: nothing is serviced from cursors stock may have moved past
+        // a give-back whose cursor reads failed: nothing is serviced from cursors stock may have moved past, but a
+        // cancel the hardware already completed still reaches RC recovery
         if self.fault_ring.needs_resync && self.fault_ring.resync(&mut io).is_err() {
-            return None;
+            return self.fault_ring.take_ready_cancelled(deliver_cancelled);
         }
         let pending = matches!(self.fault_ring.has_pending_faults(&mut io, entries), Ok(true));
         if !pending {
@@ -11503,11 +11504,16 @@ impl LiveEnginePool {
         if !eng.fault_ring.enabled {
             return Ok(());
         }
-        if !own && !eng.pci.is_null() {
+        if !eng.pci.is_null() {
             let mut io = IrqCheckedIo(eng.pci);
-            // a GPU that does not answer BAR0 keeps the resync owed (`needs_resync`): each pass retries it before
-            // servicing, which is why the ring counts as serviced at once
-            let _ = eng.fault_ring.resync(&mut io);
+            if own {
+                // stock starts from the hardware GET: what nvidia_rs owes for packets it consumed is finished first
+                eng.fault_ring.hand_over(&mut io);
+            } else {
+                // a GPU that does not answer BAR0 keeps the resync owed (`needs_resync`): each pass retries it before
+                // servicing, which is why the ring counts as serviced at once
+                let _ = eng.fault_ring.resync(&mut io);
+            }
         }
         serviced_fault_ring(!own);
         Ok(())
