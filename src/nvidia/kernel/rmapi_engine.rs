@@ -44,7 +44,7 @@ use nv_rs_core::rmapi::channel::{
 };
 use nv_rs_core::rmapi::memory::Extent;
 use nv_rs_core::rmapi::status;
-use nv_rs_core::uvm::interface_dispatch::UvmPageDirectoryRoot;
+use nv_rs_core::uvm::interface_dispatch::{UvmPageDirectoryRoot, MAX_UVM_GPUS};
 use nv_rs_core::uvm::replayable_faults::{
     CoalescedFault, FaultPageMapper, ReplayType, ReplayableFaultRing, ServiceSummary,
 };
@@ -388,46 +388,66 @@ static mut FAULT_BATCH_SCRATCH: [CoalescedFault; 32] = [CoalescedFault::empty();
 
 /// The GPUs whose replayable fault interrupt stock nvidia-uvm.ko owns (`nvUvmInterfaceOwnPageFaultIntr(TRUE)` until
 /// `(FALSE)`): `kgmmuChangeReplayableFaultOwnership_GV100` keeps that per GPU in `uvmSharedIntrRmOwnsMask`, through
-/// a suspend and a reactivation, so it is kept by GPU id here and not on the engine. Changed and read under the RM
-/// API node lock.
-static UVM_FAULT_INTR_OWNED: [AtomicU32; MAX_LIVE_GPUS] = [const { AtomicU32::new(0) }; MAX_LIVE_GPUS];
-static UVM_FAULT_INTR_OWNED_USED: [AtomicBool; MAX_LIVE_GPUS] = [const { AtomicBool::new(false) }; MAX_LIVE_GPUS];
+/// a suspend and a reactivation, so it is kept by GPU id here and not on the engine. One slot for every GPU the UVM
+/// interface can register (`MAX_UVM_GPUS`), not only those with a live engine. Changed and read under the RM API node
+/// lock.
+struct FaultIntrOwners {
+    ids: [AtomicU32; MAX_UVM_GPUS],
+    used: [AtomicBool; MAX_UVM_GPUS],
+}
+
+impl FaultIntrOwners {
+    const fn new() -> Self {
+        Self {
+            ids: [const { AtomicU32::new(0) }; MAX_UVM_GPUS],
+            used: [const { AtomicBool::new(false) }; MAX_UVM_GPUS],
+        }
+    }
+
+    fn slots(&self) -> impl Iterator<Item = (&AtomicU32, &AtomicBool)> {
+        self.ids.iter().zip(self.used.iter())
+    }
+
+    fn owns(&self, gpu_id: u32) -> bool {
+        self.slots()
+            .any(|(id, used)| used.load(Ordering::Acquire) && id.load(Ordering::Relaxed) == gpu_id)
+    }
+
+    /// Records `gpu_id`'s ownership: whether it changed, or `NV_ERR_INSUFFICIENT_RESOURCES` when no slot is free for
+    /// a take (the take is then refused, not ignored).
+    fn set(&self, gpu_id: u32, own: bool) -> Result<bool, NvStatus> {
+        if own {
+            if self.owns(gpu_id) {
+                return Ok(false);
+            }
+            for (id, used) in self.slots() {
+                if !used.load(Ordering::Acquire) {
+                    id.store(gpu_id, Ordering::Relaxed);
+                    used.store(true, Ordering::Release);
+                    return Ok(true);
+                }
+            }
+            Err(nv_rs_core::uvm::interface_dispatch::NV_ERR_INSUFFICIENT_RESOURCES)
+        } else {
+            for (id, used) in self.slots() {
+                if used.load(Ordering::Acquire) && id.load(Ordering::Relaxed) == gpu_id {
+                    used.store(false, Ordering::Release);
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+    }
+}
+
+static UVM_FAULT_INTR_OWNERS: FaultIntrOwners = FaultIntrOwners::new();
 
 /// How many enabled replayable fault rings nvidia_rs services itself (not owned by stock nvidia-uvm.ko): the fault
 /// poll worker's legacy reason is set while any is and cleared once none is. Changed under the RM API node lock.
 static SERVICED_FAULT_RINGS: AtomicU32 = AtomicU32::new(0);
 
 fn uvm_owns_fault_intr(gpu_id: u32) -> bool {
-    UVM_FAULT_INTR_OWNED
-        .iter()
-        .zip(UVM_FAULT_INTR_OWNED_USED.iter())
-        .any(|(id, used)| used.load(Ordering::Acquire) && id.load(Ordering::Relaxed) == gpu_id)
-}
-
-/// Records `gpu_id`'s ownership; false when it was already so (or no slot was free for a take).
-fn set_uvm_owns_fault_intr(gpu_id: u32, own: bool) -> bool {
-    let slots = UVM_FAULT_INTR_OWNED.iter().zip(UVM_FAULT_INTR_OWNED_USED.iter());
-    if own {
-        if uvm_owns_fault_intr(gpu_id) {
-            return false;
-        }
-        for (id, used) in slots {
-            if !used.load(Ordering::Acquire) {
-                id.store(gpu_id, Ordering::Relaxed);
-                used.store(true, Ordering::Release);
-                return true;
-            }
-        }
-        false
-    } else {
-        for (id, used) in slots {
-            if used.load(Ordering::Acquire) && id.load(Ordering::Relaxed) == gpu_id {
-                used.store(false, Ordering::Release);
-                return true;
-            }
-        }
-        false
-    }
+    UVM_FAULT_INTR_OWNERS.owns(gpu_id)
 }
 
 /// One serviced ring more (`on`) or less. The worker is asked to run for every new one (idempotent) and stopped only
@@ -2276,6 +2296,10 @@ impl LiveEngine {
             )
         };
         let mut io = IrqCheckedIo(self.pci);
+        // a give-back whose cursor reads failed: nothing is serviced from cursors stock may have moved past
+        if self.fault_ring.needs_resync && self.fault_ring.resync(&mut io).is_err() {
+            return None;
+        }
         let pending = matches!(self.fault_ring.has_pending_faults(&mut io, entries), Ok(true));
         if !pending {
             return None;
@@ -11469,22 +11493,24 @@ impl LiveEnginePool {
     /// this GPU's ring to it; when it gives it back, nvidia_rs services the ring again from the hardware GET
     /// ([`ReplayableFaultRing::resync`]), as RM takes the interrupt back. Other GPUs' rings go on either way. Caller
     /// holds the RM API node lock.
-    pub fn set_fault_intr_owner(&mut self, gpu_id: u32, own: bool) {
-        if !set_uvm_owns_fault_intr(gpu_id, own) {
-            return;
+    pub fn set_fault_intr_owner(&mut self, gpu_id: u32, own: bool) -> Result<(), NvStatus> {
+        if !UVM_FAULT_INTR_OWNERS.set(gpu_id, own)? {
+            return Ok(());
         }
         let Some(eng) = self.by_gpu_mut(gpu_id) else {
-            return;
+            return Ok(());
         };
         if !eng.fault_ring.enabled {
-            return;
+            return Ok(());
         }
         if !own && !eng.pci.is_null() {
             let mut io = IrqCheckedIo(eng.pci);
-            // a GPU that does not answer BAR0 keeps its old GET; its next pass reads PUT again
+            // a GPU that does not answer BAR0 keeps the resync owed (`needs_resync`): each pass retries it before
+            // servicing, which is why the ring counts as serviced at once
             let _ = eng.fault_ring.resync(&mut io);
         }
         serviced_fault_ring(!own);
+        Ok(())
     }
 
     pub fn requeue_replayable_cancelled(
@@ -27505,7 +27531,7 @@ mod tests {
         install_replayable_fault_ring(&mut pool.engines[0], GPU, mock.pci(), &mut ring);
         let mut mapper = RejectAllFaults;
 
-        pool.set_fault_intr_owner(GPU, true);
+        pool.set_fault_intr_owner(GPU, true).unwrap();
         assert!(!pool.any_fault_buffer_enabled());
         assert!(!pool.gpu_fault_buffer_enabled(GPU));
         assert!(pool.service_all_replayable_faults(&mut mapper).is_none(), "the ring is stock's");
@@ -27519,7 +27545,7 @@ mod tests {
             m.plain_regs.insert(0x10_0e40, 5);
             m.plain_regs.insert(0x10_0e44, 7);
         });
-        pool.set_fault_intr_owner(GPU, false);
+        pool.set_fault_intr_owner(GPU, false).unwrap();
         assert!(pool.any_fault_buffer_enabled());
         assert_eq!(
             (pool.engines[0].fault_ring.cached_get, pool.engines[0].fault_ring.cached_put),
@@ -27531,8 +27557,26 @@ mod tests {
         let f = s.first_cancelled.unwrap();
         assert_eq!(f.inst_ptr, 0x7_fc13_0000 + (5u64 << 12));
         // a second give-back changes nothing
-        pool.set_fault_intr_owner(GPU, false);
+        pool.set_fault_intr_owner(GPU, false).unwrap();
         assert!(pool.any_fault_buffer_enabled());
+    }
+
+    /// Every GPU the UVM interface can register gets an ownership slot; one take more is refused, not ignored.
+    #[test]
+    fn fault_interrupt_ownership_is_refused_when_no_slot_is_free() {
+        const BASE: u32 = 0x00ab_0000;
+        let owners = FaultIntrOwners::new();
+        for i in 0..MAX_UVM_GPUS as u32 {
+            assert_eq!(owners.set(BASE + i, true), Ok(true));
+        }
+        assert_eq!(owners.set(BASE, true), Ok(false), "already owned");
+        assert_eq!(
+            owners.set(BASE + MAX_UVM_GPUS as u32, true),
+            Err(nv_rs_core::uvm::interface_dispatch::NV_ERR_INSUFFICIENT_RESOURCES)
+        );
+        assert!(!owners.owns(BASE + MAX_UVM_GPUS as u32));
+        assert_eq!(owners.set(BASE, false), Ok(true));
+        assert_eq!(owners.set(BASE + MAX_UVM_GPUS as u32, true), Ok(true), "a released slot is reused");
     }
 
     #[test]

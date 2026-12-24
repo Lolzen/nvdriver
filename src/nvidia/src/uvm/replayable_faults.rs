@@ -585,6 +585,9 @@ pub struct ReplayableFaultRing {
     /// slots were already consumed (`VALID` cleared); retried before the next pass finishes
     /// so fetched fatal/serviceable entries are never dropped.
     pub pending_get_sync: bool,
+    /// A give-back ([`Self::resync`]) whose register reads failed: the ring is serviced only once the hardware GET and
+    /// PUT were read, retried before each pass.
+    pub needs_resync: bool,
     /// Per-engine ring queue of distinct cancelled fault identities retained until RC
     /// recovery consumes them: indices `0..cancelled_ready_len` have completed hardware
     /// `REPLAY_CANCEL_GLOBAL`; `cancelled_ready_len..cancelled_len` await cancel flush.
@@ -620,6 +623,7 @@ impl ReplayableFaultRing {
             pending_cancel_count: 0,
             pending_first_cancelled: None,
             pending_get_sync: false,
+            needs_resync: false,
             cancelled_queue: [CancelledFault::empty(); MAX_QUEUED_CANCELLED_FAULTS],
             cancelled_head: 0,
             cancelled_len: 0,
@@ -897,6 +901,7 @@ impl ReplayableFaultRing {
         self.cached_get = get;
         self.cached_put = put;
         self.pending_get_sync = false;
+        self.needs_resync = false;
         self.clear_pending_replay_start();
         self.clear_pending_cancel();
         Ok(rb)
@@ -905,20 +910,24 @@ impl ReplayableFaultRing {
     /// Takes the ring back after another servicer had it (stock nvidia-uvm.ko between
     /// `nvUvmInterfaceOwnPageFaultIntr(TRUE)` and `(FALSE)`): GET and PUT are read again as
     /// stock's `fault_buffer_init_replayable_faults` reads them when it starts servicing
-    /// (`uvm_gpu_replayable_faults.c:128-129`), and what this servicer had pending from before the
-    /// handover is dropped, as [`Self::enable`] starts without it. The packets the other servicer
-    /// consumed are behind the hardware GET and are not read again.
+    /// (`uvm_gpu_replayable_faults.c:128-129`). The packets the other servicer consumed are behind
+    /// the hardware GET and are not read again; a GET write this servicer still owed would move it
+    /// back, so it is dropped. What this servicer itself still owes for packets it consumed before
+    /// the handover stays: the cancelled identities queued for RC recovery, an unfinished cancel and
+    /// a replay to retry. When a read fails the resync stays owed ([`Self::needs_resync`]) and the
+    /// ring is not serviced until it succeeds.
     pub fn resync(&mut self, io: &mut impl RegisterIo) -> Result<(), NvStatus> {
         if !self.enabled || self.max_entries == 0 {
+            self.needs_resync = false;
             return Ok(());
         }
+        self.needs_resync = true;
         let get = read_get(io)?;
         let put = read_put(io)?.index;
         self.cached_get = get % self.max_entries;
         self.cached_put = put % self.max_entries;
         self.pending_get_sync = false;
-        self.clear_pending_replay_start();
-        self.clear_pending_cancel();
+        self.needs_resync = false;
         Ok(())
     }
 
@@ -926,6 +935,7 @@ impl ReplayableFaultRing {
     pub fn disable(&mut self, io: &mut impl RegisterIo) -> Result<(), NvStatus> {
         self.enabled = false;
         self.pending_get_sync = false;
+        self.needs_resync = false;
         self.clear_pending_replay_start();
         self.clear_pending_cancel();
         disable_replayable_fault_buffer(io)
@@ -2503,30 +2513,35 @@ mod tests {
         assert_eq!(ring_state.has_pending_faults(&mut gpu, &buf), Ok(false));
     }
 
+    /// [`MockGpu`] whose PUT reads fail while `fail_put_reads`.
+    struct FailPutReadGpu {
+        inner: MockGpu,
+        fail_put_reads: bool,
+    }
+
+    impl RegisterIo for FailPutReadGpu {
+        fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+            if offset == FAULT_BUFFER_PUT && self.fail_put_reads {
+                return Err(NvStatus(0x65));
+            }
+            self.inner.read32(offset)
+        }
+        fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+            self.inner.write32(offset, value)
+        }
+    }
+
+    /// Every fault cancelled.
+    struct RejectAll;
+
+    impl FaultPageMapper for RejectAll {
+        fn map_fault_page(&mut self, _fault: &CoalescedFault) -> FaultMapResult {
+            FaultMapResult::Cancel
+        }
+    }
+
     #[test]
     fn read_put_failure_still_delivers_ready_cancelled_and_preserves_unfinished_work() {
-        struct FailPutReadGpu {
-            inner: MockGpu,
-            fail_put_reads: bool,
-        }
-        impl RegisterIo for FailPutReadGpu {
-            fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
-                if offset == FAULT_BUFFER_PUT && self.fail_put_reads {
-                    return Err(NvStatus(0x65));
-                }
-                self.inner.read32(offset)
-            }
-            fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
-                self.inner.write32(offset, value)
-            }
-        }
-        struct RejectAll;
-        impl FaultPageMapper for RejectAll {
-            fn map_fault_page(&mut self, _fault: &CoalescedFault) -> FaultMapResult {
-                FaultMapResult::Cancel
-            }
-        }
-
         let mut gpu = FailPutReadGpu {
             inner: MockGpu::new(),
             fail_put_reads: false,
@@ -2563,5 +2578,40 @@ mod tests {
         );
         assert!(ring_state.pending_get_sync);
         assert_eq!(ring_state.has_pending_faults(&mut gpu, &buf), Ok(true));
+    }
+
+    /// A give-back whose PUT read fails keeps the resync owed; the one that succeeds takes the other servicer's
+    /// cursors, and the cancelled identity this servicer queued before the handover is still owed to RC recovery.
+    #[test]
+    fn a_failed_resync_stays_owed_and_keeps_the_queued_cancels() {
+        let mut gpu = FailPutReadGpu {
+            inner: MockGpu::new(),
+            fail_put_reads: false,
+        };
+        let mut ring_state = ReplayableFaultRing::new();
+        ring_state.enable(&mut gpu, 0x5000_0000, 16, false).unwrap();
+        let mut buf = [[0u32; 8]; 16];
+        buf[0] = make_pkt(0x10_0000, 0x7000_0000, 1, 0, true);
+        buf[1] = make_pkt(0x20_0000, 0x8000_0000, 1, 0, true);
+        gpu.inner.put = 2;
+        let mut scratch = [CoalescedFault::empty(); 16];
+        ring_state
+            .service_batch(&mut gpu, &mut buf, &mut scratch, &mut RejectAll)
+            .unwrap();
+        assert!(
+            ring_state.has_ready_cancelled(),
+            "the second identity waits for RC recovery"
+        );
+        // the other servicer consumed 2..5; the GPU wrote two more
+        gpu.inner.get = 5;
+        gpu.inner.put = 7;
+        gpu.fail_put_reads = true;
+        assert!(ring_state.resync(&mut gpu).is_err());
+        assert!(ring_state.needs_resync);
+        gpu.fail_put_reads = false;
+        ring_state.resync(&mut gpu).unwrap();
+        assert!(!ring_state.needs_resync);
+        assert_eq!((ring_state.cached_get, ring_state.cached_put), (5, 7));
+        assert!(ring_state.has_ready_cancelled());
     }
 }

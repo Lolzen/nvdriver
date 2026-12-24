@@ -1516,7 +1516,13 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_own_page_fault_intr(device: u64, own: b
     // nvidia_rs service the ring again from the hardware GET. The node lock is taken after the bridge lock is
     // released, as the teardown entry points do, so stopping the worker never waits under `rm_api`.
     #[cfg(not(nv_rs_edu_guest))]
-    crate::rmapi_node::with_uvm_backing(|engines, _| engines.set_fault_intr_owner(gpu_id, own));
+    if let Err(st) = crate::rmapi_node::with_uvm_backing(|engines, _| engines.set_fault_intr_owner(gpu_id, own)) {
+        // no slot for the take: refused, and the device's record taken back, so neither side believes stock owns it
+        // SAFETY: the bridge lock serializes the iface registry.
+        let _guard = unsafe { LockGuard::acquire() };
+        let _ = unsafe { iface_mut() }.own_page_fault_intr(device, false);
+        return st.0;
+    }
     #[cfg(nv_rs_edu_guest)]
     {
         let _ = gpu_id;
