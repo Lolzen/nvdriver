@@ -4791,8 +4791,10 @@ mod tests {
         assert_eq!(reg.register_uvm_callbacks(0xfeed_face), NV_ERR_IN_USE);
         assert!(reg.uvm_callbacks_registered());
 
-        reg.add_probed_gpu(UvmGpuDescriptor::tesla_v100_32gb(uuid0))
-            .unwrap();
+        // a GPU id of its own, so the ownership check below sees the registered GPU's
+        let mut desc0 = UvmGpuDescriptor::tesla_v100_32gb(uuid0);
+        desc0.gpu_id = 7;
+        reg.add_probed_gpu(desc0).unwrap();
         reg.add_probed_gpu(UvmGpuDescriptor::tesla_v100_32gb(uuid1))
             .unwrap();
 
@@ -4841,8 +4843,7 @@ mod tests {
             reg.get_nvlink_info(d0).unwrap().b_nvlink_recovery_enabled,
             0
         );
-        let gpu0 = UvmGpuDescriptor::tesla_v100_32gb(uuid0).gpu_id;
-        assert_eq!(reg.own_page_fault_intr(d0), Ok(gpu0));
+        assert_eq!(reg.own_page_fault_intr(d0), Ok(7));
         assert_eq!(
             reg.own_page_fault_intr(0x5555),
             Err(NV_ERR_INVALID_OBJECT_HANDLE)
