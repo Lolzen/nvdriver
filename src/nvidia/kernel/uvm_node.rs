@@ -7797,7 +7797,8 @@ fn with_hmm_deferred<R>(f: impl FnOnce(&mut nv_rs_core::uvm::hmm_faults::Deferre
 /// `ServiceIo::service_fault` of the R620 replayable servicer in mode 3 (`uvm_r620`, HMM H3b), for the fault at
 /// `address` in the GPU VA space `va_space` (the instance table's name of its tree) on `gpu_id`. Answered from
 /// [`HMM_DEFERRED`] alone (#2071 step 2c): a page resolved earlier is [`Serviced::Mapped`] (replayed) or, once resolving
-/// it failed, [`Serviced::NotManaged`]; any other fault is deferred. Whether its address is pageable at all is decided
+/// it failed, [`Serviced::NotManaged`] until that fault's precise cancel completed ([`r620_hmm_cancelled`]); any other
+/// fault is deferred. Whether its address is pageable at all is decided
 /// by the fault worker's HMM pass under `nv_rs_uvm_lock` ([`nv_rs_uvm_hmm_next`]): a fault outside every VA range of a
 /// VA space with its mm and pageable access goes to HMM; any other fails there, managed ranges being mapped eagerly,
 /// and the GPU's next fault on it is cancelled. Stock makes that choice in the pass (`service_fault_batch_dispatch`,
@@ -7824,6 +7825,19 @@ pub(crate) fn r620_hmm_fault(
     };
     let write = matches!(access, Access::Write | Access::AtomicWeak | Access::AtomicStrong);
     with_hmm_deferred(|deferred| deferred.on_fault(key, write))
+}
+
+/// The precise cancel of the fault at `address` in the GPU VA space `va_space` on `gpu_id` completed (`uvm_r620`'s
+/// `ServiceIo::event`, under the fault service mutex): a page HMM failed on is decided again on its next fault. Kept
+/// until then, so the refetched fault the precise cancel services again finds it failed too and is cancelled.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) fn r620_hmm_cancelled(gpu_id: u32, va_space: u64, address: u64) {
+    let key = nv_rs_core::uvm::hmm_faults::PageKey {
+        gpu: gpu_id,
+        va_space,
+        page: address & !0xfff,
+    };
+    with_hmm_deferred(|deferred| deferred.cancelled(key));
 }
 
 /// HMM H3c: the PTEs of `[address, address + size)` in the tree `(gpu_id, va_space)` were retired (an invalidation

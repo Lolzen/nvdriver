@@ -26,14 +26,55 @@ fn a_fault_is_deferred_until_the_driver_answers() {
 }
 
 #[test]
-fn a_failed_page_is_cancelled_once() {
+fn a_failed_page_stays_failed_until_its_cancel_completed() {
     let mut d = DeferredPages::EMPTY;
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, true)));
     d.resolved(K, true, false);
     assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
+    // the precise cancel refetches the fault: it finds the same answer
+    assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
+    // a cancel of another page, or of a page not failed, changes nothing
+    d.cancelled(PageKey {
+        page: K.page + 0x1000,
+        ..K
+    });
+    assert_eq!(d.state(&K), Some(State::Failed));
+    d.cancelled(K);
+    assert_eq!(d.state(&K), None);
     // a later fault there is a new attempt
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+    d.cancelled(K);
+    assert_eq!(d.state(&K), Some(State::Queued));
+}
+
+#[test]
+fn a_full_table_makes_room_from_a_mapped_page_only() {
+    let mut d = DeferredPages::EMPTY;
+    let page = |i: u64| PageKey { page: i << 12, ..K };
+    for i in 0..DEFERRED_PAGES as u64 {
+        assert_eq!(d.on_fault(page(i), false), Serviced::Deferred);
+    }
+    while let Some((k, _)) = d.next_queued() {
+        // the first page is mapped, every other one failed
+        d.resolved(k, false, k == page(0));
+    }
+    let late = PageKey {
+        page: 0x7fff_f000,
+        ..K
+    };
+    assert_eq!(d.on_fault(late, false), Serviced::Deferred);
+    assert_eq!(d.state(&late), Some(State::Queued));
+    assert_eq!(d.state(&page(0)), None, "the mapped page made room");
+    let later = PageKey {
+        page: 0x7ffe_f000,
+        ..K
+    };
+    assert_eq!(d.on_fault(later, false), Serviced::Deferred);
+    assert_eq!(d.state(&later), None, "no failed page makes room");
+    for i in 1..DEFERRED_PAGES as u64 {
+        assert_eq!(d.state(&page(i)), Some(State::Failed));
+    }
 }
 
 #[test]

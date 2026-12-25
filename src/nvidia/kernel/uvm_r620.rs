@@ -496,8 +496,14 @@ impl ServiceIo for Hw<'_> {
     /// that covers several faults of an unknown instance block): stock nvidia-uvm prints nothing per cancel (its
     /// cancel path, uvm_gpu_replayable_faults.c, logs only a failed push or wait), and a program faulting in a loop
     /// would otherwise fill the kernel log with fault addresses at info level.
+    ///
+    /// A completed precise cancel also releases HMM's failed answer for its page
+    /// ([`crate::uvm_node::r620_hmm_cancelled`]).
     fn event(&mut self, e: Event<'_>) {
         if let Event::Cancelled(f, how) = e {
+            if let rs::Cancel::Va(va_space) = how {
+                crate::uvm_node::r620_hmm_cancelled(self.gpu_id, va_space, f.fault_address);
+            }
             if !crate::gsp_route::route_trace() {
                 return;
             }

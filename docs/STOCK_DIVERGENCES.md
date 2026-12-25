@@ -1131,11 +1131,15 @@ a new entry starts at SD-26.
   UVM kernel channel has USERD in video memory (the sysmem USERD fell back, klog "uvm kchan: userd (in sysmem, addr,
   reason)" with 0): its pushes write GP_PUT through the stateful BAR0 window, so its pass runs in the worker's part
   under that lock. A GPU in mode 3 (`uvm_r620_faults=3`) needs no `nv_rs_uvm_lock` in the pass (#2071 step 2c): a
-  non-fatal fault is answered from HMM's deferred pages under their own leaf mutex (`nv_rs_uvm_hmm_deferred_mutex`).
-  One without an answer is deferred without looking at the VA space; the fault worker's HMM pass then decides under
+  non-fatal fault other than a prefetch is answered from HMM's deferred pages under their own leaf mutex
+  (`nv_rs_uvm_hmm_deferred_mutex`); a non-fatal prefetch is answered "not managed" before that lookup and counted as
+  an invalid prefetch, as stock does for a prefetch outside any VA range, and is never deferred. A fault without an
+  answer is deferred without looking at the VA space; the fault worker's HMM pass then decides under
   `nv_rs_uvm_lock` whether its address is pageable (stock's `service_fault_batch_dispatch` choice), and one that is
-  not fails there and is cancelled at the GPU's next fault on it, one replay later than stock cancels it. A PTE
-  retirement withdraws a page's mapped answer, so the pass does not read the page tree either.
+  not fails there and is cancelled precisely at the GPU's next fault on it, one replay later than stock cancels it.
+  The failed answer stays until that cancel completed, so the fault the precise cancel fetches again finds it too;
+  then a later fault there is decided again. A PTE retirement withdraws a page's mapped answer, so the pass does not
+  read the page tree either.
 - **Why:** the BAR0 window is the RM API node's; `nv_rs_uvm_lock` covers every UVM ioctl and ranks above the fault
   service mutex (stock takes its VA space lock after the ISR lock, uvm_gpu_replayable_faults.c:2069-2071), so the
   pass cannot wait for it and leaves the VA-space lookup to the HMM pass; one mutex keeps the instance table and the

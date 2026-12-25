@@ -3,6 +3,7 @@
 //! the locks it takes tracked.
 extern crate std;
 
+use super::hmm_faults::{DeferredPages, PageKey, State};
 use super::r620_faults::{
     self as rf, decode, Aperture, DecodeCtx, FaultHw, FaultType, GmmuStaticInfo, InstanceEntry,
     Lookup, ProbeIo, Unfit, ENTRY_BYTES, GMMU_REGISTER_FAULT_BUFFER_CMD,
@@ -556,6 +557,9 @@ struct Gpu {
     block_live_masks: Vec<(u64, u64, BlockPageMask)>,
     /// `(pdb, page)`s whose faults the driver defers ([`Serviced::Deferred`]), as HMM does for a pageable address.
     deferred_pages: BTreeSet<(u64, u64)>,
+    /// HMM's deferred pages, answered and released as the kernel's mode 3 does (`uvm_node::r620_hmm_fault`, and a
+    /// completed precise cancel in `uvm_r620`'s `event`), with the PDB as the VA space.
+    hmm: Option<DeferredPages>,
     /// Recorded calls to `service_fault_block`: `(pdb, window, faulted, access_mask)`.
     block_calls: Vec<(u64, u64, BlockPageMask, u32)>,
     /// Recorded `Event::Serviced` emissions: `(pdb, fault_address)`.
@@ -610,6 +614,7 @@ impl Gpu {
             block_coalesce: false,
             block_live_masks: Vec::new(),
             deferred_pages: BTreeSet::new(),
+            hmm: None,
             block_calls: Vec::new(),
             serviced_events: Vec::new(),
             read_put_calls: 0,
@@ -785,6 +790,16 @@ impl ServiceIo for Gpu {
             .contains(&(pdb, f.fault_address & !(PAGE_SIZE - 1)))
         {
             return Serviced::Deferred;
+        }
+        if let Some(hmm) = self.hmm.as_mut() {
+            if f.access == rf::Access::Prefetch {
+                return Serviced::NotManaged;
+            }
+            let write = matches!(
+                f.access,
+                rf::Access::Write | rf::Access::AtomicWeak | rf::Access::AtomicStrong
+            );
+            return hmm.on_fault(hmm_key(pdb, f.fault_address), write);
         }
         self.take(Lock::ManagedRead);
         self.take(Lock::Pt);
@@ -995,9 +1010,24 @@ impl ServiceIo for Gpu {
     }
 
     fn event(&mut self, e: Event<'_>) {
-        if let Event::Serviced(f, pdb) = e {
-            self.serviced_events.push((pdb, f.fault_address));
+        match e {
+            Event::Serviced(f, pdb) => self.serviced_events.push((pdb, f.fault_address)),
+            Event::Cancelled(f, Cancel::Va(pdb)) => {
+                if let Some(hmm) = self.hmm.as_mut() {
+                    hmm.cancelled(hmm_key(pdb, f.fault_address));
+                }
+            }
+            _ => {}
         }
+    }
+}
+
+/// The deferred-pages key of a fault at `address` in the VA space `pdb`, as `uvm_node::r620_hmm_fault` builds it.
+fn hmm_key(pdb: u64, address: u64) -> PageKey {
+    PageKey {
+        gpu: 0,
+        va_space: pdb,
+        page: address & !0xfff,
     }
 }
 
@@ -2309,4 +2339,27 @@ fn a_va_space_key_names_its_pdb_with_the_aperture() {
     assert_ne!(at(PhysAperture::Vid), at(PhysAperture::Sys));
     // a system-memory root keeps its address as its name, as the table's callers had it
     assert_eq!(at(PhysAperture::Sys), 0x1000);
+}
+
+/// A pageable page HMM failed on (no VMA there) is cancelled precisely: the refetched fault the precise cancel services
+/// again still finds it failed and reaches `cancel_va`, and only that completed cancel releases the page's answer.
+#[test]
+fn a_failed_hmm_page_reaches_its_precise_cancel() {
+    let mut h = harness3(64, vec![entry(KNOWN, PDB)], vec![]);
+    let addr = 0x7f12_3456_7000;
+    let mut hmm = DeferredPages::EMPTY;
+    let key = hmm_key(PDB, addr);
+    assert_eq!(hmm.on_fault(key, false), Serviced::Deferred);
+    assert_eq!(hmm.next_queued(), Some((key, false)));
+    hmm.resolved(key, false, false);
+    assert_eq!(hmm.state(&key), Some(State::Failed));
+    h.gpu.hmm = Some(hmm);
+    h.gpu.fault(pending(1, KNOWN, addr, READ), 0);
+    let p = h.pass();
+    assert!(p.result.is_ok());
+    assert_eq!(h.gpu.cancelled.len(), 1, "{:?}", h.gpu.cancelled);
+    assert_eq!(h.gpu.cancelled[0].0.addr, addr);
+    assert_eq!(h.gpu.cancelled[0].1, Cancel::Va(PDB));
+    assert!(h.gpu.pending.is_empty());
+    assert_eq!(h.gpu.hmm.unwrap().state(&key), None);
 }
