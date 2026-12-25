@@ -10,6 +10,7 @@ Hardware evidence for the work branches (`wip-rebase4` and its successors). It r
 | `evidence/<arch>/<stem>.json` | the verdict of one run: build identity, every test with its verdict, counts |
 | `fulllogs/<stem>.zip` | every log of that run (suite.log, results, per-test folders, kernel log, reload log) |
 | `legacy/` | the last hand-written evidence file, frozen when this branch started |
+| `diag/<arch>/<stem>.tar.gz` | one `nvdiag <n>` case run by the user (no JSON); `diag/<arch>/INDEX.md` says what each shows |
 
 `<arch>` is the chip family from the PCI name (AD102 → `ad10x`, GA104 → `ga10x`). `<stem>` is
 `nvrs-suite-<date>_<time>-<RM release>-<build-id[:8]>-<commit[:8]>[-dirty][-stock]` (the GNU build-id of the
