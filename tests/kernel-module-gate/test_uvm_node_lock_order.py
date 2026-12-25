@@ -2327,6 +2327,9 @@ u32 nv_rs_uvm_hmm_migrated_map(void *file, u32 gpu_id, u64 va_space, u64 address
                                struct nv_rs_hmm_pte_slot *slot) {
     (void)file; (void)gpu_id; (void)va_space; (void)address; (void)vid; (void)writable; (void)slot; return 0;
 }
+u32 nv_rs_uvm_hmm_migrated_check(void *file, u32 gpu_id, u64 va_space, u64 address) {
+    (void)file; (void)gpu_id; (void)va_space; (void)address; return 2;
+}
 void nv_rs_uvm_file_refuse_pageable(void *file) { (void)file; }
 bool nv_rs_uvm_hmm_next(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write,
                         bool *migrations) {

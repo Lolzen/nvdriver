@@ -1057,17 +1057,30 @@ a new entry starts at SD-26.
      maps the destination `UVM_PROT_READ_WRITE_ATOMIC` for an unmapped page, `uvm_migrate.c:93-100`). A page that
      does not move is made resident on the CPU (`nv_rs_hmm_make_resident_cpu` for that page), as stock's
      `hmm_make_resident_cpu` fallbacks (`uvm_hmm.c:3343-3351`, `:3401-3411`), but without a GPU mapping: the GPU maps
-     it at its first fault there. That covers more pages than stock's:
+     it at its first fault there. A page that moved but whose GPU PTE could not be written (its table missing) ends
+     the call with `NV_ERR_NO_MEMORY`, the page in video memory, as stock's `block_migrate_add_mappings` failure
+     (`uvm_migrate.c:152-197`). The CPU fallback covers more pages than stock's:
      - a page that `uvm_hmm_must_use_sysmem` keeps in system memory (not anonymous, for example a readable
        file-backed mapping; COW-shared after `fork()`; `VM_IO`, `VM_PFNMAP`, `VM_MIXEDMAP`, hugetlb or DAX), as
        stock's;
      - a system page the destination GPU maps already (H3), and a page another GPU's or file's mapping of which could
        not be confirmed gone: stock unmaps them and moves the page;
-     - a page whose migration found the RM API node lock, `nv_rs_uvm_lock` or the block lock busy 100 times, each
-       after the `mmap_lock` went and 1 ms passed: stock waits for its locks;
-     - every page when the GPU's device memory cannot be set up now, and every page of a span whose GPU VA space's
-       page tree went, or whose GPU services no pageable faults, since the ioctl's checks: those keep the H4f-1
-       behaviour, the VMAs checked and nothing populated, each page moving at its first GPU fault.
+     - a page whose migration found the RM API node lock or `nv_rs_uvm_lock` busy 100 times, each after the
+       `mmap_lock` went and 1 ms passed: stock waits for its locks. The HMM block mutex
+       (`nv_rs_uvm_hmm_block_mutex`) is not tried: the ioctl waits for it, as stock for its block lock.
+     Other pages stay where they are, nothing populated, each moving at its first GPU fault (the H4f-1 behaviour):
+     - a page without a device page for it (no device memory set up for the GPU, none free, or the RM API lock busy
+       for a new 2 MiB root on the last try): stock's `uvm_va_block_populate_pages_gpu` fails the call instead; a
+       page on the destination GPU already stays there;
+     - the pages not reached once the GPU VA space's page tree went, or the GPU stopped servicing pageable faults,
+       since the ioctl's checks (`nv_rs_uvm_hmm_migrated_check`, before each page is copied): the call stops there
+       with `NV_OK`, the pages before it moved; stock's VA space lock keeps the GPU VA space for the whole call;
+     - the pages not reached once the entry gate is closing for system sleep (SD-39): the call stops with `NV_OK`
+       rather than hold the closer past its 12 s. A fatal signal ends it with `NV_ERR_BUSY_RETRY`, and the VA space's
+       mm file closing with `NV_ERR_INVALID_ADDRESS`; stock checks neither, and moves up to 2 MiB per step.
+     A VA space initialized before any GPU serviced pageable faults has no MMU notifier from `UVM_INITIALIZE`: the
+     ioctl registers it before the `mmap_lock`, as the fault worker does (`nv_rs_uvm_mm_notifier_ensure`); if that
+     fails, the span keeps the checks only and the VA space stops advertising pageable access.
      The semaphore of an asynchronous call is released after the last page, as stock's after its migration. With
      migration off, or for a VA space initialized with `UVM_INIT_FLAGS_DISABLE_PAGEABLE_MIGRATIONS`, the destination
      is the CPU, as stock's with `pageable.migrations_enabled` false (`uvm_migrate.c:984-987`, `:992-995`); such a VA
@@ -1089,14 +1102,17 @@ a new entry starts at SD-26.
 - **Stock's likely reason:** its VA space lock is a rwsem below the `mmap_lock` (`uvm_va_space_mm.h`'s lock order).
 - **Suspect it when:** `cudaMemPrefetchAsync` of `malloc()` memory to a GPU is slow (a page at a time) or leaves
   pages in system memory under contention with `uvm_hmm_migration=1`, or a waiter on its semaphore expects pages on
-  the GPU that stayed in system memory; a prefetch to the CPU
+  the GPU that stayed in system memory (success, or a released semaphore, does not prove GPU residency); a prefetch
+  returns `NV_OK` early around a system sleep or a GPU VA space's removal; a prefetch to the CPU
   returns `NV_ERR_NO_MEMORY` where stock returns `NV_ERR_INVALID_ADDRESS`; a prefetch races a `cudaFree` of its
   semaphore's pool or a mapping over the same span.
 - **Code:** `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_hmm_migrate_api`, `nv_rs_uvm_hmm_migrate_gpu_range`,
-  `nv_rs_uvm_hmm_migrate_gpu_page`, `NV_RS_UVM_HMM_MIGRATE_TRIES`, comment `stock divergence SD-172`);
+  `nv_rs_uvm_hmm_migrate_stop`, `nv_rs_uvm_hmm_migrate_gpu_page`, `nv_rs_uvm_mm_notifier_ensure`,
+  `NV_RS_UVM_HMM_MIGRATE_TRIES`, comment `stock divergence SD-172`); `kernel-open/nvidia/entry_gate.c`
+  (`nv_rs_gate_closing`);
   `kernel-open/nvidia/hmm_adapter.c` (`nv_rs_hmm_make_resident_cpu`, `nv_rs_hmm_vma_eligible_range`);
   `src/nvidia/kernel/uvm_node.rs` (`nv_rs_uvm_hmm_migrate_target`, `nv_rs_uvm_hmm_migrated_prepare`,
-  `nv_rs_uvm_hmm_migrated_map`, `nv_rs_uvm_file_semaphore_serial`, `nv_rs_uvm_file_semaphore_release`);
+  `nv_rs_uvm_hmm_migrated_map`, `nv_rs_uvm_hmm_migrated_check`, `nv_rs_uvm_file_semaphore_serial`, `nv_rs_uvm_file_semaphore_release`);
   `src/nvidia/src/uvm/va_space.rs` (`VaSpace::migrate`).
 - **Status:** open (the per-page migration and its CPU fallbacks).
 
@@ -1622,6 +1638,8 @@ a new entry starts at SD-26.
   procfs interface nvidia-sleep.sh uses, which nvdriver does not have.
   Once this wait ran out for one GPU, every GPU that closes the gate later in the same attempt refuses too, before it
   is touched. Any other failure of a device that suspends in parallel does not stop them, as in stock.
+  A pageable `UVM_MIGRATE` to a GPU, which moves a page at a time (SD-172), stops at its next page once the gate is
+  closing (`nv_rs_gate_closing`), so it does not hold the closer for longer than one page.
   Opening the control or the UVM node does not wait: the control node is a misc device, and so is the UVM node unless
   it stands in for stock's `nvidia-uvm` (`uvm_sysfs_compat`). A sleeper would hold the kernel's `misc_mtx`, and these
   opens set up host memory only. Stock's nodes have their own major numbers.

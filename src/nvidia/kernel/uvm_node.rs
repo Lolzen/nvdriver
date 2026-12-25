@@ -8311,6 +8311,8 @@ pub const HMM_NOT_MAPPED: u32 = 0;
 pub const HMM_MAPPED: u32 = 1;
 /// [`nv_rs_uvm_hmm_resolved`]: the PTE is written but its TLB invalidate was not confirmed.
 pub const HMM_WRITTEN: u32 = 2;
+/// [`nv_rs_uvm_hmm_migrated_map`]: the tree is live but the page's PTE could not be written (its table is missing).
+pub const HMM_NO_PTE: u32 = 3;
 
 #[cfg(not(nv_rs_edu_guest))]
 #[unsafe(no_mangle)]
@@ -8363,7 +8365,9 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
 /// HMM H4f-2: the PTE of a page that a pageable `UVM_MIGRATE` of `file` moved to video memory offset `vid` of `gpu_id`,
 /// in the tree [`nv_rs_uvm_hmm_migrate_target`] gave: [`nv_rs_uvm_hmm_resolved`]'s mapping of a migrated page, with
 /// no deferred fault to answer. A fault of the GPU's on the page meanwhile is the fault worker's, and is left as it is.
-/// Returns [`HMM_MAPPED`], [`HMM_WRITTEN`] or [`HMM_NOT_MAPPED`], with `slot` as there.
+/// Returns [`HMM_MAPPED`], [`HMM_WRITTEN`] or [`HMM_NOT_MAPPED`], with `slot` as there, and [`HMM_NO_PTE`] when the
+/// tree is live but the PTE could not be written: stock's `block_migrate_add_mappings` then fails the migration
+/// ([OGKM 615] `uvm_migrate.c:152-197`).
 ///
 /// # Safety
 /// The caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock`, after
@@ -8389,13 +8393,59 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_map(
     };
     // SAFETY: the caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock` after the page's
     // preparation, and `slot` is null or writable.
+    let live = tree.is_some();
     let mapped = tree.is_some_and(|tree| unsafe { write_hmm_pte(tree, page, vid, true, writable, slot, &mut written) });
     if mapped {
         HMM_MAPPED
     } else if written {
         HMM_WRITTEN
+    } else if live {
+        HMM_NO_PTE
     } else {
         HMM_NOT_MAPPED
+    }
+}
+
+/// [`nv_rs_uvm_hmm_migrated_check`]: the tree is live and `address` still is a pageable address of the file's VA space.
+pub const HMM_TARGET_LIVE: u32 = 0;
+/// [`nv_rs_uvm_hmm_migrated_check`]: the tree is live, but a range owns `address` now.
+pub const HMM_TARGET_NOT_PAGEABLE: u32 = 1;
+/// [`nv_rs_uvm_hmm_migrated_check`]: the tree went (or a tree of another file got its root address), or the GPU no
+/// longer services pageable faults.
+pub const HMM_TARGET_GONE: u32 = 2;
+
+/// HMM H4f-2: whether a pageable `UVM_MIGRATE` of `file` may still move `address` to the tree `va_space` of `gpu_id`
+/// that [`nv_rs_uvm_hmm_migrate_target`] gave, checked before each page is copied, since the ioctl's locks went
+/// meanwhile: [`HMM_TARGET_LIVE`], [`HMM_TARGET_NOT_PAGEABLE`] or [`HMM_TARGET_GONE`]. Stock holds the VA space lock
+/// across the whole migration, so its GPU VA space cannot go before the last page
+/// ([OGKM 615] `uvm_migrate.c:991-1031`).
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`; `file` is an initialized file.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_check(
+    file: *const UvmFile,
+    gpu_id: u32,
+    va_space: u64,
+    address: u64,
+) -> u32 {
+    if !crate::uvm_r620::gpu_hmm(gpu_id) {
+        return HMM_TARGET_GONE;
+    }
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let Some((_, owner)) = (unsafe { hmm_tree(gpu_id, va_space) }) else {
+        return HMM_TARGET_GONE;
+    };
+    if owner as *const UvmFile != file {
+        return HMM_TARGET_GONE;
+    }
+    // SAFETY: `hmm_tree` gives only a live owner.
+    let owner = unsafe { &*owner };
+    if owner.pageable_fault(&environment(owner), address & !0xfff) {
+        HMM_TARGET_LIVE
+    } else {
+        HMM_TARGET_NOT_PAGEABLE
     }
 }
 
