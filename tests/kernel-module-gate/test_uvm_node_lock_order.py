@@ -2317,6 +2317,7 @@ static int nv_rs_rmapi_node_trylock(void) { if (g_rmapi_lock) return 0; g_rmapi_
 bool nv_rs_uvm_hmm_clear_pte(const struct nv_rs_hmm_pte_slot *slot, u32 gpu_id) { (void)slot; (void)gpu_id; return false; }
 bool nv_rs_uvm_hmm_tlb_invalidate(u32 gpu_id) { (void)gpu_id; return false; }
 bool nv_rs_uvm_hmm_gpu_ending(u32 gpu_id) { (void)gpu_id; return false; }
+bool nv_rs_uvm_hmm_gpu_flushable(u32 gpu_id) { (void)gpu_id; return false; }
 void nv_rs_uvm_hmm_prepare(u32 gpu_id, u64 va_space, u64 address) {
     (void)gpu_id; (void)va_space; (void)address;
 }
@@ -2336,6 +2337,7 @@ u32 nv_rs_uvm_hmm_resolved(u32 gpu_id, u64 va_space, u64 address, bool write, u6
 #define module_param_named(name, var, type, perm)
 #define MODULE_PARM_DESC(name, desc)
 #define pr_warn(...) do { } while (0)
+#define pr_err(...) do { } while (0)
 static bool list_empty(const struct list_head *head) { return head->next == head; }
 #define NV_RS_HMM_MIGRATE_NONE 0
 #define NV_RS_HMM_MIGRATE_COPY 1
