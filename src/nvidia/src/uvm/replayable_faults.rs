@@ -592,6 +592,16 @@ enum RingModel {
     Gp100,
 }
 
+/// [`ReplayableFaultRing::acked_cancel`]: a cancel the MMU acknowledged whose FB flush failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AckedCancel {
+    /// The identities, after the ready ones, that waited for it then.
+    covered: u8,
+    /// The first identity it cancelled (`pending_first_cancelled`) was not in the queue then (a full queue held it
+    /// only there), so only resync can hand it on.
+    first_unqueued: bool,
+}
+
 /// Stateful replayable fault buffer ring consumer: GV100's ring after `enable`, Pascal's after
 /// `enable_gp100`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -618,10 +628,10 @@ pub struct ReplayableFaultRing {
     pub pending_cancel_global: bool,
     pub pending_cancel_count: u32,
     pub pending_first_cancelled: Option<CoalescedFault>,
-    /// The owed cancel was acknowledged (it took effect) and only the FB flush after it failed: the number of
-    /// identities, after the ready ones, that waited for it then. Those are handed to RC recovery even when the ring is
-    /// given back before the flush is retried ([`Self::resync`]); identities queued later were not covered by it.
-    acked_cancel: Option<u8>,
+    /// The owed cancel was acknowledged (it took effect) and only the FB flush after it failed. Those identities are
+    /// handed to RC recovery even when the ring is given back before the flush is retried ([`Self::resync`]);
+    /// identities queued later were not covered by it.
+    acked_cancel: Option<AckedCancel>,
     /// Retained hardware `GET(1)` write when a checked BAR0 `write_get` fails after ring
     /// slots were already consumed (`VALID` cleared); retried before the next pass finishes
     /// so fetched fatal/serviceable entries are never dropped.
@@ -875,7 +885,13 @@ impl ReplayableFaultRing {
         let mut first_cancelled = None;
         if self.pending_cancel_global {
             issue_mmu_invalidate(io, None, ReplayType::CancelGlobal)?;
-            self.acked_cancel = Some(self.cancelled_len - self.cancelled_ready_len);
+            let queued = usize::from(self.cancelled_len);
+            self.acked_cancel = Some(AckedCancel {
+                covered: self.cancelled_len - self.cancelled_ready_len,
+                first_unqueued: self
+                    .pending_first_cancelled
+                    .is_some_and(|f| !self.contains_cancelled(&f, queued)),
+            });
             fb_flush(io)?;
             self.acked_cancel = None;
             cancelled = self.pending_cancel_count;
@@ -1110,15 +1126,17 @@ impl ReplayableFaultRing {
             // identities do; the rest is dropped
             let fallback_first = self.pending_first_cancelled.take();
             let acked = self.acked_cancel.take();
-            if let Some(covered) = acked {
+            if let Some(a) = acked {
                 let waiting = self.cancelled_len - self.cancelled_ready_len;
-                self.cancelled_ready_len += covered.min(waiting);
+                self.cancelled_ready_len += a.covered.min(waiting);
             }
             self.cancelled_len = self.cancelled_ready_len;
-            // the identity a full queue held only here (`flush_pending_replays` delivers it the same way)
-            if let Some(first) =
-                fallback_first.filter(|_| acked.is_some() && self.cancelled_ready_len == 0)
-            {
+            // the identity a full queue held only here, as `flush_pending_replays` delivers it: not one the queue held
+            // at the acknowledgement, which may have gone to RC recovery since (the fallback itself is delivered only
+            // by a flush that completed, which clears it)
+            if let Some(first) = fallback_first.filter(|_| {
+                acked.is_some_and(|a| a.first_unqueued) && self.cancelled_ready_len == 0
+            }) {
                 self.requeue_ready_cancelled(first);
             }
             self.pending_cancel_global = false;
@@ -3215,6 +3233,54 @@ mod tests {
             handed.push((f.inst_ptr, f.page_va));
         }
         assert_eq!(handed, [(0x10_0000, 0x7000_0000), (0x20_0000, 0x8000_0000)]);
+        assert_eq!(ring_state.free_cancel_slots(), MAX_QUEUED_CANCELLED_FAULTS);
+    }
+
+    /// An identity the queue held when the cancel was acknowledged, and that RC recovery got while the FB flush after
+    /// it was failing, is not handed on a second time at the give-back: only an identity no queue slot held then is
+    /// restored there.
+    #[test]
+    fn a_delivered_identity_is_not_restored_after_an_acknowledged_cancel() {
+        let mut gpu = FlakyCursorGpu::new();
+        let mut buf = [[0u32; 8]; 16];
+        let mut ring_state = ReplayableFaultRing::new();
+        ring_state.enable(&mut gpu, 0x5000_0000, 16, false).unwrap();
+        buf[0] = make_pkt(0x10_0000, 0x7000_0000, 1, 0, true);
+        buf[1] = make_pkt(0x10_0000, 0x7000_0000, 1, 0, true);
+        gpu.inner.put = 2;
+        let mut scratch = [CoalescedFault::empty(); 1];
+        // the first packet is cancelled and its identity kept ready, not delivered
+        ring_state
+            .service_batch_with_cancel_delivery(
+                &mut gpu,
+                &mut buf,
+                &mut scratch,
+                &mut RejectAll,
+                false,
+            )
+            .unwrap();
+        assert!(ring_state.has_ready_cancelled());
+
+        // the second has the same identity: the queue holds it already; its cancel is acknowledged, the flush fails,
+        // and the ready identity goes to RC recovery
+        gpu.inner.fb_flush = 1;
+        let s = ring_state
+            .service_batch(&mut gpu, &mut buf, &mut scratch, &mut RejectAll)
+            .unwrap();
+        assert_eq!(
+            s.first_cancelled.map(|f| (f.inst_ptr, f.page_va)),
+            Some((0x10_0000, 0x7000_0000))
+        );
+        assert!(ring_state.pending_cancel_global);
+        gpu.inner.fb_flush = 0;
+
+        assert_eq!(ring_state.hand_over(&mut gpu), Ok(()));
+        ring_state.resync(&mut gpu).unwrap();
+        assert!(!ring_state.pending_cancel_global);
+        assert!(
+            ring_state.take_ready_cancelled(true).is_none(),
+            "delivered once already"
+        );
         assert_eq!(ring_state.free_cancel_slots(), MAX_QUEUED_CANCELLED_FAULTS);
     }
 
