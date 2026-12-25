@@ -11734,7 +11734,8 @@ impl LiveEnginePool {
         if !eng.pci.is_null() {
             let mut io = IrqCheckedIo(eng.pci, None);
             if own {
-                // stock starts from the hardware GET: what nvidia_rs owes for packets it consumed is finished first
+                // stock starts from the hardware GET: the GET and a replay nvidia_rs owes are written first, an owed
+                // global cancel waits for the give-back
                 eng.fault_ring.hand_over(&mut io);
             } else {
                 // a GPU that does not answer BAR0 keeps the resync owed (`needs_resync`): each pass retries it before
