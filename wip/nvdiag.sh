@@ -1,5 +1,5 @@
 #!/bin/bash
-# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|help   (Fälle 1-29, Kommentare je Fall)
+# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|help   (Fälle 1-39, Kommentare je Fall)
 # Gepflegt auf dem Branch wip-tools (nur wip/), nach wip-stuff2 gemergt; der Nutzer macht nur git pull. Nie in einen
 # Upstream-PR. Aliase: wip/aliases; Übersicht: nvhelp. Hilfsskripte (*.py) liegen in wip/, sonst unter /home/gee.
 
@@ -1109,6 +1109,342 @@ tty|reload)
         nv_stuck
     fi
     ;;
+30)
+    # Benchmark nvdriver vs. Stock (wip/nvrs-perf.py): N Läufe (Vorgabe 3) mit Taktaufzeichnung (1 s), nvidia-smi -q
+    # vor und nach den Läufen, CE-Probe (wip/nvrs-ce-probe.py) vor und nach den Läufen, Kernel-Log. Unter nvdriver oder
+    # Stock, kein Neuladen, kein Neustart. "desk" (Vorgabe): im Desktop-Terminal. "tty": auf der Konsole, beendet sddm
+    # vor den Läufen und startet es danach wieder. Archiv nvrs-diag30-<treiber>-<desk|tty>.tar.gz; liegt das Gegenstück
+    # des anderen Treibers schon vor, auch ein Vergleichsreport (report.html) im Archiv.
+    nv_preflight any
+    MODE=${2:-desk}; RUNS=${3:-3}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    case "$RUNS" in ''|*[!0-9]*) echo "Läufe: eine Zahl"; exit 1 ;; esac
+    nv_bench_begin 30 "$MODE"
+    timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-vorher.txt" 2>&1
+    sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/ce-vorher.json" 2> "$D/ce-vorher.err"
+    timeout $((RUNS * 600 + 120)) nvidia-smi --query-gpu=timestamp,pstate,clocks.gr,clocks.sm,clocks.mem,power.draw,power.limit,enforced.power.limit,temperature.gpu,clocks_throttle_reasons.active --format=csv -l 1 > "$D/clocks.csv" 2>&1 &
+    SMI=$!
+    for i in $(seq "$RUNS"); do
+        echo "== Lauf $i/$RUNS $(date +%T)"
+        sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout 600 "$PY" "$NVW/nvrs-perf.py" "$NVR" --report /dev/null >> "$D/perf.jsonl" 2>> "$D/perf.err"
+        rc=$?; echo "Lauf $i rc=$rc" >> "$D/rc.txt"
+        if [ "$rc" -ne 0 ]; then echo "Lauf $i rc=$rc, Abbruch der Läufe"; break; fi
+    done
+    kill "$SMI" 2>/dev/null; wait "$SMI" 2>/dev/null
+    timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-nachher.txt" 2>&1
+    sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/ce-nachher.json" 2> "$D/ce-nachher.err"
+    nv_bench_end "$MODE"
+    O=/home/gee/nvrs-diag30-$OTHER-$MODE/perf.jsonl
+    if [ -s "$D/perf.jsonl" ] && [ -s "$O" ]; then
+        if [ "$DRV" = stock ]; then NVJ=$O; STJ=$D/perf.jsonl; else NVJ=$D/perf.jsonl; STJ=$O; fi
+        python3 -I "$NVW/nvrs-perf.py" --compare "$NVJ" --stock "$STJ" --report "$D/report.html" >> "$D/perf.err" 2>&1
+        cp "$STJ" "$D/perf-stock.jsonl"; cp "$NVJ" "$D/perf-nvdriver.jsonl"
+    fi
+    nv_pack "$N"
+    echo "fertig: $(wc -l < "$D/perf.jsonl" 2>/dev/null || echo 0) Läufe; Archiv /home/gee/nvrs-diag$N.tar.gz"
+    if [ -f "$D/report.html" ]; then echo "Vergleich: $D/report.html"; fi
+    ;;
+31)
+    # Welche GPU-Kernels cuBLAS/PyTorch für FP16 GEMM, FP32 GEMM und Transformer fwd+bwd wählen und wie lange jeder
+    # läuft (wip/nvrs-kprof.py, torch.profiler; dieselben Formen wie nvrs-perf), mit cuBLAS-Log der gewählten
+    # Konfiguration. Unter nvdriver oder Stock, kein Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" wie Fall 30.
+    # Archiv nvrs-diag31-<treiber>-<desk|tty>.tar.gz; liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    MODE=${2:-desk}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    nv_bench_begin 31 "$MODE"
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" CUBLAS_LOGINFO_DBG=1 CUBLAS_LOGDEST_DBG="$D/cublas.log" \
+        CUBLASLT_LOG_LEVEL=2 CUBLASLT_LOG_FILE="$D/cublaslt.log" \
+        timeout 600 "$PY" "$NVW/nvrs-kprof.py" "$D/prof" > "$D/kprof.out" 2> "$D/kprof.err"
+    echo "kprof rc=$?" > "$D/rc.txt"
+    nv_bench_end "$MODE"
+    O=/home/gee/nvrs-diag31-$OTHER-$MODE/prof/kprof.json
+    if [ -s "$D/prof/kprof.json" ] && [ -s "$O" ]; then
+        if [ "$DRV" = stock ]; then SJ=$D/prof/kprof.json; NJ=$O; else SJ=$O; NJ=$D/prof/kprof.json; fi
+        python3 -I "$NVW/nvrs-kprof.py" --compare "$SJ" "$NJ" > "$D/vergleich.md" 2>&1
+        cp "$O" "$D/kprof-$OTHER.json"
+    fi
+    nv_pack "$N"
+    cat "$D/kprof.out" "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then echo "Vergleich: $D/vergleich.md"; fi
+    ;;
+32)
+    # Anhaltende Last (wip/nvrs-sustain.py): FP16-GEMM mit Tensor-Cores und zur Kontrolle FP32-GEMM ohne, je 15 s,
+    # Durchsatz je ~100 ms; nvidia-smi tastet alle 100 ms Takt, Leistung, Temperatur und Drosselgründe ab. Klärt, ob
+    # nvdriver bei gleichem Takt weniger leistet oder kurz drosselt. Unter nvdriver oder Stock, kein Neuladen, kein
+    # Neustart; "desk" (Vorgabe) oder "tty" wie Fall 30. Archiv nvrs-diag32-<treiber>-<desk|tty>.tar.gz; liegt das
+    # Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    MODE=${2:-desk}; SECS=${3:-15}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    case "$SECS" in ''|*[!0-9]*) echo "Sekunden: eine Zahl"; exit 1 ;; esac
+    nv_bench_begin 32 "$MODE"
+    timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-vorher.txt" 2>&1
+    timeout $((SECS * 2 + 120)) nvidia-smi --query-gpu=timestamp,pstate,clocks.gr,clocks.sm,clocks.mem,power.draw,power.limit,enforced.power.limit,temperature.gpu,clocks_throttle_reasons.active --format=csv -lms 100 > "$D/clocks.csv" 2>&1 &
+    SMI=$!
+    sleep 2
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout $((SECS * 2 + 100)) "$PY" "$NVW/nvrs-sustain.py" run "$D" "$SECS" > "$D/sustain.out" 2> "$D/sustain.err"
+    echo "sustain rc=$?" > "$D/rc.txt"
+    sleep 2
+    kill "$SMI" 2>/dev/null; wait "$SMI" 2>/dev/null
+    timeout 20 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE > "$D/smi-q-nachher.txt" 2>&1
+    nv_bench_end "$MODE"
+    [ -s "$D/sustain.json" ] && python3 -I "$NVW/nvrs-sustain.py" summary "$D" > "$D/summary.out" 2>&1
+    O=/home/gee/nvrs-diag32-$OTHER-$MODE
+    if [ -s "$D/summary.json" ] && [ -s "$O/summary.json" ]; then
+        if [ "$DRV" = stock ]; then SD=$D; ND=$O; else SD=$O; ND=$D; fi
+        python3 -I "$NVW/nvrs-sustain.py" --compare "$SD" "$ND" > "$D/vergleich.md" 2>&1
+        cp "$O/summary.json" "$D/summary-$OTHER.json"
+    fi
+    nv_pack "$N"
+    cat "$D/sustain.out" "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
+    ;;
+33)
+    # Seitengröße/TLB als Ursache der Tensor-Core-Lücke (wip/nvrs-tlb.py): FP16-GEMM n x n für n = 1024..16384 und
+    # zufällige 4-Byte-Zugriffe in Bereichen von 8 MiB bis 8 GiB einer Allokation. Unter nvdriver oder Stock, kein
+    # Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" wie Fall 30. Archiv nvrs-diag33-<treiber>-<desk|tty>.tar.gz;
+    # liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    MODE=${2:-desk}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    nv_bench_begin 33 "$MODE"
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout 600 "$PY" "$NVW/nvrs-tlb.py" "$D" > "$D/tlb.out" 2> "$D/tlb.err"
+    echo "tlb rc=$?" > "$D/rc.txt"
+    nv_bench_end "$MODE"
+    O=/home/gee/nvrs-diag33-$OTHER-$MODE/tlb.json
+    if [ -s "$D/tlb.json" ] && [ -s "$O" ]; then
+        if [ "$DRV" = stock ]; then SJ=$D/tlb.json; NJ=$O; else SJ=$O; NJ=$D/tlb.json; fi
+        python3 -I "$NVW/nvrs-tlb.py" --compare "$SJ" "$NJ" > "$D/vergleich.md" 2>&1
+        cp "$O" "$D/tlb-$OTHER.json"
+    fi
+    nv_pack "33-$DRV-$MODE"
+    cat "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag33-$DRV-$MODE.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
+    ;;
+34)
+    # Tatsächlicher SM-Takt im Kernel (wip/nvrs-smclk.py, NVRTC-Probe: clock64 gegen %globaltimer) im Leerlauf, unter
+    # FP16-Tensor-Last und unter FP32-Last (je 10 s), neben dem von nvidia-smi alle 100 ms gemeldeten Takt. Klärt, ob
+    # unter nvdriver unsichtbar gedrosselt wird oder die Tensor-Arbeit selbst begrenzt ist. Unter nvdriver oder Stock,
+    # kein Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" wie Fall 30. Archiv nvrs-diag34-<treiber>-<desk|tty>.tar.gz;
+    # liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    MODE=${2:-desk}; SECS=${3:-10}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    case "$SECS" in ''|*[!0-9]*) echo "Sekunden: eine Zahl"; exit 1 ;; esac
+    nv_bench_begin 34 "$MODE"
+    timeout $((SECS * 2 + 120)) nvidia-smi --query-gpu=timestamp,pstate,clocks.gr,clocks.sm,clocks.mem,power.draw,power.limit,enforced.power.limit,temperature.gpu,clocks_throttle_reasons.active --format=csv -lms 100 > "$D/clocks.csv" 2>&1 &
+    SMI=$!
+    sleep 2
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout $((SECS * 2 + 100)) "$PY" "$NVW/nvrs-smclk.py" run "$D" "$SECS" > "$D/smclk.out" 2> "$D/smclk.err"
+    echo "smclk rc=$?" > "$D/rc.txt"
+    sleep 2
+    kill "$SMI" 2>/dev/null; wait "$SMI" 2>/dev/null
+    nv_bench_end "$MODE"
+    [ -s "$D/smclk.json" ] && python3 -I "$NVW/nvrs-smclk.py" summary "$D" > "$D/summary.out" 2>&1
+    O=/home/gee/nvrs-diag34-$OTHER-$MODE
+    if [ -s "$D/summary.json" ] && [ -s "$O/summary.json" ]; then
+        if [ "$DRV" = stock ]; then SD=$D; ND=$O; else SD=$O; ND=$D; fi
+        python3 -I "$NVW/nvrs-smclk.py" --compare "$SD" "$ND" > "$D/vergleich.md" 2>&1
+        cp "$O/summary.json" "$D/summary-$OTHER.json"
+    fi
+    nv_pack "$N"
+    cat "$D/smclk.out" "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
+    ;;
+35)
+    # Tensor-Core-Durchsatz je Präzision (wip/nvrs-prec.py): FP16 mit FP16- bzw. FP32-Reduktion, BF16, TF32, FP32,
+    # INT8, FP8, je n = 4096 und 8192. These: die ~160-TFLOPS-Grenze unter nvdriver ist die halbe Rate (FP32-Akkumulation)
+    # von GeForce Ada. Unter nvdriver oder Stock, kein Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" wie Fall 30.
+    nv_preflight any
+    MODE=${2:-desk}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    nv_bench_begin 35 "$MODE"
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout 600 "$PY" "$NVW/nvrs-prec.py" "$D" > "$D/prec.out" 2> "$D/prec.err"
+    echo "prec rc=$?" > "$D/rc.txt"
+    nv_bench_end "$MODE"
+    O=/home/gee/nvrs-diag35-$OTHER-$MODE/prec.json
+    if [ -s "$D/prec.json" ] && [ -s "$O" ]; then
+        if [ "$DRV" = stock ]; then SJ=$D/prec.json; NJ=$O; else SJ=$O; NJ=$D/prec.json; fi
+        python3 -I "$NVW/nvrs-prec.py" --compare "$SJ" "$NJ" > "$D/vergleich.md" 2>&1
+        cp "$O" "$D/prec-$OTHER.json"
+    fi
+    nv_pack "$N"
+    cat "$D/prec.out" "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
+    ;;
+36)
+    # Alle Leistungs-Thesentests in einem Durchgang: 37 (ioctl-Mitschnitt), 34 (SM-Takt im Kernel), 35 (Präzisionen), 33 (GEMM-Größen, TLB),
+    # 31 (Kernel-Profil), 32 (anhaltende Last), 30 (nvrs-perf, 3 Läufe), mit 20 s Abkühlpause dazwischen. Einmal je
+    # Treiber; im zweiten Durchgang enthält jedes Teilergebnis den Vergleich, gesammelt in zusammenfassung.md.
+    # Unter nvdriver oder Stock, kein Neuladen, kein Neustart; "desk" (Vorgabe) oder "tty" (sddm wird einmal beendet
+    # und am Ende wieder gestartet). Archiv nvrs-diag36-<treiber>-<desk|tty>.tar.gz mit allen Teilergebnissen.
+    nv_preflight any
+    MODE=${2:-desk}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    [ "$MODE" = tty ] && nv_need_console
+    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
+    B=/home/gee/nvrs-diag36-$DRV-$MODE; rm -rf "$B"; mkdir -p "$B"; chown gee: "$B"
+    if [ "$MODE" = tty ]; then sv stop sddm; sleep 5; fi
+    for c in 37 34 35 33 31 32 30; do
+        echo "== Fall $c $(date +%T)" | tee -a "$B/ablauf.txt"
+        NV_BUNDLE=1 bash "$0" "$c" "$MODE" >> "$B/ablauf.txt" 2>&1
+        echo "Fall $c rc=$?" >> "$B/rc.txt"
+        cp -r "/home/gee/nvrs-diag$c-$DRV-$MODE" "$B/" 2>/dev/null
+        [ -n "$(nv_stuck)" ] && { echo "Prozess im D-Zustand, Abbruch"; nv_stuck; break; }
+        [ "$c" = 30 ] || sleep 20
+    done
+    if [ "$MODE" = tty ]; then sv start sddm; fi
+    {
+        echo "# Leistungs-Thesentests, $DRV, $MODE, $(date '+%F %T')"
+        cat "$B/rc.txt"
+        for c in 37 34 35 33 31 32; do
+            f=$B/nvrs-diag$c-$DRV-$MODE/vergleich.md
+            echo; echo "# Fall $c"
+            if [ -s "$f" ]; then cat "$f"; else echo "(kein Vergleich: das Gegenstück des anderen Treibers fehlt noch)"; fi
+        done
+        echo; echo "# Fall 30"
+        [ -s "$B/nvrs-diag30-$DRV-$MODE/report.html" ] && echo "Report: nvrs-diag30-$DRV-$MODE/report.html" \
+            || echo "(kein Vergleich: das Gegenstück des anderen Treibers fehlt noch)"
+    } > "$B/zusammenfassung.md"
+    nv_pack "36-$DRV-$MODE"
+    cat "$B/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag36-$DRV-$MODE.tar.gz"
+    ;;
+37)
+    # Welche RM-Controls, Allokationen und UVM-ioctls CUDA beim Präzisionstest (wip/nvrs-prec.py) schickt und mit welchem
+    # Status sie zurückkommen, unter nvdriver und Stock (tools/ioctl_capture: LD_PRELOAD-Mitschnitt nur im Userspace,
+    # liest nur, kein Kernel-Tracing). Gesucht ist eine Einstellung, die CUDA anfragt und nvdriver anders beantwortet.
+    # Der Rohmitschnitt (enthält Kennungen der Maschine) bleibt lokal in /home/gee/nvrs-capture37/; ins Archiv kommen
+    # nur die handle-freie Schrittfolge, die Control-Tabelle und der Status-Vergleich. Unter nvdriver oder Stock;
+    # "desk" (Vorgabe) oder "tty" wie Fall 30. Archiv nvrs-diag37-<treiber>-<desk|tty>.tar.gz.
+    C=/home/gee/nvrs-capture37; RD=$NVR/tools/ioctl_capture
+    if [ "${2:-}" = vergleich ]; then
+        # Without the GPU: compares the two local raw captures again, with the payloads. The text report names each
+        # step whose returned parameters differ (command, size), without bytes; the byte offsets stay local.
+        V=/home/gee/nvrs-diag37-vergleich; rm -rf "$V"; mkdir -p "$V"; chown gee: "$V"
+        for d in stock nvdriver; do
+            [ -s "$C/$d/prec.jsonl" ] || { echo "kein Mitschnitt $C/$d/prec.jsonl: erst nvd37 unter $d"; exit 1; }
+        done
+        python3 -I "$RD/replay_diff.py" diff "$C/stock/prec.jsonl" prec "$C/nvdriver/prec.jsonl" --gold-raw \
+            --diff-payload --limit 1000 --json-report "$C/payload-report.json" > "$V/payload-vergleich.txt" 2>&1
+        chown gee: "$C/payload-report.json" 2>/dev/null; chmod 600 "$C/payload-report.json" 2>/dev/null
+        python3 -I "$NVW/nvrs-capdecode.py" "$C/stock/prec.jsonl" "$C/nvdriver/prec.jsonl" > "$V/decode.md" 2>&1
+        nv_pack 37-vergleich
+        cat "$V/decode.md"
+        cat "$V/payload-vergleich.txt"
+        echo "Archiv /home/gee/nvrs-diag37-vergleich.tar.gz (Byte-Stellen lokal: $C/payload-report.json)"
+        exit 0
+    fi
+    nv_preflight any
+    MODE=${2:-desk}
+    case "$MODE" in desk|tty) ;; *) echo "Modus: desk oder tty"; exit 1 ;; esac
+    nv_bench_begin 37 "$MODE"
+     mkdir -p "$C/$DRV" "$C/build"; chmod 700 "$C"; chown -R gee: "$C"
+    sudo -u gee gcc -shared -fPIC -O1 -pthread -o "$C/build/nv_ioctl_capture.so" "$RD/nv_ioctl_capture.c" -ldl > "$D/build.txt" 2>&1
+    echo "build rc=$?" > "$D/rc.txt"
+    rm -f "$C/$DRV/prec.jsonl"
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" NV_CAPTURE_OUT="$C/$DRV/prec.jsonl" LD_PRELOAD="$C/build/nv_ioctl_capture.so" \
+        timeout 600 "$PY" "$NVW/nvrs-prec.py" "$D/prec" > "$D/prec.out" 2> "$D/prec.err"
+    echo "capture rc=$?" >> "$D/rc.txt"
+    nv_bench_end "$MODE"
+    if [ -s "$C/$DRV/prec.jsonl" ]; then
+        chmod 600 "$C/$DRV/prec.jsonl"
+        python3 -I "$RD/replay_diff.py" golden "$C/$DRV/prec.jsonl" -o "$D/steps.json" --driver "$DRV" > "$D/steps.out" 2>&1
+        python3 -I "$RD/replay_diff.py" controls "$D/steps.json" > "$D/controls.tsv" 2>&1
+    fi
+    O=/home/gee/nvrs-diag37-$OTHER-$MODE
+    if [ -s "$D/steps.json" ] && [ -s "$O/steps.json" ]; then
+        if [ "$DRV" = stock ]; then SG=$D/steps.json; NR=$C/nvdriver/prec.jsonl; SC=$D/controls.tsv; NC=$O/controls.tsv
+        else SG=$O/steps.json; NR=$C/$DRV/prec.jsonl; SC=$O/controls.tsv; NC=$D/controls.tsv; fi
+        {
+            echo "## Schrittfolge Stock gegen nvdriver (Status, ohne Nutzdaten)"
+            python3 -I "$RD/replay_diff.py" diff "$SG" prec "$NR" --limit 200 2>&1
+            echo; echo "## Control-Tabelle (Befehl, Größe, Status, Anzahl): Stock -> nvdriver"
+            diff "$SC" "$NC"
+        } > "$D/vergleich.md"
+        cp "$O/controls.tsv" "$D/controls-$OTHER.tsv"
+    fi
+    nv_pack "$N"
+    cat "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag$N.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then head -60 "$D/vergleich.md"; echo "Mit Nutzdaten, ohne GPU: nvd37v"; fi
+    ;;
+38)
+    # Was nvidia_rs CUDA über die Grafik-Engine meldet (wip/nvrs-ce-probe.py: GR_GET_INFO_V2 mit allen Indizes, darunter
+    # TENSOR_CORE_COUNT, GR_GET_CAPS_V2, dazu die Copy-Engines), gegen Stock. Liest nur, Sekunden; kein Neuladen, kein
+    # Neustart. Archiv nvrs-diag38-<treiber>.tar.gz; liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
+    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
+    D=/home/gee/nvrs-diag38-$DRV; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/probe.json" 2> "$D/probe.err"
+    echo "probe rc=$?" > "$D/rc.txt"
+    O=/home/gee/nvrs-diag38-$OTHER/probe.json
+    if [ -s "$D/probe.json" ] && [ -s "$O" ]; then
+        if [ "$DRV" = stock ]; then SJ=$D/probe.json; NJ=$O; else SJ=$O; NJ=$D/probe.json; fi
+        python3 -I "$NVW/nvrs-ce-probe.py" --compare "$SJ" "$NJ" > "$D/vergleich.md" 2>&1
+        cp "$O" "$D/probe-$OTHER.json"
+    fi
+    nv_pack "38-$DRV"
+    cat "$D/rc.txt"
+    echo "Archiv /home/gee/nvrs-diag38-$DRV.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
+    ;;
+39)
+    # Was CUDA außerhalb der ioctls liest (Attribut 113, MIG-Monitor-Allokation 0xc640): /proc/driver/nvidia/params,
+    # dazu die RM-Probe mit den Kontextpuffer-Eigenschaften (GR_GET_CTX_BUFFER_SIZE),
+    # die Capability-Dateien und -Knoten (nvidia-caps, Major-Nummern), und welche /proc/driver/nvidia- und
+    # /dev/nvidia*-Dateien ein CUDA-Start öffnet, mit Ergebnis (strace, nur openat/open/access/stat). Liest nur,
+    # Sekunden. Archiv nvrs-diag39-<treiber>.tar.gz; liegt das Gegenstück vor, auch der Vergleich (vergleich.md).
+    nv_preflight any
+    DRV=$NV_DRV; [ "$DRV" = stock ] || DRV=nvdriver
+    OTHER=stock; [ "$DRV" = stock ] && OTHER=nvdriver
+    D=/home/gee/nvrs-diag39-$DRV; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    P=/home/gee/nvdriver-baseline/nvrs-ada; PY=$P/venv-cu128/bin/python
+    CU12=$(ls -d $P/cu12libs/nvidia/*/lib 2>/dev/null | paste -sd: -)
+    cat /proc/driver/nvidia/params > "$D/params.txt" 2>&1
+    sudo -u gee timeout 20 python3 "$NVW/nvrs-ce-probe.py" > "$D/probe.json" 2> "$D/probe.err"
+    {
+        echo "== /proc/driver/nvidia/capabilities"; find /proc/driver/nvidia/capabilities -type f 2>&1 | sort
+        for f in $(find /proc/driver/nvidia/capabilities -type f 2>/dev/null | sort); do echo "-- $f"; cat "$f"; done
+        echo "== /proc/driver/nvidia-caps"; for f in /proc/driver/nvidia-caps/*; do echo "-- $f"; cat "$f"; done 2>&1
+        echo "== /proc/devices"; grep -E 'nvidia' /proc/devices
+        echo "== /dev/nvidia-caps"; ls -l /dev/nvidia-caps 2>&1
+        echo "== /dev/nvidia*"; ls -l /dev/nvidia* 2>&1 | grep -v '^total'
+    } > "$D/caps.txt" 2>&1
+    sudo -u gee env LD_LIBRARY_PATH="$CU12" timeout 120 strace -f -e trace=openat,open,access,faccessat,faccessat2,stat,newfstatat,statx \
+        -o "$D/strace.raw" "$PY" -c "import torch; torch.zeros(1, device='cuda'); torch.cuda.synchronize(); print(torch.cuda.get_device_properties(0).name)" \
+        > "$D/cuda.out" 2>&1
+    echo "strace rc=$?" > "$D/rc.txt"
+    grep -E '"/(proc/driver/nvidia|dev/nvidia|sys/module/nvidia)' "$D/strace.raw" | sed -E 's/^[0-9]+ +//; s/0x[0-9a-f]{6,}/<addr>/g' \
+        | sort | uniq -c | sort -k2 > "$D/opens.txt"
+    rm -f "$D/strace.raw"
+    O=/home/gee/nvrs-diag39-$OTHER
+    if [ -s "$D/opens.txt" ] && [ -s "$O/opens.txt" ]; then
+        if [ "$DRV" = stock ]; then SD=$D; ND=$O; else SD=$O; ND=$D; fi
+        {
+            echo "## /proc/driver/nvidia/params: Stock -> nvdriver"; diff "$SD/params.txt" "$ND/params.txt"
+            echo; echo "## Capabilities und Knoten: Stock -> nvdriver"; diff "$SD/caps.txt" "$ND/caps.txt"
+            echo; echo "## Datei-Zugriffe beim CUDA-Start (Anzahl, Aufruf, Ergebnis): Stock -> nvdriver"
+            diff "$SD/opens.txt" "$ND/opens.txt"
+            echo; echo "## RM-Probe (GR-Info, Copy-Engines, Kontextpuffer-Eigenschaften): nur Abweichungen, dann die Tabelle"
+            python3 -I "$NVW/nvrs-ce-probe.py" --compare "$SD/probe.json" "$ND/probe.json"
+        } > "$D/vergleich.md"
+        cp "$O/params.txt" "$D/params-$OTHER.txt"; cp "$O/caps.txt" "$D/caps-$OTHER.txt"; cp "$O/opens.txt" "$D/opens-$OTHER.txt"
+    fi
+    nv_pack "39-$DRV"
+    cat "$D/rc.txt" "$D/cuda.out"
+    echo "Archiv /home/gee/nvrs-diag39-$DRV.tar.gz"
+    if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
+    ;;
 help)
     cat <<'EOF'
 nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
@@ -1160,12 +1496,41 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd20  Entladen und Neuladen (Desktop geht weg, Login kommt wieder)     nur nvdriver
   nvd22  Suspend mit Desktop (Desktop geht weg)                           nvdriver oder Stock
   nvd23  DP-Ausgang dunkel nach Monitor-aus (fragt nach)                  nvdriver oder Stock
+  nvd30  Benchmark (nvrs-perf, 3 Läufe; "nvd30 5": 5 Läufe) mit Takten,   nvdriver oder Stock
+         smi -q und CE-Probe; mit beiden Treibern gelaufen: Vergleichsreport
+  nvt30  dasselbe auf der Konsole ohne Desktop (beendet sddm, startet es   nvdriver oder Stock
+         danach wieder; kein Laden, kein Neustart)
+  nvd31  Kernel-Profil: welche cuBLAS/PyTorch-Kernels FP16/FP32 GEMM und  nvdriver oder Stock
+         Transformer wählen, mit Zeiten; mit beiden Treibern: vergleich.md
+  nvt31  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
+  nvd32  Anhaltende Last: FP16 (Tensor-Cores) und FP32 je 15 s, Takt,      nvdriver oder Stock
+         Leistung, Drosselgründe alle 100 ms; mit beiden Treibern: vergleich.md
+  nvt32  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
+  nvd33  Seitengröße/TLB: FP16-GEMM 1024..16384 und Zufallszugriffe in      nvdriver oder Stock
+         8 MiB..8 GiB; mit beiden Treibern: vergleich.md
+  nvt33  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
+  nvd34  SM-Takt im Kernel gemessen (Leerlauf, FP16-, FP32-Last) gegen den   nvdriver oder Stock
+         gemeldeten Takt; mit beiden Treibern: vergleich.md
+  nvt34  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
+  nvd35  Tensor-Core-Durchsatz je Präzision (FP16, BF16, TF32, INT8, FP8)  nvdriver oder Stock
+  nvt35  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
+  nvd37  ioctl-Mitschnitt des Präzisionstests (Userspace, LD_PRELOAD):    nvdriver oder Stock
+         welche RM-Controls CUDA schickt, Status-Vergleich
+  nvd37v Vergleich der beiden lokalen Mitschnitte mit Nutzdaten (welche    ohne GPU
+         Antwort sich unterscheidet); braucht nvd37 unter beiden Treibern
+  nvd38  GR-Info (alle Indizes, Tensor-Core-Zahl), GR-Caps, Copy-Engines   nvdriver oder Stock
+         gegen Stock; Sekunden
+  nvd39  params, Capability-Dateien/-Knoten und Datei-Zugriffe beim     nvdriver oder Stock
+         CUDA-Start gegen Stock (Attribut 113, MIG-Monitor); Sekunden
+  nvd36  ALLE Leistungstests (37, 34, 35, 33, 31, 32, 30) in einem Durchgang, nvdriver oder Stock
+         ~5 min; im zweiten Durchgang mit zusammenfassung.md des Vergleichs
+  nvt36  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
 Unter Stock heißt das Archiv nvrs-diagNN-stock.tar.gz (Vergleichsbasis), Trace-Schalter entfallen.
 
 Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-29)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-39)"
     ;;
 esac

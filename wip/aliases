@@ -77,6 +77,33 @@ alias nvd19='sudo bash "$NVDIAG" 19 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}
 alias nvd20='sync; sudo setsid -f bash "$NVDIAG" 20 </dev/null >/home/gee/nvdiag20.out 2>&1'
 # nvdriver oder Stock; Desktop geht in den Suspend (abgekoppelt)
 alias nvd22='sync; sudo setsid -f bash "$NVDIAG" 22 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" </dev/null >/home/gee/nvdiag22.out 2>&1'
+# Benchmark nvdriver vs. Stock: nvd30 [Läufe] im Desktop-Terminal, nvt30 [Läufe] auf der Konsole (beendet sddm und
+# startet es wieder). Archiv /home/gee/nvrs-diag30-<treiber>-<desk|tty>.tar.gz, mit Vergleichsreport, sobald beide Treiber gelaufen sind.
+nvd30() { sudo bash "$NVDIAG" 30 desk "${1:-3}"; }
+nvt30() { sudo bash "$NVDIAG" 30 tty "${1:-3}"; }
+# Kernel-Profil (welche cuBLAS/PyTorch-Kernels, wie lange): nvd31 im Desktop-Terminal, nvt31 auf der Konsole.
+alias nvd31='sudo bash "$NVDIAG" 31 desk'
+alias nvt31='sudo bash "$NVDIAG" 31 tty'
+# Anhaltende Last mit 100-ms-Abtastung (Takt unter Tensor-Last): nvd32 [Sekunden] im Desktop, nvt32 [Sekunden] auf der Konsole.
+nvd32() { sudo bash "$NVDIAG" 32 desk "${1:-15}"; }
+nvt32() { sudo bash "$NVDIAG" 32 tty "${1:-15}"; }
+# Seitengröße/TLB: GEMM-Größen und Zufallszugriffe. nvd33 im Desktop, nvt33 auf der Konsole.
+alias nvd33='sudo bash "$NVDIAG" 33 desk'
+alias nvt33='sudo bash "$NVDIAG" 33 tty'
+# SM-Takt im Kernel gegen den gemeldeten Takt: nvd34 [Sekunden] im Desktop, nvt34 [Sekunden] auf der Konsole.
+nvd34() { sudo bash "$NVDIAG" 34 desk "${1:-10}"; }
+nvt34() { sudo bash "$NVDIAG" 34 tty "${1:-10}"; }
+# Präzisionen: nvd35 / nvt35. ALLE Leistungstests in einem Durchgang je Treiber: nvd36 / nvt36 (~5 min).
+alias nvd35='sudo bash "$NVDIAG" 35 desk'
+alias nvt35='sudo bash "$NVDIAG" 35 tty'
+alias nvd36='sudo bash "$NVDIAG" 36 desk'
+alias nvt36='sudo bash "$NVDIAG" 36 tty'
+# ioctl-Mitschnitt (Userspace) des Präzisionstests, Status-Vergleich der RM-Controls: nvd37 / nvt37 (auch Teil von nvd36).
+alias nvd37='sudo bash "$NVDIAG" 37 desk'
+alias nvt37='sudo bash "$NVDIAG" 37 tty'
+alias nvd37v='sudo bash "$NVDIAG" 37 vergleich'   # ohne GPU: welche Antworten sich unterscheiden
+alias nvd38='sudo bash "$NVDIAG" 38'   # GR-Info/Caps und Copy-Engines gegen Stock, Sekunden
+alias nvd39='sudo bash "$NVDIAG" 39'   # params, nvidia-caps und Datei-Zugriffe beim CUDA-Start gegen Stock, Sekunden
 # nvdriver oder Stock; optional Ausgang und Position: nvd23 DP-2 3840x0
 nvd23() { sudo bash "$NVDIAG" 23 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}" "${1:-DP-2}" "${2:-3840x0}"; }
 
@@ -85,4 +112,47 @@ alias nv1='sudo bash "$NVDIAG" 1'
 alias nv2='sudo bash "$NVDIAG" 2'
 alias nvcheck='cat /sys/module/nvidia/initstate'
 alias nvstartx='nv1 && nvstart'
+# wie nvstartx, aber GSP-RM bekommt die Registry wie unter Stock: ohne RMDynBar1P2PEnable/RMDisableFeatureDisablement/
+# RMForceP2PType (dyn_bar1_p2p=0) und ohne RMRestrictProfilingToAdminUsers=0 (unpriv_profiling=0). Prüfen:
+# cat /sys/module/nvidia_rs/parameters/{dyn_bar1_p2p,unpriv_profiling} -> N N
+alias nvstartxreg='sudo NV_RS_EXTRA_ARGS="dyn_bar1_p2p=0 unpriv_profiling=0" bash "$NVDIAG" 1 && nvstart'
+# wie nvstartx, mit HMM (H1-H3): UVM-Kernel-Kanal und Replayable Faults in Modus 3, der Fehler auf normalem Speicher
+# (malloc/mmap) bedient; danach nvhmm
+alias nvstartxhmm='sudo NV_RS_EXTRA_ARGS="uvm_kchan=1 uvm_r620_faults=3" bash "$NVDIAG" 1 && nvstart'
+# wie nvstartxhmm, aber der Kernel-Log läuft vom ersten Moment an mit (dmesg -w nach ~/dmesg-live-hmm-<zeit>.txt),
+# damit ein Oops beim Laden oder im HMM-Test erhalten bleibt; danach nvhmm
+nvstartxhmmd() {
+    local log; log="/home/gee/dmesg-live-hmm-$(date +%H%M%S).txt"
+    sudo -v || return 1
+    sudo setsid sh -c "exec dmesg -w > '$log' 2>&1" </dev/null >/dev/null 2>&1 &
+    sleep 1
+    sudo NV_RS_EXTRA_ARGS="uvm_kchan=1 uvm_r620_faults=3" bash "$NVDIAG" 1 && nvstart
+    echo "Kernel-Log: $log (läuft weiter mit); jetzt nvhmm"
+}
+# wie nvstartxhmmd, zusätzlich mit HMM-Migration (H4, uvm_hmm_migration=1): Seiten wandern beim GPU-Fehler in den
+# Video-Speicher und beim CPU-Zugriff zurück; danach nvhmm. Prüfen: cat /sys/module/nvidia_rs/parameters/uvm_hmm_migration -> Y
+nvstartxhmm4d() {
+    local log; log="$HOME/dmesg-live-hmm4-$(date +%H%M%S).txt"
+    sudo -v || return 1
+    sudo setsid sh -c "exec dmesg -w > '$log' 2>&1" </dev/null >/dev/null 2>&1 &
+    sleep 1
+    sudo NV_RS_EXTRA_ARGS="uvm_kchan=1 uvm_r620_faults=3 uvm_hmm_migration=1" bash "$NVDIAG" 1 && nvstart
+    echo "Kernel-Log: $log (läuft weiter mit); jetzt nvhmm"
+}
+# HMM-Test: CUDA-Kernel auf malloc/mmap-Speicher (klein, 64 MiB, nach MADV_DONTNEED); nur unter nvstartxhmm sinnvoll
+alias nvhmm='P=~/nvdriver-baseline/nvrs-ada; CU12=$(ls -d $P/cu12libs/nvidia/*/lib | paste -sd: -); LD_LIBRARY_PATH=$CU12 timeout 120 $P/venv-cu128/bin/python ~/nvdriver/wip/nvrs-hmm.py; echo "rc=$?"; sudo dmesg | grep -iE "hmm|uvm r620|Xid" | tail -20'
 alias nvstartxl='{ nv1 && nvstart; } 2>&1 | tee ~/nvstartx.log; sleep 15; sudo dmesg > ~/nvstartx-dmesg.log'   # wie nvstartx; Ausgabe in ~/nvstartx.log, Kernel-Log (auch Konsolenmeldungen beim Laden) 15 s nach dem sddm-Start in ~/nvstartx-dmesg.log
+# wie nvstartxl, aber der Kernel-Log läuft vom ersten Moment an mit (dmesg -w, ungepuffert in ~/dmesg-live-<zeit>.txt), damit ein
+# Oops beim Laden erhalten bleibt; danach Taint, D-Prozesse und sync. Ergebnis: ~/nvstartx.log und die dmesg-live-Datei.
+nvstartxd() {
+    local t log; t=$(date +%H%M%S); log="/home/gee/dmesg-live-$t.txt"
+    sudo -v || return 1
+    sudo setsid sh -c "exec dmesg -w > '$log' 2>&1" </dev/null >/dev/null 2>&1 &
+    sleep 1
+    { nv1 && nvstart; } 2>&1 | tee ~/nvstartx.log
+    sleep 15
+    echo "== tainted: $(cat /proc/sys/kernel/tainted) (Oops = Bit 128)"
+    echo "== Prozesse im Zustand D:"; ps -eo stat,pid,comm,wchan:32 | awk '$1 ~ /^D/'
+    sync
+    echo "Kernel-Log: $log (läuft weiter mit), Ausgabe: ~/nvstartx.log"
+}
