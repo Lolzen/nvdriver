@@ -2354,6 +2354,9 @@ static bool list_empty(const struct list_head *head) { return head->next == head
 #ifndef ENODEV
 #define ENODEV 19
 #endif
+#ifndef EIO
+#define EIO 5
+#endif
 #ifndef ETIMEDOUT
 #define ETIMEDOUT 110
 #endif
