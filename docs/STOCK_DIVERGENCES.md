@@ -1133,13 +1133,19 @@ a new entry starts at SD-26.
   under that lock. A GPU in mode 3 (`uvm_r620_faults=3`) needs no `nv_rs_uvm_lock` in the pass (#2071 step 2c): a
   non-fatal fault other than a prefetch is answered from HMM's deferred pages under their own leaf mutex
   (`nv_rs_uvm_hmm_deferred_mutex`); a non-fatal prefetch is answered "not managed" before that lookup and counted as
-  an invalid prefetch, as stock does for a prefetch outside any VA range, and is never deferred. A fault without an
-  answer is deferred without looking at the VA space; the fault worker's HMM pass then decides under
-  `nv_rs_uvm_lock` whether its address is pageable (stock's `service_fault_batch_dispatch` choice), and one that is
-  not fails there and is cancelled precisely at the GPU's next fault on it, one replay later than stock cancels it.
-  The failed answer stays until that cancel completed, so the fault the precise cancel fetches again finds it too;
-  then a later fault there is decided again. A PTE retirement withdraws a page's mapped answer, so the pass does not
-  read the page tree either.
+  an invalid prefetch, as stock does for a prefetch outside any VA range, and is never deferred; a prefetch that
+  duplicates another fault of the batch is counted invalid too. A fault without an answer is deferred without looking
+  at the VA space; the fault worker's HMM pass then decides under `nv_rs_uvm_lock` whether its address is pageable
+  (stock's `service_fault_batch_dispatch` choice), and one that is not fails there and is cancelled precisely at the
+  GPU's next fault on it, one replay later than stock cancels it. The failed answer stays until the end of the pass in
+  which a precise cancel of one of its faults completed, so the fault the cancel fetches again, and another engine's
+  fault on the page (a cancel names one engine), find it too; then a later fault there is decided again. It also goes
+  when a channel of its VA space is released (so it neither outlives the faults it was for nor cancels another
+  channel's fault after the page became pageable), with its VA space, or when the table needs its slot and holds no
+  mapped page; the faults on the page are then resolved again. One GPU VA space holds at most a quarter of the 64
+  deferred pages (`DEFERRED_PAGES_PER_VA_SPACE`): faults are admitted before the HMM pass checks them, and one fault
+  source must not take every slot from other VA spaces and GPUs. A PTE retirement withdraws a page's mapped answer,
+  and the shutdown of a VA space's mm every answer of its trees, so the pass reads neither the page tree nor the mm.
 - **Why:** the BAR0 window is the RM API node's; `nv_rs_uvm_lock` covers every UVM ioctl and ranks above the fault
   service mutex (stock takes its VA space lock after the ISR lock, uvm_gpu_replayable_faults.c:2069-2071), so the
   pass cannot wait for it and leaves the VA-space lookup to the HMM pass; one mutex keeps the instance table and the
@@ -1147,9 +1153,12 @@ a new entry starts at SD-26.
 - **Stock's likely reason:** its bottom halves run per GPU on their own work items.
 - **Suspect it when:** one GPU's replayable faults are serviced late while another GPU's pass waits for a push;
   pageable faults stay deferred while UVM ioctls keep `nv_rs_uvm_lock` busy; a mode 3 fault outside HMM is cancelled
-  one replay late; RM API calls stall behind the fault worker on a GPU whose USERD is in video memory.
+  one replay late, or (its answer released with a channel, or its slot taken) one HMM round later; a VA space with
+  many faulting pages has them served a quarter of the table at a time; RM API calls stall behind the fault worker on a GPU whose USERD is in video memory.
 - **Code:** `src/nvidia/kernel/uvm_r620.rs` (module doc, comment `stock divergence SD-175`; `poll`);
-  `src/nvidia/kernel/uvm_node.rs` (`r620_hmm_fault`, `nv_rs_uvm_hmm_next`, `nv_rs_uvm_hmm_unmapped`);
+  `src/nvidia/kernel/uvm_node.rs` (`r620_hmm_fault`, `r620_hmm_cancelled`, `r620_hmm_pass_ended`,
+  `r620_hmm_channel_released`, `forget_hmm_pages_of`, `nv_rs_uvm_hmm_next`, `nv_rs_uvm_hmm_unmapped`);
+  `src/nvidia/src/uvm/hmm_faults.rs` (`DeferredPages`);
   `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_fault_work_fn`, `nv_rs_uvm_r620_fault_mutex`,
   `nv_rs_uvm_hmm_deferred_mutex`).
 - **Status:** open.

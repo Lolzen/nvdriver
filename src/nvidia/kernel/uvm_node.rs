@@ -7797,7 +7797,8 @@ fn with_hmm_deferred<R>(f: impl FnOnce(&mut nv_rs_core::uvm::hmm_faults::Deferre
 /// `ServiceIo::service_fault` of the R620 replayable servicer in mode 3 (`uvm_r620`, HMM H3b), for the fault at
 /// `address` in the GPU VA space `va_space` (the instance table's name of its tree) on `gpu_id`. Answered from
 /// [`HMM_DEFERRED`] alone (#2071 step 2c): a page resolved earlier is [`Serviced::Mapped`] (replayed) or, once resolving
-/// it failed, [`Serviced::NotManaged`] until that fault's precise cancel completed ([`r620_hmm_cancelled`]); any other
+/// it failed, [`Serviced::NotManaged`] until the pass in which a precise cancel of its faults completed ended
+/// ([`r620_hmm_cancelled`], [`r620_hmm_pass_ended`]), or a channel of its VA space was released; any other
 /// fault is deferred. Whether its address is pageable at all is decided
 /// by the fault worker's HMM pass under `nv_rs_uvm_lock` ([`nv_rs_uvm_hmm_next`]): a fault outside every VA range of a
 /// VA space with its mm and pageable access goes to HMM; any other fails there, managed ranges being mapped eagerly,
@@ -7828,8 +7829,9 @@ pub(crate) fn r620_hmm_fault(
 }
 
 /// The precise cancel of the fault at `address` in the GPU VA space `va_space` on `gpu_id` completed (`uvm_r620`'s
-/// `ServiceIo::event`, under the fault service mutex): a page HMM failed on is decided again on its next fault. Kept
-/// until then, so the refetched fault the precise cancel services again finds it failed too and is cancelled.
+/// `ServiceIo::event`, under the fault service mutex): a page HMM failed on is decided again once the pass ended
+/// ([`r620_hmm_pass_ended`]). Kept until then, so the refetched fault the precise cancel services again, and another
+/// engine's fault on the page in the pass, find it failed too and are cancelled.
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) fn r620_hmm_cancelled(gpu_id: u32, va_space: u64, address: u64) {
     let key = nv_rs_core::uvm::hmm_faults::PageKey {
@@ -7838,6 +7840,21 @@ pub(crate) fn r620_hmm_cancelled(gpu_id: u32, va_space: u64, address: u64) {
         page: address & !0xfff,
     };
     with_hmm_deferred(|deferred| deferred.cancelled(key));
+}
+
+/// The R620 service pass of `gpu_id` ended (`uvm_r620::poll`, under the fault service mutex): the failed pages whose
+/// precise cancel completed in it are decided again on their next fault.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) fn r620_hmm_pass_ended(gpu_id: u32) {
+    with_hmm_deferred(|deferred| deferred.pass_ended(gpu_id));
+}
+
+/// A channel of the GPU VA space `va_space` on `gpu_id` was released (`uvm_r620::channel_released`): HMM's failed
+/// answers there go, so none outlives the faults it was for or cancels another channel's fault on a page that became
+/// pageable since.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) fn r620_hmm_channel_released(gpu_id: u32, va_space: u64) {
+    with_hmm_deferred(|deferred| deferred.channel_released(gpu_id, va_space));
 }
 
 /// HMM H3c: the PTEs of `[address, address + size)` in the tree `(gpu_id, va_space)` were retired (an invalidation
@@ -9299,6 +9316,23 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mm_shutdown(file: *mut UvmFile) {
             let _ = (&mut *file).mm_shutdown(&mut backend);
             *ptr::addr_of_mut!(CURRENT_UVM_FILE) = 0;
         });
+        // SAFETY: the caller holds the UVM lock (`# Safety`).
+        forget_hmm_pages_of(file);
+    }
+}
+
+/// The deferred pages of every tree of `file` go (its mm was shut down): the R620 pass, which answers from them without
+/// `nv_rs_uvm_lock` (#2071 step 2c), no longer replays a mapped answer once the mm is released, even for a channel
+/// whose stop was not confirmed and stays registered. An answer it took before this is ordered before the shutdown
+/// (both under `nv_rs_uvm_hmm_deferred_mutex`); a fault after it is deferred, and the HMM pass refuses a released mm.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`, which guards the trees.
+unsafe fn forget_hmm_pages_of(file: *const UvmFile) {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`, under which alone the trees change.
+    let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
+    for t in trees.iter().filter(|t| t.active && t.owner == file as usize) {
+        with_hmm_deferred(|deferred| deferred.forget_va_space(t.gpu_id, t.va_space_key()));
     }
 }
 

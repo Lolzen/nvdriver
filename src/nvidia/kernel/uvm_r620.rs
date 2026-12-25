@@ -497,8 +497,8 @@ impl ServiceIo for Hw<'_> {
     /// cancel path, uvm_gpu_replayable_faults.c, logs only a failed push or wait), and a program faulting in a loop
     /// would otherwise fill the kernel log with fault addresses at info level.
     ///
-    /// A completed precise cancel also releases HMM's failed answer for its page
-    /// ([`crate::uvm_node::r620_hmm_cancelled`]).
+    /// A completed precise cancel also releases HMM's failed answer for its page at the end of the pass
+    /// ([`crate::uvm_node::r620_hmm_cancelled`], [`crate::uvm_node::r620_hmm_pass_ended`]).
     fn event(&mut self, e: Event<'_>) {
         if let Event::Cancelled(f, how) = e {
             if let rs::Cancel::Va(va_space) = how {
@@ -723,6 +723,7 @@ fn poll(vram: bool) -> u32 {
             svc.table.entries(),
         );
         fetched = fetched.saturating_add(pass.fetched);
+        crate::uvm_node::r620_hmm_pass_ended(gpu_id);
         if let Err(e) = pass.result {
             service_error(
                 st.pci,
@@ -898,6 +899,7 @@ pub(crate) fn channel_released(gpu_id: u32, va_space: u64, token: u64) {
         let removed = table.remove_registration(token, va_space);
         ((), matches!(removed, Some((_, true))))
     });
+    crate::uvm_node::r620_hmm_channel_released(gpu_id, va_space);
 }
 
 /// RM freed one channel whose `(client, handle)` a newer channel may since have reused (its deferred

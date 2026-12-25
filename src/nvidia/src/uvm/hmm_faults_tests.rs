@@ -8,6 +8,24 @@ const K: PageKey = PageKey {
     page: 0x5500_0000_1000,
 };
 
+/// Page `i` of a full table, spread over as many VA spaces of K's GPU as their share of the table needs.
+fn spread(i: u64) -> PageKey {
+    PageKey {
+        va_space: K.va_space + (i / DEFERRED_PAGES_PER_VA_SPACE as u64) * 0x1000_0000,
+        page: i << 12,
+        ..K
+    }
+}
+
+/// A page in a VA space of K's GPU that no [`spread`] page uses.
+fn elsewhere(n: u64, page: u64) -> PageKey {
+    PageKey {
+        va_space: 0x9_0000_0000 + n * 0x1000_0000,
+        page,
+        ..K
+    }
+}
+
 #[test]
 fn a_fault_is_deferred_until_the_driver_answers() {
     let mut d = DeferredPages::EMPTY;
@@ -26,7 +44,7 @@ fn a_fault_is_deferred_until_the_driver_answers() {
 }
 
 #[test]
-fn a_failed_page_stays_failed_until_its_cancel_completed() {
+fn a_failed_page_stays_failed_until_the_pass_of_its_cancel_ended() {
     let mut d = DeferredPages::EMPTY;
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, true)));
@@ -34,47 +52,121 @@ fn a_failed_page_stays_failed_until_its_cancel_completed() {
     assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
     // the precise cancel refetches the fault: it finds the same answer
     assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
+    // a pass whose cancel failed (no cancel completed) keeps the answer for the next attempt
+    d.pass_ended(K.gpu);
+    assert_eq!(d.state(&K), Some(State::Failed));
     // a cancel of another page, or of a page not failed, changes nothing
     d.cancelled(PageKey {
         page: K.page + 0x1000,
         ..K
     });
+    d.pass_ended(K.gpu);
     assert_eq!(d.state(&K), Some(State::Failed));
     d.cancelled(K);
+    // another engine's fault on the page in the same pass is cancelled too
+    assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
+    // another GPU's pass ending leaves it
+    d.pass_ended(K.gpu + 1);
+    assert_eq!(d.state(&K), Some(State::Failed));
+    d.pass_ended(K.gpu);
     assert_eq!(d.state(&K), None);
     // a later fault there is a new attempt
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
     d.cancelled(K);
+    d.pass_ended(K.gpu);
     assert_eq!(d.state(&K), Some(State::Queued));
+    // and a cancel left from an earlier failure does not end a new one
+    assert_eq!(d.next_queued(), Some((K, true)));
+    d.resolved(K, true, false);
+    d.pass_ended(K.gpu);
+    assert_eq!(d.state(&K), Some(State::Failed));
 }
 
 #[test]
-fn a_full_table_makes_room_from_a_mapped_page_only() {
+fn a_full_table_makes_room_from_a_mapped_page_first() {
     let mut d = DeferredPages::EMPTY;
-    let page = |i: u64| PageKey { page: i << 12, ..K };
     for i in 0..DEFERRED_PAGES as u64 {
-        assert_eq!(d.on_fault(page(i), false), Serviced::Deferred);
+        assert_eq!(d.on_fault(spread(i), false), Serviced::Deferred);
     }
     while let Some((k, _)) = d.next_queued() {
         // the first page is mapped, every other one failed
-        d.resolved(k, false, k == page(0));
+        d.resolved(k, false, k == spread(0));
     }
-    let late = PageKey {
+    let late = elsewhere(0, 0x7fff_f000);
+    assert_eq!(d.on_fault(late, false), Serviced::Deferred);
+    assert_eq!(d.state(&late), Some(State::Queued));
+    assert_eq!(d.state(&spread(0)), None, "the mapped page made room");
+    // then a failed one: its faults are resolved again rather than every new page waiting for slots
+    let later = elsewhere(1, 0x7ffe_f000);
+    assert_eq!(d.on_fault(later, false), Serviced::Deferred);
+    assert_eq!(d.state(&later), Some(State::Queued));
+    let failed = (1..DEFERRED_PAGES as u64)
+        .filter(|&i| d.state(&spread(i)) == Some(State::Failed))
+        .count();
+    assert_eq!(failed, DEFERRED_PAGES - 2);
+}
+
+#[test]
+fn one_va_space_holds_at_most_its_share_of_the_table() {
+    let mut d = DeferredPages::EMPTY;
+    for i in 0..DEFERRED_PAGES_PER_VA_SPACE as u64 {
+        assert_eq!(
+            d.on_fault(PageKey { page: i << 12, ..K }, false),
+            Serviced::Deferred
+        );
+    }
+    let over = PageKey {
         page: 0x7fff_f000,
         ..K
     };
-    assert_eq!(d.on_fault(late, false), Serviced::Deferred);
-    assert_eq!(d.state(&late), Some(State::Queued));
-    assert_eq!(d.state(&page(0)), None, "the mapped page made room");
-    let later = PageKey {
-        page: 0x7ffe_f000,
+    assert_eq!(d.on_fault(over, false), Serviced::Deferred);
+    assert_eq!(
+        d.state(&over),
+        None,
+        "not queued: its VA space holds its share"
+    );
+    // the same VA space on another GPU, and another VA space, still get entries
+    let other_gpu = PageKey {
+        gpu: K.gpu + 1,
+        ..over
+    };
+    assert_eq!(d.on_fault(other_gpu, false), Serviced::Deferred);
+    assert_eq!(d.state(&other_gpu), Some(State::Queued));
+    let other = elsewhere(0, over.page);
+    assert_eq!(d.on_fault(other, false), Serviced::Deferred);
+    assert_eq!(d.state(&other), Some(State::Queued));
+    // an entry of its own that goes makes room again
+    let first = PageKey { page: 0, ..K };
+    assert_eq!(d.next_queued(), Some((first, false)));
+    d.resolved(first, false, true);
+    assert_eq!(d.on_fault(first, false), Serviced::Mapped);
+    assert_eq!(d.on_fault(over, false), Serviced::Deferred);
+    assert_eq!(d.state(&over), Some(State::Queued));
+}
+
+#[test]
+fn a_released_channel_takes_the_failed_pages_of_its_va_space() {
+    let mut d = DeferredPages::EMPTY;
+    let mapped = PageKey {
+        page: K.page + 0x1000,
         ..K
     };
-    assert_eq!(d.on_fault(later, false), Serviced::Deferred);
-    assert_eq!(d.state(&later), None, "no failed page makes room");
-    for i in 1..DEFERRED_PAGES as u64 {
-        assert_eq!(d.state(&page(i)), Some(State::Failed));
+    let other = elsewhere(0, K.page);
+    for k in [K, mapped, other] {
+        assert_eq!(d.on_fault(k, false), Serviced::Deferred);
     }
+    while let Some((k, _)) = d.next_queued() {
+        d.resolved(k, false, k == mapped);
+    }
+    d.channel_released(K.gpu, K.va_space);
+    assert_eq!(
+        d.state(&K),
+        None,
+        "no answer left for another channel's fault after the page became pageable"
+    );
+    assert_eq!(d.state(&mapped), Some(State::Mapped));
+    assert_eq!(d.state(&other), Some(State::Failed));
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
 }
 
 #[test]
@@ -127,13 +219,9 @@ fn pages_of_a_gone_va_space_and_invalidated_pages_go() {
 fn a_full_table_still_defers() {
     let mut d = DeferredPages::EMPTY;
     for i in 0..DEFERRED_PAGES as u64 {
-        let k = PageKey { page: i << 12, ..K };
-        assert_eq!(d.on_fault(k, false), Serviced::Deferred);
+        assert_eq!(d.on_fault(spread(i), false), Serviced::Deferred);
     }
-    let late = PageKey {
-        page: 0x7fff_f000,
-        ..K
-    };
+    let late = elsewhere(0, 0x7fff_f000);
     assert_eq!(d.on_fault(late, false), Serviced::Deferred);
     assert_eq!(d.state(&late), None);
 }
@@ -168,7 +256,7 @@ fn a_full_table_of_answered_pages_makes_room_for_a_new_one() {
     let mut pages = DeferredPages::EMPTY;
     let key = |page: u64| PageKey {
         gpu: 1,
-        va_space: 2,
+        va_space: 2 + (page / DEFERRED_PAGES_PER_VA_SPACE as u64) * 0x1000,
         page: page << 12,
     };
     for page in 0..DEFERRED_PAGES as u64 {

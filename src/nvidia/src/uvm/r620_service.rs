@@ -1473,6 +1473,11 @@ fn try_service(
     let idx = w.at(k);
     let dup = w.is_duplicate(k);
     if dup && w.flags[w.at(k - 1)] & SERVICED != 0 {
+        // a prefetch is not serviced in mode 3 (`uvm_node::r620_hmm_fault`): a duplicate one is counted invalid, as
+        // one offered alone, for the prefetch-disable decision (`enable_disable_prefetch_faults`)
+        if w.batch.faults[idx].access == Access::Prefetch {
+            w.mark_invalid_prefetch(idx);
+        }
         let prev = w.flags[w.at(k - 1)] & (SERVICED | DEFERRED);
         w.flags[idx] |= prev;
         w.count_duplicates(k, true);
