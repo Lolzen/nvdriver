@@ -11,6 +11,7 @@ the pages still where the GPU left them (case 26 runs that as a child process: t
 import ctypes as C
 import mmap
 import resource
+import struct
 import subprocess
 import sys
 import time
@@ -83,6 +84,29 @@ def check(name, got, want):
 
 def info(text):
     print(f"INFO {text}", flush=True)
+
+
+def residency(address, size):
+    """Where the pages of [address, address + size) are, from /proc/self/pagemap, without touching them: (in system
+    memory, swap-type entry, not populated). This test swaps nothing, so a swap-type entry is a device-private page
+    (in video memory, migrate_to_ram on a CPU access). The same helper is in hmm_migrate_check.py and
+    hmm_prefetch_check.py: both run with python3 -I, which puts no script directory on the import path."""
+    first, count = address >> 12, size >> 12
+    with open("/proc/self/pagemap", "rb") as pagemap:
+        pagemap.seek(first * 8)
+        data = pagemap.read(count * 8)
+    present = swapped = 0
+    for (entry,) in struct.iter_unpack("<Q", data):
+        if entry >> 63 & 1:
+            present += 1
+        elif entry >> 62 & 1:
+            swapped += 1
+    return present, swapped, count - present - swapped
+
+
+def where(label, address, size):
+    present, device, none = residency(address, size)
+    info(f"pages {label}: {device} device-private (video memory), {present} in system memory, {none} not populated")
 
 
 def minor_faults():
@@ -176,6 +200,7 @@ first, first_values = fresh(N)
 check("GPU writes untouched memory", launch(store_index, C.addressof(first_values), N), 0)
 info(f"video memory used by 16 MiB GPU-written pages: {before - free_mib()} MiB "
      f"(with migration about 16, without about 0)")
+where("the GPU wrote", C.addressof(first_values), N * 4)
 start, faults = time.monotonic(), minor_faults()
 check("CPU reads what the GPU wrote (sampled words, every page)",
       mismatches(first_values, N, lambda i: i ^ KEY), (0, None))

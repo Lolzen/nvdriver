@@ -55,6 +55,9 @@ nv_env() {
         uname -r
         lsmod | grep -E '^(nvidia|drm)'
         cat /sys/power/mem_sleep 2>/dev/null | sed 's/^/mem_sleep: /'
+        # stock nvidia-uvm: Y (its default) keeps pageable memory in system memory, N migrates it (uvm_va_space.c:50)
+        cat /sys/module/nvidia_uvm/parameters/uvm_disable_sam_migration 2>/dev/null | sed 's/^/uvm_disable_sam_migration: /'
+        cat /sys/module/nvidia_rs/parameters/uvm_hmm_migration 2>/dev/null | sed 's/^/uvm_hmm_migration: /'
     } > "$1/env.txt" 2>&1
     # A desktop test checks the module that is loaded, which is the repository build only after a reload.
     local loaded repo

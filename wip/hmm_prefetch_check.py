@@ -10,6 +10,7 @@ not). Prints "RESULT PASS" or "RESULT FAIL (n)".
 import ctypes as C
 import mmap
 import resource
+import struct
 import sys
 
 PTX = rb"""
@@ -71,6 +72,29 @@ def cu(name, *args):
     return status
 
 
+def residency(address, size):
+    """Where the pages of [address, address + size) are, from /proc/self/pagemap, without touching them: (in system
+    memory, swap-type entry, not populated). This test swaps nothing, so a swap-type entry is a device-private page
+    (in video memory, migrate_to_ram on a CPU access). The same helper is in hmm_migrate_check.py and
+    hmm_prefetch_check.py: both run with python3 -I, which puts no script directory on the import path."""
+    first, count = address >> 12, size >> 12
+    with open("/proc/self/pagemap", "rb") as pagemap:
+        pagemap.seek(first * 8)
+        data = pagemap.read(count * 8)
+    present = swapped = 0
+    for (entry,) in struct.iter_unpack("<Q", data):
+        if entry >> 63 & 1:
+            present += 1
+        elif entry >> 62 & 1:
+            swapped += 1
+    return present, swapped, count - present - swapped
+
+
+def where(label, address, size):
+    present, device, none = residency(address, size)
+    info(f"pages {label}: {device} device-private (video memory), {present} in system memory, {none} not populated")
+
+
 def minor_faults():
     return resource.getrusage(resource.RUSAGE_SELF).ru_minflt
 
@@ -128,7 +152,9 @@ for page in range(N // WORDS_PER_PAGE):
 # 1. CPU-written memory, prefetched to the GPU
 status, sync = prefetch(address, N * 4, device.value)
 info(f"prefetch to GPU: status {status}, sync {sync} (stock: 0, 0; nvidia_rs before step 3: an error)")
+where("after the prefetch to GPU", address, N * 4)
 check("GPU adds 1 after the prefetch", launch(add_one, address, N), 0)
+where("after the prefetch to GPU and the kernel", address, N * 4)
 faults, first = sample_faults(values)
 info(f"CPU faults reading back after prefetch to GPU and kernel: {faults} -> "
      f"{'MIGRATED' if faults >= 8 else 'not migrated'}")
@@ -138,6 +164,7 @@ check("values after prefetch and kernel", (first, values[WORDS_PER_PAGE * 5]), (
 check("GPU adds 1 again", launch(add_one, address, N), 0)
 status, sync = prefetch(address, N * 4, CU_DEVICE_CPU)
 info(f"prefetch to CPU: status {status}, sync {sync}")
+where("after the prefetch to CPU", address, N * 4)
 faults, first = sample_faults(values)
 info(f"CPU faults reading back after prefetch to CPU: {faults} (want about 0)")
 check("values after prefetch to CPU", (first, values[WORDS_PER_PAGE * 5]), (2, 7))
@@ -147,7 +174,9 @@ fresh = mmap.mmap(-1, N * 4, flags=PRIVATE)
 fresh_values = (C.c_uint32 * N).from_buffer(fresh)
 status, sync = prefetch(C.addressof(fresh_values), N * 4, device.value)
 info(f"prefetch of untouched memory to GPU: status {status}, sync {sync}")
+where("of untouched memory after the prefetch to GPU", C.addressof(fresh_values), N * 4)
 check("GPU adds 1 to prefetched untouched memory", launch(add_one, C.addressof(fresh_values), N), 0)
+where("of that memory after the kernel", C.addressof(fresh_values), N * 4)
 check("its values", (fresh_values[0], fresh_values[N - 1]), (1, 1))
 
 print("RESULT", "PASS" if fails == 0 else f"FAIL ({fails})", flush=True)
