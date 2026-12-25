@@ -103,8 +103,9 @@ extern void nv_rs_uvm_retire_gpu_page_trees(struct device *dev);
 extern void nv_rs_uvm_vid_area_lost(u32 gpu_id);
 extern bool nv_rs_uvm_gpu_has_va_space(u32 gpu_id);
 extern bool nv_rs_uvm_drain_deferred_frees(void);
-/* the R620 replayable buffers whose pushes need no BAR0 window, without the RM API node lock (uvm_r620.rs) */
-extern u32 nv_rs_uvm_service_r620(bool uvm_held);
+/* the R620 replayable buffers whose pushes need no BAR0 window, without the RM API node lock or nv_rs_uvm_lock
+ * (uvm_r620.rs) */
+extern u32 nv_rs_uvm_service_r620(void);
 extern u32 nv_rs_uvm_service_replayable_faults(bool legacy, u32 *pages_mapped_out,
                                                u32 *replays_out,
                                                u32 *cancelled_gpu_id_out,
@@ -290,6 +291,23 @@ void nv_rs_uvm_r620_fault_unlock(void)
 {
     mutex_unlock(&nv_rs_uvm_r620_fault_mutex);
 }
+
+/* HMM's deferred pages (uvm_node.rs HMM_DEFERRED, #2071 step 2c): a leaf, nothing is taken under it. The R620 pass
+ * answers a pageable fault from them under nv_rs_uvm_r620_fault_mutex alone, the HMM pass and a page tree's creation
+ * and end take it under nv_rs_uvm_lock, and a PTE retirement under nv_rs_hmm_lock (nv_rs_uvm_hmm_cleared). */
+static DEFINE_MUTEX(nv_rs_uvm_hmm_deferred_mutex);
+void nv_rs_uvm_hmm_deferred_lock(void);
+void nv_rs_uvm_hmm_deferred_unlock(void);
+
+void nv_rs_uvm_hmm_deferred_lock(void)
+{
+    mutex_lock(&nv_rs_uvm_hmm_deferred_mutex);
+}
+
+void nv_rs_uvm_hmm_deferred_unlock(void)
+{
+    mutex_unlock(&nv_rs_uvm_hmm_deferred_mutex);
+}
 /* Set at module exit: the worker is never queued again, whatever is unregistered after. */
 static bool nv_rs_uvm_fault_poll_closed;
 static void nv_rs_uvm_fault_work_fn(struct work_struct *work);
@@ -413,14 +431,12 @@ static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
             break;
     }
     /* The R620 buffers whose pushes need no BAR0 window, with the RM API node lock dropped: a pass may wait for its
-     * pushes (4 s each at most) without holding up RM API callers. nv_rs_uvm_lock is only tried, for a GPU in mode 3,
-     * which is left for a later round without it (stock divergence SD-175). */
+     * pushes (4 s each at most) without holding up RM API callers. A GPU in mode 3 needs no nv_rs_uvm_lock either:
+     * its pageable faults are deferred to nv_rs_uvm_hmm_pass below, which decides under that lock (stock divergence
+     * SD-175). */
     if (atomic_read(&nv_rs_uvm_fault_poll_active) & NV_RS_UVM_FAULT_POLL_R620) {
-        bool uvm_held = mutex_trylock(&nv_rs_uvm_lock);
-        u32 raw = nv_rs_uvm_service_r620(uvm_held);
+        u32 raw = nv_rs_uvm_service_r620();
 
-        if (uvm_held)
-            mutex_unlock(&nv_rs_uvm_lock);
         if (raw > 0)
             pr_info("nvidia_rs: UVM replayable fault batch serviced: raw=%u mapped=0 replays=0\n", raw);
     }
@@ -1241,9 +1257,21 @@ struct nv_rs_hmm_block {
 };
 
 extern bool nv_rs_uvm_hmm_clear_pte(const struct nv_rs_hmm_pte_slot *slot);
+extern void nv_rs_uvm_hmm_unmapped(u32 gpu_id, u64 va_space, u64 address, u64 size);
 extern bool nv_rs_uvm_hmm_tlb_invalidate(u32 gpu_id);
 extern bool nv_rs_uvm_hmm_gpu_ending(u32 gpu_id);
 extern void nv_rs_uvm_hmm_prepare(u32 gpu_id, u64 va_space, u64 address);
+
+/* Page i's recorded PTE cleared: true when written. A deferred page the R620 pass would answer as mapped is
+ * resolved again instead (nv_rs_uvm_hmm_unmapped). Under nv_rs_hmm_lock. */
+static bool nv_rs_uvm_hmm_cleared(struct nv_rs_hmm_block *block, u64 i)
+{
+    if (!nv_rs_uvm_hmm_clear_pte(&block->slot[i]))
+        return false;
+    nv_rs_uvm_hmm_unmapped(block->gpu_id, block->va_space,
+                           (block->start & ~(NV_RS_HMM_BLOCK_SIZE - 1)) + (i << PAGE_SHIFT), PAGE_SIZE);
+    return true;
+}
 
 /* Page i's stale page (nv_rs_uvm_hmm_page_replaced) goes: the GPU's translation to it is retired. Under
  * nv_rs_hmm_lock. */
@@ -1306,7 +1334,7 @@ static bool nv_rs_uvm_hmm_retire_clear(struct nv_rs_hmm_block *block, u64 first,
     for (i = first; i <= last; i++) {
         if (!test_bit(i, block->mapped))
             continue;
-        if (block->kept || !nv_rs_uvm_hmm_clear_pte(&block->slot[i])) {
+        if (block->kept || !nv_rs_uvm_hmm_cleared(block, i)) {
             nv_rs_uvm_hmm_page_hold(block, i);
             continue;
         }
@@ -1376,7 +1404,7 @@ static bool nv_rs_uvm_hmm_retire_pass(struct nv_rs_hmm_block *block, u64 first, 
     for (i = first; i <= last; i++) {
         if (!test_bit(i, block->mapped))
             continue;
-        if (!nv_rs_uvm_hmm_clear_pte(&block->slot[i])) {
+        if (!nv_rs_uvm_hmm_cleared(block, i)) {
             nv_rs_uvm_hmm_page_hold(block, i);
             mapped_left = true;
             continue;
@@ -1703,7 +1731,7 @@ void nv_rs_uvm_hmm_gpu_quiesced(u32 gpu_id)
                 continue;
             for (i = 0; i < NV_RS_HMM_BLOCK_PAGES; i++) {
                 if (test_bit(i, block->mapped))
-                    (void)nv_rs_uvm_hmm_clear_pte(&block->slot[i]);
+                    (void)nv_rs_uvm_hmm_cleared(block, i);
                 if (block->dma[i] || test_bit(i, block->mapped) || test_bit(i, block->held) ||
                     block->stale_dma[i] || block->stale_pfn[i])
                     nv_rs_uvm_hmm_page_drop(block, i);

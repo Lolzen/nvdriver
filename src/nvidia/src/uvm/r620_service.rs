@@ -618,7 +618,8 @@ impl InstanceTable {
 /// ([`Lock::ManagedRead`], stock's `va_space` lock taken for reading in `service_fault_batch`,
 /// uvm_gpu_replayable_faults.c:2336-2345), the block's hashed mutex ([`Lock::Block`], `va_block->lock`,
 /// uvm_gpu_replayable_faults.c:1606) and the page-tree leaf lock ([`Lock::Pt`]), in that order; never `managed_sem` for
-/// writing ([`Lock::ManagedWrite`], whose holders may wait for a runtime-worker invalidate). The whole order is
+/// writing ([`Lock::ManagedWrite`], whose holders may wait for a runtime-worker invalidate). A pageable fault is
+/// answered under HMM's deferred-pages leaf mutex alone ([`Lock::HmmDeferred`], #2071 step 2c). The whole order is
 /// `super::lock_order`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lock {
@@ -632,17 +633,23 @@ pub enum Lock {
     Block,
     Pt,
     VramPool,
+    HmmDeferred,
 }
 
 /// Whether a [`ServiceIo`] that takes `takes` may serve the poller: the producer, and for servicing `managed_sem` for
-/// reading, a block mutex, the page-tree lock, and the strict leaf VRAM pool spinlock; nothing that may wait for an
-/// RPC or for the poller itself.
+/// reading, a block mutex, the page-tree lock, the strict leaf VRAM pool spinlock, and HMM's leaf deferred-pages mutex;
+/// nothing that may wait for an RPC or for the poller itself.
 pub const fn poller_safe(takes: &[Lock]) -> bool {
     let mut i = 0;
     while i < takes.len() {
         if !matches!(
             takes[i],
-            Lock::Producer | Lock::ManagedRead | Lock::Block | Lock::Pt | Lock::VramPool
+            Lock::Producer
+                | Lock::ManagedRead
+                | Lock::Block
+                | Lock::Pt
+                | Lock::VramPool
+                | Lock::HmmDeferred
         ) {
             return false;
         }

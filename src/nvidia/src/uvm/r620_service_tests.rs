@@ -2276,6 +2276,7 @@ fn poller_safe_accepts_only_poller_locks() {
         Lock::Pt,
         Lock::Producer,
         Lock::VramPool,
+        Lock::HmmDeferred,
     ]));
     for l in [
         Lock::ManagedWrite,
