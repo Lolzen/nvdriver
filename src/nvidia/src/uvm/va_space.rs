@@ -830,9 +830,9 @@ pub trait Backend {
     }
     /// `UVM_MIGRATE` over pageable memory (`uvm_api_migrate`'s `UVM_API_RANGE_TYPE_CDMM`, [OGKM 615]
     /// `uvm_migrate.c:991-1006`): the checks the VA space makes passed, and the kernel side finishes the call
-    /// without the ioctl's locks (the VMA half of the type check, the migration, the semaphore), to a GPU when
-    /// `to_gpu`, else to the CPU.
-    fn defer_pageable_migrate(&mut self, _to_gpu: bool) {}
+    /// without the ioctl's locks (the VMA half of the type check, the migration, the semaphore): to the GPU whose GPU
+    /// VA space is `gpu_va_space` (its [`Backend::create_gpu_va_space`] token), else to the CPU.
+    fn defer_pageable_migrate(&mut self, _gpu_va_space: Option<u64>) {}
     /// Release a 32-bit UVM semaphore in a semaphore pool (`uvm_migrate.c:semaphore_release`).
     fn semaphore_pool_release(
         &mut self,
@@ -4584,7 +4584,9 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
                 // a GPU destination with pageable migrations off goes to the CPU (`uvm_migrate.c:984-987` and
                 // `:992-995`: `dest_gpu && !va_space->pageable.migrations_enabled`)
                 backend.defer_pageable_migrate(
-                    dest_gpu.is_some() && self.pageable_migrations(environment),
+                    dest_gpu
+                        .filter(|_| self.pageable_migrations(environment))
+                        .map(|(_, token)| token),
                 );
                 return Ok(status::OK);
             }

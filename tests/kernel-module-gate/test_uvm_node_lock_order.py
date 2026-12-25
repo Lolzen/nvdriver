@@ -2320,6 +2320,13 @@ bool nv_rs_uvm_hmm_gpu_ending(u32 gpu_id) { (void)gpu_id; return false; }
 void nv_rs_uvm_hmm_prepare(u32 gpu_id, u64 va_space, u64 address) {
     (void)gpu_id; (void)va_space; (void)address;
 }
+void nv_rs_uvm_hmm_migrated_prepare(void *file, u32 gpu_id, u64 va_space, u64 address) {
+    (void)file; (void)gpu_id; (void)va_space; (void)address;
+}
+u32 nv_rs_uvm_hmm_migrated_map(void *file, u32 gpu_id, u64 va_space, u64 address, u64 vid, bool writable,
+                               struct nv_rs_hmm_pte_slot *slot) {
+    (void)file; (void)gpu_id; (void)va_space; (void)address; (void)vid; (void)writable; (void)slot; return 0;
+}
 void nv_rs_uvm_file_refuse_pageable(void *file) { (void)file; }
 bool nv_rs_uvm_hmm_next(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write,
                         bool *migrations) {
@@ -3452,8 +3459,13 @@ static int nv_rs_uvm_file_tools_copy(void *st, u32 cmd, u8 *buf, size_t sz) {{
     (void)st; (void)cmd; (void)buf; (void)sz; return 0;
 }}
 /* only for a pageable UVM_MIGRATE, which the mock ioctl never defers */
-static int nv_rs_uvm_hmm_migrate_api(struct nv_rs_uvm_handle *h, u8 *buf, size_t sz, bool to_gpu, u64 serial) {{
-    (void)h; (void)buf; (void)sz; (void)to_gpu; (void)serial;
+static int nv_rs_uvm_hmm_migrate_api(struct nv_rs_uvm_handle *h, u8 *buf, size_t sz, bool to_gpu, bool target,
+                                     u32 gpu_id, u64 va_space, u64 serial) {{
+    (void)h; (void)buf; (void)sz; (void)to_gpu; (void)target; (void)gpu_id; (void)va_space; (void)serial;
+    abort();
+}}
+static bool nv_rs_uvm_hmm_migrate_target(void *st, u32 *gpu_id, u64 *va_space) {{
+    (void)st; (void)gpu_id; (void)va_space;
     abort();
 }}
 static u64 nv_rs_uvm_hmm_migrate_serial(struct nv_rs_uvm_handle *h, const u8 *buf, size_t sz) {{

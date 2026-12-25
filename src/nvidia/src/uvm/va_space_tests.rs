@@ -726,8 +726,11 @@ impl Backend for Mock {
         }
         Ok(status::OK)
     }
-    fn defer_pageable_migrate(&mut self, to_gpu: bool) {
-        self.log.push(format!("defer_pageable_migrate {to_gpu}"));
+    fn defer_pageable_migrate(&mut self, gpu_va_space: Option<u64>) {
+        self.log.push(match gpu_va_space {
+            Some(token) => format!("defer_pageable_migrate gpu {token:x}"),
+            None => String::from("defer_pageable_migrate cpu"),
+        });
     }
     fn semaphore_pool_release(&mut self, addr: u64, payload: u32) -> Result<NvStatus, Unavailable> {
         Ok(self.step(
@@ -1420,7 +1423,7 @@ fn a_pageable_migrate_needs_the_mm_pageable_access_and_no_range() {
         pageable_migrate(&mut target, &mut mock, &MM_ENV, &mut mig),
         0
     );
-    assert_eq!(mock.taken(), ["defer_pageable_migrate false"]);
+    assert_eq!(mock.taken(), ["defer_pageable_migrate cpu"]);
     // without pageable access (the 580 environment)
     assert_eq!(
         pageable_migrate(&mut target, &mut mock, &ENV, &mut mig),
@@ -1459,15 +1462,15 @@ fn a_pageable_migrate_needs_the_mm_pageable_access_and_no_range() {
         pageable_migrate(&mut target, &mut mock, &MM_ENV, &mut mig),
         0
     );
-    assert_eq!(mock.taken(), ["defer_pageable_migrate false"]);
-    // to a GPU with a VA space: the kernel side again, told that the destination is a GPU
+    assert_eq!(mock.taken(), ["defer_pageable_migrate cpu"]);
+    // to a GPU with a VA space: the kernel side again, told which GPU VA space the pages go to (HMM H4f-2)
     register_gpu_a(&mut target, &mut mock);
     mig[16..32].copy_from_slice(&UUID_A);
     assert_eq!(
         pageable_migrate(&mut target, &mut mock, &MM_ENV, &mut mig),
         0
     );
-    assert_eq!(mock.taken(), ["defer_pageable_migrate true"]);
+    assert_eq!(mock.taken(), ["defer_pageable_migrate gpu 101"]);
     mig[16..32].copy_from_slice(&CPU_UUID);
     // the mm released: no HMM any more
     target.mm_shutdown(&mut mock).unwrap();
@@ -1547,7 +1550,7 @@ fn a_pageable_migrate_to_a_gpu_without_pageable_migrations_goes_to_the_cpu() {
         pageable_migrate(&mut target, &mut mock, &MM_ENV, &mut mig),
         0
     );
-    assert_eq!(mock.taken(), ["defer_pageable_migrate false"]);
+    assert_eq!(mock.taken(), ["defer_pageable_migrate cpu"]);
 }
 
 /// nvidia_rs (HMM H3): a page deferred to the pageable-fault service, then covered by a 2 MiB external range before the
