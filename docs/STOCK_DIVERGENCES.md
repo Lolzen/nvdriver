@@ -1059,7 +1059,9 @@ a new entry starts at SD-26.
      `hmm_make_resident_cpu` fallbacks (`uvm_hmm.c:3343-3351`, `:3401-3411`), but without a GPU mapping: the GPU maps
      it at its first fault there. A page that moved but whose GPU PTE could not be written (its table missing) ends
      the call with `NV_ERR_NO_MEMORY`, the page in video memory, as stock's `block_migrate_add_mappings` failure
-     (`uvm_migrate.c:152-197`). The CPU fallback covers more pages than stock's:
+     (`uvm_migrate.c:152-197`); one whose PTE was written but whose TLB invalidate was not confirmed ends it with
+     `NV_ERR_RC_ERROR`, as stock's when its mapping's push fails, the PTE retired once an invalidate is confirmed, as
+     a fault's. The CPU fallback covers more pages than stock's:
      - a page that `uvm_hmm_must_use_sysmem` keeps in system memory (not anonymous, for example a readable
        file-backed mapping; COW-shared after `fork()`; `VM_IO`, `VM_PFNMAP`, `VM_MIXEDMAP`, hugetlb or DAX), as
        stock's;
@@ -1072,9 +1074,12 @@ a new entry starts at SD-26.
      - a page without a device page for it (no device memory set up for the GPU, none free, or the RM API lock busy
        for a new 2 MiB root on the last try): stock's `uvm_va_block_populate_pages_gpu` fails the call instead; a
        page on the destination GPU already stays there;
-     - the pages not reached once the GPU VA space's page tree went, or the GPU stopped servicing pageable faults,
-       since the ioctl's checks (`nv_rs_uvm_hmm_migrated_check`, before each page is copied): the call stops there
-       with `NV_OK`, the pages before it moved; stock's VA space lock keeps the GPU VA space for the whole call;
+     - the pages not reached once the GPU VA space's page tree went since the ioctl's checks, was unregistered (a tree
+       whose teardown invalidate failed stays until a later one succeeds, and takes no new mapping), or was replaced
+       by a new registration (a tree of another creation generation, even at the same root address), or once the GPU
+       stopped servicing pageable faults (`nv_rs_uvm_hmm_migrated_check`, before each page and again under the locks
+       before it is copied): the call stops there with `NV_OK`, the pages before it moved, none after it made resident
+       on the CPU; stock's VA space lock keeps the GPU VA space for the whole call;
      - the pages not reached once the entry gate is closing for system sleep (SD-39): the call stops with `NV_OK`
        rather than hold the closer past its 12 s. A fatal signal ends it with `NV_ERR_BUSY_RETRY`, and the VA space's
        mm file closing with `NV_ERR_INVALID_ADDRESS`; stock checks neither, and moves up to 2 MiB per step.
@@ -1084,7 +1089,12 @@ a new entry starts at SD-26.
      The semaphore of an asynchronous call is released after the last page, as stock's after its migration. With
      migration off, or for a VA space initialized with `UVM_INIT_FLAGS_DISABLE_PAGEABLE_MIGRATIONS`, the destination
      is the CPU, as stock's with `pageable.migrations_enabled` false (`uvm_migrate.c:984-987`, `:992-995`); such a VA
-     space's GPU faults also leave its pages in system memory (`uvm_hmm_must_use_sysmem`). No `AccessedBy` GPU is
+     space's GPU faults also leave its pages in system memory (`uvm_hmm_must_use_sysmem`). That is stock's default:
+     `uvm_disable_sam_migration` is true (`uvm_va_space.c:50`, 615.71.09 to 621.73.03), and `uvm_hmm_migration` is
+     off by default. Observed on the 615.71.09 stock driver (`nvdiag` 26 and 27, `/proc/self/pagemap` after each
+     step): by default 16 MiB of `mmap()` memory stays in system memory after GPU writes, a prefetch to the GPU and a
+     prefetch of untouched memory to the GPU (all 4096 pages); with `uvm_disable_sam_migration=0` all 4096 pages are
+     device-private after each of them, and in system memory again after a prefetch to the CPU. No `AccessedBy` GPU is
      mapped after the migration (`uvm_va_block_add_mappings_after_migration`): nvidia_rs keeps no HMM policy.
   2. The CPU side populates each VMA as `uvm_populate_pageable_vma` does (`handle_mm_fault`, then
      `get_user_pages_remote`), so a failed page gives that function's status (for example `NV_ERR_NO_MEMORY`) where
@@ -1103,7 +1113,8 @@ a new entry starts at SD-26.
 - **Suspect it when:** `cudaMemPrefetchAsync` of `malloc()` memory to a GPU is slow (a page at a time) or leaves
   pages in system memory under contention with `uvm_hmm_migration=1`, or a waiter on its semaphore expects pages on
   the GPU that stayed in system memory (success, or a released semaphore, does not prove GPU residency); a prefetch
-  returns `NV_OK` early around a system sleep or a GPU VA space's removal; a prefetch to the CPU
+  returns `NV_OK` early around a system sleep or a GPU VA space's removal or replacement, or `NV_ERR_RC_ERROR` after a
+  TLB invalidate that timed out; a prefetch to the CPU
   returns `NV_ERR_NO_MEMORY` where stock returns `NV_ERR_INVALID_ADDRESS`; a prefetch races a `cudaFree` of its
   semaphore's pool or a mapping over the same span.
 - **Code:** `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_hmm_migrate_api`, `nv_rs_uvm_hmm_migrate_gpu_range`,
