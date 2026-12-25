@@ -11719,31 +11719,33 @@ impl LiveEnginePool {
     /// `nvUvmInterfaceOwnPageFaultIntr` for `gpu_id` (`kgmmuChangeReplayableFaultOwnership_GV100`,
     /// `kern_gmmu_gv100.c:84-104`): while stock nvidia-uvm.ko owns the interrupt (`own`), the poll worker leaves
     /// this GPU's ring to it; when it gives it back, nvidia_rs services the ring again from the hardware GET
-    /// ([`ReplayableFaultRing::resync`]), as RM takes the interrupt back. Other GPUs' rings go on either way. Caller
-    /// holds the RM API node lock.
+    /// ([`ReplayableFaultRing::resync`]), as RM takes the interrupt back. Other GPUs' rings go on either way. A take
+    /// is refused, and the ring stays nvidia_rs's, when the GET nvidia_rs owes cannot be written
+    /// ([`ReplayableFaultRing::hand_over`]) or no ownership slot is free. Caller holds the RM API node lock.
     pub fn set_fault_intr_owner(&mut self, gpu_id: u32, own: bool) -> Result<(), NvStatus> {
-        if !UVM_FAULT_INTR_OWNERS.set(gpu_id, own)? {
+        if own == UVM_FAULT_INTR_OWNERS.owns(gpu_id) {
             return Ok(());
         }
-        let Some(eng) = self.by_gpu_mut(gpu_id) else {
-            return Ok(());
-        };
-        if !eng.fault_ring.enabled {
-            return Ok(());
-        }
-        if !eng.pci.is_null() {
-            let mut io = IrqCheckedIo(eng.pci, None);
-            if own {
-                // stock starts from the hardware GET: the GET and a replay nvidia_rs owes are written first, an owed
-                // global cancel waits for the give-back
-                eng.fault_ring.hand_over(&mut io);
-            } else {
-                // a GPU that does not answer BAR0 keeps the resync owed (`needs_resync`): each pass retries it before
-                // servicing, which is why the ring counts as serviced at once
-                let _ = eng.fault_ring.resync(&mut io);
+        let ring = self.by_gpu_mut(gpu_id).filter(|eng| eng.fault_ring.enabled);
+        if own {
+            if let Some(eng) = ring
+                && !eng.pci.is_null()
+            {
+                // stock starts from the hardware GET, read after the take: the GET and a replay nvidia_rs owes are
+                // written first, an owed global cancel waits for the give-back
+                eng.fault_ring.hand_over(&mut IrqCheckedIo(eng.pci, None))?;
             }
+        } else if let Some(eng) = ring
+            && !eng.pci.is_null()
+        {
+            // a GPU that does not answer BAR0 keeps the resync owed (`needs_resync`): each pass retries it before
+            // servicing, which is why the ring counts as serviced at once
+            let _ = eng.fault_ring.resync(&mut IrqCheckedIo(eng.pci, None));
         }
-        serviced_fault_ring(!own);
+        UVM_FAULT_INTR_OWNERS.set(gpu_id, own)?;
+        if self.by_gpu(gpu_id).is_some_and(|eng| eng.fault_ring.enabled) {
+            serviced_fault_ring(!own);
+        }
         Ok(())
     }
 
@@ -28499,6 +28501,35 @@ mod tests {
         // a second give-back changes nothing
         pool.set_fault_intr_owner(GPU, false).unwrap();
         assert!(pool.any_fault_buffer_enabled());
+    }
+
+    /// A take while the GET nvidia_rs owes cannot be written is refused: stock would start at a slot whose `VALID`
+    /// was cleared here and spin on it. The ring stays nvidia_rs's, and the next take, with the write going through,
+    /// hands it over.
+    #[test]
+    fn a_take_is_refused_while_the_owed_get_cannot_be_written() {
+        let mock = MockPraminGuard::install();
+        const GPU: u32 = 0x0000_0e47;
+        let mut ring = [[0u32; 8]; 8];
+        let mut pool = LiveEnginePool::new();
+        install_replayable_fault_ring(&mut pool.engines[0], GPU, mock.pci(), &mut ring);
+        let fault_ring = &mut pool.engines[0].fault_ring;
+        fault_ring.cached_get = 3;
+        fault_ring.pending_get_sync = true;
+        let get = u64::from(nv_rs_core::uvm::replayable_faults::FAULT_BUFFER_GET);
+        mock.with(|m| m.fail_reg_writes.push(get));
+
+        assert!(pool.set_fault_intr_owner(GPU, true).is_err());
+        assert!(pool.gpu_fault_buffer_enabled(GPU), "the ring stays nvidia_rs's");
+        assert!(pool.engines[0].fault_ring.pending_get_sync);
+
+        mock.with(|m| m.fail_reg_writes.clear());
+        pool.set_fault_intr_owner(GPU, true).unwrap();
+        assert!(!pool.gpu_fault_buffer_enabled(GPU));
+        assert!(!pool.engines[0].fault_ring.pending_get_sync);
+        assert_eq!(pool.engines[0].fault_ring.hw_get, 3);
+        pool.set_fault_intr_owner(GPU, false).unwrap();
+        assert!(pool.gpu_fault_buffer_enabled(GPU));
     }
 
     /// Every GPU the UVM interface can register gets an ownership slot; one take more is refused, not ignored.

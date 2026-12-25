@@ -1028,18 +1028,26 @@ impl ReplayableFaultRing {
     /// cancel still owed is not issued: `REPLAY_CANCEL_GLOBAL` names no PDB and no address, so at the take it could
     /// cancel faults the other servicer has to answer. It waits for [`Self::resync`], which turns it into a replay;
     /// its identities stay queued for RC recovery, and its faults stay stalled until the replay or the other
-    /// servicer's next one. Whatever cannot be written (BAR0 does not answer) is settled by [`Self::resync`] as well.
-    /// While an earlier give-back is still unsettled ([`Self::needs_resync`]) nothing is done: the GET and the replay
-    /// owed are from before that earlier hand-over, and the other servicer may have moved GET since.
-    pub fn hand_over(&mut self, io: &mut impl RegisterIo) {
+    /// servicer's next one. A replay that cannot be issued stays owed. While an earlier give-back is still unsettled
+    /// ([`Self::needs_resync`]) nothing is done: the GET and the replay owed are from before that earlier hand-over,
+    /// and the other servicer may have moved GET since.
+    ///
+    /// Fails, with the ring still this servicer's, when the owed GET cannot be written: stock nvidia-uvm.ko reads GET
+    /// after the take (`fault_buffer_reinit_replayable_faults`, `uvm_gpu_replayable_faults.c:218`) and its fetch spins
+    /// on an entry that is not valid (`fetch_fault_buffer_entries`, `:877`), so it would wait forever at a slot whose
+    /// `VALID` was cleared here. The caller refuses the take then, which stock handles
+    /// (`uvm_gpu_replayable_faults.c:188-193`).
+    pub fn hand_over(&mut self, io: &mut impl RegisterIo) -> Result<(), NvStatus> {
         if !self.enabled || self.max_entries == 0 || self.needs_resync {
-            return;
+            return Ok(());
         }
-        if self.pending_get_sync && self.write_get(io, self.cached_get).is_ok() {
+        if self.pending_get_sync {
+            self.write_get(io, self.cached_get)?;
             self.pending_get_sync = false;
             self.hw_get = self.cached_get;
         }
         let _ = self.issue_pending_replay(io);
+        Ok(())
     }
 
     /// Takes the ring back after another servicer had it (stock nvidia-uvm.ko between
@@ -3023,7 +3031,7 @@ mod tests {
         ring_state.hw_get = 0;
         ring_state.pending_get_sync = true;
         let owed = ring_state;
-        ring_state.hand_over(&mut gpu);
+        assert_eq!(ring_state.hand_over(&mut gpu), Ok(()));
         assert_eq!((gpu.inner.get, ring_state.hw_get), (2, 2));
         assert!(!ring_state.pending_get_sync);
 
@@ -3032,7 +3040,10 @@ mod tests {
             gpu.inner.get = 0;
             gpu.inner.put = 4;
             gpu.fail_get_writes = true;
-            ring_state.hand_over(&mut gpu);
+            assert!(
+                ring_state.hand_over(&mut gpu).is_err(),
+                "the take is refused"
+            );
             assert!(ring_state.pending_get_sync);
             gpu.fail_get_writes = false;
             gpu.inner.get = moved_to;
@@ -3084,7 +3095,7 @@ mod tests {
         let mut ring_state = ring_with_an_owed_cancel(&mut gpu, &mut buf);
 
         gpu.inner.writes.clear();
-        ring_state.hand_over(&mut gpu);
+        assert_eq!(ring_state.hand_over(&mut gpu), Ok(()));
         assert_eq!(cancels(&gpu), 0);
         assert!(ring_state.pending_cancel_global);
         assert!(!ring_state.has_ready_cancelled());
@@ -3123,7 +3134,7 @@ mod tests {
         let replays = ring_state.total_replays;
 
         gpu.inner.writes.clear();
-        ring_state.hand_over(&mut gpu);
+        assert_eq!(ring_state.hand_over(&mut gpu), Ok(()));
         assert_eq!(ring_state.total_replays, replays + 1);
         assert!(!ring_state.pending_replay_start);
         assert_eq!(cancels(&gpu), 0);
@@ -3136,13 +3147,18 @@ mod tests {
         stalled.record_pending_replay_pdb(None, true);
         stalled.pending_replay_start = true;
         gpu.inner.inv_status = 0x0000_8000;
-        stalled.hand_over(&mut gpu);
+        assert_eq!(
+            stalled.hand_over(&mut gpu),
+            Ok(()),
+            "only an owed GET refuses the take"
+        );
         assert!(stalled.pending_replay_start && stalled.pending_cancel_global);
     }
 
     /// A second take while the first give-back is still unsettled writes no GET and issues no cancel: both are from
     /// before the first hand-over. The give-back that then succeeds takes the GET stock moved to, and the owed cancel
-    /// becomes a replay.
+    /// becomes a replay. (The kernel refuses a first take whose GET write fails, so a GET is not owed across a
+    /// hand-over there; the ring keeps the guard on its own.)
     #[test]
     fn a_take_before_the_give_back_settled_issues_nothing_owed() {
         let mut gpu = FlakyCursorGpu::new();
@@ -3156,7 +3172,7 @@ mod tests {
 
         gpu.fail_get_writes = true;
         gpu.inner.inv_status = 0x0000_8000;
-        ring_state.hand_over(&mut gpu);
+        assert!(ring_state.hand_over(&mut gpu).is_err());
         assert!(ring_state.pending_get_sync && ring_state.pending_cancel_global);
         // stock serviced the ring up to 3; the give-back cannot read PUT
         gpu.fail_get_writes = false;
@@ -3168,7 +3184,7 @@ mod tests {
         assert!(ring_state.needs_resync);
 
         gpu.inner.writes.clear();
-        ring_state.hand_over(&mut gpu);
+        assert_eq!(ring_state.hand_over(&mut gpu), Ok(()));
         assert_eq!(gpu.inner.get, 3, "GET is not moved back");
         assert_eq!(cancels(&gpu), 0);
         assert!(ring_state.pending_get_sync && ring_state.pending_cancel_global);
