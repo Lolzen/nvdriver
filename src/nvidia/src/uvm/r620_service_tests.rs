@@ -2436,9 +2436,10 @@ fn a_duplicate_prefetch_of_a_deferred_fault_counts_as_invalid() {
     assert_eq!(h.st.max_batch_size, 4);
     h.gpu.hmm = Some(DeferredPages::EMPTY);
     let addr = 0x7f12_3456_7000;
-    h.gpu.fault(pending(1, KNOWN, addr, READ), 0);
-    // one prefetch of three instances from another uTLB (one of the read's would merge into it): 3 * 3 > 2 * 4
-    for id in 2..5 {
+    // one prefetch of three instances, then the read on another uTLB: a prefetch fetched after the read would be
+    // merged into it (`fetch_fault_buffer_try_merge_entry`), the read is not merged into a less intrusive fault; it
+    // sorts first, so the prefetch is its duplicate. 3 * 3 > 2 * 4
+    for id in 1..4 {
         h.gpu.fault(
             Pending {
                 gpc: 1,
@@ -2447,6 +2448,7 @@ fn a_duplicate_prefetch_of_a_deferred_fault_counts_as_invalid() {
             0,
         );
     }
+    h.gpu.fault(pending(4, KNOWN, addr, READ), 0);
     assert!(h.pass().result.is_ok());
     assert_eq!(h.st.stats.prefetch_disables, 1);
     assert!(!h.st.prefetch_enabled);
