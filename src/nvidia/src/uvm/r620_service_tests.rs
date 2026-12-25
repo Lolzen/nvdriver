@@ -2437,9 +2437,15 @@ fn a_duplicate_prefetch_of_a_deferred_fault_counts_as_invalid() {
     h.gpu.hmm = Some(DeferredPages::EMPTY);
     let addr = 0x7f12_3456_7000;
     h.gpu.fault(pending(1, KNOWN, addr, READ), 0);
-    // one prefetch of three instances: 3 * 3 > 2 * max_batch_size
+    // one prefetch of three instances from another uTLB (one of the read's would merge into it): 3 * 3 > 2 * 4
     for id in 2..5 {
-        h.gpu.fault(pending(id, KNOWN, addr, PREFETCH), 0);
+        h.gpu.fault(
+            Pending {
+                gpc: 1,
+                ..pending(id, KNOWN, addr, PREFETCH)
+            },
+            0,
+        );
     }
     assert!(h.pass().result.is_ok());
     assert_eq!(h.st.stats.prefetch_disables, 1);
