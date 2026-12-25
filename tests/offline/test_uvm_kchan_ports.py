@@ -2,8 +2,8 @@
 (ga10x_adapter.c) are two tables of the same size: a port without a mutex takes no push, and a mutex without a port is
 never taken."""
 import re
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -23,7 +23,7 @@ def rust_ports_sized_by_max_gpus():
 
 def c_mutexes():
     text = (ROOT / "kernel-open/nvidia/ga10x_adapter.c").read_text()
-    table = re.search(r"static struct mutex \*const nv_rs_uvm_kchan_mutex\[\] = \{(.*?)\};", text, re.S)
+    table = re.search(r"static struct mutex \*const nv_rs_uvm_kchan_mutex\[\] = \{(.*?)\};", text, re.DOTALL)
     if table is None:
         raise AssertionError("nv_rs_uvm_kchan_mutex[] not found in ga10x_adapter.c")
     entries = re.findall(r"&(nv_rs_uvm_kchan_mutex\d+)", table.group(1))
