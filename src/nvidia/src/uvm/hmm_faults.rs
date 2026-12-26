@@ -18,7 +18,7 @@ pub const DEFERRED_PAGES: usize = 64;
 
 /// Entries one GPU VA space may hold at once: a fault source that keeps faulting on pages HMM cannot resolve (they
 /// are admitted before the HMM pass checks them) leaves the rest of the table to other VA spaces and GPUs. A VA space
-/// at its share makes room from its own answered entries ([`DeferredPages::on_fault`]).
+/// at its share makes room from its own mapped entries ([`DeferredPages::on_fault`]).
 pub const DEFERRED_PAGES_PER_VA_SPACE: usize = DEFERRED_PAGES / 4;
 
 /// One page of one GPU VA space: the GPU, the VA space's name in the instance table (`va_space_key` of its tree's
@@ -44,7 +44,8 @@ pub enum State {
     /// the first service pass without an error in or after which the precise cancel of one of them completed
     /// ([`DeferredPages::cancelled`], [`DeferredPages::pass_ended`]), so every fault on the page, of any engine, is
     /// cancelled; or until a channel of its VA space is released ([`DeferredPages::channel_released`]), its VA space
-    /// goes, or a new page needs the slot and no mapped page can make room ([`DeferredPages::on_fault`]).
+    /// goes, or a new page of another VA space below its share needs the slot and no mapped page can make room
+    /// ([`DeferredPages::on_fault`]).
     Failed,
 }
 
@@ -80,11 +81,9 @@ impl DeferredPages {
             .position(|e| e.is_some_and(|e| e.key == *key))
     }
 
-    /// An answered entry of a page `fits` admits that a new page may take: a mapped one (which no later fault may come
-    /// for) first, else a failed one (its faults then are deferred and resolved again: one more round, not a lost
-    /// cancel).
-    fn answered(&self, fits: impl Fn(&PageKey) -> bool) -> Option<usize> {
-        [State::Mapped, State::Failed].into_iter().find_map(|s| {
+    /// An entry in one of `states`, tried in that order, of a page `fits` admits, that a new page may take.
+    fn taken_over(&self, states: &[State], fits: impl Fn(&PageKey) -> bool) -> Option<usize> {
+        states.iter().find_map(|&s| {
             self.entries
                 .iter()
                 .position(|e| e.is_some_and(|e| e.state == s && fits(&e.key)))
@@ -99,10 +98,12 @@ impl DeferredPages {
     ///   on the page in the pass, must find the same answer to reach its cancel. The entry goes at the end of the pass
     ///   in which a cancel completed ([`Self::cancelled`], [`Self::pass_ended`]);
     /// - otherwise [`Serviced::Deferred`], the page queued (once; a write fault on a page queued for a read makes it a
-    ///   write) in a free entry or, with every entry taken, an answered one ([`Self::answered`]). A VA space that holds
-    ///   [`DEFERRED_PAGES_PER_VA_SPACE`] entries already takes only one of its own answered entries, so mapped answers
-    ///   no fault came back for do not keep its new pages from HMM. Without such an entry the page is not queued now
-    ///   and its next fault, after the replay, tries again.
+    ///   write) in a free entry or, with every entry taken, an answered one: a mapped one (which no later fault may come
+    ///   for) first, else a failed one (its faults then are deferred and resolved again: one more round, not a lost
+    ///   cancel). A VA space that holds [`DEFERRED_PAGES_PER_VA_SPACE`] entries already takes only one of its own
+    ///   mapped entries, so mapped answers no fault came back for do not keep its new pages from HMM, and its failed
+    ///   answers stay for the cancels of their faults, which a precise cancel refetches in the same pass. Without such
+    ///   an entry the page is not queued now and its next fault, after the replay, tries again.
     pub fn on_fault(&mut self, key: PageKey, write: bool) -> Serviced {
         if let Some(i) = self.find(&key) {
             if let Some(e) = self.entries[i].as_mut() {
@@ -133,12 +134,12 @@ impl DeferredPages {
             .filter(|e| same_space(&e.key))
             .count();
         let free = if held >= DEFERRED_PAGES_PER_VA_SPACE {
-            self.answered(same_space)
+            self.taken_over(&[State::Mapped], same_space)
         } else {
             self.entries
                 .iter()
                 .position(|e| e.is_none())
-                .or_else(|| self.answered(|_| true))
+                .or_else(|| self.taken_over(&[State::Mapped, State::Failed], |_| true))
         };
         if let Some(slot) = free.map(|i| &mut self.entries[i]) {
             *slot = Some(Entry {

@@ -186,10 +186,11 @@ fn a_released_channel_takes_the_failed_pages_of_its_va_space() {
     assert_eq!(d.on_fault(K, false), Serviced::Deferred);
 }
 
-/// A VA space at its share makes room from its own answered pages, a mapped one first, so answers no fault came
-/// back for do not keep its new pages from HMM; another VA space's answered page does not make room for it.
+/// A VA space at its share makes room from its own mapped pages, so answers no fault came back for do not keep its
+/// new pages from HMM; its failed pages stay for their cancels, and another VA space's mapped page does not make room
+/// for it.
 #[test]
-fn a_va_space_at_its_share_replaces_its_own_answered_pages() {
+fn a_va_space_at_its_share_replaces_its_own_mapped_pages() {
     let mut d = DeferredPages::EMPTY;
     let page = |i: u64| PageKey { page: i << 12, ..K };
     let share = DEFERRED_PAGES_PER_VA_SPACE as u64;
@@ -213,12 +214,13 @@ fn a_va_space_at_its_share_replaces_its_own_answered_pages() {
     assert_eq!(d.state(&other), Some(State::Mapped));
     assert_eq!(failed(&d), DEFERRED_PAGES_PER_VA_SPACE - 1);
     assert_eq!(d.on_fault(page(101), false), Serviced::Deferred);
+    assert_eq!(d.state(&page(101)), None, "not in place of a failed one");
+    assert_eq!(failed(&d), DEFERRED_PAGES_PER_VA_SPACE - 1);
+    // once a cancel's pass released a failed page, the share has room again
+    d.cancelled(page(1));
+    d.pass_ended(K.gpu);
+    assert_eq!(d.on_fault(page(101), false), Serviced::Deferred);
     assert_eq!(d.state(&page(101)), Some(State::Queued));
-    assert_eq!(
-        failed(&d),
-        DEFERRED_PAGES_PER_VA_SPACE - 2,
-        "then a failed one"
-    );
     assert_eq!(d.state(&other), Some(State::Mapped));
 }
 

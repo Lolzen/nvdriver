@@ -624,17 +624,10 @@ pub const PATHS: &[Path] = &[
         ],
     },
     Path {
-        name: "fault poll worker, R620 pass without the RM API node lock (nv_rs_uvm_service_r620: nv_rs_uvm_lock only \
-               tried, then uvm_r620::poll_without_rm_lock under the fault service mutex, #2071 step 2b)",
+        name: "fault poll worker, R620 pass without the RM API node lock or nv_rs_uvm_lock (nv_rs_uvm_service_r620 -> \
+               uvm_r620::poll_without_rm_lock under the fault service mutex, #2071 step 2c)",
         servicer: false,
-        steps: &[
-            TryTake(Uvm),
-            Take(FaultService),
-            Push,
-            Push,
-            Drop(FaultService),
-            Drop(Uvm),
-        ],
+        steps: &[Take(FaultService), Push, Push, Drop(FaultService)],
     },
     // ---- managed plan S7: hardware fault-buffer interrupt delivery (`uvm_r620_fault_irq=1`) ----
     Path {
