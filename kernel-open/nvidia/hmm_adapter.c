@@ -1149,9 +1149,10 @@ u64 nv_rs_hmm_devmem_hmm_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset)
  * mapping is not touched: callers evict once that GPU VA space is stopped. The source page is locked here, so the RM
  * API lock is only tried, unless the caller holds it (`rm_locked`, GPU removal). 0, or -EBUSY to try again (stock
  * NV_ERR_BUSY_RETRY whenever the page did not move), or -ENOMEM (stock NV_ERR_NO_MEMORY: tried again as well; also
- * without a record for a copy that may not be confirmed, so the copy is not submitted), or -EIO for a failed copy, or
- * -ENODEV for a GPU that went. A copy the GPU may still complete keeps its page (nv_rs_hmm_keep) and is tried again
- * with a new one. */
+ * without a record for a copy that may not be confirmed, so the copy is not submitted), or -EIO for a copy the channel
+ * refused (no ready channel: every later copy on it fails the same way), -EINVAL for a copy that failed on its own (its
+ * push could not be written), or -ENODEV for a GPU that went. A copy the GPU may still complete keeps its page
+ * (nv_rs_hmm_keep) and is tried again with a new one. */
 static int nv_rs_hmm_devmem_evict_page(struct nv_rs_hmm_devmem *devmem, u64 offset, bool rm_locked)
 {
     unsigned long src = 0, dst = 0;
@@ -1227,7 +1228,7 @@ static int nv_rs_hmm_devmem_evict_page(struct nv_rs_hmm_devmem *devmem, u64 offs
         unlock_page(dpage);
         put_page(dpage);
         migrate_device_finalize(&src, &dst, 1);
-        return err == -ENODEV ? -ENODEV : -EIO;
+        return err == -ENODEV || err == -EIO ? err : -EINVAL;
     }
     dst = migrate_pfn(page_to_pfn(dpage));
     migrate_device_pages(&src, &dst, 1);
@@ -1239,15 +1240,17 @@ finalize:
 /* uvm_hmm_unregister_gpu's scan (uvm_hmm.c:340-368): every used device page that `evictable` takes (called with
  * nv_rs_hmm_lock held, so the page's block, its zone_device_data, cannot go meanwhile; the page's hmm pfn tells it
  * which) goes back to system memory. Racy like stock's: a page freed or reused meanwhile is skipped or found again
- * next time. Returns how many pages taken could not be evicted now and may be later: none of a GPU that went, and
- * after a failed copy the pass copies no further page (they are counted). `rm_locked`: the caller holds the RM API
- * node lock (GPU removal). Sleeps; called without nv_rs_hmm_lock and mmap_lock. */
+ * next time. Returns how many pages taken could not be evicted now and may be later: none of a GPU that went; after
+ * a copy the channel refused the pass copies no further page, as each would fail the same way, and counts them
+ * untried, while a copy that failed on its own leaves only its page and the pass goes on; 1, with no page scanned,
+ * when the scan's arrays cannot be allocated. `rm_locked`: the caller holds the RM API node lock (GPU removal).
+ * Sleeps; called without nv_rs_hmm_lock and mmap_lock. */
 u32 nv_rs_hmm_devmem_evict(struct nv_rs_hmm_devmem *devmem, bool (*evictable)(void *block, u64 hmm_pfn, void *ctx),
                            void *ctx, bool rm_locked)
 {
     struct nv_rs_hmm_root *root;
     u32 count = 0, n_roots = 0, n, i, j, left = 0;
-    bool copy_failed = false;
+    bool channel_stopped = false;
     u64 *roots, *pages;
     unsigned long flags, bit;
     int err;
@@ -1295,10 +1298,11 @@ u32 nv_rs_hmm_devmem_evict(struct nv_rs_hmm_devmem *devmem, bool (*evictable)(vo
         spin_unlock_irqrestore(&devmem->lock, flags);
         nv_rs_hmm_unlock();
         for (j = 0; j < n; j++) {
-            /* after a failed copy the rest of this pass is not copied (left, and tried again by the caller) */
-            err = copy_failed ? -EIO : nv_rs_hmm_devmem_evict_page(devmem, pages[j], rm_locked);
+            /* once the channel refused a copy the rest of this pass is not copied (left, and tried again by the
+             * caller); a copy that failed on its own stops only its page */
+            err = channel_stopped ? -EIO : nv_rs_hmm_devmem_evict_page(devmem, pages[j], rm_locked);
             if (err == -EIO)
-                copy_failed = true;
+                channel_stopped = true;
             if (err && err != -ENODEV)
                 left++;
         }

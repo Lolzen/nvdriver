@@ -1179,20 +1179,21 @@ a new entry starts at SD-26.
   always torn down first, so every page moves in the end.
 - **nvidia_rs:** the same eviction runs at the VA space's end (`nv_rs_uvm_hmm_evict`) and at GA10x end, at removal and
   before a suspend's teardown, while the GPU can still copy (`nv_rs_uvm_hmm_gpu_evict`). Only a copied page is
-  installed: a page whose copy fails keeps its data in video memory and is tried again (after a failed copy the eviction
-  pass copies no further page, and the next pass tries them again), and a page of a GPU that went is not evicted. A CPU
-  access to such a page then fails with SIGBUS (`nv_rs_hmm_devmem_migrate_to_ram`), so no zeroed page ever stands in for
-  data that a prefetch or migration had moved to the GPU. Two further differences remain. A device page whose address
-  some block still has a PTE, a held page or a stale page at (a GPU PTE clear or TLB invalidate that was not confirmed)
-  is skipped, and the others are retried up to `NV_RS_UVM_HMM_EVICT_TRIES` times rather than without end. A page left at
-  the VA space's end stays in video memory, unlinked, until a CPU access migrates it back or its GPU goes. A page left
-  when its GPU goes stays device-private on a retired range (`nv_rs_hmm_devmem_dead`), and its next CPU access fails
-  with SIGBUS. The video memory roots under such pages stay reserved in the RM allocator while the GPU's stop is not
-  confirmed (its DMA quarantined after `ga10x::end`), so no later allocation is placed where the GPU may still write;
-  once it is confirmed they go back with the next release of empty roots. Every device page pins the module while it
-  exists (`rmmod` reports it in use), so a page an eviction left or such a copy still reads never reaches unloaded code;
-  a CPU access to a page such a copy still reads fails with SIGBUS until the stop is confirmed, rather than faulting
-  again.
+  installed: a page whose copy fails keeps its data in video memory and is tried again (after a copy the channel
+  refused, with no ready channel, the eviction pass copies no further page and the next pass tries them again; a copy
+  that failed on its own leaves only its page, and the pass goes on), and a page of a GPU that went is not evicted. A
+  CPU access to such a page then fails with SIGBUS (`nv_rs_hmm_devmem_migrate_to_ram`), so no zeroed page ever stands in
+  for data that a prefetch or migration had moved to the GPU. Two further differences remain. A device page whose
+  address some block still has a PTE, a held page or a stale page at (a GPU PTE clear or TLB invalidate that was not
+  confirmed) is skipped, and the others are retried up to `NV_RS_UVM_HMM_EVICT_TRIES` times rather than without end. A
+  page left at the VA space's end stays in video memory, unlinked, until a CPU access migrates it back; when its GPU
+  goes it is not evicted (no block holds it), and its data is lost. A page left when its GPU goes stays device-private
+  on a retired range (`nv_rs_hmm_devmem_dead`), and its next CPU access fails with SIGBUS. The video memory roots under
+  such pages stay reserved in the RM allocator while the GPU's stop is not confirmed (its DMA quarantined after
+  `ga10x::end`), so no later allocation is placed where the GPU may still write; once it is confirmed they go back with
+  the next release of empty roots. Every device page pins the module while it exists (`rmmod` reports it in use), so a
+  page an eviction left or such a copy still reads never reaches unloaded code; a CPU access to a page such a copy still
+  reads fails with SIGBUS until the stop is confirmed, rather than faulting again.
 - **Why:** moving such a page makes the kernel invalidate its CPU mapping, and that invalidation waits until the GPU's
   TLB invalidate is confirmed or its DMA is confirmed stopped (`nv_rs_uvm_hmm_invalidate`). The eviction holds
   `nv_rs_uvm_lock`, and at GPU removal the RM API node lock, which that confirmation (`nv_rs_uvm_hmm_gpu_quiesced`)
@@ -1205,13 +1206,16 @@ a new entry starts at SD-26.
   (`uvm_hmm_migration=1`), a process gets SIGBUS on memory it had prefetched or migrated to a GPU, or the log has
   "device pages could not go back to system memory" or "goes with ... device pages not moved back". The first is logged
   at a VA space's end (`nv_rs_uvm_hmm_evict`), the second at a GPU's removal and before a suspend's teardown
-  (`nv_rs_uvm_hmm_gpu_evict`). Each counts only the pages whose eviction was tried and failed: a page whose address is
-  busy (an unconfirmed GPU PTE clear or TLB invalidate, which logs its own mapping error without a page count) and, at a
-  GPU's removal, a page no block holds any more (its VA space ended without it) are left without being counted, so the
-  log can stay silent about them. There is no check before a suspend or a removal: the eviction runs inside the
-  teardown, which goes on whatever it leaves. A page left at a VA space's end goes back when a CPU access copies it to
-  system memory, or with its GPU; a page left at a GPU's removal keeps its video memory root and module reference until
-  the process unmaps it or exits, and a new boot of the GPU brings its fault service back, not those pages.
+  (`nv_rs_uvm_hmm_gpu_evict`). Neither is an exact count of failed copies: it counts the pages the last pass took and
+  did not move, including those it did not try once the channel refused a copy, and is 1 with no page scanned when the
+  pass could not allocate its arrays; and it leaves out a page whose address is busy (an unconfirmed GPU PTE clear or
+  TLB invalidate, which logs its own mapping error without a page count) and, at a GPU's removal, a page no block holds
+  any more (its VA space ended without it), so the log can stay silent about them. There is no check before a suspend or
+  a removal: the eviction runs inside the teardown, which goes on whatever it leaves. A page left at a VA space's end
+  goes back to system memory when a CPU access copies it while its GPU is there; once its GPU is removed it is not
+  evicted, its next CPU access fails with SIGBUS, and its data is lost. A page left at a GPU's removal fails the same
+  way and keeps its video memory root and module reference until the process unmaps it or exits; a new boot of the GPU
+  brings its fault service back, not those pages.
 - **Code:** `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_hmm_evict`, `nv_rs_uvm_hmm_gpu_evict`,
   `nv_rs_uvm_hmm_page_busy`, `NV_RS_UVM_HMM_EVICT_TRIES`, comment `stock divergence SD-114`);
   `kernel-open/nvidia/hmm_adapter.c` (`nv_rs_hmm_devmem_migrate_to_ram`, `nv_rs_hmm_devmem_evict_page`,
@@ -1280,7 +1284,19 @@ a new entry starts at SD-26.
      ends the call
      with `NV_ERR_RC_ERROR`, or `NV_ERR_TIMEOUT` when it timed out, the page in system memory and the semaphore of an
      asynchronous call not released; a timeout also withdraws the GPU's pageable fault service (its channel takes no
-     further push until the GPU's next boot builds it again and publishes its fault buffer). Another call that finds
+     further push until the GPU's next boot builds it again and publishes its fault buffer).
+     The channel is the GPU's one UVM kernel channel, which its replayable fault service pushes on too, so a
+     prefetch's timed-out copy ends that GPU's pageable fault service for every VA space, and nothing restores it
+     before that boot. Stock has no push timeout: it waits for the push as long as it takes, a warning printed each
+     time `uvm_spin_loop` returns `NV_ERR_TIMEOUT_RETRY` (`wait_for_entry_with_spin`, `uvm_tracker.c:301-322`;
+     `uvm_common.c:249-279`), and a channel error there is global: `uvm_channel_check_errors`
+     (`uvm_channel.c:2091-2125`) sets the fatal error of the whole module (`uvm_global_set_fatal_error_impl`,
+     `uvm_global.c:420-438`), which every later wait reports and every open and mmap of `/dev/nvidia-uvm` refuses
+     (`uvm.c:143-149`, `:758-767`) until the module is reloaded (its reset, `uvm_global_reset_fatal_error`, is
+     called only by `uvm_channel_test.c`). nvidia_rs narrows that to the one GPU's pageable fault service, with the
+     GPU's next boot as its recovery; stock has no separate channel for prefetch copies either, and none is added
+     here.
+     Another call that finds
      the service withdrawn so, before its next page or under the locks before a copy (`HMM_TARGET_WITHDRAWN` from
      `nv_rs_uvm_hmm_migrated_check`: the fault buffer still published, the channel not ready), ends with
      `NV_ERR_RC_ERROR` as well and does not release its semaphore: its pages not reached have no fault service left
@@ -1289,8 +1305,9 @@ a new entry starts at SD-26.
      (`hmm_migrate_tree` tells a withdrawn service from a missing target, which reports `NV_OK`) and fails at its first
      check; when that withdrawal took the system's last pageable fault service, and with it the VA space's pageable
      access, the ioctl itself returns `NV_ERR_RC_ERROR` for a destination on that GPU
-     (`Backend::pageable_service_withdrawn`, only while the module configuration allows HMM), where any other refusal
-     of pageable access, `uvm_disable_hmm=1` included, stays `NV_ERR_INVALID_ADDRESS`;
+     (`Backend::pageable_service_withdrawn`, only while the module configuration allows HMM:
+     `Environment::pageable_configured`), where any other refusal of pageable access, `uvm_disable_hmm=1` included,
+     stays `NV_ERR_INVALID_ADDRESS`;
      and a withdrawal after the last page's check is caught by one more check under the lock the semaphore release runs
      under, also when the last page was made resident on the CPU at its last try. That check is ordered against the
      withdrawals made under `nv_rs_uvm_lock` (another pageable `UVM_MIGRATE`'s copy); a CPU fault's copy back of a

@@ -326,13 +326,27 @@ int main(void)
         const int script[] = { 0, -EIO, 0, 0 };
         u32 left;
 
-        reset("after a failed copy the pass copies no further page", 3, script, 4);
+        reset("after a copy the channel refused the pass copies no further page", 3, script, 4);
         left = nv_rs_hmm_devmem_evict(&devmem, evict_all, NULL, false);
-        CHECK(left == 2 && copy_calls == 2 && installs == 1, "the pass copied after a failed copy");
+        CHECK(left == 2 && copy_calls == 2 && installs == 1, "the pass copied after the channel refused a copy");
         CHECK(!memcmp(pages[DEV_BASE + 2].data, "CCCCCCCCCCCCCCCC", 16), "a page not copied lost its data");
         left = nv_rs_hmm_devmem_evict(&devmem, evict_all, NULL, false);
         CHECK(!left && installs == 3 && installed[1]->data[0] == 'B' && installed[2]->data[0] == 'C',
               "the next pass does not move both pages with their data");
+    }
+    {
+        const int script[] = { 0, -EINVAL, 0, 0 };
+        u32 left;
+
+        reset("a copy that failed on its own leaves only its page, and the pass goes on", 3, script, 4);
+        left = nv_rs_hmm_devmem_evict(&devmem, evict_all, NULL, false);
+        CHECK(left == 1 && copy_calls == 3 && installs == 2, "the pass stopped at a copy that failed on its own");
+        CHECK(installed[0]->data[0] == 'A' && installed[1]->data[0] == 'C', "a page was installed without its data");
+        CHECK(root.pages[0] == 2 && !memcmp(pages[DEV_BASE + 1].data, "BBBBBBBBBBBBBBBB", 16),
+              "the page whose copy failed left video memory or lost its data");
+        CHECK(!cleared && !dma_mapped, "a page was zeroed or a DMA mapping left");
+        left = nv_rs_hmm_devmem_evict(&devmem, evict_all, NULL, false);
+        CHECK(!left && installs == 3 && installed[2]->data[0] == 'B', "the next pass does not move the kept page");
     }
     {
         reset("a GPU that went is not evicted", 1, NULL, 0);

@@ -23,6 +23,7 @@ const ENV: Environment = Environment::PROPRIETARY_BUILD;
 const MM_ENV: Environment = Environment {
     va_space_mm: true,
     pageable_memory: true,
+    pageable_configured: true,
     ..Environment::PROPRIETARY_BUILD
 };
 const UUID_A: [u8; 16] = [0xa1; 16];
@@ -1491,6 +1492,17 @@ fn a_pageable_migrate_needs_the_mm_pageable_access_and_no_range() {
     assert_eq!(
         pageable_migrate(&mut target, &mut mock, &unserviced, &mut mig),
         status::RC_ERROR.0
+    );
+    assert!(mock.taken().is_empty(), "nothing deferred");
+    // `uvm_disable_hmm=1`: the configuration, not the withdrawal, turned pageable access off
+    let disabled = Environment {
+        pageable_configured: false,
+        ..unserviced
+    };
+    assert_eq!(
+        pageable_migrate(&mut target, &mut mock, &disabled, &mut mig),
+        status::INVALID_ADDRESS.0,
+        "HMM disabled by configuration"
     );
     assert!(mock.taken().is_empty(), "nothing deferred");
     mig[16..32].copy_from_slice(&CPU_UUID);
@@ -11959,7 +11971,7 @@ fn environment_follows_the_stock_module_at_load() {
     }
     // uvm_va_space_mm_enabled_system + uvm_hmm_is_enabled_system_wide
     let hmm = Environment::stock(OPEN_HMM);
-    assert!(hmm.va_space_mm && hmm.pageable_memory);
+    assert!(hmm.va_space_mm && hmm.pageable_memory && hmm.pageable_configured);
     assert_eq!(hmm.cpu_va_bits, 48);
     let no_va_space_mm = Environment::stock(ModuleConfig {
         enable_va_space_mm: false,
@@ -11983,7 +11995,10 @@ fn environment_follows_the_stock_module_at_load() {
         },
     ] {
         let env = Environment::stock(config);
-        assert!(env.va_space_mm && !env.pageable_memory, "{config:?}");
+        assert!(
+            env.va_space_mm && !env.pageable_memory && !env.pageable_configured,
+            "{config:?}"
+        );
     }
 }
 
@@ -12064,6 +12079,8 @@ fn environment_is_limited_to_the_implemented_hmm_steps() {
         pageable_faults: false,
     });
     assert!(mm_only.va_space_mm && !mm_only.pageable_memory);
+    // the configuration still allows it: what is missing is a GPU's pageable fault service
+    assert!(mm_only.pageable_configured);
     // fault service without an mm reaches nothing: pageable access needs the mm
     let faults_only = stock.limited_to(HmmSupport {
         va_space_mm: false,

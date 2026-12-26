@@ -2,9 +2,11 @@
 
 nv_rs_uvm_hmm_migrate, nv_rs_uvm_hmm_migrate_gpu_page, nv_rs_uvm_hmm_migrate_stop, nv_rs_uvm_hmm_migrate_gpu_range and
 nv_rs_uvm_hmm_migrate_api are cut out of kernel-open/nvidia/uvm_node.c with the structs and constants they use, and
-driven through the ioctl's parameter buffer. The model decides what the copy, the PTE map, the destination check and
-the locks answer; each scenario checks the status the ioctl writes, whether the asynchronous semaphore is released,
-and which pages moved, were mapped or were made resident on the CPU (stock divergence SD-172).
+driven through the ioctl's parameter buffer; so are nv_rs_uvm_mm_notifier_ensure and nv_rs_uvm_refuse_pageable, whose
+registration and refusal state stays on one handle across the calls of a scenario. The model decides what the copy, the
+PTE map, the destination check and the locks answer; each scenario checks the status the ioctl writes, whether the
+asynchronous semaphore is released, and which pages moved, were mapped or were made resident on the CPU (stock
+divergence SD-172).
 """
 
 import os
@@ -59,6 +61,8 @@ DEFINES = (
 
 FUNCTIONS = (
     "static u32 nv_rs_uvm_errno_status(",
+    "static void nv_rs_uvm_refuse_pageable(",
+    "static int nv_rs_uvm_mm_notifier_ensure(",
     "static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d",
     "static int nv_rs_uvm_hmm_migrate_gpu_page(",
     "static int nv_rs_uvm_hmm_migrate_stop(",
@@ -82,6 +86,7 @@ typedef uint64_t u64;
 #define PAGE_SIZE (1UL << PAGE_SHIFT)
 #define PAGE_MASK (~(PAGE_SIZE - 1))
 #define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, v) ((x) = (v))
 #define DECLARE_BITMAP(n, bits) unsigned long n[((bits) + 63) / 64]
 #define NV_RS_HMM_MIGRATE_NONE 0
 #define NV_RS_HMM_MIGRATE_COPY 1
@@ -93,8 +98,8 @@ struct mutex { int locked; };
 struct nv_rs_hmm_notifier;
 struct nv_rs_hmm_devmem { int id; };
 struct nv_rs_hmm_migration { int id; };
-/* the two fields of the VA-space file these functions read */
-struct nv_rs_uvm_handle { void *state; bool mm_alive; bool pageable_refused; };
+/* the fields of the VA-space file these functions read */
+struct nv_rs_uvm_handle { void *state; bool mm_alive; bool mm_notifier; bool pageable_refused; };
 
 static bool test_bit(u64 nr, const unsigned long *addr) { return addr[nr / 64] & (1UL << (nr % 64)); }
 static void set_bit(u64 nr, unsigned long *addr) { addr[nr / 64] |= 1UL << (nr % 64); }
@@ -107,10 +112,11 @@ static const char *scenario = "";
 
 /* the model's answers, set per scenario */
 static int m_copy_err, m_rm_busy_tries, m_fatal, m_notifier_err;
-static bool m_refused;
+static struct nv_rs_uvm_handle m_handle;
 static u32 m_map_res, m_gone_at_stop, m_withdrawn_at_stop, m_live_gen;
 /* what happened */
 static int m_rm_tries, m_copies, m_commits, m_maps, m_resident, m_released, m_kept, m_sleeps, m_stop_checks;
+static int m_registers, m_core_refusals;
 static int m_rm_held, m_uvm_held, m_mmap_held;
 
 static struct mutex nv_rs_uvm_lock, nv_rs_uvm_hmm_block_mutex;
@@ -143,12 +149,24 @@ static void nv_rs_rmapi_node_unlock(void) { m_rm_held--; }
 
 static struct mm_struct *nv_rs_uvm_mm_retain(struct nv_rs_uvm_handle *va) { (void)va; return &m_mm; }
 static void nv_rs_uvm_mm_release(struct nv_rs_uvm_handle *va) { (void)va; }
-static int nv_rs_uvm_mm_notifier_ensure(struct nv_rs_uvm_handle *va, struct mm_struct *mm, bool try)
+/* __mmu_notifier_register as nv_rs_uvm_mm_notifier_ensure calls it */
+static int nv_rs_hmm_register_mm(struct mm_struct *mm)
 {
-    (void)va; (void)mm;
-    CHECK(!try, "the ioctl only tried to register the notifier");
+    CHECK(mm == &m_mm, "the notifier was registered on another mm");
     CHECK(!m_mmap_held && !m_uvm_held && !m_rm_held, "the notifier was registered under a lock");
+    m_registers++;
     return m_notifier_err;
+}
+static int nv_rs_hmm_register_mm_try(struct mm_struct *mm)
+{
+    (void)mm;
+    CHECK(0, "the ioctl only tried to register the notifier");
+    return -EBUSY;
+}
+static void nv_rs_uvm_file_refuse_pageable(void *file)
+{
+    CHECK(file == &m_block && m_uvm_held, "the refusal was not made under nv_rs_uvm_lock");
+    m_core_refusals++;
 }
 static bool nv_rs_hmm_vma_range_valid(struct mm_struct *mm, u64 start, u64 length)
 {
@@ -315,19 +333,21 @@ static void reset(const char *name)
 {
     scenario = name;
     m_copy_err = m_rm_busy_tries = m_fatal = m_notifier_err = 0;
-    m_refused = false;
+    m_registers = m_core_refusals = 0;
     m_map_res = NV_RS_HMM_MAPPED;
     m_gone_at_stop = m_withdrawn_at_stop = 0;
     m_live_gen = 7;
     m_rm_tries = m_copies = m_commits = m_maps = m_resident = m_released = m_kept = m_sleeps = m_stop_checks = 0;
     m_rm_held = m_uvm_held = m_mmap_held = 0;
     memset(&m_block, 0, sizeof(m_block));
+    memset(&m_handle, 0, sizeof(m_handle));
+    m_handle.state = &m_block;
+    m_handle.mm_alive = true;
 }
 
 /* UVM_MIGRATE of `pages` pages at 0x10000000 to GPU 1, asynchronous with a semaphore; returns the status it wrote */
 static u32 migrate(u32 pages, u64 tree_gen)
 {
-    struct nv_rs_uvm_handle handle = { .state = &m_block, .mm_alive = true, .pageable_refused = m_refused };
     u8 buf[NV_RS_UVM_MIGRATE_PARAMS_SIZE];
     u64 base = 0x10000000, length = (u64)pages << PAGE_SHIFT, sema = 0x7000;
     u32 flags = 1, payload = 5, st;
@@ -338,7 +358,7 @@ static u32 migrate(u32 pages, u64 tree_gen)
     memcpy(buf + 32, &flags, sizeof(flags));
     memcpy(buf + 40, &sema, sizeof(sema));
     memcpy(buf + 48, &payload, sizeof(payload));
-    CHECK(nv_rs_uvm_hmm_migrate_api(&handle, buf, sizeof(buf), true, true, 1, 0xa000, tree_gen, 3) == 0,
+    CHECK(nv_rs_uvm_hmm_migrate_api(&m_handle, buf, sizeof(buf), true, true, 1, 0xa000, tree_gen, 3) == 0,
           "the ioctl itself failed");
     memcpy(&st, buf + NV_RS_UVM_MIGRATE_STATUS, sizeof(st));
     CHECK(!m_rm_held && !m_uvm_held && !m_mmap_held, "a lock is still held after the call");
@@ -407,13 +427,21 @@ int main(void)
     m_notifier_err = -ENOMEM;
     CHECK(migrate(2, 7) == 0x51u, "the status is not NV_ERR_NO_MEMORY");
     CHECK(!m_copies && !m_resident && !m_released && !m_stop_checks, "the call went on without a notifier");
+    CHECK(m_handle.pageable_refused && !m_handle.mm_notifier && m_core_refusals == 1,
+          "the failed registration did not refuse pageable access");
 
     reset("a notifier registration a signal interrupted fails the call with NV_ERR_BUSY_RETRY");
     m_notifier_err = -EINTR;
     CHECK(migrate(2, 7) == 0x03u && !m_copies && !m_released, "the interrupted call went on or was released");
+    CHECK(!m_handle.pageable_refused && !m_handle.mm_notifier && !m_core_refusals,
+          "the interrupted registration refused pageable access or was taken as done");
+    m_notifier_err = 0;
+    CHECK(migrate(2, 7) == 0x00u, "the retry on the same VA space failed");
+    CHECK(m_registers == 2 && m_handle.mm_notifier && m_commits == 2 && m_released == 1,
+          "the retry did not register again, move the pages and release the semaphore");
 
     reset("a VA space that refused pageable access during the call fails it before the release");
-    m_refused = true;
+    m_handle.pageable_refused = true;
     CHECK(migrate(2, 7) == 0x51u, "the status is not NV_ERR_NO_MEMORY");
     CHECK(m_commits == 2 && !m_released, "the pages did not move, or the semaphore was released");
 
