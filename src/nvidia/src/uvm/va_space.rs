@@ -833,6 +833,13 @@ pub trait Backend {
     /// without the ioctl's locks (the VMA half of the type check, the migration, the semaphore): to the GPU whose GPU
     /// VA space is `gpu_va_space` (its [`Backend::create_gpu_va_space`] token), else to the CPU.
     fn defer_pageable_migrate(&mut self, _gpu_va_space: Option<u64>) {}
+    /// Whether the pageable fault service of the GPU whose GPU VA space is `gpu_va_space` was withdrawn because its
+    /// UVM kernel channel broke (nvidia_rs, stock divergence SD-172): a pageable `UVM_MIGRATE` to it fails with
+    /// `NV_ERR_RC_ERROR` also when that withdrawal took the system's last pageable fault service and with it the
+    /// VA space's pageable access.
+    fn pageable_service_withdrawn(&self, _gpu_va_space: u64) -> bool {
+        false
+    }
     /// Release a 32-bit UVM semaphore in a semaphore pool (`uvm_migrate.c:semaphore_release`).
     fn semaphore_pool_release(
         &mut self,
@@ -4578,8 +4585,27 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
                 // access and an mm make it `UVM_API_RANGE_TYPE_CDMM` (`pageable.cdmm_enabled` holds for every GPU
                 // without a NUMA node, `uvm_va_space.c:318` and `:845`) once the kernel side has found VMAs over it.
                 // That side migrates it after the ioctl's locks and releases the semaphore then.
-                if !self.range_empty(base, length) || !self.pageable_mm(environment) {
+                if !self.range_empty(base, length) {
                     return Ok(status::INVALID_ADDRESS);
+                }
+                if !self.pageable_mm(environment) {
+                    // nvidia_rs (stock divergence SD-172): pageable access is off only because the destination GPU's
+                    // pageable fault service, the system's last, was withdrawn by its broken channel: the call fails
+                    // as the kernel side fails it when that GPU's service goes after this point; any other refusal
+                    // stays `NV_ERR_INVALID_ADDRESS`
+                    let serviced = Environment {
+                        pageable_memory: true,
+                        ..*environment
+                    };
+                    let withdrawn = !environment.pageable_memory
+                        && self.pageable_mm(&serviced)
+                        && dest_gpu
+                            .is_some_and(|(_, token)| backend.pageable_service_withdrawn(token));
+                    return Ok(if withdrawn {
+                        status::RC_ERROR
+                    } else {
+                        status::INVALID_ADDRESS
+                    });
                 }
                 // a GPU destination with pageable migrations off goes to the CPU (`uvm_migrate.c:984-987` and
                 // `:992-995`: `dest_gpu && !va_space->pageable.migrations_enabled`)

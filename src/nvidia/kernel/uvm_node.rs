@@ -6479,6 +6479,11 @@ impl Backend for KernelUvmBackend {
         self.pageable_migrate = Some(gpu_va_space);
     }
 
+    fn pageable_service_withdrawn(&self, gpu_va_space: u64) -> bool {
+        // SAFETY: `CURRENT_UVM_FILE` and the trees are synchronized by `nv_rs_uvm_lock`, which the ioctl holds.
+        unsafe { hmm_token_withdrawn(*ptr::addr_of!(CURRENT_UVM_FILE), gpu_va_space) }
+    }
+
     fn semaphore_pool_release(&mut self, addr: u64, payload: u32) -> Result<NvStatus, Unavailable> {
         let owner = unsafe { *ptr::addr_of!(CURRENT_UVM_FILE) };
         let table = unsafe { &*ptr::addr_of!(SEM_POOLS) };
@@ -9073,6 +9078,27 @@ unsafe fn hmm_migrate_tree(owner: usize, token: u64) -> Option<(u32, u64, u64)> 
 #[cfg(nv_rs_edu_guest)]
 unsafe fn hmm_migrate_tree(_owner: usize, _token: u64) -> Option<(u32, u64, u64)> {
     None
+}
+
+/// Whether the GPU of the GPU VA space `token` of the file at `owner` had its pageable fault service withdrawn by its
+/// broken channel ([`hmm_withdrawn`]), whatever its tree's state:
+/// [`nv_rs_core::uvm::va_space::Backend::pageable_service_withdrawn`].
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_token_withdrawn(owner: usize, token: u64) -> bool {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`, under which alone the trees change.
+    let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
+    trees
+        .iter()
+        .find(|t| t.active && t.token == token && t.owner == owner)
+        .is_some_and(|t| hmm_withdrawn(t.gpu_id))
+}
+
+#[cfg(nv_rs_edu_guest)]
+unsafe fn hmm_token_withdrawn(_owner: usize, _token: u64) -> bool {
+    false
 }
 
 /// HMM H4f-2: the destination of the pageable `UVM_MIGRATE` that [`nv_rs_uvm_file_ioctl`] just deferred for `file` with

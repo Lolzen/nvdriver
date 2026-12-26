@@ -1203,7 +1203,12 @@ a new entry starts at SD-26.
   that a process would read as its data.
 - **Suspect it when:** after a GPU fault, a copy failure or a TLB invalidate failure with HMM migration on
   (`uvm_hmm_migration=1`), a process gets SIGBUS on memory it had prefetched or migrated to a GPU, or the log has
-  "device pages could not go back to system memory" or "goes with ... device pages not moved back".
+  "device pages could not go back to system memory" or "goes with ... device pages not moved back". Such pages are
+  counted in the kernel log at the eviction ("nvidia_rs: UVM: HMM: N device pages could not go back to system memory;
+  left in video memory" at suspend or a VA space's end, "GPU x goes with N device pages not moved back to system memory"
+  at removal); a count above 0 before a planned teardown means those mappings keep their video memory root and its
+  module references until the process unmaps them or exits, and a new boot of the GPU brings its fault service back, not
+  those pages.
 - **Code:** `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_hmm_evict`, `nv_rs_uvm_hmm_gpu_evict`,
   `nv_rs_uvm_hmm_page_busy`, `NV_RS_UVM_HMM_EVICT_TRIES`, comment `stock divergence SD-114`);
   `kernel-open/nvidia/hmm_adapter.c` (`nv_rs_hmm_devmem_migrate_to_ram`, `nv_rs_hmm_devmem_evict_page`,
@@ -1277,11 +1282,18 @@ a new entry starts at SD-26.
      `nv_rs_uvm_hmm_migrated_check`: the fault buffer still published, the channel not ready), ends with
      `NV_ERR_RC_ERROR` as well and does not release its semaphore: its pages not reached have no fault service left
      to move them, so the call does not report them as accepted. That holds wherever the withdrawal is seen: a call
-     whose destination GPU's service was withdrawn before the ioctl took its target still gets that GPU as its
-     target (`hmm_migrate_tree` tells a withdrawn service from a missing target, which reports `NV_OK`) and fails at
-     its first check, and a withdrawal after the last page's check is caught by one more check under the lock the
-     semaphore release runs under, also when the last page was made resident on the CPU at its last try. The CPU
-     fallback covers more pages than stock's:
+     whose destination GPU's service was withdrawn before the ioctl took its target still gets that GPU as its target
+     (`hmm_migrate_tree` tells a withdrawn service from a missing target, which reports `NV_OK`) and fails at its first
+     check; when that withdrawal took the system's last pageable fault service, and with it the VA space's pageable
+     access, the ioctl itself returns `NV_ERR_RC_ERROR` for a destination on that GPU
+     (`Backend::pageable_service_withdrawn`), where any other refusal of pageable access stays `NV_ERR_INVALID_ADDRESS`;
+     and a withdrawal after the last page's check is caught by one more check under the lock the semaphore release runs
+     under, also when the last page was made resident on the CPU at its last try. That check is ordered against the
+     withdrawals made under `nv_rs_uvm_lock` (another pageable `UVM_MIGRATE`'s copy); a CPU fault's copy back of a
+     device page (`migrate_to_ram`, under the RM API node lock) can still withdraw the service between it and the
+     release, so a released semaphore means the request was accepted, not that a fault service is still there for the
+     pages it left behind. The CPU fallback covers more pages
+     than stock's:
      - a page that `uvm_hmm_must_use_sysmem` keeps in system memory (not anonymous, for example a readable
        file-backed mapping; COW-shared after `fork()`; `VM_IO`, `VM_PFNMAP`, `VM_MIXEDMAP`, hugetlb or DAX), as
        stock's;
@@ -1307,7 +1319,8 @@ a new entry starts at SD-26.
        mm file closing with `NV_ERR_INVALID_ADDRESS`; stock checks neither, and moves up to 2 MiB per step.
      A VA space initialized before any GPU serviced pageable faults has no MMU notifier from `UVM_INITIALIZE`: the
      ioctl registers it before the `mmap_lock`, as the fault worker does (`nv_rs_uvm_mm_notifier_ensure`); if that
-     fails, the span keeps the checks only and the VA space stops advertising pageable access.
+     fails, the VA space stops advertising pageable access and the call fails with `NV_ERR_NO_MEMORY`, its semaphore
+     not released: its pages would have no fault service left to move them.
      The semaphore of an asynchronous call is released after the last page, as stock's after its migration. With
      migration off, or for a VA space initialized with `UVM_INIT_FLAGS_DISABLE_PAGEABLE_MIGRATIONS`, the destination
      is the CPU, as stock's with `pageable.migrations_enabled` false (`uvm_migrate.c:984-987`, `:992-995`); such a VA

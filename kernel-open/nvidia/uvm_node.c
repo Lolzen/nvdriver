@@ -3427,21 +3427,23 @@ static int nv_rs_uvm_hmm_migrate_api(struct nv_rs_uvm_handle *handle, u8 *buf, s
         err = -EFAULT;
     } else {
         /* a GPU migration needs the notifier for its blocks: registered here if UVM_INITIALIZE did not (no GPU
-         * serviced pageable faults then), before the mmap_lock, as the fault worker does; without it the span keeps
-         * the checks only, as without a target */
-        if (to_gpu && nv_rs_uvm_hmm_migration && have_target && nv_rs_uvm_mm_notifier_ensure(handle, mm, false))
-            have_target = false;
-        mmap_read_lock(mm);
-        if (!nv_rs_hmm_vma_range_valid(mm, base, length))
-            err = -EFAULT;
-        else if (!to_gpu || !nv_rs_uvm_hmm_migration)
-            err = nv_rs_hmm_make_resident_cpu(mm, base, length);
-        else
-            err = nv_rs_hmm_vma_eligible_range(mm, base, length);
-        mmap_read_unlock(mm);
+         * serviced pageable faults then), before the mmap_lock, as the fault worker does. A failed registration
+         * fails the call (NV_ERR_NO_MEMORY): it also makes the VA space stop advertising pageable access, so its
+         * pages would have no fault service to move them, and the call must not report them accepted */
+        err = to_target ? nv_rs_uvm_mm_notifier_ensure(handle, mm, false) : 0;
+        if (!err) {
+            mmap_read_lock(mm);
+            if (!nv_rs_hmm_vma_range_valid(mm, base, length))
+                err = -EFAULT;
+            else if (!to_gpu || !nv_rs_uvm_hmm_migration)
+                err = nv_rs_hmm_make_resident_cpu(mm, base, length);
+            else
+                err = nv_rs_hmm_vma_eligible_range(mm, base, length);
+            mmap_read_unlock(mm);
+        }
         /* the pages move after the checks, the mmap_lock taken again for each (its device page is pre-allocated
          * without it) */
-        if (!err && to_gpu && nv_rs_uvm_hmm_migration && have_target)
+        if (!err && to_target)
             err = nv_rs_uvm_hmm_migrate_gpu_range(handle, mm, gpu_id, va_space, tree_gen, base, length);
         nv_rs_uvm_mm_release(handle);
     }

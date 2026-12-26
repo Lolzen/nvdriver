@@ -106,7 +106,7 @@ static const char *scenario = "";
 #define CHECK(cond, what) do { if (!(cond)) { fprintf(stderr, "FAIL %s: %s\n", scenario, what); failures++; } } while (0)
 
 /* the model's answers, set per scenario */
-static int m_copy_err, m_rm_busy_tries, m_fatal;
+static int m_copy_err, m_rm_busy_tries, m_fatal, m_notifier_err;
 static u32 m_map_res, m_gone_at_stop, m_withdrawn_at_stop, m_live_gen;
 /* what happened */
 static int m_rm_tries, m_copies, m_commits, m_maps, m_resident, m_released, m_kept, m_sleeps, m_stop_checks;
@@ -144,8 +144,10 @@ static struct mm_struct *nv_rs_uvm_mm_retain(struct nv_rs_uvm_handle *va) { (voi
 static void nv_rs_uvm_mm_release(struct nv_rs_uvm_handle *va) { (void)va; }
 static int nv_rs_uvm_mm_notifier_ensure(struct nv_rs_uvm_handle *va, struct mm_struct *mm, bool try)
 {
-    (void)va; (void)mm; (void)try;
-    return 0;
+    (void)va; (void)mm;
+    CHECK(!try, "the ioctl only tried to register the notifier");
+    CHECK(!m_mmap_held && !m_uvm_held && !m_rm_held, "the notifier was registered under a lock");
+    return m_notifier_err;
 }
 static bool nv_rs_hmm_vma_range_valid(struct mm_struct *mm, u64 start, u64 length)
 {
@@ -311,7 +313,7 @@ TESTS = r"""
 static void reset(const char *name)
 {
     scenario = name;
-    m_copy_err = m_rm_busy_tries = m_fatal = 0;
+    m_copy_err = m_rm_busy_tries = m_fatal = m_notifier_err = 0;
     m_map_res = NV_RS_HMM_MAPPED;
     m_gone_at_stop = m_withdrawn_at_stop = 0;
     m_live_gen = 7;
@@ -398,6 +400,11 @@ int main(void)
     m_withdrawn_at_stop = NV_RS_UVM_HMM_MIGRATE_TRIES + 1;
     CHECK(migrate(1, 7) == 0x60u, "the status is not NV_ERR_RC_ERROR");
     CHECK(m_resident == 1 && !m_copies && !m_released, "the page did not go to the CPU, or the release ran");
+
+    reset("a failed notifier registration fails the call with NV_ERR_NO_MEMORY, nothing released");
+    m_notifier_err = -ENOMEM;
+    CHECK(migrate(2, 7) == 0x51u, "the status is not NV_ERR_NO_MEMORY");
+    CHECK(!m_copies && !m_resident && !m_released && !m_stop_checks, "the call went on without a notifier");
 
     reset("a page whose RM API lock stays busy is made resident on the CPU at its last try");
     m_rm_busy_tries = 1000;

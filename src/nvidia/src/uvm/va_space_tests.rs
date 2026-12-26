@@ -71,6 +71,8 @@ struct Mock {
     /// Optional post-clear failure for `managed_unmap_gpu`: clears the matching mapping before
     /// returning the injected status (modelling a post-clear TLB invalidate timeout).
     managed_unmap_post_clear_fail: Option<(&'static str, NvStatus)>,
+    /// The GPU VA space whose GPU's pageable fault service a broken channel withdrew.
+    withdrawn_gpu_va_space: Option<u64>,
     /// Recorded `ManagedUnmapReason` for each `managed_unmap_gpu` call.
     managed_unmap_reasons: Vec<ManagedUnmapReason>,
     /// Every `prepare_external_replace_tables` call observed (even when succeeding).
@@ -725,6 +727,9 @@ impl Backend for Mock {
             return Ok(result);
         }
         Ok(status::OK)
+    }
+    fn pageable_service_withdrawn(&self, gpu_va_space: u64) -> bool {
+        self.withdrawn_gpu_va_space == Some(gpu_va_space)
     }
     fn defer_pageable_migrate(&mut self, gpu_va_space: Option<u64>) {
         self.log.push(match gpu_va_space {
@@ -1471,7 +1476,30 @@ fn a_pageable_migrate_needs_the_mm_pageable_access_and_no_range() {
         0
     );
     assert_eq!(mock.taken(), ["defer_pageable_migrate gpu 101"]);
+    // SD-172: the GPU's pageable fault service, the system's last, withdrawn by its broken channel: pageable access is
+    // off, and the call to that GPU fails with NV_ERR_RC_ERROR, not deferred; another refusal stays INVALID_ADDRESS
+    let unserviced = Environment {
+        pageable_memory: false,
+        ..MM_ENV
+    };
+    assert_eq!(
+        pageable_migrate(&mut target, &mut mock, &unserviced, &mut mig),
+        status::INVALID_ADDRESS.0,
+        "no service, none withdrawn"
+    );
+    mock.withdrawn_gpu_va_space = Some(0x101);
+    assert_eq!(
+        pageable_migrate(&mut target, &mut mock, &unserviced, &mut mig),
+        status::RC_ERROR.0
+    );
+    assert!(mock.taken().is_empty(), "nothing deferred");
     mig[16..32].copy_from_slice(&CPU_UUID);
+    assert_eq!(
+        pageable_migrate(&mut target, &mut mock, &unserviced, &mut mig),
+        status::INVALID_ADDRESS.0,
+        "a CPU destination relies on no GPU's service"
+    );
+    mock.withdrawn_gpu_va_space = None;
     // the mm released: no HMM any more
     target.mm_shutdown(&mut mock).unwrap();
     mock.taken();
