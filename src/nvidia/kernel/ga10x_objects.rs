@@ -3606,7 +3606,7 @@ fn write_notifier_slot(
         // an overlapping DMA unmap is waited out, as stock's notifier writes never find their memory busy
         let write = |offset: u64, bytes: &[u8]| {
             // SAFETY: `bytes` outlives the call; the writer bounds-checks `offset` against the pages of `ch.err`.
-            crate::rmapi_memory::wait_out_unmaps(|| unsafe {
+            crate::rmapi_node::memory_os::wait_out_unmaps(|| unsafe {
                 nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, offset, bytes.as_ptr(), bytes.len())
             })
         };
@@ -3949,7 +3949,7 @@ pub(crate) enum RcOutcome {
 ///   `krcErrorSendEventNotifications_KERNEL`: the error context DMAs of the scope, no fallback, and the subdevice
 ///   notification also for a VF record without a channel.
 ///
-/// Notifier memory busy with an overlapping DMA unmap is waited for (`rmapi_memory::wait_out_unmaps`), as stock
+/// Notifier memory busy with an overlapping DMA unmap is waited for (`memory_os::wait_out_unmaps`), as stock
 /// never finds it busy, so every record is handled in one go. For a TSG-scope record, `rc.tsg_limit` keeps out
 /// members allocated after the record was queued, in the writes and in the client notifications.
 ///

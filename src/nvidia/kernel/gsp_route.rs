@@ -141,7 +141,7 @@ fn post_os_file_data(
 /// The CPU-RM half of `_kgspRpcRCTriggered` for each queued RC, oldest first ([`objs::rc_triggered`]): the channel's
 /// error notifier (615.71.09+), its clients (`krcErrorNotifyClients`), then the subdevices. Each record is completed
 /// in one go, as stock handles it when it arrives: notifier memory busy with an overlapping DMA unmap is waited for
-/// (`rmapi_memory::wait_out_unmaps`), and a stop is traced (the record names no channel nvidia_rs holds, or a
+/// (`memory_os::wait_out_unmaps`), and a stop is traced (the record names no channel nvidia_rs holds, or a
 /// notifier could not be written). Records stay in order: a later RC of the same channel must not be overwritten by an
 /// earlier one. An `ECC_NOTIFIER_WRITE_ACK` GSP-RM asked for between records is sent once the ones before the request
 /// are handled. The caller prints the GPU's Xid lines after this, as stock writes the notifier before the Xid is
