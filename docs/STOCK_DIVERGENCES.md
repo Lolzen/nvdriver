@@ -1355,6 +1355,14 @@ a new entry starts at SD-26.
      here. That boot restores the service, not the data: the copy back of every VA space's device pages on that GPU
      needs the same channel, so a CPU access to one fails with SIGBUS from the timeout on, the eviction before the
      GPU's teardown cannot move them, and restarting the GPU discards every process's data migrated to it (SD-114).
+     Stock loses that data too, on every GPU (lines of the 580.178.04 sources): its own prefetch copies on the same
+     channel pool (`uvm_hmm_migrate_ranges`, `uvm_hmm.c:3446`), and once a channel error has set the module's fatal
+     error every CPU fault on a device page fails before any copy is tried (`devmem_fault_entry`, the `migrate_to_ram`
+     of `uvm_pmm_gpu.c:3204`/`:3219`, reaches `uvm_va_space_cpu_fault`, which returns `VM_FAULT_SIGBUS` for
+     `uvm_global_get_status() != NV_OK`, `uvm_va_space.c:2537-2543`, `:2729-2738`), while the eviction at GPU
+     unregistration fills a page whose copy back fails with zeros (`uvm_hmm_pmm_gpu_evict_pfn`, `uvm_hmm.c:257-262`); a
+     copy that never completes leaves stock's CPU faults on those pages waiting on the channel without end. Neither has
+     a way back to the data, and stock recovers no channel, so none is added here.
      Another call that finds
      the service withdrawn so, before its next page or under the locks before a copy (`HMM_TARGET_WITHDRAWN` from
      `nv_rs_uvm_hmm_migrated_check`: the fault buffer still published, the channel not ready), ends with
