@@ -282,13 +282,85 @@ def program(source):
     )
 
 
+RETIRE_FIXTURE = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+typedef uint64_t u64;
+struct nv_rs_hmm_block {
+    unsigned gpu_id, slot[2];
+    void *dev;
+    bool mapped[2], held[2];
+    u64 dma[2], pfn[2], stale_dma[2], stale_pfn[2];
+};
+#define test_bit(i, bits) ((bits)[i])
+#define clear_bit(i, bits) ((bits)[i] = false)
+static bool test_and_set_bit(u64 i, bool *bits) { bool old = bits[i]; bits[i] = true; return old; }
+static bool test_and_clear_bit(u64 i, bool *bits) { bool old = bits[i]; bits[i] = false; return old; }
+
+static unsigned clears[2], flushes, gets[2], pfn_puts[2], unmaps[2];
+static bool nv_rs_uvm_hmm_clear_pte(const unsigned *slot, unsigned gpu_id)
+{
+    clears[*slot]++;
+    return *slot != 1 || clears[1] > 1;
+}
+static bool nv_rs_uvm_hmm_tlb_invalidate(unsigned gpu_id)
+{
+    assert(clears[0] == 1 && clears[1] == flushes + 1);
+    flushes++;
+    return true;
+}
+static void nv_rs_hmm_pfn_get(u64 pfn) { assert(pfn == 10 || pfn == 11); gets[pfn - 10]++; }
+static void nv_rs_hmm_pfn_put(u64 pfn)
+{
+    if (!pfn) return; /* stale_drop also passes an empty PFN */
+    assert((pfn == 10 && flushes == 1) || (pfn == 11 && flushes == 2));
+    pfn_puts[pfn - 10]++;
+}
+static void nv_rs_hmm_dma_unmap(void *dev, u64 dma)
+{
+    assert((dma == 20 && flushes == 1) || (dma == 21 && flushes == 2));
+    unmaps[dma - 20]++;
+}
+"""
+
+RETIRE_CHECKS = r"""
+int main(void)
+{
+    struct nv_rs_hmm_block b = {
+        .slot = {0, 1}, .mapped = {true, true}, .dma = {20, 21}, .pfn = {10, 11},
+    };
+    /* A confirmed flush releases only the page whose PTE was cleared. */
+    assert(!nv_rs_uvm_hmm_retire_pass(&b, 0, 1));
+    assert(flushes == 1 && !b.mapped[0] && !b.held[0] && !b.dma[0] && !b.pfn[0]);
+    assert(unmaps[0] == 1 && pfn_puts[0] == 1);
+    assert(b.mapped[1] && b.held[1] && b.dma[1] == 21 && b.pfn[1] == 11);
+    assert(gets[1] == 1 && !unmaps[1] && !pfn_puts[1]);
+
+    assert(nv_rs_uvm_hmm_retire_pass(&b, 0, 1));
+    assert(flushes == 2 && clears[0] == 1 && clears[1] == 2);
+    assert(!b.mapped[1] && !b.held[1] && !b.dma[1] && !b.pfn[1]);
+    for (unsigned i = 0; i < 2; i++)
+        assert(gets[i] == 1 && pfn_puts[i] == 1 && unmaps[i] == 1);
+    return 0;
+}
+"""
+
+
 class HmmEndInvalidateTest(unittest.TestCase):
-    def test_an_invalidation_during_the_end_waits_while_the_gpu_can_confirm(self):
+    def test_confirmed_flush_retries_failed_pte_clear_before_release(self):
         source = SOURCE.read_text(encoding="utf-8")
+        helpers = ("stale_drop", "page_drop", "page_hold", "retire_unmap", "retire_release", "retire_pass")
+        self.run_fixture((RETIRE_FIXTURE, *(function(source, "nv_rs_uvm_hmm_" + h) for h in helpers), RETIRE_CHECKS))
+
+    def test_an_invalidation_during_the_end_waits_while_the_gpu_can_confirm(self):
+        self.run_fixture(program(SOURCE.read_text(encoding="utf-8")))
+
+    def run_fixture(self, parts):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "uvm-hmm-end-invalidate.c"
             binary = Path(tmp) / "uvm-hmm-end-invalidate"
-            src.write_text("\n".join(program(source)))
+            src.write_text("\n".join(parts))
             subprocess.run(
                 [os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                  "-Wno-unused-parameter", "-Wno-unused-function", src, "-o", binary],
