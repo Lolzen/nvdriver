@@ -1459,28 +1459,29 @@ static bool nv_rs_uvm_hmm_retire_pass(struct nv_rs_hmm_block *block, u64 first, 
 
 /* hmm_invalidate's GPU side (uvm_hmm.c [OGKM 615]: the block's pages in the range unmapped from every GPU, and the
  * unmap waited for, before the callback returns): the recorded PTEs cleared, one TLB invalidate of the GPU, then the
- * pages' dma unmapped. Called by the notifier (hmm_adapter.c) under nv_rs_hmm_lock, without the UVM or RM API lock:
- * the PTE writes and the invalidate need neither (nv_rs_uvm_hmm_clear_pte, nv_rs_uvm_hmm_tlb_invalidate). Does not
- * return while the GPU may still translate to a page of the range that is not held. When an attempt is not confirmed
- * it drops nv_rs_hmm_lock while it sleeps and retries; block->invalidating keeps the fault worker from mapping pages of
- * the block meanwhile, and the callback is running on its notifier so block stays alive until it returns
+ * pages' dma unmapped. Called by the notifier (hmm_adapter.c) under nv_rs_hmm_lock, without the UVM or RM API lock: the
+ * PTE writes and the invalidate need neither (nv_rs_uvm_hmm_clear_pte, nv_rs_uvm_hmm_tlb_invalidate). Does not return
+ * while the GPU may still translate to a page of the range that is not held. When an attempt is not confirmed it drops
+ * nv_rs_hmm_lock while it sleeps and retries; block->invalidating keeps the fault worker from mapping pages of the
+ * block meanwhile, and the callback is running on its notifier so block stays alive until it returns
  * (mmu_interval_notifier_remove waits for it). Once the GPU's end has begun (its record is no longer published), the
  * GPU stays reachable for TLB invalidates until its end retired every HMM mapping of it with a confirmed one
  * (nv_rs_uvm_hmm_gpu_unmap; the fault service is closed before, so nothing maps the GPU again): the callback goes on
- * trying while it is, for at most NV_RS_UVM_HMM_END_MS from the first try that found it ending (each try's own wait
- * for the GPU included), since that end waits for nv_rs_uvm_lock, which a task that reclaims into this callback may
- * hold. After it no PTE of the GPU is left to retire, and a later callback
- * needs no invalidate. Only a GPU that stopped answering while still reachable, or one whose hardware is gone, leaves
- * a translation unconfirmed: the callback then stops waiting, as stock's uvm_tracker_wait ends on the global fatal
- * error rather than spinning on (uvm_tracker.c [OGKM 615]), and the pages stay held, referenced and DMA-mapped, so a
- * GPU access that may still come reaches a page nobody reuses (stock divergence SD-269). They go when the GPU's DMA
- * is confirmed stopped (nv_rs_uvm_hmm_gpu_quiesced), or never. The wait thus never depends on
- * nv_rs_uvm_hmm_gpu_quiesced, whose nv_rs_uvm_lock a task that reclaims into this callback may hold. */
+ * trying while it is, for about NV_RS_UVM_HMM_END_MS from the start of the first try that found it ending (each try's
+ * own wait for the GPU included; a try that starts just before the limit may still take one TLB wait more), since that
+ * end waits for nv_rs_uvm_lock, which a task that reclaims into this callback may hold. After it no PTE of the GPU is
+ * left to retire, and a later callback needs no invalidate. Only a GPU that stopped answering while still reachable, or
+ * one whose hardware is gone, leaves a translation unconfirmed: the callback then stops waiting, as stock's
+ * uvm_tracker_wait ends on the global fatal error rather than spinning on (uvm_tracker.c [OGKM 615]), and the pages
+ * stay held, referenced and DMA-mapped, so a GPU access that may still come reaches a page nobody reuses (stock
+ * divergence SD-269). They go when the GPU's DMA is confirmed stopped (nv_rs_uvm_hmm_gpu_quiesced), or never. The wait
+ * thus never depends on nv_rs_uvm_hmm_gpu_quiesced, whose nv_rs_uvm_lock a task that reclaims into this callback may
+ * hold. */
 void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end)
 {
     struct nv_rs_hmm_block *block = (struct nv_rs_hmm_block *)(uintptr_t)cookie;
     u64 first, last;
-    unsigned long deadline = 0;
+    unsigned long deadline = 0, pass_start;
     bool ending = false;
 
     if (!block)
@@ -1492,11 +1493,14 @@ void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end)
     first = (start - (block->start & ~(NV_RS_HMM_BLOCK_SIZE - 1))) >> PAGE_SHIFT;
     last = (end - 1 - (block->start & ~(NV_RS_HMM_BLOCK_SIZE - 1))) >> PAGE_SHIFT;
     block->invalidating++;
-    while (!nv_rs_uvm_hmm_retire_pass(block, first, last)) {
-        /* the time counts from the first try that found the GPU ending */
+    for (;;) {
+        pass_start = jiffies;
+        if (nv_rs_uvm_hmm_retire_pass(block, first, last))
+            break;
+        /* the time counts from the start of the first try that found the GPU ending, its own wait included */
         if (!ending && nv_rs_uvm_hmm_gpu_ending(block->gpu_id)) {
             ending = true;
-            deadline = jiffies + msecs_to_jiffies(NV_RS_UVM_HMM_END_MS);
+            deadline = pass_start + msecs_to_jiffies(NV_RS_UVM_HMM_END_MS);
         }
         if (ending && (!nv_rs_uvm_hmm_gpu_flushable(block->gpu_id) || time_after(jiffies, deadline))) {
             pr_err_ratelimited("nvidia_rs: UVM: HMM invalidate: GPU %x is ending; pages kept until its DMA stop is confirmed\n",
@@ -1511,17 +1515,17 @@ void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end)
 }
 
 /* GA10x end, the first step of nv_rs_uvm_vid_area_ending: uvm_hmm_unregister_gpu's unmap of the GPU from every block
- * (uvm_hmm.c:322-375 [OGKM 615]), which stock does while the GPU still runs, done while the GPU can still confirm a
- * TLB invalidate (ga10x.rs keeps it reachable for HMM from before its slot leaves ACTIVE until this returns). Every
- * HMM PTE of the GPU, a kept tree's too and a closed file's block's (the orphans), is cleared and one TLB invalidate
- * of the GPU confirmed for all of them, and the pages earlier unconfirmed retirements held go once it is
- * (nv_rs_uvm_hmm_gpu_blocks_step). The fault
- * service was closed before (uvm_r620::close under the RM API node lock, which every HMM mapping path holds), so no
- * PTE of the GPU is written again: from here until its DMA stop is confirmed the GPU holds no translation to a
- * pageable page, and a CPU invalidation has nothing left to wait for. What is not confirmed is tried again, 1 ms apart,
- * while the GPU can be reached, for at most NV_RS_UVM_HMM_END_MS in all (one TLB wait a try, whatever the number of
- * blocks); what is left then (a GPU that stopped answering) stays held, referenced and DMA-mapped, logged (stock
- * divergence SD-269). Takes nv_rs_uvm_lock (the handle lists), then nv_rs_hmm_lock. */
+ * (uvm_hmm.c:322-375 [OGKM 615]), which stock does while the GPU still runs, done while the GPU can still confirm a TLB
+ * invalidate (ga10x.rs keeps it reachable for HMM from before its slot leaves ACTIVE until this returns). Every HMM PTE
+ * of the GPU, a kept tree's too and a closed file's block's (the orphans), is cleared and one TLB invalidate of the GPU
+ * confirmed for all of them, and the pages earlier unconfirmed retirements held go once it is
+ * (nv_rs_uvm_hmm_gpu_blocks_step). The fault service was closed before (uvm_r620::close under the RM API node lock,
+ * which every HMM mapping path holds), so no PTE of the GPU is written again: from here until its DMA stop is confirmed
+ * the GPU holds no translation to a pageable page, and a CPU invalidation has nothing left to wait for. What is not
+ * confirmed is tried again, 1 ms apart, while the GPU can be reached, for about NV_RS_UVM_HMM_END_MS in all (one TLB
+ * wait a try, whatever the number of blocks; the round that crosses the limit still ends its wait); what is left then
+ * (a GPU that stopped answering) stays held, referenced and DMA-mapped, logged (stock divergence SD-269). Takes
+ * nv_rs_uvm_lock (the handle lists), then nv_rs_hmm_lock. */
 static bool nv_rs_uvm_hmm_gpu_block_step(struct nv_rs_hmm_block *block, u32 gpu_id, bool release, bool *mapped_left)
 {
     /* a lost tree's slots are not written again, and its held pages wait for the DMA stop */

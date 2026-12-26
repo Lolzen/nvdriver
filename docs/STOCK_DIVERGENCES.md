@@ -1171,12 +1171,13 @@ a new entry starts at SD-26.
   confirmed for all of them (`nv_rs_uvm_hmm_gpu_unmap`), before its device pages move back. From then until its DMA stop
   is confirmed the GPU holds no translation to a pageable page. A CPU invalidation in that time goes on trying while the
   GPU is reachable. What differs: an invalidate the GPU does not confirm while still reachable is tried again, 1 ms
-  apart, for at most one second in all, each try's own wait for the GPU included (`NV_RS_UVM_HMM_END_MS`), by the end's
-  unmap, which holds the RM API node lock and `nv_rs_uvm_lock` meanwhile, and by each callback. Then the callback
-  returns, and the pages stay referenced and DMA-mapped (held) until the GPU's DMA stop is confirmed, or for good. Such
-  a GPU, and one whose hardware is gone, may still write through a translation it cached: into a page the CPU
-  write-protected, or after `fork()` into the copy-on-write page the other process keeps. The log has "GPU ... ends with
-  mappings whose TLB invalidate was not confirmed" or "HMM invalidate: GPU ... is ending".
+  apart, for about one second in all, each try's own wait for the GPU included, the last one possibly ending after it
+  (`NV_RS_UVM_HMM_END_MS`), by the end's unmap, which holds the RM API node lock and `nv_rs_uvm_lock` meanwhile, and by
+  each callback. Then the callback returns, and the pages stay referenced and DMA-mapped (held) until the GPU's DMA stop
+  is confirmed, or for good. Such a GPU, and one whose hardware is gone, may still write through a translation it
+  cached: into a page the CPU write-protected, or after `fork()` into the copy-on-write page the other process keeps.
+  The log has "GPU ... ends with mappings whose TLB invalidate was not confirmed" or "HMM invalidate: GPU ... is
+  ending".
 - **Why:** the end waits for `nv_rs_uvm_lock` in `nv_rs_uvm_hmm_gpu_unmap`, and a task holding that lock can reclaim
   into the callback; a callback that waited for the end without a limit could wait for itself. A GPU that answers
   confirms the first invalidate.

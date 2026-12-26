@@ -203,7 +203,7 @@ int main(void)
     unsigned long t0 = jiffies;
     invalidate(&b, 0x40000000, 0x40001000);
     assert(kept_logs == 1 && attempts > 1 && sleeps == attempts - 1);
-    assert(jiffies - t0 <= POLL + NV_RS_UVM_HMM_END_MS + POLL + 1);
+    assert(jiffies - t0 <= NV_RS_UVM_HMM_END_MS + POLL + 1);
     assert(b.invalidating == 0);
 
     /* out of reach (the end retired its mappings, or its hardware is gone): one attempt */
