@@ -1,0 +1,220 @@
+//! Tests of `hmm_policy` (HMM H4f-3): a file's preferred-location and accessed-by policy on pageable memory.
+use super::hmm_policy::*;
+use super::va_space::ProcessorId;
+
+const A: u64 = 0x7f00_0000_0000;
+const PAGE: u64 = 0x1000;
+
+fn span(first: u64, pages: u64) -> (u64, u64) {
+    (A + first * PAGE, A + (first + pages) * PAGE - 1)
+}
+
+#[test]
+fn an_address_without_a_policy_has_the_default_one() {
+    let p = HmmPolicies::EMPTY;
+    let d = p.policy_at(A);
+    assert_eq!(d, HmmPolicy::default());
+    assert_eq!(d.preferred_location(), None);
+    assert_eq!(d.preferred_nid(), -1);
+    assert!(!d.is_accessed_by(ProcessorId::Cpu));
+    assert!(p.is_empty());
+}
+
+#[test]
+fn a_preferred_location_covers_its_span_only() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(1, 3);
+    p.set_preferred_location(s, e, Some(ProcessorId::Gpu(2)), -1)
+        .unwrap();
+    assert_eq!(
+        p.policy_at(s).preferred_location(),
+        Some(ProcessorId::Gpu(2))
+    );
+    assert_eq!(
+        p.policy_at(e).preferred_location(),
+        Some(ProcessorId::Gpu(2))
+    );
+    assert_eq!(p.policy_at(s - 1).preferred_location(), None);
+    assert_eq!(p.policy_at(e + 1).preferred_location(), None);
+    assert_eq!(p.len(), 1);
+}
+
+/// `uvm_va_policy_preferred_location_equal` compares the node as well.
+#[test]
+fn the_cpu_with_a_node_is_another_preferred_location() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 2);
+    p.set_preferred_location(s, s + PAGE - 1, Some(ProcessorId::Cpu), 0)
+        .unwrap();
+    p.set_preferred_location(s + PAGE, e, Some(ProcessorId::Cpu), -1)
+        .unwrap();
+    assert_eq!(p.policy_at(s).preferred_nid(), 0);
+    assert_eq!(p.policy_at(e).preferred_nid(), -1);
+    assert_eq!(p.len(), 2);
+}
+
+#[test]
+fn a_set_inside_a_span_splits_it_and_an_equal_one_merges_it_again() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 3);
+    let (ms, me) = span(1, 1);
+    p.set_preferred_location(s, e, Some(ProcessorId::Cpu), -1)
+        .unwrap();
+    p.set_preferred_location(ms, me, Some(ProcessorId::Gpu(0)), -1)
+        .unwrap();
+    assert_eq!(p.len(), 3);
+    assert_eq!(
+        p.policy_at(ms).preferred_location(),
+        Some(ProcessorId::Gpu(0))
+    );
+    assert_eq!(p.policy_at(s).preferred_location(), Some(ProcessorId::Cpu));
+    assert_eq!(p.policy_at(e).preferred_location(), Some(ProcessorId::Cpu));
+    p.set_preferred_location(ms, me, Some(ProcessorId::Cpu), -1)
+        .unwrap();
+    assert_eq!(p.len(), 1);
+}
+
+#[test]
+fn an_unset_back_to_the_default_drops_the_span() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 4);
+    p.set_preferred_location(s, e, Some(ProcessorId::Gpu(1)), -1)
+        .unwrap();
+    let (ms, me) = span(1, 2);
+    p.set_preferred_location(ms, me, None, -1).unwrap();
+    assert_eq!(p.len(), 2);
+    assert_eq!(p.policy_at(ms).preferred_location(), None);
+    p.set_preferred_location(s, e, None, -1).unwrap();
+    assert!(p.is_empty());
+}
+
+#[test]
+fn accessed_by_is_kept_per_processor_and_independent_of_the_preferred_location() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 2);
+    p.set_accessed_by(s, e, ProcessorId::Gpu(3), true).unwrap();
+    p.set_accessed_by(s, s + PAGE - 1, ProcessorId::Cpu, true)
+        .unwrap();
+    p.set_preferred_location(s, e, Some(ProcessorId::Gpu(3)), -1)
+        .unwrap();
+    let first = p.policy_at(s);
+    assert!(first.is_accessed_by(ProcessorId::Gpu(3)));
+    assert!(first.is_accessed_by(ProcessorId::Cpu));
+    assert!(!first.is_accessed_by(ProcessorId::Gpu(2)));
+    assert!(!p.policy_at(e).is_accessed_by(ProcessorId::Cpu));
+    p.set_accessed_by(s, e, ProcessorId::Gpu(3), false).unwrap();
+    p.set_accessed_by(s, e, ProcessorId::Cpu, false).unwrap();
+    assert!(!p.policy_at(s).is_accessed_by(ProcessorId::Gpu(3)));
+    assert_eq!(
+        p.policy_at(s).preferred_location(),
+        Some(ProcessorId::Gpu(3))
+    );
+    assert_eq!(p.len(), 1);
+}
+
+/// A set over spans and holes covers all of it.
+#[test]
+fn a_set_fills_the_holes_between_spans() {
+    let mut p = HmmPolicies::EMPTY;
+    p.set_preferred_location(A, A + PAGE - 1, Some(ProcessorId::Cpu), -1)
+        .unwrap();
+    p.set_preferred_location(A + 4 * PAGE, A + 5 * PAGE - 1, Some(ProcessorId::Cpu), -1)
+        .unwrap();
+    let (s, e) = span(0, 6);
+    p.set_accessed_by(s, e, ProcessorId::Gpu(0), true).unwrap();
+    for page in 0..6 {
+        assert!(
+            p.policy_at(A + page * PAGE)
+                .is_accessed_by(ProcessorId::Gpu(0)),
+            "page {page}"
+        );
+    }
+    assert_eq!(p.policy_at(A + 2 * PAGE).preferred_location(), None);
+    assert_eq!(
+        p.policy_at(A + 4 * PAGE).preferred_location(),
+        Some(ProcessorId::Cpu)
+    );
+}
+
+/// `uvm_va_policy_clear` from an unmap or clear invalidation: what stays mapped keeps its policy.
+#[test]
+fn an_unmap_clears_its_range_only() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 4);
+    p.set_preferred_location(s, e, Some(ProcessorId::Gpu(0)), -1)
+        .unwrap();
+    let (ms, me) = span(1, 2);
+    p.clear(ms, me);
+    assert_eq!(
+        p.policy_at(s).preferred_location(),
+        Some(ProcessorId::Gpu(0))
+    );
+    assert_eq!(
+        p.policy_at(e).preferred_location(),
+        Some(ProcessorId::Gpu(0))
+    );
+    assert_eq!(p.policy_at(ms).preferred_location(), None);
+    assert_eq!(p.policy_at(me).preferred_location(), None);
+    assert_eq!(p.len(), 2);
+    // `unmap_vmas` invalidates [0, ULONG_MAX]
+    p.clear(0, u64::MAX);
+    assert!(p.is_empty());
+}
+
+fn fill(p: &mut HmmPolicies) {
+    for i in 0..POLICY_SPANS as u64 {
+        let (s, e) = span(2 * i, 1);
+        p.set_preferred_location(s, e, Some(ProcessorId::Cpu), -1)
+            .unwrap();
+    }
+    assert_eq!(p.len(), POLICY_SPANS);
+}
+
+/// A set that needs a span more than the table has changes nothing (stock's `NV_ERR_NO_MEMORY`); one that needs none
+/// still goes through.
+#[test]
+fn a_full_table_refuses_a_set_that_needs_a_span() {
+    let mut p = HmmPolicies::EMPTY;
+    fill(&mut p);
+    let (hs, he) = span(1, 1);
+    assert_eq!(
+        p.set_preferred_location(hs, he, Some(ProcessorId::Gpu(0)), -1),
+        Err(PolicyFull)
+    );
+    assert_eq!(p.policy_at(hs).preferred_location(), None);
+    assert_eq!(p.len(), POLICY_SPANS);
+    // changing a whole span takes nothing
+    let (s, e) = span(0, 1);
+    p.set_preferred_location(s, e, Some(ProcessorId::Gpu(0)), -1)
+        .unwrap();
+    assert_eq!(
+        p.policy_at(s).preferred_location(),
+        Some(ProcessorId::Gpu(0))
+    );
+    // the spans are counted before equal neighbours merge: a hole between two equal spans is refused too
+    let (s3, e3) = span(3, 1);
+    assert_eq!(
+        p.set_preferred_location(s3, e3, Some(ProcessorId::Cpu), -1),
+        Err(PolicyFull)
+    );
+}
+
+/// With no span free, an unmap that would split a span drops the span's part past the unmapped range as well.
+#[test]
+fn an_unmap_never_fails_on_a_full_table() {
+    let mut p = HmmPolicies::EMPTY;
+    for i in 0..POLICY_SPANS as u64 {
+        let (s, e) = span(4 * i, 3);
+        p.set_preferred_location(s, e, Some(ProcessorId::Cpu), -1)
+            .unwrap();
+    }
+    let (ms, me) = span(1, 1);
+    p.clear(ms, me);
+    assert_eq!(p.policy_at(A).preferred_location(), Some(ProcessorId::Cpu));
+    assert_eq!(p.policy_at(ms).preferred_location(), None);
+    assert_eq!(p.policy_at(A + 2 * PAGE).preferred_location(), None);
+    assert_eq!(
+        p.policy_at(A + 4 * PAGE).preferred_location(),
+        Some(ProcessorId::Cpu)
+    );
+}

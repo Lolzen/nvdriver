@@ -1,0 +1,354 @@
+//! HMM H4f-3: the policy that `UVM_SET_PREFERRED_LOCATION` and `UVM_SET_ACCESSED_BY` (and their unsets) give pageable
+//! memory, as pure code. Stock keeps it in each HMM block's `va_policy_tree` (`uvm_va_policy_set_range`,
+//! `uvm_va_policy.c:534` [OGKM 615]; `uvm_hmm_set_preferred_location` / `uvm_hmm_set_accessed_by`,
+//! `uvm_hmm.c:1198-1347`) and clears it where the CPU mapping goes (`hmm_invalidate` on `MMU_NOTIFY_UNMAP` or
+//! `MMU_NOTIFY_CLEAR` -> `uvm_va_block_munmap_region` -> `uvm_va_policy_clear`, `uvm_hmm.c:502-503`,
+//! `uvm_va_block.c:9641`). nvidia_rs's HMM blocks are per GPU page tree, so the kernel side keeps one
+//! [`HmmPolicies`] per UVM file instead, under a lock of its own, and clears it from the file's notifier.
+//!
+//! HMM has no read duplication (`uvm_hmm_set_read_duplication` does nothing, `uvm_hmm.h:212-220`, Bug 3660922), so no
+//! read-duplication policy is kept.
+#![forbid(unsafe_code)]
+
+use super::va_space::ProcessorId;
+
+/// Spans one file keeps. A set that would need more answers [`PolicyFull`] (stock's `NV_ERR_NO_MEMORY` from a policy
+/// node it cannot allocate).
+pub const POLICY_SPANS: usize = 64;
+
+/// `uvm_va_policy_t` as HMM uses it. All-zero is the default policy: no preferred location, `NUMA_NO_NODE`, accessed
+/// by nobody.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HmmPolicy {
+    /// 0: none (`UVM_ID_INVALID`), 1: the CPU, 2 + n: GPU n.
+    preferred: u32,
+    /// `preferred_nid + 1`, so that 0 is `NUMA_NO_NODE`.
+    nid: i32,
+    /// Bit 0: the CPU, bit 1 + n: GPU n.
+    accessed_by: u64,
+}
+
+impl HmmPolicy {
+    /// `policy->preferred_location`; `None` for `UVM_ID_INVALID`.
+    pub const fn preferred_location(&self) -> Option<ProcessorId> {
+        match self.preferred {
+            0 => None,
+            1 => Some(ProcessorId::Cpu),
+            n => Some(ProcessorId::Gpu((n - 2) as u8)),
+        }
+    }
+
+    /// `policy->preferred_nid` (`NUMA_NO_NODE` is -1).
+    pub const fn preferred_nid(&self) -> i32 {
+        self.nid - 1
+    }
+
+    /// Whether `processor` is in `policy->accessed_by`.
+    pub const fn is_accessed_by(&self, processor: ProcessorId) -> bool {
+        self.accessed_by >> bit(processor) & 1 != 0
+    }
+
+    fn set_preferred(&mut self, location: Option<ProcessorId>, nid: i32) {
+        self.preferred = match location {
+            None => 0,
+            Some(ProcessorId::Cpu) => 1,
+            Some(ProcessorId::Gpu(n)) => 2 + u32::from(n),
+        };
+        self.nid = nid.saturating_add(1);
+    }
+
+    fn set_accessed_by(&mut self, processor: ProcessorId, set: bool) {
+        let mask = 1u64 << bit(processor);
+        if set {
+            self.accessed_by |= mask;
+        } else {
+            self.accessed_by &= !mask;
+        }
+    }
+}
+
+/// The processor's bit in `accessed_by`. GPU ids are below 32 (`ManagedPolicy::accessed_by_gpus`).
+const fn bit(processor: ProcessorId) -> u32 {
+    match processor {
+        ProcessorId::Cpu => 0,
+        ProcessorId::Gpu(n) => 1 + (n as u32 & 31),
+    }
+}
+
+/// The table has no span left for a set ([`POLICY_SPANS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PolicyFull;
+
+/// One policy over the pages `[start, end]` (inclusive, 4 KiB aligned ends). Unused while `used` is 0.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Span {
+    start: u64,
+    end: u64,
+    used: u64,
+    policy: HmmPolicy,
+}
+
+impl Span {
+    const fn contains(&self, address: u64) -> bool {
+        self.used != 0 && self.start <= address && address <= self.end
+    }
+}
+
+/// A file's pageable policy: disjoint spans, none of them with the default policy, no two adjacent ones equal. Plain
+/// integers only, so the kernel side may hand zeroed memory as [`Self::EMPTY`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct HmmPolicies {
+    spans: [Span; POLICY_SPANS],
+}
+
+impl Default for HmmPolicies {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl HmmPolicies {
+    pub const EMPTY: Self = Self {
+        spans: [Span {
+            start: 0,
+            end: 0,
+            used: 0,
+            policy: HmmPolicy {
+                preferred: 0,
+                nid: 0,
+                accessed_by: 0,
+            },
+        }; POLICY_SPANS],
+    };
+
+    /// The policy of the page at `address`: the default one where no span covers it.
+    pub fn policy_at(&self, address: u64) -> HmmPolicy {
+        self.spans
+            .iter()
+            .find(|s| s.contains(address))
+            .map_or(HmmPolicy::default(), |s| s.policy)
+    }
+
+    /// Spans in use.
+    pub fn len(&self) -> usize {
+        self.spans.iter().filter(|s| s.used != 0).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// `UVM_SET_PREFERRED_LOCATION` (`location` `Some`) or `UVM_UNSET_PREFERRED_LOCATION` (`None`, `NUMA_NO_NODE`) over
+    /// `[start, end]` (`uvm_va_policy_set_preferred_location` per policy node, `hmm_set_preferred_location_locked`,
+    /// `uvm_hmm.c:1122-1196`). Nothing changes on [`PolicyFull`].
+    pub fn set_preferred_location(
+        &mut self,
+        start: u64,
+        end: u64,
+        location: Option<ProcessorId>,
+        nid: i32,
+    ) -> Result<(), PolicyFull> {
+        let nid = if location.is_some() { nid } else { -1 };
+        self.update(start, end, |p| p.set_preferred(location, nid))
+    }
+
+    /// `UVM_SET_ACCESSED_BY` (`set`) or `UVM_UNSET_ACCESSED_BY` of `processor` over `[start, end]`
+    /// (`uvm_va_policy_set_range(..., UVM_VA_POLICY_ACCESSED_BY, !set_bit, ...)`, `uvm_hmm.c:1322-1330`). Nothing
+    /// changes on [`PolicyFull`].
+    pub fn set_accessed_by(
+        &mut self,
+        start: u64,
+        end: u64,
+        processor: ProcessorId,
+        set: bool,
+    ) -> Result<(), PolicyFull> {
+        self.update(start, end, |p| p.set_accessed_by(processor, set))
+    }
+
+    /// The CPU mapping of `[start, end]` went (an unmap or clear invalidation): its policy goes
+    /// (`uvm_va_policy_clear`). Never fails: with no span free to split one that reaches past `end`, the part past
+    /// `end` goes too.
+    pub fn clear(&mut self, start: u64, end: u64) {
+        if start > end {
+            return;
+        }
+        if !self.split_at(start) {
+            // no span for the part before `start`: that one keeps it, losing what it had past `start`
+            if let Some(s) = self
+                .spans
+                .iter_mut()
+                .find(|s| s.used != 0 && s.start < start && start <= s.end)
+            {
+                s.end = start - 1;
+            }
+        }
+        if let Some(after) = end.checked_add(1) {
+            if !self.split_at(after) {
+                if let Some(s) = self
+                    .spans
+                    .iter_mut()
+                    .find(|s| s.contains(end) && s.end > end)
+                {
+                    s.used = 0;
+                }
+            }
+        }
+        for s in self.spans.iter_mut() {
+            if s.used != 0 && start <= s.start && s.end <= end {
+                s.used = 0;
+            }
+        }
+    }
+
+    /// Spans a set over `[start, end]` takes beyond those it has: the splits at its ends and its holes.
+    fn needed(&self, start: u64, end: u64) -> usize {
+        let at_start = self
+            .spans
+            .iter()
+            .filter(|s| s.used != 0 && s.start < start && start <= s.end)
+            .count();
+        let at_end = self
+            .spans
+            .iter()
+            .filter(|s| s.contains(end) && s.end > end)
+            .count();
+        let mut holes = 0;
+        let mut cursor = start;
+        while let Some(hole_end) = self.hole(&mut cursor, end) {
+            holes += 1;
+            match hole_end.checked_add(1) {
+                Some(next) if hole_end < end => cursor = next,
+                _ => break,
+            }
+        }
+        at_start + at_end + holes
+    }
+
+    /// From `*cursor`, skips the spans that cover it and returns the end of the first hole up to `end`, leaving
+    /// `*cursor` at the hole's start; `None` once `[*cursor, end]` is covered.
+    fn hole(&self, cursor: &mut u64, end: u64) -> Option<u64> {
+        let mut at = *cursor;
+        loop {
+            if at > end {
+                return None;
+            }
+            match self.spans.iter().find(|s| s.contains(at)) {
+                Some(s) if s.end >= end => return None,
+                Some(s) => at = s.end + 1,
+                None => break,
+            }
+        }
+        *cursor = at;
+        let next = self
+            .spans
+            .iter()
+            .filter(|s| s.used != 0 && s.start > at)
+            .map(|s| s.start)
+            .min();
+        Some(next.map_or(end, |n| end.min(n - 1)))
+    }
+
+    fn free_slot(&self) -> Option<usize> {
+        self.spans.iter().position(|s| s.used == 0)
+    }
+
+    /// Splits the span that covers `address` and starts before it, so that a span starts at `address`; false when that
+    /// needs a slot and none is free.
+    fn split_at(&mut self, address: u64) -> bool {
+        let Some(i) = self
+            .spans
+            .iter()
+            .position(|s| s.used != 0 && s.start < address && address <= s.end)
+        else {
+            return true;
+        };
+        let Some(free) = self.free_slot() else {
+            return false;
+        };
+        let upper = Span {
+            start: address,
+            ..self.spans[i]
+        };
+        self.spans[free] = upper;
+        self.spans[i].end = address - 1;
+        true
+    }
+
+    /// `uvm_va_policy_set_range`: the spans over `[start, end]` split at its ends and its holes filled with the default
+    /// policy, `f` applied to each, then default spans dropped and equal neighbours merged.
+    fn update(
+        &mut self,
+        start: u64,
+        end: u64,
+        f: impl Fn(&mut HmmPolicy),
+    ) -> Result<(), PolicyFull> {
+        if start > end {
+            return Ok(());
+        }
+        let free = self.spans.len() - self.len();
+        if self.needed(start, end) > free {
+            return Err(PolicyFull);
+        }
+        // the slots were counted: these succeed
+        self.split_at(start);
+        if let Some(after) = end.checked_add(1) {
+            self.split_at(after);
+        }
+        let mut cursor = start;
+        while let Some(hole_end) = self.hole(&mut cursor, end) {
+            let Some(slot) = self.free_slot() else {
+                break;
+            };
+            self.spans[slot] = Span {
+                start: cursor,
+                end: hole_end,
+                used: 1,
+                policy: HmmPolicy::default(),
+            };
+            match hole_end.checked_add(1) {
+                Some(next) if hole_end < end => cursor = next,
+                _ => break,
+            }
+        }
+        for s in self.spans.iter_mut() {
+            if s.used != 0 && start <= s.start && s.end <= end {
+                f(&mut s.policy);
+            }
+        }
+        self.normalize();
+        Ok(())
+    }
+
+    /// Drops spans with the default policy and merges adjacent spans with equal policies.
+    fn normalize(&mut self) {
+        for s in self.spans.iter_mut() {
+            if s.used != 0 && s.policy == HmmPolicy::default() {
+                s.used = 0;
+            }
+        }
+        loop {
+            let mut merged = false;
+            let mut i = 0;
+            while i < POLICY_SPANS {
+                let a = self.spans[i];
+                let after = a.end.checked_add(1).filter(|_| a.used != 0);
+                if let Some(j) = after.and_then(|after| {
+                    self.spans
+                        .iter()
+                        .position(|b| b.used != 0 && b.start == after && b.policy == a.policy)
+                }) {
+                    self.spans[i].end = self.spans[j].end;
+                    self.spans[j].used = 0;
+                    merged = true;
+                }
+                i += 1;
+            }
+            if !merged {
+                break;
+            }
+        }
+    }
+}
