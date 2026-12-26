@@ -2634,6 +2634,11 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
          * its confirmed retirement as a fault's does, and the caller does not take the page as usable on the GPU */
         if (d->api && res == NV_RS_HMM_WRITTEN)
             d->err = -EIO;
+        /* the tree or the GPU's pageable fault service went under these locks (a copy of another call that timed out
+         * withdraws the service without them): the page moved but has no GPU PTE, and the call fails rather than
+         * report a mapping it did not make */
+        if (d->api && res == NV_RS_HMM_NOT_MAPPED && !d->err)
+            d->err = -EIO;
         /* the page moves all the same: a GPU mapping of the system page H3 made goes before finalize frees it */
         if (res == NV_RS_HMM_NOT_MAPPED && test_bit(page, block->mapped))
             nv_rs_uvm_hmm_retire(block, page, page);

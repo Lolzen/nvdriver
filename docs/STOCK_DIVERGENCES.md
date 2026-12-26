@@ -1182,8 +1182,10 @@ a new entry starts at SD-26.
      (`uvm_migrate.c:152-197`); one whose PTE was written but whose TLB invalidate was not confirmed ends it with
      `NV_ERR_RC_ERROR`, as stock's when its mapping's push fails, the PTE retired once an invalidate is confirmed, as
      a fault's; so does one held by an earlier invalidation whose TLB invalidate was not confirmed, the page in video
-     memory unmapped. One whose block an invalidation entered meanwhile moves unmapped and counts as migrated, as
-     stock's invalidation unmaps it once the migration releases the block lock. A page whose copy fails ends the call
+     memory unmapped; so does one that moved after its tree or the GPU's pageable fault service went under the
+     call's locks, without a PTE. One whose block an invalidation entered meanwhile moves unmapped and counts as
+     migrated, as stock's invalidation unmaps it once the migration releases the block lock. A page whose copy fails
+     ends the call
      with `NV_ERR_RC_ERROR`, or `NV_ERR_TIMEOUT` when it timed out, the page in system memory and the semaphore of an
      asynchronous call not released; a timeout also withdraws the GPU's pageable fault service (its channel takes no
      further push), and the pages of other calls not reached then stay where they are with `NV_OK`, as for a
