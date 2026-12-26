@@ -165,7 +165,7 @@ static int nv_rs_hmm_register_mm_try(struct mm_struct *mm)
 }
 static void nv_rs_uvm_file_refuse_pageable(void *file)
 {
-    CHECK(file == &m_block && m_uvm_held, "the refusal was not made under nv_rs_uvm_lock");
+    CHECK(file == m_handle.state && m_uvm_held, "the refusal was not made on the VA space under nv_rs_uvm_lock");
     m_core_refusals++;
 }
 static bool nv_rs_hmm_vma_range_valid(struct mm_struct *mm, u64 start, u64 length)
