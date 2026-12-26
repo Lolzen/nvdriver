@@ -4,6 +4,7 @@
 VERDICT is PASS, FAIL, SKIP or INFO (INFO = recorded, not counted: a known gap of the build, not a regression).
 Also usable by hand: python3 nvsuite_check.py <name> FILE... prints "VERDICT text". Branch wip-tools only.
 """
+import json
 import os
 import re
 import sys
@@ -46,6 +47,20 @@ def mm(path):
         return "INFO", "UVM_MM_INITIALIZE = WARN_NOTHING_TO_DO: Build ohne VA-Space-mm (HMM H1-H4 nicht drin)"
     m = re.search(r"^RESULT (.*)$", t, re.M)
     return "FAIL", m.group(1) if m else "kein RESULT"
+
+
+def fb_reference(path):
+    """probe_fb_stats.py output under stock: INFO (kept as the release's reference) when it carries the heap CUDA
+    reports (NV2080_CTRL_FB_INFO_INDEX 0x9, KiB), FAIL otherwise."""
+    try:
+        with open(path) as f:
+            got = json.load(f)
+    except (OSError, ValueError) as e:
+        return "FAIL", f"fb-stats nicht lesbar: {e}"
+    heap = (got.get("fb_info_kib") or {}).get("0x9")
+    if heap is None:
+        return "FAIL", f"kein Heap (fb_info_status {got.get('fb_info_status')})"
+    return "INFO", f"Stock-Heap {heap * 1024} Bytes"
 
 
 def result(path):

@@ -29,6 +29,12 @@ Results: /home/gee/nvrs-suite/<datum>/ (suite.log, results.txt, summary.txt, one
 (stem = nvrs-suite-<datum>-<release>-<build-id>-<commit>). The user uploads the zip to the session, which commits
 it to the branch `evidence` (evidence/<arch>/<stem>.json, fulllogs/<stem>.zip); with --publish the suite commits
 and pushes itself (worktree ~/nvdriver-evidence, needs GitHub credentials).
+Expectations per driver release (profile): a run under the stock driver of a release keeps its results as that
+release's reference (~/nvdriver-baseline/nvsuite-stock/<release>/: results.json, reference-fb-stats.json). A later
+nvdriver run that presents the same release (/proc/driver/nvidia/version) is held against it: a FAIL that the stock
+run of that release had as well is recorded as INFO ("wie Stock"), not counted; system.* is never relaxed. fb.heap
+compares only with the stock FB split of the same release (else the trial's reference when its REF_DRIVER is that
+release, else SKIP). Without a stock run of the release, suite.expect says so and every verdict stands as it is.
 Branch wip-tools only, never upstream.
 """
 import argparse
@@ -59,6 +65,9 @@ EVID_URL = "https://github.com/Lolzen/nvdriver.git"  # pushed by URL: a remote w
 OWN_DISPLAY = ":1"
 ENV_ORDER = {"greeter": 0, "any": 1, "x": 2, "xown": 3, "nox": 4}
 TAINT_STOP = 0x80 | 0x200 | 0x4000  # D (oops), W (warning), L (soft lockup)
+STOCK_REF = f"{HOME}/nvdriver-baseline/nvsuite-stock"  # <release>/results.json, <release>/reference-fb-stats.json
+TRIAL_PREP = f"{HOME}/nvdriver-baseline/nvrs-ada"  # tools/ada_single_gpu_trial.sh prepare (config: REF_DRIVER=)
+NEVER_RELAXED = ("system.", "suite")  # verdicts a stock failure never turns into INFO
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -186,6 +195,12 @@ class Suite:
         if os.path.isdir("/sys/module/nvidia_rs"):
             return "nvdriver"
         return "stock" if os.path.isdir("/sys/module/nvidia") else "none"
+
+    @staticmethod
+    def release():
+        """The release the loaded driver presents (/proc/driver/nvidia/version), e.g. 615.71.09; None without one."""
+        m = re.search(r"\s(\d+\.\d+\.\d+)\s", Suite.read1("/proc/driver/nvidia/version"))
+        return m.group(1) if m else None
 
     @staticmethod
     def taint():
@@ -422,12 +437,23 @@ def t_heap(s, d, disp):
     """FB-Region und CUDA-Heap gegen die Stock-Referenz (probe_fb_stats.py, heap_check.py)"""
     stats = os.path.join(d, "fb-stats.txt")
     s.run(["timeout", "60", "python3", f"{NVR}/tools/probe_fb_stats.py"], out=stats, timeout=70)
-    ref = f"{HOME}/nvdriver-baseline/nvrs-ada/reference-fb-stats.json"
+    rel = s.release()
+    if s.driver() == "stock":
+        # this run is the reference of later nvdriver runs of the same release
+        v, text = chk.fb_reference(stats)
+        if v == "INFO" and rel:
+            dst = os.path.join(stock_dir(rel), "reference-fb-stats.json")
+            shutil.copy(stats, dst)
+            shutil.chown(dst, USER, USER)
+            text += f", als Stock-Referenz für {rel} abgelegt"
+        return s.res("fb.heap", v, text)
+    ref = fb_reference_of(rel)
+    if not ref:
+        return s.res("fb.heap", "SKIP", f"keine Stock-Referenz für {rel or 'unbekannte Release'} (nvsuite fb.heap "
+                                        f"unter Stock {rel or ''} oder trial prepare auf diesem Treiber)")
     s.run(["python3", f"{WIP}/heap_check.py", stats, ref], out=os.path.join(d, "heap.txt"), user=False)
     v, text = chk.result(os.path.join(d, "heap.txt"))
-    if v == "FAIL" and "INFO keine Stock-Referenz" in (chk.read(os.path.join(d, "heap.txt")) or ""):
-        v, text = "SKIP", "keine Stock-Referenz unter ~/nvdriver-baseline"
-    s.res("fb.heap", v, text)
+    s.res("fb.heap", v, f"{text} (Referenz {os.path.relpath(ref, HOME)})")
 
 
 @test("hwmon.sensors", stock=False)
@@ -589,6 +615,70 @@ def t_suspend(s, d, disp):
     rc1 = s.run(["timeout", "60", "nvidia-smi"], out=os.path.join(d, "smi-after.txt"), user=False, timeout=70)
     ok = rc0 == 0 and rc == 0 and rc1 == 0
     s.res("power.suspend", "PASS" if ok else "FAIL", f"nvidia-smi vorher rc {rc0}, rtcwake rc {rc}, nachher rc {rc1}")
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Expectations per release: the stock run of the same release
+
+
+def stock_dir(rel):
+    d = os.path.join(STOCK_REF, rel)
+    for p in (os.path.dirname(STOCK_REF), STOCK_REF, d):
+        os.makedirs(p, exist_ok=True)
+        shutil.chown(p, USER, USER)
+    return d
+
+
+def fb_reference_of(rel):
+    """The stock FB split of release `rel`: nvsuite's own stock run, else the trial's when it was recorded on `rel`."""
+    if not rel:
+        return None
+    own = os.path.join(STOCK_REF, rel, "reference-fb-stats.json")
+    if os.path.isfile(own):
+        return own
+    trial = os.path.join(TRIAL_PREP, "reference-fb-stats.json")
+    conf = chk.read(os.path.join(TRIAL_PREP, "config")) or ""
+    ref_driver = ([line.split("=", 1)[1] for line in conf.splitlines() if line.startswith("REF_DRIVER=")] or [""])[-1]
+    return trial if ref_driver.strip() == rel and os.path.isfile(trial) else None
+
+
+def expectations(s, stamp):
+    """Under stock: merge this run's results into the release's reference. Under nvdriver: a FAIL the stock run of the
+    same release had too becomes INFO; suite.expect names the reference (or its absence)."""
+    rel, drv = s.release(), s.driver()
+    if not rel or drv == "none":
+        return
+    path = os.path.join(STOCK_REF, rel, "results.json")
+    try:
+        with open(path) as f:
+            ref = json.load(f)
+    except (OSError, ValueError):
+        ref = {}
+    if drv == "stock":
+        if s.aborted:
+            return
+        for r in s.results:
+            if not r["id"].startswith(NEVER_RELAXED) and r["verdict"] != "SKIP":
+                ref[r["id"]] = {"verdict": r["verdict"], "text": r["text"], "stamp": stamp}
+        tmp = os.path.join(stock_dir(rel), "results.json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(ref, f, indent=1, ensure_ascii=False, sort_keys=True)
+            f.write("\n")
+        shutil.chown(tmp, USER, USER)
+        os.replace(tmp, path)
+        return s.res("suite.expect", "INFO", f"Stock-Referenz für {rel} abgelegt ({len(ref)} Ergebnisse)")
+    if not ref:
+        return s.res("suite.expect", "INFO", f"kein Stock-Lauf von {rel}: Ergebnisse ohne Stock-Vergleich")
+    relaxed = []
+    for r in s.results:
+        st = ref.get(r["id"])
+        if r["verdict"] == "FAIL" and st and st["verdict"] == "FAIL" and not r["id"].startswith(NEVER_RELAXED):
+            r.update(verdict="INFO", raw_verdict="FAIL", text=f"wie Stock {rel} ({st['stamp']}): {r['text']}")
+            relaxed.append(r["id"])
+            s.say(f"  INFO  {r['id']}: scheitert auch unter Stock {rel}, nicht gezählt")
+    stamps = sorted({v["stamp"] for v in ref.values()})
+    s.res("suite.expect", "INFO", f"Stock-Referenz {rel} ({len(ref)} Ergebnisse, {', '.join(stamps[-3:])})"
+                                  + (f"; wie Stock: {', '.join(relaxed)}" if relaxed else ""))
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -910,13 +1000,12 @@ def identity(s):
     drv = s.driver()
     mod = "nvidia_rs" if drv == "nvdriver" else "nvidia"
     version = s.read1("/proc/driver/nvidia/version")
-    m = re.search(r"\s(\d+\.\d+\.\d+)\s", version)
     git = lambda *a: subprocess.run(["git", "-C", NVR, *a], capture_output=True, text=True).stdout.strip()
     gpu = s.capture(["lspci", "-s", PCI, "-nn"]).strip()
     dirty_files = [line[3:] for line in git("status", "--porcelain", "--untracked-files=no").splitlines()]
     return {
         "driver": drv,
-        "rm_release": m.group(1) if m else None,
+        "rm_release": s.release(),
         "proc_version": version.splitlines()[0] if version else None,
         "module": mod,
         "srcversion_loaded": s.read1(f"/sys/module/{mod}/srcversion") or None,
@@ -941,6 +1030,7 @@ def identity(s):
 
 
 def finish(s, stamp):
+    expectations(s, stamp)
     counts = {}
     for r in s.results:
         counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
