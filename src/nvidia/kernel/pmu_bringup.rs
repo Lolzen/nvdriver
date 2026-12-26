@@ -3957,10 +3957,35 @@ fn run_runtime_engines(
                                     // The parameter or a clock lock may ask for more than the cap
                                     // allows (SD-186). A cap that falls between two of these
                                     // one-second steps counts from the next one.
-                                    let idle_ndiv = tick_aux.power_cap_gov.power_capped_idle_ndiv(
-                                        effective_pl_mw,
-                                        gpc_lock.clamp_idle_ndiv(base_idle_ndiv, vf_active),
-                                    );
+                                    let req_idle_ndiv =
+                                        gpc_lock.clamp_idle_ndiv(base_idle_ndiv, vf_active);
+                                    let in_low_power = tick_aux.idle_gov.mode()
+                                        == pmu_pmgr::IdlePstateMode::LowPower;
+                                    let idle_thermal_cap = if let Some(ref mut st) = p0_state.restore {
+                                        // A board enters LowPower only in a 1 Hz tick without load, and then the
+                                        // thermal guard below skips that tick. A busy board is left to the guard.
+                                        if in_low_power
+                                            || (is_1hz_tick
+                                                && util_pct == 0
+                                                && req_idle_ndiv
+                                                    > nv_rs_core::gpu::gv100_p0_boost::MIN_SAFE_GPC_NDIV)
+                                        {
+                                            nv_rs_core::gpu::gv100_p0_boost::sample_gv100_thermal_tier(
+                                                regs,
+                                                st,
+                                                in_low_power,
+                                            )
+                                            .max_gpc_ndiv()
+                                        } else {
+                                            st.tier.max_gpc_ndiv()
+                                        }
+                                    } else {
+                                        u16::MAX
+                                    };
+                                    let idle_ndiv = tick_aux
+                                        .power_cap_gov
+                                        .power_capped_idle_ndiv(effective_pl_mw, req_idle_ndiv)
+                                        .min(idle_thermal_cap);
                                     let wake_cap = active_safety_ndiv_cap(
                                         tick_aux.power_cap_gov.ceiling(effective_pl_mw),
                                         p0_state.restore.as_ref(),
@@ -5424,6 +5449,11 @@ fn run_pmu_sequence(io: &mut PmuIo<'_, '_>, words: &[u32], variable_bytes: u8) -
     let Ok(size) = u8::try_from(bytes) else {
         return false;
     };
+    // SAFETY: `io.registers` holds the locked live PCI handle for this GPU.
+    let gpu_id = unsafe { nv_rs_pci_gpu_id(io.registers.pci_token()) };
+    if pmu_acquire_fixed_surface(io, gpu_id, pmu_fbq::FixedSurface::SeqScript) != 0 {
+        return false;
+    }
     let stored = io.surface_at(0x0020_6f60, bytes).and_then(|at| {
         io.bar2_bytes(at, bytes, |i| (words[i >> 2] >> ((i & 3) * 8)) as u8)
     });
@@ -5434,8 +5464,22 @@ fn run_pmu_sequence(io: &mut PmuIo<'_, '_>, words: &[u32], variable_bytes: u8) -
     rpc[1] = 0x02; // RM_PMU_UNIT_SEQ
     rpc[0x18] = size;
     rpc[0x1c] = variable_bytes;
-    let transport = field!(io, transport);
-    matches!(transport.execute(io, &mut rpc), Ok(NvStatus::OK))
+    let (outcome, failed) = {
+        let transport = field!(io, transport);
+        let outcome = transport.execute_with_scratch_outcome(
+            io,
+            pmu_fbq::Queue::Low,
+            &mut rpc,
+            0,
+            Some(pmu_fbq::FixedSurface::SeqScript),
+        );
+        (outcome, transport.has_failed())
+    };
+    pmu_finish_rpc_status(io, gpu_id, outcome.status) == 0
+        && !failed
+        && outcome.has_clean_caller_reply()
+        && rpc[0x10] == 0
+        && nv_rs_core::le::idx::u32(&rpc, 0x14) == 0
 }
 
 /// Raises the precharge time of the HBM2 to stock's 20 clocks on the 16 GB Tesla V100 boards
