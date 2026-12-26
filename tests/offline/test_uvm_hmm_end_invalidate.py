@@ -7,10 +7,12 @@ attempts failed:
 
 - a callback during the end goes on trying while the GPU is reachable, and the unconfirmed attempt is confirmed by a
   later one instead of leaving the GPU a writable translation;
-- one that the GPU never confirms stops after NV_RS_UVM_HMM_END_TRIES attempts (the end waits for nv_rs_uvm_lock,
-  which a task reclaiming into the callback may hold), and one whose GPU is out of reach stops at once;
-- the end's own unmap retires every block of its GPU, and only those, under nv_rs_uvm_lock and nv_rs_hmm_lock, and
-  tries again while the GPU is reachable.
+- one that the GPU never confirms stops after NV_RS_UVM_HMM_END_MS, each try's own wait for the GPU counted (the end
+  waits for nv_rs_uvm_lock, which a task reclaiming into the callback may hold), and one whose GPU is out of reach
+  stops at once;
+- the end's own unmap retires every block of its GPU, the orphans' too but not a lost tree's, and only those, under
+  nv_rs_uvm_lock and nv_rs_hmm_lock, with one TLB invalidate a round for all of them, and tries again while the GPU is
+  reachable, for at most NV_RS_UVM_HMM_END_MS.
 """
 
 import os
@@ -76,16 +78,25 @@ struct nv_rs_hmm_block {
     u32 gpu_id;
     u64 start, end;
     int invalidating;
+    bool lost;
     struct list_head link;
-    /* fixture: the range retired by the last pass */
+    /* fixture: the range retired by the last pass, the passes (or unmaps) and the releases after a confirmation */
     u64 first, last;
-    unsigned passes;
+    unsigned passes, released;
 };
 struct nv_rs_uvm_handle {
     struct list_head link;
     struct list_head hmm_blocks;
 };
 static struct list_head nv_rs_uvm_handles = LIST_HEAD_INIT(nv_rs_uvm_handles);
+static struct list_head nv_rs_hmm_orphans = LIST_HEAD_INIT(nv_rs_hmm_orphans);
+
+/* time in ms (HZ 1000): a sleep and each unconfirmed TLB wait advance it */
+static unsigned long jiffies;
+#define msecs_to_jiffies(m) ((unsigned long)(m))
+#define time_after(a, b) ((long)((b) - (a)) < 0)
+/* the GPU's TLB poll timeout, spent by each try it does not confirm */
+#define POLL 200
 
 /* the GPU: published (not ending), reachable for a TLB invalidate, and how many attempts fail before one confirms */
 static bool published, reachable;
@@ -99,26 +110,52 @@ static void mutex_lock(struct mutex *m) { assert(m == &nv_rs_uvm_lock && !uvm_lo
 static void mutex_unlock(struct mutex *m) { assert(m == &nv_rs_uvm_lock && uvm_locked && !hmm_locked); uvm_locked = false; }
 static void nv_rs_hmm_lock(void) { assert(!hmm_locked); hmm_locked = true; }
 static void nv_rs_hmm_unlock(void) { assert(hmm_locked); hmm_locked = false; }
-static void msleep(unsigned ms) { assert(ms == 1 && !hmm_locked); sleeps++; }
+static void msleep(unsigned ms) { assert(ms == 1 && !hmm_locked); sleeps++; jiffies += ms; }
 #define pr_err_ratelimited(...) (kept_logs++)
 #define pr_err(...) (kept_logs++)
 
 bool nv_rs_uvm_hmm_gpu_ending(u32 gpu_id) { assert(hmm_locked); (void)gpu_id; return !published; }
 bool nv_rs_uvm_hmm_gpu_flushable(u32 gpu_id) { assert(hmm_locked); (void)gpu_id; return published || reachable; }
 
-static bool nv_rs_uvm_hmm_retire_pass(struct nv_rs_hmm_block *block, u64 first, u64 last)
+/* one TLB invalidate of the GPU: confirmed once `failing` attempts failed, each failure spending POLL */
+static bool confirms(void)
 {
-    assert(hmm_locked);
     attempts++;
-    block->passes++;
-    block->first = first;
-    block->last = last;
     if (!(published || reachable) || failing) {
         if (failing)
             failing--;
+        jiffies += POLL;
         return false;
     }
     return true;
+}
+
+static bool nv_rs_uvm_hmm_tlb_invalidate(u32 gpu_id) { assert(hmm_locked); (void)gpu_id; return confirms(); }
+
+static bool nv_rs_uvm_hmm_retire_pass(struct nv_rs_hmm_block *block, u64 first, u64 last)
+{
+    assert(hmm_locked);
+    block->passes++;
+    block->first = first;
+    block->last = last;
+    return confirms();
+}
+
+/* every block has a page to retire */
+static bool nv_rs_uvm_hmm_retire_unmap(struct nv_rs_hmm_block *block, u64 first, u64 last, bool *mapped_left)
+{
+    assert(hmm_locked);
+    (void)mapped_left;
+    block->passes++;
+    block->first = first;
+    block->last = last;
+    return true;
+}
+
+static void nv_rs_uvm_hmm_retire_release(struct nv_rs_hmm_block *block, u64 first, u64 last)
+{
+    assert(hmm_locked && first == 0 && last == NV_RS_HMM_BLOCK_PAGES - 1);
+    block->released++;
 }
 """
 
@@ -160,10 +197,13 @@ int main(void)
     invalidate(&b, 0x40000000, 0x40001000);
     assert(attempts == 4 && sleeps == 3 && kept_logs == 0 && b.invalidating == 0);
 
-    /* a GPU that never confirms during its end: NV_RS_UVM_HMM_END_TRIES attempts, then the pages stay held */
+    /* a GPU that never confirms during its end: NV_RS_UVM_HMM_END_MS from the first try, its TLB waits counted, then
+     * the pages stay held */
     reset(false, true, 1000000);
+    unsigned long t0 = jiffies;
     invalidate(&b, 0x40000000, 0x40001000);
-    assert(attempts == NV_RS_UVM_HMM_END_TRIES && sleeps == NV_RS_UVM_HMM_END_TRIES - 1 && kept_logs == 1);
+    assert(kept_logs == 1 && attempts > 1 && sleeps == attempts - 1);
+    assert(jiffies - t0 <= POLL + NV_RS_UVM_HMM_END_MS + POLL + 1);
     assert(b.invalidating == 0);
 
     /* out of reach (the end retired its mappings, or its hardware is gone): one attempt */
@@ -176,9 +216,12 @@ int main(void)
     invalidate(&b, 0x50000000, 0x50001000);
     assert(attempts == 0);
 
-    /* the end's unmap: every block of the GPU, whole, and no other GPU's */
+    /* the end's unmap: every block of the GPU, whole, an orphan's too but not a lost tree's, and no other GPU's;
+     * one TLB invalidate for all of them, then each block's released pages go */
     struct nv_rs_uvm_handle h1 = { 0 }, h2 = { 0 };
-    struct nv_rs_hmm_block a1 = block_at(7), a2 = block_at(9), c1 = block_at(7);
+    struct nv_rs_hmm_block a1 = block_at(7), a2 = block_at(9), c1 = block_at(7), o1 = block_at(7), o2 = block_at(7);
+    struct nv_rs_hmm_block *all[] = { &a1, &a2, &c1, &o1, &o2 };
+    o2.lost = true;
     h1.hmm_blocks.next = h1.hmm_blocks.prev = &h1.hmm_blocks;
     h2.hmm_blocks.next = h2.hmm_blocks.prev = &h2.hmm_blocks;
     list_add_tail(&h1.link, &nv_rs_uvm_handles);
@@ -186,23 +229,34 @@ int main(void)
     list_add_tail(&a1.link, &h1.hmm_blocks);
     list_add_tail(&a2.link, &h1.hmm_blocks);
     list_add_tail(&c1.link, &h2.hmm_blocks);
+    list_add_tail(&o1.link, &nv_rs_hmm_orphans);
+    list_add_tail(&o2.link, &nv_rs_hmm_orphans);
     reset(false, true, 0);
     nv_rs_uvm_hmm_gpu_unmap(7);
-    assert(a1.passes == 1 && c1.passes == 1 && a2.passes == 0 && kept_logs == 0 && sleeps == 0);
-    assert(a1.first == 0 && a1.last == NV_RS_HMM_BLOCK_PAGES - 1);
+    assert(a1.passes == 1 && c1.passes == 1 && o1.passes == 1 && a2.passes == 0 && o2.passes == 0);
+    assert(attempts == 1 && a1.released == 1 && c1.released == 1 && o1.released == 1 && o2.released == 0);
+    assert(kept_logs == 0 && sleeps == 0);
+    assert(a1.first == 0 && a1.last == NV_RS_HMM_BLOCK_PAGES - 1 && o1.last == NV_RS_HMM_BLOCK_PAGES - 1);
     assert(!uvm_locked && !hmm_locked);
 
-    /* an attempt not confirmed is tried again while the GPU is reachable */
+    /* an attempt not confirmed is tried again while the GPU is reachable; nothing goes before a confirmation */
+    for (unsigned k = 0; k < 5; k++)
+        all[k]->passes = all[k]->released = 0;
     reset(false, true, 1);
-    a1.passes = c1.passes = 0;
     nv_rs_uvm_hmm_gpu_unmap(7);
-    assert(a1.passes == 2 && c1.passes == 2 && sleeps == 1 && kept_logs == 0);
+    assert(a1.passes == 2 && c1.passes == 2 && o1.passes == 2 && attempts == 2 && sleeps == 1 && kept_logs == 0);
+    assert(a1.released == 1 && c1.released == 1 && o1.released == 1);
 
-    /* never confirmed: NV_RS_UVM_HMM_END_TRIES rounds, then logged */
+    /* never confirmed: tried for NV_RS_UVM_HMM_END_MS in all, one TLB wait a round whatever the number of blocks,
+     * then logged and nothing released */
+    for (unsigned k = 0; k < 5; k++)
+        all[k]->passes = all[k]->released = 0;
     reset(false, true, 1000000);
-    a1.passes = 0;
+    t0 = jiffies;
     nv_rs_uvm_hmm_gpu_unmap(7);
-    assert(a1.passes == NV_RS_UVM_HMM_END_TRIES && sleeps == NV_RS_UVM_HMM_END_TRIES - 1 && kept_logs == 1);
+    assert(kept_logs == 1 && attempts == a1.passes && attempts > 1 && sleeps == attempts - 1);
+    assert(jiffies - t0 <= NV_RS_UVM_HMM_END_MS + POLL + 1);
+    assert(a1.released == 0 && c1.released == 0 && o1.released == 0);
 
     /* out of reach: one round, logged */
     reset(false, false, 0);
@@ -219,8 +273,10 @@ int main(void)
 def program(source):
     return (
         FIXTURE,
-        define(source, "NV_RS_UVM_HMM_END_TRIES"),
+        define(source, "NV_RS_UVM_HMM_END_MS"),
         function(source, "nv_rs_uvm_hmm_invalidate"),
+        function(source, "nv_rs_uvm_hmm_gpu_block_step"),
+        function(source, "nv_rs_uvm_hmm_gpu_blocks_step"),
         function(source, "nv_rs_uvm_hmm_gpu_unmap"),
         CHECKS,
     )
