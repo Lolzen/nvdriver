@@ -3254,6 +3254,7 @@ typedef uint64_t u64;
 #define EBADFD 77
 #define ENOMEM 12
 #define EFAULT 14
+#define EINVAL 22
 #define ERESTARTSYS 512
 #define pr_info_ratelimited(...) ((void)0)
 #define pr_warn_ratelimited(...) ((void)0)
