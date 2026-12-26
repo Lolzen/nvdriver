@@ -2,13 +2,20 @@
  * for comparing stock nvidia.ko+nvidia-uvm.ko (0000:b2:00.0) against nvidia_rs.ko (0000:b3:00.0).
  *
  * Build: cc -O2 -Wall -Wextra tools/uvm_prefetch_advise_test.c -ldl -o target/hardware-hello/uvm-prefetch-advise-test
- * Run:   target/hardware-hello/uvm-prefetch-advise-test [pci_bdf] [--mode full|prefetched-only|unprefetched-only]
+ * Run:   target/hardware-hello/uvm-prefetch-advise-test [pci_bdf]
+ *            [--mode full|advise-only|prefetched-only|unprefetched-only] [--memory managed|malloc]
+ *
+ * --memory malloc runs the same sequence on pageable memory from posix_memalign (HMM, needs pageable memory access):
+ * an advise, attribute or prefetch call that fails is recorded in "failed_calls" with its status and the run goes on,
+ * so a run under stock shows what stock answers; only the data the kernels write decides "passed".
+ * --mode advise-only is full without any cuMemPrefetchAsync: the kernels fault the pages in after the advice.
  */
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef int CUresult;
 typedef int CUdevice;
@@ -80,6 +87,52 @@ static const char PTX_MULTIPAGE_RW[] =
     } \
 } while (0)
 
+/* --memory malloc: advise, attribute and prefetch calls are recorded instead of ending the run (CALL). */
+static int use_malloc;
+static char failed_calls[4096];
+static size_t failed_len;
+
+static void record_failure(const char *call, CUresult st) {
+    int n = snprintf(failed_calls + failed_len, sizeof(failed_calls) - failed_len, "%s{\"call\":\"%s\",\"status\":%d}",
+                     failed_len ? "," : "", call, st);
+    if (n > 0 && (size_t)n < sizeof(failed_calls) - failed_len)
+        failed_len += (size_t)n;
+    else
+        failed_calls[failed_len] = '\0'; /* no room: drop the cut-off entry, the list stays valid JSON */
+}
+
+#define CALL(expr) do { \
+    if (use_malloc) { \
+        CUresult _s = (expr); \
+        if (_s != 0) \
+            record_failure(#expr, _s); \
+    } else { \
+        CHECK(expr); \
+    } \
+} while (0)
+
+/* Managed memory, or with --memory malloc page-aligned pageable memory the GPU reaches through HMM. */
+#define ALLOC(pp, n) do { \
+    if (use_malloc) { \
+        void *_p = NULL; \
+        if (posix_memalign(&_p, (size_t)sysconf(_SC_PAGESIZE), (n)) != 0) { \
+            fprintf(stderr, "posix_memalign failed\n"); \
+            return 2; \
+        } \
+        memset(_p, 0, (n)); \
+        *(pp) = (CUdeviceptr)(uintptr_t)_p; \
+    } else { \
+        CHECK(cuMemAllocManaged((pp), (n), CU_MEM_ATTACH_GLOBAL)); \
+    } \
+} while (0)
+
+#define FREE(p) do { \
+    if (use_malloc) \
+        free((void *)(uintptr_t)(p)); \
+    else \
+        CHECK(cuMemFree(p)); \
+} while (0)
+
 static void *must_sym(void *h, const char *name) {
     void *p = dlsym(h, name);
     if (!p) {
@@ -107,10 +160,17 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--mode") == 0) {
             if (i + 1 >= argc) {
-                fprintf(stderr, "missing value for --mode (expected full, prefetched-only, or unprefetched-only)\n");
+                fprintf(stderr, "missing value for --mode (expected full, advise-only, prefetched-only, or "
+                                "unprefetched-only)\n");
                 return 2;
             }
             mode = argv[++i];
+        } else if (strcmp(argv[i], "--memory") == 0) {
+            if (i + 1 >= argc || (strcmp(argv[i + 1], "managed") != 0 && strcmp(argv[i + 1], "malloc") != 0)) {
+                fprintf(stderr, "--memory expects managed or malloc\n");
+                return 2;
+            }
+            use_malloc = (strcmp(argv[++i], "malloc") == 0);
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "unknown option: %s\n", argv[i]);
             return 2;
@@ -121,11 +181,14 @@ int main(int argc, char **argv) {
             bdf = argv[i];
         }
     }
-    if (strcmp(mode, "full") != 0 && strcmp(mode, "prefetched-only") != 0 &&
+    if (strcmp(mode, "full") != 0 && strcmp(mode, "advise-only") != 0 && strcmp(mode, "prefetched-only") != 0 &&
         strcmp(mode, "unprefetched-only") != 0) {
-        fprintf(stderr, "unknown --mode '%s' (expected full, prefetched-only, or unprefetched-only)\n", mode);
+        fprintf(stderr, "unknown --mode '%s' (expected full, advise-only, prefetched-only, or unprefetched-only)\n",
+                mode);
         return 2;
     }
+    const int prefetch = (strcmp(mode, "advise-only") != 0);
+    const char *memory = use_malloc ? "malloc" : "managed";
 
     void *lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_GLOBAL);
     if (!lib) {
@@ -181,8 +244,8 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "prefetched-only") == 0 || strcmp(mode, "unprefetched-only") == 0) {
         int do_prefetch = (strcmp(mode, "prefetched-only") == 0);
         CUdeviceptr d_pages = 0, d_sum = 0;
-        CHECK(cuMemAllocManaged(&d_pages, bytes, CU_MEM_ATTACH_GLOBAL));
-        CHECK(cuMemAllocManaged(&d_sum, 4096u, CU_MEM_ATTACH_GLOBAL));
+        ALLOC(&d_pages, bytes);
+        ALLOC(&d_sum, 4096u);
 
         volatile uint32_t *h_pages = (volatile uint32_t *)(uintptr_t)d_pages;
         volatile uint32_t *h_sum = (volatile uint32_t *)(uintptr_t)d_sum;
@@ -195,8 +258,8 @@ int main(int argc, char **argv) {
         }
 
         if (do_prefetch) {
-            CHECK(cuMemPrefetchAsync(d_pages, bytes, dev, stream));
-            CHECK(cuMemPrefetchAsync(d_sum, 4096u, dev, stream));
+            CALL(cuMemPrefetchAsync(d_pages, bytes, dev, stream));
+            CALL(cuMemPrefetchAsync(d_sum, 4096u, dev, stream));
         }
         uint32_t salt = 0xA5A55A5Au;
         void *args[3] = { &d_pages, &d_sum, &salt };
@@ -216,37 +279,38 @@ int main(int argc, char **argv) {
         uint32_t sum = h_sum[0];
         int ok = (mismatches == 0 && sum == expected_block_sum);
 
-        CHECK(cuMemFree(d_sum));
-        CHECK(cuMemFree(d_pages));
+        FREE(d_sum);
+        FREE(d_pages);
         CHECK(cuModuleUnload(mod));
         CHECK(cuStreamDestroy(stream));
         CHECK(cuCtxDestroy(ctx));
 
-        printf("{\"passed\":%s,\"mode\":\"%s\",\"mismatches\":%u,\"sum\":%u,\"digest\":\"0x%08x\"}\n",
-               ok ? "true" : "false", mode, mismatches, sum, digest);
+        printf("{\"passed\":%s,\"mode\":\"%s\",\"memory\":\"%s\",\"mismatches\":%u,\"sum\":%u,"
+               "\"digest\":\"0x%08x\",\"failed_calls\":[%s]}\n",
+               ok ? "true" : "false", mode, memory, mismatches, sum, digest, failed_calls);
         return ok ? 0 : 1;
     }
 
     /* Full mode: test cuMemAdvise + cuMemRangeGetAttribute(s) + round-trip cuMemPrefetchAsync */
     CUdeviceptr d_buf = 0, d_sum = 0;
-    CHECK(cuMemAllocManaged(&d_buf, bytes, CU_MEM_ATTACH_GLOBAL));
-    CHECK(cuMemAllocManaged(&d_sum, 4096u, CU_MEM_ATTACH_GLOBAL));
+    ALLOC(&d_buf, bytes);
+    ALLOC(&d_sum, 4096u);
 
     /* Phase 1: Initial attributes before any advise/prefetch */
     int init_read_mostly = -99;
     CUdevice init_pref_loc = -99;
     CUdevice init_last_prefetch = -99;
-    CHECK(cuMemRangeGetAttribute(&init_read_mostly, sizeof(init_read_mostly),
+    CALL(cuMemRangeGetAttribute(&init_read_mostly, sizeof(init_read_mostly),
                                  CU_MEM_RANGE_ATTRIBUTE_READ_MOSTLY, d_buf, bytes));
-    CHECK(cuMemRangeGetAttribute(&init_pref_loc, sizeof(init_pref_loc),
+    CALL(cuMemRangeGetAttribute(&init_pref_loc, sizeof(init_pref_loc),
                                  CU_MEM_RANGE_ATTRIBUTE_PREFERRED_LOCATION, d_buf, bytes));
-    CHECK(cuMemRangeGetAttribute(&init_last_prefetch, sizeof(init_last_prefetch),
+    CALL(cuMemRangeGetAttribute(&init_last_prefetch, sizeof(init_last_prefetch),
                                  CU_MEM_RANGE_ATTRIBUTE_LAST_PREFETCH_LOCATION, d_buf, bytes));
 
     /* Phase 2: cuMemAdvise SET_* + cuMemRangeGetAttribute / cuMemRangeGetAttributes */
-    CHECK(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_SET_PREFERRED_LOCATION, dev));
-    CHECK(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_SET_ACCESSED_BY, dev));
-    CHECK(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_SET_READ_MOSTLY, dev));
+    CALL(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_SET_PREFERRED_LOCATION, dev));
+    CALL(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_SET_ACCESSED_BY, dev));
+    CALL(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_SET_READ_MOSTLY, dev));
 
     int set_read_mostly = -99;
     CUdevice set_pref_loc = -99;
@@ -258,29 +322,29 @@ int main(int argc, char **argv) {
         CU_MEM_RANGE_ATTRIBUTE_PREFERRED_LOCATION,
         CU_MEM_RANGE_ATTRIBUTE_ACCESSED_BY,
     };
-    CHECK(cuMemRangeGetAttributes(attr_ptrs, attr_sizes, attr_ids, 3, d_buf, bytes));
+    CALL(cuMemRangeGetAttributes(attr_ptrs, attr_sizes, attr_ids, 3, d_buf, bytes));
 
     /* Also test CPU preferred location on second half (sub-range split) */
-    CHECK(cuMemAdvise(d_buf + bytes / 2, bytes / 2, CU_MEM_ADVISE_SET_PREFERRED_LOCATION, CU_DEVICE_CPU));
+    CALL(cuMemAdvise(d_buf + bytes / 2, bytes / 2, CU_MEM_ADVISE_SET_PREFERRED_LOCATION, CU_DEVICE_CPU));
     CUdevice sub0_pref_loc = -99, sub1_pref_loc = -99;
-    CHECK(cuMemRangeGetAttribute(&sub0_pref_loc, sizeof(sub0_pref_loc),
+    CALL(cuMemRangeGetAttribute(&sub0_pref_loc, sizeof(sub0_pref_loc),
                                  CU_MEM_RANGE_ATTRIBUTE_PREFERRED_LOCATION, d_buf, bytes / 2));
-    CHECK(cuMemRangeGetAttribute(&sub1_pref_loc, sizeof(sub1_pref_loc),
+    CALL(cuMemRangeGetAttribute(&sub1_pref_loc, sizeof(sub1_pref_loc),
                                  CU_MEM_RANGE_ATTRIBUTE_PREFERRED_LOCATION, d_buf + bytes / 2, bytes / 2));
 
     /* Phase 3: cuMemAdvise UNSET_* + verify attributes cleared */
-    CHECK(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_UNSET_READ_MOSTLY, dev));
-    CHECK(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_UNSET_ACCESSED_BY, dev));
-    CHECK(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_UNSET_PREFERRED_LOCATION, dev));
+    CALL(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_UNSET_READ_MOSTLY, dev));
+    CALL(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_UNSET_ACCESSED_BY, dev));
+    CALL(cuMemAdvise(d_buf, bytes, CU_MEM_ADVISE_UNSET_PREFERRED_LOCATION, dev));
 
     int unset_read_mostly = -99;
     CUdevice unset_pref_loc = -99;
     CUdevice unset_accessed_by[4] = { -99, -99, -99, -99 };
-    CHECK(cuMemRangeGetAttribute(&unset_read_mostly, sizeof(unset_read_mostly),
+    CALL(cuMemRangeGetAttribute(&unset_read_mostly, sizeof(unset_read_mostly),
                                  CU_MEM_RANGE_ATTRIBUTE_READ_MOSTLY, d_buf, bytes));
-    CHECK(cuMemRangeGetAttribute(&unset_pref_loc, sizeof(unset_pref_loc),
+    CALL(cuMemRangeGetAttribute(&unset_pref_loc, sizeof(unset_pref_loc),
                                  CU_MEM_RANGE_ATTRIBUTE_PREFERRED_LOCATION, d_buf, bytes));
-    CHECK(cuMemRangeGetAttribute(unset_accessed_by, sizeof(unset_accessed_by),
+    CALL(cuMemRangeGetAttribute(unset_accessed_by, sizeof(unset_accessed_by),
                                  CU_MEM_RANGE_ATTRIBUTE_ACCESSED_BY, d_buf, bytes));
 
     int advise_ok = (init_read_mostly == 0 && init_pref_loc == CU_DEVICE_INVALID &&
@@ -302,23 +366,27 @@ int main(int argc, char **argv) {
         }
     }
 
-    CHECK(cuMemPrefetchAsync(d_buf, bytes, dev, stream));
-    CHECK(cuMemPrefetchAsync(d_sum, 4096u, dev, stream));
+    if (prefetch)
+        CALL(cuMemPrefetchAsync(d_buf, bytes, dev, stream));
+    if (prefetch)
+        CALL(cuMemPrefetchAsync(d_sum, 4096u, dev, stream));
 
     CUdevice after_gpu_prefetch = -99;
-    CHECK(cuMemRangeGetAttribute(&after_gpu_prefetch, sizeof(after_gpu_prefetch),
+    CALL(cuMemRangeGetAttribute(&after_gpu_prefetch, sizeof(after_gpu_prefetch),
                                  CU_MEM_RANGE_ATTRIBUTE_LAST_PREFETCH_LOCATION, d_buf, bytes));
 
     uint32_t salt1 = 0xA5A55A5Au;
     void *args1[3] = { &d_buf, &d_sum, &salt1 };
     CHECK(cuLaunchKernel(fn, (unsigned int)num_pages, 1, 1, 256, 1, 1, 0, stream, args1, NULL));
 
-    CHECK(cuMemPrefetchAsync(d_buf, bytes, CU_DEVICE_CPU, stream));
-    CHECK(cuMemPrefetchAsync(d_sum, 4096u, CU_DEVICE_CPU, stream));
+    if (prefetch)
+        CALL(cuMemPrefetchAsync(d_buf, bytes, CU_DEVICE_CPU, stream));
+    if (prefetch)
+        CALL(cuMemPrefetchAsync(d_sum, 4096u, CU_DEVICE_CPU, stream));
     CHECK(cuStreamSynchronize(stream));
 
     CUdevice after_cpu_prefetch = -99;
-    CHECK(cuMemRangeGetAttribute(&after_cpu_prefetch, sizeof(after_cpu_prefetch),
+    CALL(cuMemRangeGetAttribute(&after_cpu_prefetch, sizeof(after_cpu_prefetch),
                                  CU_MEM_RANGE_ATTRIBUTE_LAST_PREFETCH_LOCATION, d_buf, bytes));
 
     uint32_t pass1_mismatches = 0;
@@ -342,14 +410,18 @@ int main(int argc, char **argv) {
         }
     }
 
-    CHECK(cuMemPrefetchAsync(d_buf, bytes, dev, stream));
-    CHECK(cuMemPrefetchAsync(d_sum, 4096u, dev, stream));
+    if (prefetch)
+        CALL(cuMemPrefetchAsync(d_buf, bytes, dev, stream));
+    if (prefetch)
+        CALL(cuMemPrefetchAsync(d_sum, 4096u, dev, stream));
 
     uint32_t salt2 = 0x5A5AA5A5u;
     void *args2[3] = { &d_buf, &d_sum, &salt2 };
     CHECK(cuLaunchKernel(fn, (unsigned int)num_pages, 1, 1, 256, 1, 1, 0, stream, args2, NULL));
-    CHECK(cuMemPrefetchAsync(d_buf, bytes, CU_DEVICE_CPU, stream));
-    CHECK(cuMemPrefetchAsync(d_sum, 4096u, CU_DEVICE_CPU, stream));
+    if (prefetch)
+        CALL(cuMemPrefetchAsync(d_buf, bytes, CU_DEVICE_CPU, stream));
+    if (prefetch)
+        CALL(cuMemPrefetchAsync(d_sum, 4096u, CU_DEVICE_CPU, stream));
     CHECK(cuStreamSynchronize(stream));
 
     uint32_t pass2_mismatches = 0;
@@ -365,26 +437,29 @@ int main(int argc, char **argv) {
     uint32_t pass2_digest = fnv1a_pages(h_buf, num_pages);
     uint32_t pass2_sum = h_sum[0];
 
-    int prefetch_ok = (after_gpu_prefetch == dev && after_cpu_prefetch == CU_DEVICE_CPU &&
-                       pass1_mismatches == 0 && pass1_sum == expected_block_sum &&
-                       pass2_mismatches == 0 && pass2_sum == expected_block_sum);
+    int data_ok = (pass1_mismatches == 0 && pass1_sum == expected_block_sum &&
+                   pass2_mismatches == 0 && pass2_sum == expected_block_sum);
+    int prefetch_ok = data_ok && (prefetch ? (after_gpu_prefetch == dev && after_cpu_prefetch == CU_DEVICE_CPU)
+                                           : (after_gpu_prefetch == CU_DEVICE_INVALID &&
+                                              after_cpu_prefetch == CU_DEVICE_INVALID));
 
-    CHECK(cuMemFree(d_sum));
-    CHECK(cuMemFree(d_buf));
+    FREE(d_sum);
+    FREE(d_buf);
     CHECK(cuModuleUnload(mod));
     CHECK(cuStreamDestroy(stream));
     CHECK(cuCtxDestroy(ctx));
 
-    int passed = (advise_ok && prefetch_ok);
-    printf("{\"passed\":%s,\"advise_ok\":%s,\"prefetch_ok\":%s,"
+    /* on pageable memory the attributes are what is recorded, not judged: only the data decides */
+    int passed = use_malloc ? data_ok : (advise_ok && prefetch_ok);
+    printf("{\"passed\":%s,\"mode\":\"%s\",\"memory\":\"%s\",\"advise_ok\":%s,\"prefetch_ok\":%s,"
            "\"init_read_mostly\":%d,\"init_pref_loc\":%d,\"init_last_prefetch\":%d,"
            "\"set_read_mostly\":%d,\"set_pref_loc\":%d,\"set_accessed_by0\":%d,"
            "\"sub0_pref_loc\":%d,\"sub1_pref_loc\":%d,"
            "\"unset_read_mostly\":%d,\"unset_pref_loc\":%d,\"unset_accessed_by0\":%d,"
            "\"after_gpu_prefetch\":%d,\"after_cpu_prefetch\":%d,"
            "\"pass1_mismatches\":%u,\"pass1_sum\":%u,\"pass1_digest\":\"0x%08x\","
-           "\"pass2_mismatches\":%u,\"pass2_sum\":%u,\"pass2_digest\":\"0x%08x\"}\n",
-           passed ? "true" : "false",
+           "\"pass2_mismatches\":%u,\"pass2_sum\":%u,\"pass2_digest\":\"0x%08x\",\"failed_calls\":[%s]}\n",
+           passed ? "true" : "false", mode, memory,
            advise_ok ? "true" : "false",
            prefetch_ok ? "true" : "false",
            init_read_mostly, init_pref_loc, init_last_prefetch,
@@ -393,6 +468,6 @@ int main(int argc, char **argv) {
            unset_read_mostly, unset_pref_loc, unset_accessed_by[0],
            after_gpu_prefetch, after_cpu_prefetch,
            pass1_mismatches, pass1_sum, pass1_digest,
-           pass2_mismatches, pass2_sum, pass2_digest);
+           pass2_mismatches, pass2_sum, pass2_digest, failed_calls);
     return passed ? 0 : 1;
 }
