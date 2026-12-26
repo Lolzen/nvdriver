@@ -233,8 +233,9 @@ when a step fails, the list stops there.
    stock reference of the same release; a reference recorded on another driver is not compared, and the run says so.
    `prepare` goes on when the stock parity suite fails (only a timeout stops it): check its output for
    `WARN: reference parity run failed`, and read `reference-parity.err` beside `reference-parity.json` in
-   `~/nvdriver-baseline/nvrs-ada` (`$NVRS_BASE/nvrs-ada`). After such a failure the reference is empty or partial and proves nothing; run `prepare` again once the
-   cause is fixed. Then `sudo GSP_RM=<release> bash tools/ada_single_gpu_trial.sh run` in the test boot, and
+   `~/nvdriver-baseline/nvrs-ada` (`$NVRS_BASE/nvrs-ada`). After such a failure the reference is empty or partial
+   and proves nothing; run `prepare` again once the cause is fixed. Then
+   `sudo GSP_RM=<release> bash tools/ada_single_gpu_trial.sh run` in the test boot, and
    `bash tools/ada_single_gpu_trial.sh report` after the next normal boot. `result=pass` in `summary.txt` only says
    every step completed. Compare the run's `parity.out` with `reference/reference-parity.json` (every check and
    digest) and write down each difference.
