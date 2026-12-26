@@ -19,7 +19,7 @@ timeline
         M3 rm-share da ✓ : #2227 (Neuschnitt von #1206) : Befunde über #2582, #2680
     section Stage 1 · Hardware
         M4 master auf der Karte : Ada-Trial 615 : nvsuite-Grundlauf
-        M5 HMM nutzbar : H1–H4, H4f-1 #2704 gemergt : H4f-2 #2978 approved, H4f-3 in Arbeit
+        M5 HMM nutzbar : H1–H4, H4f-1 #2704 gemergt : H4f-2 #2978 approved, H4f-3a/3b fertig, 3c offen
         M6 Stage 1 belegt : nvsuite komplett : PARITY Stage 1
     section Stage 2
         M7 Stage-2-Code : nvkms-ABI 615 : modeset + drm
@@ -29,8 +29,9 @@ timeline
 > **Stand 26.12. morgens.** Seit dem letzten Stand gemergt: #2714 (Fault-Ring-Rückgabe), #2974 (Producer pro GPU) und
 > drei Follow-ups dazu (#2986, #2987, #2994). Drei PRs sind von CodeRabbit approved und warten auf den Merge: #2975
 > (#2071-2c, Mode 3 ohne `nv_rs_uvm_lock`; ein menschlicher Thread von her2604d ist noch offen), #2978 (H4f-2) und
-> #3047 (HMM-PTEs beim Ende einer GPU). In Arbeit: H4f-3, die Policy-Ioctls auf pageable Speicher (3a-1 fertig,
-> 3a-2 im Gate). **Erster Fremdbeleg auf Hardware:** gigeconomystudio hat #2975 und #2978 auf einer RTX 3090 (GA102,
+> #3047 (HMM-PTEs beim Ende einer GPU, auf 8769022a erneut approved). #3097 (Profil-Checkliste, Q3) ist approved.
+> H4f-3 (Policy auf pageable Speicher): 3a und 3b sind fertig und gate-grün (`pr/uvm-hmm-policy`,
+> `pr/uvm-hmm-residency`), 3c ist offen. **Erster Fremdbeleg auf Hardware:** gigeconomystudio hat #2975 und #2978 auf einer RTX 3090 (GA102,
 > 580.178.04 GSP-RM, 620.85.02 Userspace) getestet: Prefetch- und Fault-Test 10/10, CUDA-IPC 10/10, Taint
 > unverändert. Der wichtigste nächste Schritt bleibt **M4** auf der RTX 4090: `docs/PARITY_AND_UNLOCKS.md` hält fest,
 > dass die master-Form (Treiberprofil-Framework, #692 und später) dort noch nie lief.
@@ -50,7 +51,7 @@ flowchart TD
     end
     subgraph P2b["Phase 2b · Lücken"]
         direction LR
-        H13["HMM H1–H4 ✓"] --> H4f1["H4f-1 #2704 ✓"] --> H4b["H4f-2 #2978 · H4f-3 (in Arbeit)"]
+        H13["HMM H1–H4 ✓"] --> H4f1["H4f-1 #2704 ✓"] --> H4b["H4f-2 #2978 · H4f-3a/3b ✓ · 3c offen"]
         SUS["Suspend/S3"]
         C2["Compute 615-2"]
         SUS ~~~ C2
@@ -87,8 +88,10 @@ flowchart TD
 |---|---|---|
 | #2975 | #2071-2c: Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock`, aus HMMs Deferred-Tabelle unter eigenem Leaf-Mutex (`Lock::HmmDeferred`); Anteil pro VA-Space (16 von 64), `forget_gpu` für übersprungene GPUs, Schreib-Cancel nur für Writes/Atomics (SD-175) | CodeRabbit APPROVED auf 8f761a5e (Runde 8), Gate grün. Offen: menschlicher Thread 5057568242 (her2604d, `uvm_node.rs:11545`, Antwort „will incorporate“). Architekturbefunde SS1/SS2 und RR4–RR6 als Follow-ups (Abschnitt 2.3) |
 | #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | APPROVED auf 721b115e, alles grün, „RTM“. Auf RTX 3090 getestet: mit `uvm_hmm_migration=1` laufen die Kernel danach mit 0,05 ms statt 12 ms; Prefetch ~175 ms für 4096 Seiten (Seite für Seite) |
-| #3047 | HMM: beim Ende einer GPU werden ihre pageable PTEs abgebaut (`uvm-hmm-end-unmap`) | APPROVED auf cbef97ba (6512821693), Gate grün |
+| #3047 | HMM: beim Ende einer GPU werden ihre pageable PTEs abgebaut (`uvm-hmm-end-unmap`) | APPROVED auf 8769022a (6513353034), keine Threads. Befunde VV1 (Test für unbestätigten Flush) und VV2 (Retry-Frist erst ab Lock) als Follow-up |
+| #3097 | Q3: Checkliste „neues Profil“ bis zur Evidenz (`docs/DRIVER_PROFILES.md`) | APPROVED auf 56097230 (6513327449), alle Threads (TT1, TT2, UU1) aufgelöst |
 | (PR noch zu öffnen) | `pr/uvm-hmm-policy`: H4f-3a, Policy-Ioctls auf pageable Speicher (Abschnitt 3) | baut auf #2978 auf; öffnen nach dessen Merge (mit master-Merge) |
+| (PR noch zu öffnen) | `pr/uvm-hmm-residency`: H4f-3b, Residenz eines GPU-Faults nach der Policy (Abschnitt 3) | baut auf `pr/uvm-hmm-policy` auf, Gate grün (c4c9f4dc); öffnen nach dessen Merge |
 
 ### 2.3 Offene Follow-ups (Abgleich mit master 8cd42514)
 
@@ -105,7 +108,8 @@ flowchart TD
 | #2714 BB3/BB4 | BB3: ein bei der Übernahme gescheiterter Replay lehnt die Übernahme ab wie ein geschuldetes GET; BB4: abgeschlossene Cancels an RC liefern, auch wenn Stock den Ring gerade hat | ein PR; Daten dazu aus E14 |
 | #2714 BB2/AA6 | Managed-mmap entscheidet eager/demand pro Seite neu; eine Übernahme mitten im mmap hinterlässt ein gemischtes Mapping | eigener PR: eine Entscheidung pro mmap |
 | #2994 (trivial) | Scheitert der FB-Flush wiederholt, kann dieselbe Fehler-Identität zweimal an RC gehen (doppeltes Xid, kein zweiter Cancel); `first_unqueued` unterscheidet nicht „nie gequeued“ von „schon an RC“ | optional |
-| H4f-3b/c | Residenzwahl nach der Policy, Effekte beim Setzen (SD-279) | nach 3a, Abschnitt 3 |
+| H4f-3c | Effekte beim Setzen der Policy, Accessed-By-Mappings nach `UVM_MIGRATE` (SD-279) | nach 3b, Abschnitt 3 |
+| #3047 VV1/VV2 | Test für eine unbestätigte TLB-Invalidierung beim Zurückziehen; die 1-s-Frist von `nv_rs_uvm_hmm_gpu_unmap` erst ab gehaltenem Lock (passt zu #65) | nach Merge von #3047 |
 | SD-32 | Ein belegter Notifier hält alle späteren RC-Records der GPU (Head-of-Line). Die Ordnung über alle Records ist Absicht (SINGLE-Aktionen, Subdevice-Reihenfolge) | nur mit Designvorschlag (neues Ordnungsmodell) |
 | #2020-2 | GPU-Removal: neue RMAPI-Opens ab der Modeset-Removal-Markierung abweisen | **mit Phase 3** |
 | #2020-10 | PRIME-Export bei nativem DRM: disownte Sysmem-Objekte über die Host-Seiten bedienen | **mit Phase 3** |
@@ -168,7 +172,7 @@ flowchart LR
     H2 --> H3["H3 pageable Faults<br/>#2517 ✓"]
     H3 --> H4["H4 Migration<br/>#2537 ✓ (+ #2645, #2687, #2688, #2596)<br/>H4a Device-Private · H4b CE-Kopie<br/>H4c GPU-Fault → Migration<br/>H4d CPU-Fault zurück · H4e Evict"]
     H4 --> H4F1["H4f-1 UVM_MIGRATE auf CDMM<br/>#2704 ✓"]
-    H4F1 --> H4F2["H4f-2 GPU-Ziel direkt<br/>#2978 approved"] --> H4F3["H4f-3 Policy-Ioctls<br/>3a in Arbeit · 3b · 3c"]
+    H4F1 --> H4F2["H4f-2 GPU-Ziel direkt<br/>#2978 approved"] --> H4F3["H4f-3 Policy-Ioctls<br/>3a ✓ · 3b ✓ · 3c"]
     H4F2 --> END["#3047 PTEs beim<br/>GPU-Ende · approved"]
     H3 -.->|"malloc()-Speicher<br/>auf der GPU"| GOAL(("HMM nutzbar"))
     H5["H5 Tests: Mocks, QEMU,<br/>Trial gegen Stock 615"] -.-> H3 & H4
@@ -185,11 +189,16 @@ flowchart LR
   - **H4f-3** (`reports/hmm-rea/README.md` §15): die Policy-Ioctls auf CDMM (`SET/UNSET_PREFERRED_LOCATION`,
     `SET/UNSET_ACCESSED_BY`, Read-Duplication).
     - **3a-1 (fertig, Gate grün):** die Policy-Tabelle pro Datei (`HmmPolicies`, 64 Spans).
-    - **3a-2 (im Gate):** die Ioctls nehmen pageable Spans an, Prüfungen in Stocks Reihenfolge, Read-Duplication
-      `NV_OK`, Policy in der Tabelle, gelöscht bei Unmap/Clear über einen eigenen Interval-Notifier. Noch ohne
-      Wirkung (SD-279).
-    - **3b:** Residenzwahl nach `block_select_processor_residency`.
-    - **3c:** Effekte beim Setzen (`preferred_location_unmap_remote_pages`, Accessed-By-Mappings).
+    - **3a-2 (fertig, Gate grün, `pr/uvm-hmm-policy`):** die Ioctls nehmen pageable Spans an, Prüfungen in Stocks
+      Reihenfolge, Read-Duplication `NV_OK`, Policy in der Tabelle, gelöscht bei Unmap/Clear über einen eigenen
+      Interval-Notifier.
+    - **3b (fertig, Gate grün, `pr/uvm-hmm-residency`):** ein GPU-Fault wählt die Residenz nach
+      `block_select_processor_residency` (`select_residency`): Systemspeicher, wenn die CPU bevorzugt ist oder die
+      Seite dort bekannt ist und die GPU in `accessed_by` steht; sonst die fault-ende GPU. Die CPU-Residenz wird pro
+      Block wie bei Stocks `populate_region`/`remove_cpu_chunks` geführt. `UVM_MIGRATE` liest keine Policy für die
+      Residenz (Stock: explizites Ziel). Kein Thrashing-Pin (SD-279).
+    - **3c:** Effekte beim Setzen (`preferred_location_unmap_remote_pages`, Accessed-By-Mappings) und die
+      Accessed-By-Mappings nach `UVM_MIGRATE` (`uvm_va_block_add_mappings_after_migration`).
   - **#3047 (approved):** HMM-PTEs einer GPU werden bei ihrem Ende abgebaut.
   - **Danach:** die H4-Kartenbelege auf master neu aufnehmen, mit Stock-Vergleich.
 - **Belege:** OGKM 615 `kernel-open/nvidia-uvm/` (`uvm_va_space_mm.c`, `uvm_hmm.c`, `uvm_migrate*.c`).
@@ -271,7 +280,7 @@ Alle Läufe auf einem **reinen master-Build**, jeweils mit Stock 615 als Verglei
 | E8 | vor dem Suspend-PR | S3 mit laufendem Desktop, zweiter Boot nach Resume | Suspend | nvdiag 21/22 |
 | E9 | Ende Phase 2 | **Spur A2**: Spiele-Benchmarks (Vulkan/Proton) | 615-5 | `ada_gaming_bench.py` |
 | E10 | Phase 3 | Stage 2: Desktop, Video, Entladen | Stage 2 | `nvt29`, nvsuite Stage 2 |
-| E15 | vor H4f-3b | Stock 615: `cudaMemAdvise` (`SetPreferredLocation`, `SetAccessedBy`, `SetReadMostly`) auf `malloc`-Speicher, mit und ohne folgendes Prefetch: UVM-Ioctl-Folge und Status ([O], nur Userspace-Capture) | H4f-3 | `tools/ioctl_capture/capture_stock.sh` |
+| E15 | vor dem Merge von H4f-3b (3b ist nur offline aus OGKM abgeleitet) | Stock 615: `cudaMemAdvise` (`SetPreferredLocation`, `SetAccessedBy`, `SetReadMostly`) auf `malloc`-Speicher, mit und ohne folgendes Prefetch: UVM-Ioctl-Folge und Status ([O], nur Userspace-Capture) | H4f-3 | `tools/ioctl_capture/capture_stock.sh` |
 | E11 | zurückgestellt | cuda-gdb mit ioctl-Capture | Debugger-Recht | braucht CUDA-Toolkit |
 | E12 | **jetzt** (#2536, #2593, #2699 gemergt) | Live-Reload Stage 1 (Paar-Prüfung, Abbruch zwischen den Kopien, Rollback) | #2020-1/-3/-5/-6/-9 | `tools/reload_stage1.sh` |
 | E13 | **jetzt** (#2708, #2713, #2974 gemergt); nach #2975 nochmal mit `uvm_r620_faults=3` | R620-Faults unter Last: CUDA mit Managed Memory und HMM, dazu Desktop; danach GPU entladen. Im Log: kein `push timed out` (SD-173), kein `REGISTER … not answered` (SD-174). Mit 2c: pageable Faults auch während UVM-Ioctls bedient | Fault-Service ohne RM-API-Lock | nvdiag 12, `gsp_route_trace=1` |
@@ -288,7 +297,7 @@ Desktop, dann HMM und der Reload.
 |---|---|---|
 | Q1 | Skripte release-frei | ☑ #2166, #2224, #2231 |
 | Q2 | nvsuite-Erwartungen je Profil | ☑ `wip-tools` 7c9d4271 (aus dem Stock-Lauf derselben Release; `fb.heap` je Release) |
-| Q3 | Checkliste „neues Profil“ bis zur Evidenz in `docs/DRIVER_PROFILES.md` | ◐ `review/profile-checklist` ebf2c596, PR offen |
+| Q3 | Checkliste „neues Profil“ bis zur Evidenz in `docs/DRIVER_PROFILES.md` | ◐ #3097 approved (56097230), wartet auf Merge |
 | Q4 | Stage-2-ABI je Profil | ☐ (Teil von Phase 3) |
 | Q5 | Profile 620.85.02 und 621.73.03 im Baum | ☑ auf master |
 
