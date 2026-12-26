@@ -11717,7 +11717,10 @@ mod tests {
         let old_key = PageKey { gpu: GPU, va_space: key, page: PAGE };
         assert_eq!(with_hmm_deferred(|deferred| deferred.state(&old_key)), None);
         // the old completion: a writable page at another address than the successor mapped
-        let res = unsafe { nv_rs_uvm_hmm_resolved(GPU, key, PAGE, true, 0x1357_9000, false, true, false, ptr::null_mut()) };
+        // SAFETY: the test thread is the only user of the trees and the deferred pages.
+        let res = unsafe {
+            nv_rs_uvm_hmm_resolved(GPU, key, PAGE, true, 0x1357_9000, false, true, false, true, ptr::null_mut())
+        };
         assert_eq!(res, HMM_NOT_MAPPED);
         fake_vid_mem::with(|fake| assert!(fake.words == before, "the successor's tables must be unchanged"));
         unsafe { with_rmapi_lock(|| trees.as_mut_slice()[0].destroy(&mut pools)) };

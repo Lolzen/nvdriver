@@ -1330,18 +1330,21 @@ a new entry starts at SD-26.
   succeeds too: while a UVM ioctl holds that lock such a GPU's whole pass, mode 3 and fatal faults included, waits for a
   later poll. The other exception is the cancel of a confirmed HMM failure (below): its GPU's pass, whatever that GPU's
   USERD, runs while the worker holds the RM API node lock, the VA space's `mmap_lock` and `nv_rs_uvm_lock`, that GPU's
-  alone, so no other GPU's push is waited for under them. Any other GPU in mode 3 (`uvm_r620_faults=3`) needs no
-  `nv_rs_uvm_lock` in the pass (#2071 step 2c): a non-fatal fault other than a prefetch is answered from HMM's deferred
-  pages under their own leaf mutex (`nv_rs_uvm_hmm_deferred_mutex`); a non-fatal prefetch is answered "not managed"
-  before that lookup and counted as an invalid prefetch, as stock does for a prefetch outside any VA range, and is never
-  deferred; a prefetch that duplicates another fault of the batch is counted invalid too. A fault without an answer is
-  deferred without looking at the VA space; the fault worker's HMM pass then decides under `nv_rs_uvm_lock` whether its
-  address is pageable (stock's `service_fault_batch_dispatch` choice), and one that is not fails there and is cancelled
-  precisely at the GPU's next fault on it, one replay later than stock cancels it. A failure is decided under locks the
-  worker drops before that fault comes back, so the fault is cancelled only once the worker has checked the page again
-  under the RM API node lock, the VA space's `mmap_lock` and `nv_rs_uvm_lock` (all only tried; while one is busy the
-  fault is replayed and asks again) and still holds them: the GPU's pass that cancels it runs under the same locks, as
-  stock flushes, refetches and cancels under the `mmap_lock` and the VA space lock it decided under
+  alone, so no other GPU's push is waited for under them. It is that GPU's whole pass: the faults it fetches for other
+  VA spaces, fatal ones and replays included, are serviced under these locks too, so the denial's process's `mmap_lock`
+  writers and RM API callers can wait for them; stock's cancel path also services the whole refetched batch
+  (`service_fault_batch_for_cancel`), each VA space under its own lock. Any other GPU in mode 3 (`uvm_r620_faults=3`)
+  needs no `nv_rs_uvm_lock` in the pass (#2071 step 2c): a non-fatal fault other than a prefetch is answered from HMM's
+  deferred pages under their own leaf mutex (`nv_rs_uvm_hmm_deferred_mutex`); a non-fatal prefetch is answered "not
+  managed" before that lookup and counted as an invalid prefetch, as stock does for a prefetch outside any VA range, and
+  is never deferred; a prefetch that duplicates another fault of the batch is counted invalid too. A fault without an
+  answer is deferred without looking at the VA space; the fault worker's HMM pass then decides under `nv_rs_uvm_lock`
+  whether its address is pageable (stock's `service_fault_batch_dispatch` choice), and one that is not fails there and
+  is cancelled precisely at the GPU's next fault on it, one replay later than stock cancels it. A failure is decided
+  under locks the worker drops before that fault comes back, so the fault is cancelled only once the worker has checked
+  the page again under the RM API node lock, the VA space's `mmap_lock` and `nv_rs_uvm_lock` (all only tried; while one
+  is busy the fault is replayed and asks again) and still holds them: the GPU's pass that cancels it runs under the same
+  locks, as stock flushes, refetches and cancels under the `mmap_lock` and the VA space lock it decided under
   (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04). A page that is serviceable by
   then (a VMA there that allows the access, no VA range covering the address, which `pageable_fault` refuses and the
   check confirms the failure for, and the GPU still servicing pageable faults) is queued and resolved again instead, so
@@ -1378,8 +1381,8 @@ a new entry starts at SD-26.
   faults stay deferred while UVM ioctls keep `nv_rs_uvm_lock` busy; a mode 3 fault outside HMM is cancelled one replay
   late, or (its answer released with a channel, or dropped after its faults stopped coming) one HMM round later; a VA
   space with many faulting pages has them served a quarter of the table at a time; RM API calls stall behind the fault
-  worker on a GPU whose USERD is in video memory, or while it cancels a confirmed HMM failure, or such a GPU's faults,
-  mode 3 too, wait while UVM ioctls keep `nv_rs_uvm_lock` busy.
+  worker on a GPU whose USERD is in video memory, or while it cancels a confirmed HMM failure (then also that process's
+  `mmap_lock` writers), or such a GPU's faults, mode 3 too, wait while UVM ioctls keep `nv_rs_uvm_lock` busy.
 - **Code:** `src/nvidia/kernel/uvm_r620.rs` (module doc, comment `stock divergence SD-175`; `poll`);
   `src/nvidia/kernel/uvm_node.rs` (`r620_hmm_fault`, `r620_hmm_cancelled`, `r620_hmm_pass_ended`,
   `r620_hmm_channel_released`, `forget_hmm_pages_of`, `nv_rs_uvm_hmm_next`, `nv_rs_uvm_hmm_unmapped`,
