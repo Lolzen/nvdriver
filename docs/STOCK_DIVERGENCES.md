@@ -554,7 +554,7 @@ a new entry starts at SD-26.
 - **Status:** open. Measured on an RTX 4090, 6 driver loads per build: beside a program that allocates and frees 4 GiB in
   a loop, `GPU_GET_ID` waits 0.08 ms at most (96 ms before, stock 131 ms).
 
-### SD-279: the policy of pageable memory acts only on a GPU fault's residency, and has room for 64 spans
+### SD-279: the policy of pageable memory makes no accessed-by mappings, and has room for 64 spans
 - **Stock:** for a range that no VA range covers (`UVM_API_RANGE_TYPE_CDMM`, `uvm_policy.c:60-104`,
   open-gpu-kernel-modules 615.71.09), `UVM_SET_PREFERRED_LOCATION` and `UVM_SET_ACCESSED_BY` split the HMM blocks'
   policy at the range's ends (`uvm_hmm_set_preferred_location`, `uvm_hmm.c:1122-1198`; `uvm_hmm_set_accessed_by`,
@@ -570,26 +570,33 @@ a new entry starts at SD-26.
   policy (`HmmPolicies`); a set that would need more fails with `NV_ERR_NO_MEMORY` and changes nothing. A policy
   notifier over the hull of every span set so far drops the policy where an unmap or a clear invalidation goes; with
   no span free to split one, the part of that span past the invalidated range goes too. A GPU fault picks residency
-  from it (H4f-3b, `select_residency`). These differences remain:
-  1. The effects at set time are missing (H4f-3c): no page is unmapped for a new preferred location, no accessed-by
-     GPU is mapped when it is set, and `UVM_MIGRATE` maps no accessed-by GPU after its migration.
-  2. The residency choice has no thrashing pin (nvidia_rs detects no thrashing) and learns a page's CPU residency
+  from it (H4f-3b, `select_residency`). A set preferred GPU's mappings of system pages go where the set changed it
+  (H4f-3c-1, `nv_rs_uvm_hmm_unmap_remote`), after the mmap_lock is dropped. These differences remain:
+  1. No accessed-by mapping is made (H4f-3c-2): not when a GPU is set accessed-by, not for an old preferred GPU in
+     its own accessed-by when the preferred location changes, and not after a `UVM_MIGRATE`. The GPU maps the pages
+     at its first fault instead (as `select_residency` places them).
+  2. The preferred GPU's mappings go after the policy is set and the mmap_lock is dropped, where stock does both under
+     the VA space lock: a fault of that GPU already past its residency choice can still map a system page in between,
+     which then stays mapped until its next invalidation.
+  3. The residency choice has no thrashing pin (nvidia_rs detects no thrashing) and learns a page's CPU residency
      only on the fault path: stock's `update_residency_info` (the accessed-by set, access counters, tools) also learns
      it, so a page those touched but no fault did counts as resident nowhere here, and an accessed-by GPU's fault
      migrates it where stock maps it in system memory. The residency is per GPU block, read across the file's blocks.
-  3. More than 64 spans with different policies in one VA space give `NV_ERR_NO_MEMORY` where stock has room.
+  4. More than 64 spans with different policies in one VA space give `NV_ERR_NO_MEMORY` where stock has room.
 - **Why:** the ioctls answer as stock's from the first step, so CUDA's `cudaMemAdvise` on `malloc` memory sees the
   statuses it expects while the effects are built. A fixed table needs no allocation under the policy lock, which the
   notifier's invalidate takes and where nothing may sleep.
 - **Stock's likely reason:** n/a: stock keeps the policy in its HMM blocks, which nvidia_rs's blocks do not yet carry.
-- **Suspect it when:** `cudaMemAdvise` on pageable memory returns success but the pages are not mapped or unmapped at
-  once as advised, an accessed-by GPU's first fault migrates a page the CPU wrote, or a program that advises many
-  disjoint ranges gets `cudaErrorMemoryAllocation`.
+- **Suspect it when:** `cudaMemAdvise` with `SetAccessedBy` on pageable memory returns success but the GPU still
+  faults on its first access, an accessed-by GPU's first fault migrates a page the CPU wrote, a preferred GPU keeps
+  reading a page from system memory, or a program that advises many disjoint ranges gets
+  `cudaErrorMemoryAllocation`.
 - **Code:** `src/nvidia/src/uvm/hmm_policy.rs` (`HmmPolicies`), `src/nvidia/src/uvm/va_space.rs` (`pageable_span`,
   `defer_policy`), `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_hmm_policy_api`, comment `stock divergence SD-279`),
   `kernel-open/nvidia/hmm_adapter.c` (`nv_rs_hmm_policy_invalidate`); the residency in `hmm_policy.rs`
-  (`select_residency`) and `uvm_node.c` (`nv_rs_uvm_hmm_policy_keeps_cpu`, `cpu_resident`).
-- **Status:** open, until H4f-3c; offline only.
+  (`select_residency`) and `uvm_node.c` (`nv_rs_uvm_hmm_policy_keeps_cpu`, `cpu_resident`); the remote unmap in
+  `hmm_policy.rs` (`preferred_changes`) and `uvm_node.c` (`nv_rs_uvm_hmm_unmap_remote`).
+- **Status:** open, until H4f-3c-2; offline only.
 
 ### SD-79: a DMA segment that is not made of whole pages below 2^64 is refused
 - **Stock:** `nv_load_dma_map_scatterlist` (580.178.04 `nv-dma.c:298-324`) reads one address per page from every DMA

@@ -12,6 +12,9 @@
 
 use super::va_space::ProcessorId;
 
+/// Room [`HmmPolicies::preferred_changes`] needs for every range it can find: one more than the spans.
+pub const PREFERRED_CHANGES: usize = POLICY_SPANS + 1;
+
 /// Spans one file keeps. A set that would need more answers [`PolicyFull`] (stock's `NV_ERR_NO_MEMORY` from a policy
 /// node it cannot allocate).
 pub const POLICY_SPANS: usize = 64;
@@ -43,6 +46,13 @@ impl HmmPolicy {
     /// Whether `processor` is in `policy->accessed_by`.
     pub const fn is_accessed_by(&self, processor: ProcessorId) -> bool {
         self.accessed_by >> bit(processor) & 1 != 0
+    }
+
+    /// `uvm_va_policy_preferred_location_equal` (`uvm_va_policy.c:103-117` [OGKM 615]): the same processor, and for the
+    /// CPU the same node.
+    pub fn preferred_equal(&self, location: Option<ProcessorId>, nid: i32) -> bool {
+        self.preferred_location() == location
+            && (location != Some(ProcessorId::Cpu) || self.preferred_nid() == nid)
     }
 
     fn set_preferred(&mut self, location: Option<ProcessorId>, nid: i32) {
@@ -222,6 +232,64 @@ impl HmmPolicies {
             .iter()
             .find(|s| s.contains(address))
             .map_or(HmmPolicy::default(), |s| s.policy)
+    }
+
+    /// The ranges of `[start, end]` (inclusive) whose preferred location is not `location` (with `nid` for the CPU),
+    /// in address order, written to `out` as `[first, last]`: where `UVM_SET_PREFERRED_LOCATION` changes it, read
+    /// before the set. Stock acts only on those (`hmm_set_preferred_location_locked` skips a policy node whose
+    /// preferred location is already the new one, `uvm_hmm.c:1145-1146` [OGKM 615]). `location` is a processor:
+    /// spans keep no default policy, so the parts no span covers have none and always differ from it. Returns how many
+    /// ranges there are; at most [`PREFERRED_CHANGES`], and those past `out.len()` are not written.
+    pub fn preferred_changes(
+        &self,
+        start: u64,
+        end: u64,
+        location: ProcessorId,
+        nid: i32,
+        out: &mut [[u64; 2]],
+    ) -> usize {
+        let mut equal = [0u8; POLICY_SPANS];
+        let mut n = 0;
+        for (i, s) in self.spans.iter().enumerate() {
+            if s.used != 0
+                && s.start <= end
+                && start <= s.end
+                && s.policy.preferred_equal(Some(location), nid)
+            {
+                equal[n] = i as u8;
+                n += 1;
+            }
+        }
+        // by start (spans are disjoint)
+        for i in 1..n {
+            let mut j = i;
+            while j > 0
+                && self.spans[equal[j - 1] as usize].start > self.spans[equal[j] as usize].start
+            {
+                equal.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        let mut count = 0;
+        let mut push = |first: u64, last: u64| {
+            if let Some(slot) = out.get_mut(count) {
+                *slot = [first, last];
+            }
+            count += 1;
+        };
+        let mut cursor = start;
+        for &k in &equal[..n] {
+            let s = &self.spans[k as usize];
+            if s.start > cursor {
+                push(cursor, s.start - 1);
+            }
+            match s.end.checked_add(1) {
+                Some(next) if s.end < end => cursor = cursor.max(next),
+                _ => return count,
+            }
+        }
+        push(cursor, end);
+        count
     }
 
     /// Spans in use.

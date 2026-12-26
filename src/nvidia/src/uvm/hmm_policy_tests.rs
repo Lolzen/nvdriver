@@ -307,3 +307,75 @@ fn another_gpu_as_preferred_location_is_out_of_reach_and_the_faulting_gpu_gets_t
     let q = policy(Some(OTHER), &[GPU]);
     assert_eq!(select_residency(&q, GPU, Resident::Cpu), Placement::Cpu);
 }
+
+fn changes(p: &HmmPolicies, first: u64, pages: u64, location: ProcessorId) -> Vec<(u64, u64)> {
+    let (s, e) = span(first, pages);
+    let mut out = [[0u64; 2]; PREFERRED_CHANGES];
+    let n = p.preferred_changes(s, e, location, -1, &mut out);
+    out[..n].iter().map(|r| (r[0], r[1])).collect()
+}
+
+#[test]
+fn without_a_policy_the_whole_range_changes() {
+    assert_eq!(changes(&HmmPolicies::EMPTY, 0, 4, GPU), vec![span(0, 4)]);
+}
+
+#[test]
+fn only_the_parts_not_already_preferring_the_location_change() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(2, 2);
+    p.set_preferred_location(s, e, Some(GPU), -1).unwrap();
+    let (s, e) = span(6, 1);
+    p.set_preferred_location(s, e, Some(OTHER), -1).unwrap();
+    // pages 0-1 have none, 2-3 the GPU, 4-5 none, 6 another GPU, 7 none
+    assert_eq!(changes(&p, 0, 8, GPU), vec![span(0, 2), span(4, 4)]);
+    // a range inside the span that already prefers it: nothing
+    assert_eq!(changes(&p, 2, 2, GPU), vec![]);
+    // a range starting inside it
+    assert_eq!(changes(&p, 3, 3, GPU), vec![span(4, 2)]);
+}
+
+#[test]
+fn adjacent_spans_with_the_location_leave_no_gap() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 4);
+    p.set_preferred_location(s, e, Some(GPU), -1).unwrap();
+    // accessed-by on half of it splits the span in two with the same preferred location
+    let (s, e) = span(2, 2);
+    p.set_accessed_by(s, e, ProcessorId::Cpu, true).unwrap();
+    assert_eq!(changes(&p, 0, 5, GPU), vec![span(4, 1)]);
+}
+
+#[test]
+fn the_cpu_as_location_compares_its_node() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 2);
+    p.set_preferred_location(s, e, Some(ProcessorId::Cpu), 1)
+        .unwrap();
+    let mut out = [[0u64; 2]; PREFERRED_CHANGES];
+    assert_eq!(p.preferred_changes(s, e, ProcessorId::Cpu, 1, &mut out), 0);
+    assert_eq!(p.preferred_changes(s, e, ProcessorId::Cpu, -1, &mut out), 1);
+    assert_eq!(out[0], [s, e]);
+}
+
+#[test]
+fn a_full_table_gives_one_range_more_than_its_spans() {
+    let mut p = HmmPolicies::EMPTY;
+    fill(&mut p);
+    // every other page prefers the CPU: the pages between them, and after the last, change
+    let r = changes(&p, 0, 2 * POLICY_SPANS as u64, ProcessorId::Cpu);
+    assert_eq!(r.len(), POLICY_SPANS);
+    let r = changes(&p, 0, 2 * POLICY_SPANS as u64, GPU);
+    assert_eq!(r, vec![span(0, 2 * POLICY_SPANS as u64)]);
+    // a range that starts before the first span and ends after the last: as many gaps as spans, plus one
+    let mut out = [[0u64; 2]; PREFERRED_CHANGES];
+    let n = p.preferred_changes(
+        A - PAGE,
+        A + 2 * POLICY_SPANS as u64 * PAGE,
+        ProcessorId::Cpu,
+        -1,
+        &mut out,
+    );
+    assert_eq!(n, PREFERRED_CHANGES);
+    assert_eq!(out[0], [A - PAGE, A - 1]);
+}

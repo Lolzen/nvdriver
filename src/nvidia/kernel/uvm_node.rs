@@ -9251,6 +9251,60 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_cpu(
     select_residency(&policy, nv_rs_core::uvm::va_space::ProcessorId::Gpu(minor), resident) == Placement::Cpu
 }
 
+/// HMM H4f-3c: the ranges of `[base, base + length)` where `UVM_SET_PREFERRED_LOCATION` to `processor` (with `nid`)
+/// changes the preferred location, read from `table` before the set, written to `out` as `[first, last]` pairs
+/// ([`nv_rs_core::uvm::hmm_policy::HmmPolicies::preferred_changes`]); with no table, the whole range. Returns their
+/// number, of which at most `cap` are written; 0 for no processor or an empty range.
+///
+/// # Safety
+/// `table` is null or the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, under its lock; `out` holds `cap`
+/// pairs.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_changes(
+    table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    base: u64,
+    length: u64,
+    processor: u32,
+    nid: i32,
+    out: *mut [u64; 2],
+    cap: usize,
+) -> usize {
+    let Some(location) = nv_rs_core::uvm::hmm_policy::processor_of_code(processor) else {
+        return 0;
+    };
+    let Some(last) = length.checked_sub(1).and_then(|l| base.checked_add(l)) else {
+        return 0;
+    };
+    // SAFETY: `out` holds `cap` pairs (`# Safety`), which nothing else touches during the call.
+    let out = unsafe { slice::from_raw_parts_mut(out, cap) };
+    if table.is_null() {
+        if let Some(slot) = out.first_mut() {
+            *slot = [base, last];
+        }
+        return 1;
+    }
+    // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+    unsafe { (*table).preferred_changes(base, last, location, nid, out) }
+}
+
+/// HMM H4f-3c: the `gpu_id` of the GPU a policy processor code names (2 + its minor), 0 for the CPU, none, or a minor
+/// that is not registered.
+///
+/// # Safety
+/// The caller holds the RM API node lock, under which the GPU table changes.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_gpu(processor: u32) -> u32 {
+    match nv_rs_core::uvm::hmm_policy::processor_of_code(processor) {
+        // SAFETY: the caller holds the RM API node lock (`# Safety`).
+        Some(nv_rs_core::uvm::va_space::ProcessorId::Gpu(minor)) => unsafe {
+            rmapi_node::gpu_id_of_minor(minor).unwrap_or(0)
+        },
+        _ => 0,
+    }
+}
+
 /// Which allocation of `file`'s semaphore pools holds the semaphore at `addr` now (0: none), read by the C side under
 /// the `nv_rs_uvm_lock` of the `UVM_MIGRATE` that checked it, before that lock goes; the deferred release
 /// ([`nv_rs_uvm_file_semaphore_release`]) then signals that allocation only. Stock holds the VA space lock across the

@@ -531,7 +531,7 @@ check, the `current->mm` check and the policy work after `nv_rs_uvm_lock` and th
 |---|---|
 | **H4f-3a** | The six ioctls accept a pageable span: the checks in stock's order up to the processor in `VaSpace`, the rest after the locks (VMA cover -> `NV_ERR_INVALID_ADDRESS`, `current->mm` for the preferred location -> `NV_ERR_NOT_SUPPORTED`). Read duplication then answers `NV_OK` and does nothing, as stock. Preferred location and accessed-by are recorded in the file's policy table (split at the span's ends, merged where equal, `NV_ERR_NO_MEMORY` when full) and cleared on unmap and at the file's end. No mapping changes and no residency decision reads them yet (SD for the gap until H4f-3b/c). |
 | **H4f-3b** | Residency of a GPU fault: the fault worker chooses as `block_select_processor_residency` does for the pages nvidia_rs can place (system memory or the faulting GPU's video memory): a preferred CPU, or a page the VA space knows in system memory with the GPU in `accessed_by`, is mapped where it is, without migration. `UVM_MIGRATE` reads no policy for residency: its destination is the caller's (`uvm_hmm_va_block_migrate_locked`, `uvm_hmm.c:3319` [OGKM 615]). |
-| **H4f-3c** | The set-time effects: a new preferred GPU's mappings of pages not in its video memory retired (`preferred_location_unmap_remote_pages`), and accessed-by's remote mappings of the span's present pages (`hmm_set_accessed_by_start_end_locked`), each through the tree's existing PTE write and retire paths; and `UVM_MIGRATE`'s accessed-by mappings after a migration (`uvm_va_block_add_mappings_after_migration`, `uvm_migrate.c:90-197` [OGKM 615]). |
+| **H4f-3c** (§15.3c) | The set-time effects: a new preferred GPU's mappings of pages not in its video memory retired (`preferred_location_unmap_remote_pages`), and accessed-by's remote mappings of the span's present pages (`hmm_set_accessed_by_start_end_locked`), each through the tree's existing PTE write and retire paths; and `UVM_MIGRATE`'s accessed-by mappings after a migration (`uvm_va_block_add_mappings_after_migration`, `uvm_migrate.c:90-197` [OGKM 615]). |
 
 ### 15.3a Status of H4f-3a
 
@@ -563,6 +563,32 @@ check, the `current->mm` check and the policy work after `nv_rs_uvm_lock` and th
   retires other GPUs' mappings for a copy; a page kept in system memory drops the prepared copy and H3 maps it where it
   is. A page already in the faulting GPU's video memory (`NV_RS_HMM_MIGRATE_SAME`) and a `UVM_MIGRATE` page are not
   asked. What remains is in SD-279.
+
+### 15.3c H4f-3c, the effects at set time
+
+Stock (`uvm_hmm.c:1122-1347`, `uvm_policy.c:173-229,439-466`, `uvm_va_block.c:11167-11220` [OGKM 615]), per HMM block
+over the span, under the mmap_lock and the VA space lock:
+
+- `UVM_SET_PREFERRED_LOCATION` (`hmm_set_preferred_location_locked`), for each policy node whose preferred location
+  is not already the new one: if the old preferred location was a processor in its own `accessed_by`, that processor
+  gets accessed-by mappings of the node (`uvm_va_block_set_accessed_by_locked`); then the new preferred location's
+  mappings of pages not resident there go (`preferred_location_unmap_remote_pages`). For the CPU nothing is unmapped
+  on HMM: a page in a GPU's memory is a device-private page the CPU never maps.
+- `UVM_SET_ACCESSED_BY` (`hmm_set_accessed_by_start_end_locked`): the residency of the span's first page in the block
+  is learnt without populating it (`uvm_hmm_va_block_update_residency_info(..., start, false)`), then the processor
+  is mapped to every page of the span resident where it can reach it (`uvm_va_block_add_mappings`: the CPU's pages
+  from a GPU read-write, never atomic on HMM, `uvm_hmm_compute_mapping_prot`). The unsets change only the policy.
+- `UVM_MIGRATE` (`block_migrate_add_mappings`, `uvm_migrate.c:90-197`): after the move, the accessed-by processors
+  are mapped to the new residency (`uvm_va_block_add_mappings_after_migration`); to the CPU, read-write.
+
+nvidia_rs, in two steps:
+
+| Step | Content |
+|---|---|
+| **3c-1** | The preferred GPU's remote mappings: `HmmPolicies::preferred_changes` gives the ranges where the set changes the preferred location (read before the set, under `policy_lock`); after the mmap_lock, `nv_rs_uvm_hmm_unmap_remote` retires that GPU's system-page mappings in them (its blocks' pages with a dma address), through the masked retire (`nv_rs_uvm_hmm_retire_mask`): PTEs cleared, one TLB invalidate, an unconfirmed one holds the pages. |
+| **3c-2** | Accessed-by mappings: at `UVM_SET_ACCESSED_BY` of a GPU (the pages the VA space knows in system memory, and the span's first page), for the old preferred GPU of a `UVM_SET_PREFERRED_LOCATION` in its own `accessed_by`, and after a `UVM_MIGRATE` to the CPU, through H3's system-page mapping without populating. |
+
+Status: 3c-1 done (offline). 3c-2 open.
 
 ### 15.4 Evidence still to take
 
