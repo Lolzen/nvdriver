@@ -1041,6 +1041,9 @@ struct nv_rs_uvm_handle {
     wait_queue_head_t mm_wait;
     /* VA-space file: __mmu_notifier_register succeeded on the mm (pageable access only) */
     bool mm_notifier;
+    /* VA-space file: a registration failed for good, and the VA space refuses pageable access from then on
+     * (nv_rs_uvm_refuse_pageable); a pageable UVM_MIGRATE to a GPU reads it before it reports its pages accepted */
+    bool pageable_refused;
     /* on nv_rs_uvm_handles, under nv_rs_uvm_lock: the fault worker finds the file of a deferred page by its state */
     struct list_head link;
     /* VA-space file: the HMM blocks of its mm. The fault worker and a pageable UVM_MIGRATE to a GPU add them, each
@@ -2057,6 +2060,7 @@ static void nv_rs_uvm_refuse_pageable(struct nv_rs_uvm_handle *va)
 {
     mutex_lock(&nv_rs_uvm_lock);
     nv_rs_uvm_file_refuse_pageable(va->state);
+    WRITE_ONCE(va->pageable_refused, true);
     mutex_unlock(&nv_rs_uvm_lock);
 }
 
@@ -2781,9 +2785,9 @@ finalize:
  * uvm_hmm_must_use_sysmem). */
 /* uvm_va_space_mm_register's __mmu_notifier_register on mm, if UVM_INITIALIZE did not do it (no GPU serviced pageable
  * faults yet then, or it failed): pageable access may have come on since, and blocks need it. With none of our locks
- * held (it takes the mmap_lock for write); `try`: without sleeping on it (-EBUSY). A failed registration makes the VA
- * space stop advertising pageable access (no notifier, no block). For the fault worker and a pageable UVM_MIGRATE to a
- * GPU. */
+ * held (it takes the mmap_lock for write); `try`: without sleeping on it (-EBUSY). A registration a pending signal
+ * interrupted (-EINTR, mm_take_all_locks) is tried again by the next caller. Any other failure makes the VA space stop
+ * advertising pageable access (no notifier, no block). For the fault worker and a pageable UVM_MIGRATE to a GPU. */
 static int nv_rs_uvm_mm_notifier_ensure(struct nv_rs_uvm_handle *va, struct mm_struct *mm, bool try)
 {
     int nrc;
@@ -2793,6 +2797,8 @@ static int nv_rs_uvm_mm_notifier_ensure(struct nv_rs_uvm_handle *va, struct mm_s
     nrc = try ? nv_rs_hmm_register_mm_try(mm) : nv_rs_hmm_register_mm(mm);
     if (try && nrc == -EBUSY)
         return -EBUSY;
+    if (nrc == -EINTR)
+        return -EINTR;
     if (nrc) {
         nv_rs_uvm_refuse_pageable(va);
         return -ENOMEM;
@@ -3454,10 +3460,14 @@ static int nv_rs_uvm_hmm_migrate_api(struct nv_rs_uvm_handle *handle, u8 *buf, s
         /* the pages not moved (a span the destination left, a page made resident on the CPU at its last try, or none
          * reached at all) rely on the destination GPU's fault service: checked once more under the lock the release
          * runs under, so a service a broken channel withdrew after the last page's check fails the call
-         * (NV_ERR_RC_ERROR, no release) instead of reporting the request accepted */
+         * (NV_ERR_RC_ERROR, no release) instead of reporting the request accepted; so does a VA space that refused
+         * pageable access meanwhile (another call's notifier registration failed for good: NV_ERR_NO_MEMORY, as
+         * that call's) */
         if (to_target && nv_rs_uvm_hmm_migrated_check(handle->state, gpu_id, va_space, tree_gen, base & PAGE_MASK) ==
                              NV_RS_HMM_TARGET_WITHDRAWN)
             st = nv_rs_uvm_errno_status(-EIO);
+        else if (to_target && READ_ONCE(handle->pageable_refused))
+            st = nv_rs_uvm_errno_status(-ENOMEM);
         else if ((flags & 1) && sema)
             st = nv_rs_uvm_file_semaphore_release(handle->state, sema, payload, sema_serial);
         mutex_unlock(&nv_rs_uvm_lock);

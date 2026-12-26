@@ -94,7 +94,7 @@ struct nv_rs_hmm_notifier;
 struct nv_rs_hmm_devmem { int id; };
 struct nv_rs_hmm_migration { int id; };
 /* the two fields of the VA-space file these functions read */
-struct nv_rs_uvm_handle { void *state; bool mm_alive; };
+struct nv_rs_uvm_handle { void *state; bool mm_alive; bool pageable_refused; };
 
 static bool test_bit(u64 nr, const unsigned long *addr) { return addr[nr / 64] & (1UL << (nr % 64)); }
 static void set_bit(u64 nr, unsigned long *addr) { addr[nr / 64] |= 1UL << (nr % 64); }
@@ -107,6 +107,7 @@ static const char *scenario = "";
 
 /* the model's answers, set per scenario */
 static int m_copy_err, m_rm_busy_tries, m_fatal, m_notifier_err;
+static bool m_refused;
 static u32 m_map_res, m_gone_at_stop, m_withdrawn_at_stop, m_live_gen;
 /* what happened */
 static int m_rm_tries, m_copies, m_commits, m_maps, m_resident, m_released, m_kept, m_sleeps, m_stop_checks;
@@ -314,6 +315,7 @@ static void reset(const char *name)
 {
     scenario = name;
     m_copy_err = m_rm_busy_tries = m_fatal = m_notifier_err = 0;
+    m_refused = false;
     m_map_res = NV_RS_HMM_MAPPED;
     m_gone_at_stop = m_withdrawn_at_stop = 0;
     m_live_gen = 7;
@@ -325,7 +327,7 @@ static void reset(const char *name)
 /* UVM_MIGRATE of `pages` pages at 0x10000000 to GPU 1, asynchronous with a semaphore; returns the status it wrote */
 static u32 migrate(u32 pages, u64 tree_gen)
 {
-    struct nv_rs_uvm_handle handle = { .state = &m_block, .mm_alive = true };
+    struct nv_rs_uvm_handle handle = { .state = &m_block, .mm_alive = true, .pageable_refused = m_refused };
     u8 buf[NV_RS_UVM_MIGRATE_PARAMS_SIZE];
     u64 base = 0x10000000, length = (u64)pages << PAGE_SHIFT, sema = 0x7000;
     u32 flags = 1, payload = 5, st;
@@ -405,6 +407,15 @@ int main(void)
     m_notifier_err = -ENOMEM;
     CHECK(migrate(2, 7) == 0x51u, "the status is not NV_ERR_NO_MEMORY");
     CHECK(!m_copies && !m_resident && !m_released && !m_stop_checks, "the call went on without a notifier");
+
+    reset("a notifier registration a signal interrupted fails the call with NV_ERR_BUSY_RETRY");
+    m_notifier_err = -EINTR;
+    CHECK(migrate(2, 7) == 0x03u && !m_copies && !m_released, "the interrupted call went on or was released");
+
+    reset("a VA space that refused pageable access during the call fails it before the release");
+    m_refused = true;
+    CHECK(migrate(2, 7) == 0x51u, "the status is not NV_ERR_NO_MEMORY");
+    CHECK(m_commits == 2 && !m_released, "the pages did not move, or the semaphore was released");
 
     reset("a page whose RM API lock stays busy is made resident on the CPU at its last try");
     m_rm_busy_tries = 1000;

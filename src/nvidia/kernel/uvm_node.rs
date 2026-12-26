@@ -5124,6 +5124,10 @@ struct KernelUvmBackend {
     /// [`Backend::defer_pageable_migrate`]: the GPU VA space token of the GPU the migration goes to, `None` for the
     /// CPU.
     pageable_migrate: Option<Option<u64>>,
+    /// The module configuration gives the ioctl's file pageable access ([`configured_environment`]): a refusal
+    /// while no GPU services pageable faults is then the service's, not the configuration's
+    /// ([`Backend::pageable_service_withdrawn`]).
+    hmm_configured: bool,
 }
 
 impl KernelUvmBackend {
@@ -6480,8 +6484,10 @@ impl Backend for KernelUvmBackend {
     }
 
     fn pageable_service_withdrawn(&self, gpu_va_space: u64) -> bool {
-        // SAFETY: `CURRENT_UVM_FILE` and the trees are synchronized by `nv_rs_uvm_lock`, which the ioctl holds.
-        unsafe { hmm_token_withdrawn(*ptr::addr_of!(CURRENT_UVM_FILE), gpu_va_space) }
+        // with `uvm_disable_hmm` (or another configuration without HMM) the refusal is the configuration's
+        self.hmm_configured
+            // SAFETY: `CURRENT_UVM_FILE` and the trees are synchronized by `nv_rs_uvm_lock`, which the ioctl holds.
+            && unsafe { hmm_token_withdrawn(*ptr::addr_of!(CURRENT_UVM_FILE), gpu_va_space) }
     }
 
     fn semaphore_pool_release(&mut self, addr: u64, payload: u32) -> Result<NvStatus, Unavailable> {
@@ -8705,12 +8711,19 @@ pub extern "C" fn nv_rs_uvm_set_module_config(bits: u32) {
 /// latter covers Turing's 580 GSP-RM path with 610 userspace. No major negotiated yet: 580.178.04
 /// (proprietary) behaviour. Limited to [`hmm_support`].
 fn environment(file: &UvmFile) -> Environment {
+    configured_environment(file).limited_to(hmm_support())
+}
+
+/// [`environment`] as the module configuration alone decides it (`uvm_disable_hmm` and the rest of
+/// [`Environment::stock`]), before [`hmm_support`] limits it to what a GPU services now: whether `file` would have
+/// pageable access with a pageable fault service there.
+fn configured_environment(file: &UvmFile) -> Environment {
     let open = nv_rs_core::profile::active().is_some() || file.open_module();
     let config = ModuleConfig::from_bits(
         MODULE_CONFIG.load(core::sync::atomic::Ordering::Acquire),
         open,
     );
-    Environment::stock(config).limited_to(hmm_support())
+    Environment::stock(config)
 }
 
 #[unsafe(no_mangle)]
@@ -8977,6 +8990,7 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
         // returns (`nv_rs_uvm_file_init`, under the RM node lock); nothing changes them afterwards. Whether a
         // GPU services pageable faults (`hmm_support`) does change, and is one atomic load.
         let mut env = environment(&*file);
+        backend.hmm_configured = configured_environment(&*file).pageable_memory;
         // Still owed here: the drain above failed with the RM node lock held too. Until the file's owed PTE
         // removals and invalidates are done it gets only its teardown through; the status stands where
         // stock's fatal error does (stock divergence SD-92).
