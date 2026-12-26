@@ -3699,6 +3699,88 @@ fn takes_eager_managed_mappings(tree: &SysmemPageTree, owner: usize) -> bool {
     takes_owner_mappings(tree, owner) && !gpu_can_service_eager_replayable_faults(tree.gpu_id)
 }
 
+/// The GPUs of `owner`'s trees whose replayable faults nvidia_rs services, read once per managed mmap, so that the
+/// whole range is mapped for each GPU one way ([`takes_eager_managed_mappings`]): eagerly, or left to the fault
+/// service. Stock nvidia-uvm.ko takes or gives back a GPU's interrupt only under `nv_rs_uvm_lock`, which the mmap
+/// holds, and maps the managed pages before it takes ([`map_managed_for_take`]); a fault ring can still be enabled
+/// or disabled meanwhile. A GPU past the capacity reads as not serviced and is mapped eagerly, which is never wrong.
+struct EagerGpus {
+    serviced: [u32; nv_rs_core::uvm::interface_dispatch::MAX_UVM_GPUS],
+    len: usize,
+}
+
+impl EagerGpus {
+    fn now(trees: &[SysmemPageTree], owner: usize) -> Self {
+        let mut gpus = Self { serviced: [0; nv_rs_core::uvm::interface_dispatch::MAX_UVM_GPUS], len: 0 };
+        for tree in trees.iter().filter(|tree| takes_owner_mappings(tree, owner)) {
+            if gpus.len < gpus.serviced.len()
+                && !gpus.serviced[..gpus.len].contains(&tree.gpu_id)
+                && gpu_can_service_eager_replayable_faults(tree.gpu_id)
+            {
+                gpus.serviced[gpus.len] = tree.gpu_id;
+                gpus.len += 1;
+            }
+        }
+        gpus
+    }
+
+    /// [`takes_eager_managed_mappings`] as it was when the snapshot was taken.
+    fn takes(&self, tree: &SysmemPageTree, owner: usize) -> bool {
+        takes_owner_mappings(tree, owner) && !self.serviced[..self.len].contains(&tree.gpu_id)
+    }
+}
+
+/// Before stock nvidia-uvm.ko takes `gpu_id`'s replayable fault interrupt: maps every page of every managed range into
+/// that GPU's trees of the range's owner, as a managed mmap maps a GPU that services no replayable faults
+/// ([`takes_eager_managed_mappings`]). nvidia_rs left those pages to its own fault service, and stock cannot service
+/// their faults: it does not know these VA spaces. A page already mapped is written again with the same PTE, and the
+/// pages a deferred unmap still owes are left out, as the fault service leaves them. False when a page could not be
+/// mapped or a tree's TLB invalidate was not confirmed: the caller refuses the take, and the pages mapped stay mapped
+/// (the range's free unmaps every tree). Caller holds the RM API node lock and `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) fn map_managed_for_take(gpu_id: u32) -> bool {
+    // SAFETY: caller holds `nv_rs_uvm_lock`, which serializes both tables; `PAGE_TREES` and `MANAGED_RANGES` are
+    // disjoint.
+    let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
+    let table = unsafe { &*ptr::addr_of!(MANAGED_RANGES) };
+    let mut ok = true;
+    for (tree_idx, tree) in trees.iter_mut().enumerate() {
+        if tree.gpu_id != gpu_id || tree.is_quarantined() {
+            continue;
+        }
+        let mut mapped = false;
+        for range in table.iter() {
+            if !range.active || range.cpu_pages.is_null() || !takes_owner_mappings(tree, range.owner) {
+                continue;
+            }
+            for i in 0..range.pages as usize {
+                let va = range.base + (i as u64) * PAGE_4K;
+                if has_pending_unmap_overlap_in_tree(tree_idx, tree, va, PAGE_4K) {
+                    continue;
+                }
+                // SAFETY: `i < range.pages`, the length of the range's page array, which lives as long as the range.
+                let cpu = unsafe { ptr::read(range.cpu_pages.add(i)) };
+                if cpu.is_null() {
+                    continue;
+                }
+                // SAFETY: `cpu` is a page of an active range, kept until the range is freed.
+                let dma = unsafe { nv_rs_uvm_cpu_to_dma(gpu_id, cpu) };
+                if dma == 0
+                    || !tree.map_page_4k_in(va, dma, Protection::ReadWriteAtomic, false, SplitTlb::Locked)
+                {
+                    ok = false;
+                    break;
+                }
+                mapped = true;
+            }
+        }
+        if mapped && !managed_tlb_flushed(tree, true) {
+            ok = false;
+        }
+    }
+    ok
+}
+
 /// Whether every tree that takes an eager managed mapping of `owner` accepts one. A quarantined tree gets the retry that
 /// an ioctl gives it ([`SysmemPageTree::ensure_ready`]), because a program may do nothing but repeat its `mmap`. That
 /// needs `nv_rs_rmapi_lock`, which `.mmap` can only try ([`SplitTlb::TryLock`]).
@@ -3721,10 +3803,10 @@ fn eager_trees_ready_trylock(trees: &mut [SysmemPageTree], owner: usize) -> bool
     ready
 }
 
-fn flush_eager_managed_trees_trylock(trees: &mut [SysmemPageTree], owner: usize) {
+fn flush_eager_managed_trees_trylock(trees: &mut [SysmemPageTree], owner: usize, eager: &EagerGpus) {
     let mut deferred = false;
     for tree in trees.iter_mut() {
-        if takes_eager_managed_mappings(tree, owner) && !managed_tlb_flushed(tree, false) {
+        if eager.takes(tree, owner) && !managed_tlb_flushed(tree, false) {
             deferred = true;
         }
     }
@@ -6348,13 +6430,16 @@ impl Backend for KernelUvmBackend {
         // API node lock, so a flag can change right after: it only decides whether the fault poll is started below, and
         // that worker looks again under both locks.
         let any_on_demand = unsafe { rmapi_node::is_replayable_fault_buffer_enabled() };
-        {
+        let eager = {
             // SAFETY: caller holds `nv_rs_uvm_lock`; borrow ends before rollback/free.
             let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
             if !eager_trees_ready_trylock(trees.as_mut_slice(), owner) {
                 return Ok(status::BUSY_RETRY);
             }
-        }
+            // one decision per GPU for the whole range (#2714 BB2): a page loop that asked again could map the pages
+            // after a change and leave those before it to a fault service that no longer runs
+            EagerGpus::now(trees.as_slice(), owner)
+        };
         let slot_idx = {
             // SAFETY: caller holds `nv_rs_uvm_lock`; borrow ends before rollback/free.
             let table = unsafe { &mut *ptr::addr_of_mut!(MANAGED_RANGES) };
@@ -6401,7 +6486,7 @@ impl Backend for KernelUvmBackend {
                     let cpu = unsafe { ptr::read(ptr_array.add(i)) };
                     let va = base + (i as u64) * PAGE_4K;
                     for tree in trees.iter_mut() {
-                        if !failed && takes_eager_managed_mappings(tree, owner) {
+                        if !failed && eager.takes(tree, owner) {
                             // SAFETY: `!failed`, so the chunk was allocated whole and `cpu` is a page of it.
                             let dma = unsafe { nv_rs_uvm_cpu_to_dma(tree.gpu_id, cpu) };
                             if dma == 0 {
@@ -6430,7 +6515,7 @@ impl Backend for KernelUvmBackend {
         }
         // SAFETY: caller holds `nv_rs_uvm_lock`; `trees` and `MANAGED_RANGES` are disjoint.
         let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
-        flush_eager_managed_trees_trylock(trees.as_mut_slice(), owner);
+        flush_eager_managed_trees_trylock(trees.as_mut_slice(), owner, &eager);
         // SAFETY: as above: caller holds `nv_rs_uvm_lock`, and the borrow of the block above has ended.
         let table = unsafe { &mut *ptr::addr_of_mut!(MANAGED_RANGES) };
         table.as_mut_slice()[slot_idx] = ManagedRange {
@@ -12649,7 +12734,8 @@ mod tests {
         {
             // SAFETY: single-threaded test; the reference ends with this block.
             let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
-            flush_eager_managed_trees_trylock(trees.as_mut_slice(), OWNER);
+            let eager = EagerGpus::now(trees.as_slice(), OWNER);
+            flush_eager_managed_trees_trylock(trees.as_mut_slice(), OWNER, &eager);
         }
         assert_eq!(taken_flushes(), [0x2900]);
         assert!(flush_flag());
@@ -12697,7 +12783,8 @@ mod tests {
                     _ => tree.invalidate_for_split(),
                 };
                 if flush == "managed map" {
-                    flush_eager_managed_trees_trylock(trees, OWNER);
+                    let eager = EagerGpus::now(trees, OWNER);
+                    flush_eager_managed_trees_trylock(trees, OWNER, &eager);
                 } else {
                     let failing = TlbInvalidateGuard::fails();
                     assert!(!invalidate(&mut trees[healthy]), "{flush}");
@@ -16736,6 +16823,72 @@ mod tests {
 
         unsafe {
             test_uvm_insert_fail_call = 0;
+            *ptr::addr_of_mut!(CURRENT_UVM_FILE) = prev_file;
+            *ptr::addr_of_mut!(CURRENT_MMAP_VMA) = prev_vma;
+            (*ptr::addr_of_mut!(MANAGED_RANGES)).clear_and_free();
+        }
+    }
+
+    /// A managed range mapped while nvidia_rs services the GPU's replayable faults is left to that service; before
+    /// stock nvidia-uvm.ko takes the interrupt, every page of it is mapped into that GPU's trees of the owner, and
+    /// only those (#2714 BB2). Its unmap removes them again.
+    #[test]
+    fn a_take_maps_the_managed_pages_left_to_the_fault_service() {
+        let page_trees = PageTreesTestGuard::lock();
+        const OWNER: usize = 0x77c;
+        const GPU: u32 = 0x0000_2908;
+        const OTHER_GPU: u32 = 0x0000_2909;
+        const PAGES: u64 = 3;
+        let base = 0x0000_7fd5_8a00_0000u64;
+        for (token, gpu) in [(0x121, GPU), (0x122, OTHER_GPU)] {
+            let mut tree = SysmemPageTree::new();
+            tree.active = true;
+            tree.token = token;
+            tree.gpu_id = gpu;
+            tree.owner = OWNER;
+            assert_eq!(tree.alloc_page(0), Some(0));
+            page_trees.push(tree);
+        }
+        let _fb = [GPU, OTHER_GPU].map(|gpu| EagerFaultBufferGuard::set(gpu, true));
+        TLB_FLUSH_OK.with(|ok| ok.set(true));
+        let pte = |tree: usize, va: u64| {
+            // SAFETY: serialized under `PageTreesTestGuard`.
+            let tree = unsafe { &(*ptr::addr_of!(PAGE_TREES)).as_slice()[tree] };
+            tree.pde0_of(va)
+                .and_then(|(p0, i0)| tree.find_child(p0, i0))
+                .map_or(0, |pt| tree.read64(pt, u32::from(tree.indices(va).4) * 8).unwrap())
+        };
+
+        let mut dummy_vma = 0u8;
+        // SAFETY: serialized under `PageTreesTestGuard`; restored below.
+        let (prev_file, prev_vma) = unsafe {
+            (*ptr::addr_of_mut!(MANAGED_RANGES)).clear_and_free();
+            let prev = (
+                *ptr::addr_of!(CURRENT_UVM_FILE),
+                *ptr::addr_of!(CURRENT_MMAP_VMA),
+            );
+            *ptr::addr_of_mut!(CURRENT_UVM_FILE) = OWNER;
+            *ptr::addr_of_mut!(CURRENT_MMAP_VMA) = (&mut dummy_vma as *mut u8).cast::<c_void>();
+            prev
+        };
+        let mut backend = KernelUvmBackend::default();
+        assert_eq!(
+            backend.managed_map_cpu_gpu(base, PAGES * PAGE_4K),
+            Ok(status::OK)
+        );
+        for i in 0..PAGES {
+            assert_eq!(pte(0, base + i * PAGE_4K), 0, "left to the fault service, page {i}");
+        }
+
+        assert!(map_managed_for_take(GPU));
+        for i in 0..PAGES {
+            assert_ne!(pte(0, base + i * PAGE_4K) & mmu_v2::PTE_VALID_TRUE, 0, "page {i}");
+            assert_eq!(pte(1, base + i * PAGE_4K), 0, "another GPU's tree, page {i}");
+        }
+
+        assert_eq!(backend.managed_unmap(base), Ok(()));
+        assert_eq!(pte(0, base), 0);
+        unsafe {
             *ptr::addr_of_mut!(CURRENT_UVM_FILE) = prev_file;
             *ptr::addr_of_mut!(CURRENT_MMAP_VMA) = prev_vma;
             (*ptr::addr_of_mut!(MANAGED_RANGES)).clear_and_free();

@@ -8742,6 +8742,24 @@ pub(crate) fn with_uvm_backing<T>(
     }
 }
 
+/// [`with_uvm_backing`] with `nv_rs_uvm_lock` held as well, both taken in RM lock order and waiting for a managed mmap
+/// (`nv_rs_uvm_lock_both`, uvm_node.c): for a change the managed mappings must see whole.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) fn with_uvm_backing_and_uvm_lock<T>(inspect: impl FnOnce(&mut LiveEnginePool) -> T) -> T {
+    unsafe extern "C" {
+        fn nv_rs_uvm_lock_both();
+        fn nv_rs_uvm_unlock_both();
+    }
+    // SAFETY: process context with neither lock held (callers release theirs first), which may sleep; the pool is
+    // read and changed only under the RM API node lock, which is held until the unlock.
+    unsafe {
+        nv_rs_uvm_lock_both();
+        let result = inspect(&mut *ptr::addr_of_mut!(LIVE_ENGINES));
+        nv_rs_uvm_unlock_both();
+        result
+    }
+}
+
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn uvm_rm_space_id(client: u32, handle: u32) -> u64 {
     unsafe { RMAPI_NODE_PTR.as_ref() }.map_or(0, |node| node.classes.space_id_of(client, handle))

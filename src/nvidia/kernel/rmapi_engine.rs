@@ -455,8 +455,10 @@ impl FaultIntrOwners {
 
 static UVM_FAULT_INTR_OWNERS: FaultIntrOwners = FaultIntrOwners::new();
 
-/// How many enabled replayable fault rings nvidia_rs services itself (not owned by stock nvidia-uvm.ko): the fault
-/// poll worker's legacy reason is set while any is and cleared once none is. Changed under the RM API node lock.
+/// How many enabled replayable fault rings keep the fault poll worker running
+/// ([`LiveEngine::fault_ring_keeps_worker`]): those nvidia_rs services itself, and those stock nvidia-uvm.ko owns while
+/// identities of cancels the hardware completed still wait for RC recovery. The worker's legacy reason is set while
+/// any is and cleared once none is. Changed under the RM API node lock.
 static SERVICED_FAULT_RINGS: AtomicU32 = AtomicU32::new(0);
 
 fn uvm_owns_fault_intr(gpu_id: u32) -> bool {
@@ -478,6 +480,21 @@ fn serviced_fault_ring(on: bool) {
         // SAFETY: clears the worker's legacy reason; the worker never takes the RM API node lock blocking.
         unsafe { nv_rs_uvm_fault_poll_stop() };
     }
+}
+
+/// [`serviced_fault_ring`]`(false)` from inside a pass, which runs on the fault poll worker under its legacy mutex:
+/// stopping the worker there would wait for the worker. Only the count goes down; the worker clears its legacy reason
+/// after the pass once no ring is counted ([`nv_rs_uvm_fault_rings_idle`]).
+fn serviced_fault_ring_gone_in_pass() {
+    let _ = SERVICED_FAULT_RINGS.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+}
+
+/// Whether no fault ring keeps the fault poll worker running ([`SERVICED_FAULT_RINGS`]). The worker asks after a pass,
+/// under `nv_rs_uvm_fault_poll_mutex`, before it clears its legacy reason: a ring counted again since then is counted
+/// before it sets the reason again, under the same mutex.
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_uvm_fault_rings_idle() -> bool {
+    SERVICED_FAULT_RINGS.load(Ordering::Acquire) == 0
 }
 static mut SCRUB_PB_SCRATCH: [u32; nv_rs_core::gpu::gv100_ce_scrub::MAX_PUSH_DWORDS] =
     [0; nv_rs_core::gpu::gv100_ce_scrub::MAX_PUSH_DWORDS];
@@ -1868,6 +1885,8 @@ pub struct LiveEngine {
     pub fault_ring_cpu: *mut c_void,
     pub fault_ring_dev: *mut c_void,
     pub fault_ring_entries: u32,
+    /// Whether this ring is counted in [`SERVICED_FAULT_RINGS`] ([`Self::recount_fault_ring`]).
+    fault_ring_counted: bool,
     /// Persistent kernel UVM CE channel entries per runlist so RM user runlist
     /// rebuilds (`runlist_begin`) preserve stock `nvidia-uvm.ko`'s paging channels.
     pub uvm_rl_entries: [KernelVec<(u16, u16, u64, u64)>; MAX_RUNLISTS],
@@ -2106,6 +2125,7 @@ impl LiveEngine {
             fault_ring_cpu: core::ptr::null_mut(),
             fault_ring_dev: core::ptr::null_mut(),
             fault_ring_entries: 0,
+            fault_ring_counted: false,
             uvm_rl_entries: [const { KernelVec::new() }; MAX_RUNLISTS],
             p2p_peers: [P2pPeerSlot::empty(); 8],
             nvlink_ready: false,
@@ -2280,9 +2300,7 @@ impl LiveEngine {
         let mut io = IrqCheckedIo(self.pci, None);
         if self.fault_ring.enable(&mut io, phys, entries, false).is_ok() {
             // a ring stock nvidia-uvm.ko owns is left to it until it gives the interrupt back
-            if !uvm_owns_fault_intr(self.gpu_id) {
-                serviced_fault_ring(true);
-            }
+            self.recount_fault_ring(false);
         } else if self.fault_ring.off_unconfirmed() {
             // SAFETY: `self.pci` is the live token of this engine.
             unsafe { nv_rs_bringup_note(self.pci, NOTE_FAULT_RING_KEPT, 1) };
@@ -2296,7 +2314,8 @@ impl LiveEngine {
     /// (`has_retirement_work`), and the next teardown or start of the GPU asks again.
     #[inline(never)]
     pub fn disable_replayable_fault_buffer(&mut self) {
-        if self.fault_ring.enabled && !uvm_owns_fault_intr(self.gpu_id) {
+        if self.fault_ring_counted {
+            self.fault_ring_counted = false;
             serviced_fault_ring(false);
         }
         if self.arch_mode.is_pascal() && !self.pci.is_null() {
@@ -2337,6 +2356,29 @@ impl LiveEngine {
         }
     }
 
+    /// Whether this GPU's ring keeps the fault poll worker running: nvidia_rs services it, or stock nvidia-uvm.ko owns
+    /// it and identities of cancels the hardware completed before the take still wait for RC recovery. Stock does not
+    /// receive those; a pass hands them on without touching the ring ([`ReplayableFaultRing::take_ready_cancelled`]).
+    fn fault_ring_keeps_worker(&self) -> bool {
+        self.fault_ring.enabled
+            && (!uvm_owns_fault_intr(self.gpu_id) || self.fault_ring.has_ready_cancelled())
+    }
+
+    /// Brings this ring's share of [`SERVICED_FAULT_RINGS`] in line with [`Self::fault_ring_keeps_worker`]. Caller
+    /// holds the RM API node lock; `in_pass` when that is the fault poll worker's pass, which cannot stop the worker.
+    fn recount_fault_ring(&mut self, in_pass: bool) {
+        let keeps = self.fault_ring_keeps_worker();
+        if keeps == self.fault_ring_counted {
+            return;
+        }
+        self.fault_ring_counted = keeps;
+        if keeps || !in_pass {
+            serviced_fault_ring(keeps);
+        } else {
+            serviced_fault_ring_gone_in_pass();
+        }
+    }
+
     /// Services pending GV100 replayable MMU faults from the hardware ring.
     /// Caller must serialize with `nv_rs_uvm_lock`.
     #[inline(never)]
@@ -2345,6 +2387,13 @@ impl LiveEngine {
         mapper: &mut impl FaultPageMapper,
         deliver_cancelled: bool,
     ) -> Option<ServiceSummary> {
+        if self.active && self.fault_ring.enabled && uvm_owns_fault_intr(self.gpu_id) {
+            // stock nvidia-uvm.ko services the ring; a cancel the hardware completed before the take still reaches RC
+            // recovery, which needs no register
+            let summary = self.fault_ring.take_ready_cancelled(deliver_cancelled);
+            self.recount_fault_ring(true);
+            return summary;
+        }
         if !self.active
             || self.pci.is_null()
             || !self.fault_ring.enabled
@@ -11723,9 +11772,11 @@ impl LiveEnginePool {
     /// `nvUvmInterfaceOwnPageFaultIntr` for `gpu_id` (`kgmmuChangeReplayableFaultOwnership_GV100`,
     /// `kern_gmmu_gv100.c:84-104`): while stock nvidia-uvm.ko owns the interrupt (`own`), the poll worker leaves
     /// this GPU's ring to it; when it gives it back, nvidia_rs services the ring again from the hardware GET
-    /// ([`ReplayableFaultRing::resync`]), as RM takes the interrupt back. Other GPUs' rings go on either way. A take
-    /// is refused, and the ring stays nvidia_rs's, when the GET nvidia_rs owes cannot be written
-    /// ([`ReplayableFaultRing::hand_over`]) or no ownership slot is free. Caller holds the RM API node lock.
+    /// ([`ReplayableFaultRing::resync`]), as RM takes the interrupt back. Other GPUs' rings go on either way, and so
+    /// does the delivery to RC recovery of cancels this ring completed before the take
+    /// ([`LiveEngine::fault_ring_keeps_worker`]). A take is refused, and the ring stays nvidia_rs's, when the GET or
+    /// the replay nvidia_rs owes cannot be written ([`ReplayableFaultRing::hand_over`]) or no ownership slot is free.
+    /// Caller holds the RM API node lock.
     pub fn set_fault_intr_owner(&mut self, gpu_id: u32, own: bool) -> Result<(), NvStatus> {
         if own == UVM_FAULT_INTR_OWNERS.owns(gpu_id) {
             return Ok(());
@@ -11747,8 +11798,8 @@ impl LiveEnginePool {
             let _ = eng.fault_ring.resync(&mut IrqCheckedIo(eng.pci, None));
         }
         UVM_FAULT_INTR_OWNERS.set(gpu_id, own)?;
-        if self.by_gpu(gpu_id).is_some_and(|eng| eng.fault_ring.enabled) {
-            serviced_fault_ring(!own);
+        if let Some(eng) = self.by_gpu_mut(gpu_id) {
+            eng.recount_fault_ring(false);
         }
         Ok(())
     }
@@ -28505,6 +28556,33 @@ mod tests {
         // a second give-back changes nothing
         pool.set_fault_intr_owner(GPU, false).unwrap();
         assert!(pool.any_fault_buffer_enabled());
+    }
+
+    /// A cancel the hardware completed before stock nvidia-uvm.ko took the interrupt still reaches RC recovery while
+    /// stock owns the ring, and the ring keeps the fault poll worker running until it has (#2714 BB4).
+    #[test]
+    fn a_completed_cancel_reaches_rc_recovery_while_stock_owns_the_ring() {
+        let mock = MockPraminGuard::install();
+        const GPU: u32 = 0x0000_0e48;
+        const INST: u64 = 0x7_fc13_0000;
+        const VA: u64 = 0x7b9b_a090_0000;
+        let mut ring = [[0u32; 8]; 8];
+        let mut pool = LiveEnginePool::new();
+        install_replayable_fault_ring(&mut pool.engines[0], GPU, mock.pci(), &mut ring);
+        let mut mapper = RejectAllFaults;
+        assert!(pool.requeue_replayable_cancelled(GPU, INST, VA));
+
+        pool.set_fault_intr_owner(GPU, true).unwrap();
+        assert!(!pool.gpu_fault_buffer_enabled(GPU), "the ring is stock's");
+        assert!(pool.engines[0].fault_ring_keeps_worker());
+        let (s, g) = pool.service_all_replayable_faults(&mut mapper).unwrap();
+        assert_eq!(g, GPU);
+        let f = s.first_cancelled.unwrap();
+        assert_eq!((f.inst_ptr, f.page_va, s.raw_fetched), (INST, VA, 0));
+        assert!(!pool.engines[0].fault_ring_keeps_worker());
+        assert!(pool.service_all_replayable_faults(&mut mapper).is_none());
+        pool.set_fault_intr_owner(GPU, false).unwrap();
+        assert!(pool.engines[0].fault_ring_keeps_worker());
     }
 
     /// A take while the GET nvidia_rs owes cannot be written is refused: stock would start at a slot whose `VALID`
