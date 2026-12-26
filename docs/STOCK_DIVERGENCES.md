@@ -1331,8 +1331,16 @@ a new entry starts at SD-26.
   another fault of the batch is counted invalid too. A fault without an answer is deferred without looking at the VA
   space; the fault worker's HMM pass then decides under `nv_rs_uvm_lock` whether its address is pageable (stock's
   `service_fault_batch_dispatch` choice), and one that is not fails there and is cancelled precisely at the GPU's next
-  fault on it, one replay later than stock cancels it. The failed answer stays until the end of the first pass without
-  an error in or after which a precise cancel of one of its faults completed, so the fault the cancel fetches again, and
+  fault on it, one replay later than stock cancels it. A failure is decided under locks the worker drops before that
+  fault comes back, so the fault is cancelled only once the worker has checked the page again under the RM API node
+  lock, the VA space's `mmap_lock` and `nv_rs_uvm_lock` (all only tried; while one is busy the fault is replayed and
+  asks again) and still holds them: the GPUs' passes that cancel it run under the same locks, as stock flushes,
+  refetches and cancels under the `mmap_lock` and the VA space lock it decided under (`service_fault_batch_for_cancel`,
+  uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04). A page whose VMA or VA range allows the access by then is
+  resolved again instead (once: a page that fails again after that is cancelled, its `hmm_range_fault` or DMA mapping
+  failing), so a mapping or permission change between the failure and the cancel does not cancel a fault that is
+  serviceable now. UVM ioctls wait for those passes. The failed answer stays until the end of the first pass without an
+  error in or after which a precise cancel of one of its faults completed, so the fault the cancel fetches again, and
   another engine's fault on the page (a cancel names one engine), find it too; then a later fault there is decided
   again. It covers the access it was resolved for: a failed read every access, a failed write (a read-only mapping, say)
   only writes and atomics, while a read of the page waits for the write's cancel or the answer's expiry and is then

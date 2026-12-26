@@ -374,6 +374,7 @@ size_t nv_rs_uvm_copy_from_user(void *dst, u64 user, size_t len);
 
 /* HMM H3b-3: the pageable pages the R620 fault service deferred, resolved with the locks dropped (below the handle) */
 static void nv_rs_uvm_hmm_pass(void);
+static void nv_rs_uvm_hmm_deny(void);
 
 static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
 {
@@ -461,8 +462,10 @@ static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
         if (raw > 0)
             pr_info("nvidia_rs: UVM replayable fault batch serviced: raw=%u mapped=0 replays=0\n", raw);
     }
-    if (atomic_read(&nv_rs_uvm_fault_poll_active))
+    if (atomic_read(&nv_rs_uvm_fault_poll_active)) {
         nv_rs_uvm_hmm_pass();
+        nv_rs_uvm_hmm_deny();
+    }
     if (atomic_read(&nv_rs_uvm_fault_poll_active))
         queue_delayed_work(NV_RS_SYSTEM_DFL_WQ, &nv_rs_uvm_fault_work, 1);
 }
@@ -2885,6 +2888,92 @@ static void nv_rs_uvm_hmm_pass(void)
             nv_rs_uvm_mm_release(d->va);
     }
 }
+/* One failed page whose failure the HMM pass confirms (nv_rs_uvm_hmm_deny): its VA-space file with the mm retained
+ * (none when the VA space has no live mm), the GPU, the VA space's key, the address and whether it failed for a
+ * write. */
+struct nv_rs_uvm_denial {
+    struct nv_rs_uvm_handle *va;
+    struct mm_struct *mm;
+    u32 gpu_id;
+    u64 va_space;
+    u64 addr;
+    bool write;
+};
+static struct nv_rs_uvm_denial nv_rs_uvm_hmm_denials[NV_RS_UVM_HMM_PASS_MAX];
+
+extern bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write);
+extern bool nv_rs_uvm_hmm_recheck(u32 gpu_id, u64 va_space, u64 address, bool vma_ok);
+extern void nv_rs_uvm_hmm_cancel_denied(void);
+
+/* The failed pages a fault came back for are cancelled only under the locks their failure depends on, held from a last
+ * check of the page to the end of the cancel, as stock's service_fault_batch_for_cancel flushes, refetches and cancels
+ * under the mmap_lock and the VA space lock (uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04): the RM API node
+ * lock, the VA space's mmap_lock, then nv_rs_uvm_lock, in their order and only tried (the RM API side and teardown may
+ * wait for this worker). Each page is checked again under them (its VMA here, its VA range in nv_rs_uvm_hmm_recheck); a
+ * page that is serviceable now is resolved again instead, so a mapping or permission change since the failure does not
+ * cancel its fault. A confirmed one is cancelled by the R620 passes run under the same locks
+ * (nv_rs_uvm_hmm_cancel_denied). A page whose locks are busy stays unconfirmed: its next fault asks again. */
+static void nv_rs_uvm_hmm_deny(void)
+{
+    u32 i, n = 0;
+
+    if (!mutex_trylock(&nv_rs_uvm_lock))
+        return;
+    while (n < NV_RS_UVM_HMM_PASS_MAX) {
+        struct nv_rs_uvm_denial *d = &nv_rs_uvm_hmm_denials[n];
+        struct nv_rs_uvm_handle *handle;
+        void *state = NULL;
+
+        memset(d, 0, sizeof(*d));
+        if (!nv_rs_uvm_hmm_next_denied(&state, &d->gpu_id, &d->va_space, &d->addr, &d->write))
+            break;
+        if (state) {
+            list_for_each_entry(handle, &nv_rs_uvm_handles, link) {
+                if (handle->state == state) {
+                    d->mm = nv_rs_uvm_mm_retain(handle);
+                    if (d->mm)
+                        d->va = handle;
+                    break;
+                }
+            }
+        }
+        n++;
+    }
+    mutex_unlock(&nv_rs_uvm_lock);
+    for (i = 0; i < n; i++) {
+        struct nv_rs_uvm_denial *d = &nv_rs_uvm_hmm_denials[i];
+        bool vma_ok = false;
+
+        if (!nv_rs_rmapi_node_trylock())
+            continue;
+        if (d->mm && !mmap_read_trylock(d->mm)) {
+            nv_rs_rmapi_node_unlock();
+            continue;
+        }
+        if (mutex_trylock(&nv_rs_uvm_lock)) {
+            /* nv_rs_uvm_hmm_fault's failures, checked again: a VMA there, not an I/O or PFN mapping, writable for a
+             * write */
+            if (d->mm) {
+                u64 vm_start = 0, vm_end = 0;
+                bool writable = false, io_pfnmap = false;
+
+                vma_ok = !nv_rs_hmm_vma_check(d->mm, d->addr, &vm_start, &vm_end, &writable, &io_pfnmap) &&
+                         !io_pfnmap && (writable || !d->write);
+            }
+            if (nv_rs_uvm_hmm_recheck(d->gpu_id, d->va_space, d->addr, vma_ok))
+                nv_rs_uvm_hmm_cancel_denied();
+            mutex_unlock(&nv_rs_uvm_lock);
+        }
+        if (d->mm)
+            mmap_read_unlock(d->mm);
+        nv_rs_rmapi_node_unlock();
+    }
+    for (i = 0; i < n; i++) {
+        if (nv_rs_uvm_hmm_denials[i].va)
+            nv_rs_uvm_mm_release(nv_rs_uvm_hmm_denials[i].va);
+    }
+}
+
 static int nv_rs_uvm_open(struct inode *inode, struct file *file)
 {
     struct nv_rs_uvm_handle *handle;

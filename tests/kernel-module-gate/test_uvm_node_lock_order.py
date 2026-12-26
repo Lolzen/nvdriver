@@ -2369,6 +2369,13 @@ u32 nv_rs_uvm_hmm_resolved(u32 gpu_id, u64 va_space, u64 address, bool write, u6
     (void)gpu_id; (void)va_space; (void)address; (void)write; (void)dma; (void)video;
     (void)writable; (void)requeue; (void)slot; return 0;
 }
+bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write) {
+    (void)state; (void)gpu_id; (void)va_space; (void)address; (void)write; return false;
+}
+bool nv_rs_uvm_hmm_recheck(u32 gpu_id, u64 va_space, u64 address, bool vma_ok) {
+    (void)gpu_id; (void)va_space; (void)address; (void)vma_ok; return false;
+}
+void nv_rs_uvm_hmm_cancel_denied(void) { }
 /* HMM H4 (migration to video memory): off in the harness (uvm_hmm_migration defaults to false), so no device memory
  * is ever set up; the stubs only let the slice compile */
 #define DEFINE_MUTEX(name) struct mutex name

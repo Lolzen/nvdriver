@@ -8,6 +8,12 @@
 //! (`service_fault_batch_dispatch` -> `uvm_hmm_va_block_find_create`, uvm_gpu_replayable_faults.c:1970-1974 [OGKM
 //! 615]). nvidia_rs's pass runs under locks that must not be held across `mmap_lock` or `hmm_range_fault`, so a fault
 //! there is replayed unserviced, the page resolved after the pass, and the GPU's next fault on it answered from here.
+//!
+//! A failure is decided under locks the driver drops before the GPU's next fault comes ([`State::Failed`]). Stock
+//! cancels a fault only while it holds the `mmap_lock` and the VA space lock it decided under, across the flush and
+//! the refetch (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 [OGKM 580]): so a failed answer
+//! is given to a fault only while the driver holds them again and has checked the page once more under them
+//! ([`DeferredPages::recheck`], [`DeferredPages::disarm`]); a fault that finds it unconfirmed is deferred.
 #![forbid(unsafe_code)]
 
 use super::r620_service::Serviced;
@@ -49,6 +55,11 @@ pub enum State {
     /// for no fault. No new page takes its slot: its faults' cancels depend on it. A read after a failed write is
     /// deferred and decided on its own once the entry went, and the write's cancel names writes and atomics only
     /// ([`Serviced::WritesDenied`]).
+    ///
+    /// The answer is given only while the driver holds the locks the failure depends on (the mm's `mmap_lock`, the RM
+    /// API node lock and `nv_rs_uvm_lock`) and found the page still failing under them ([`DeferredPages::recheck`]); at
+    /// any other time a fault the failure covers is deferred, and the driver confirms the failure again
+    /// ([`DeferredPages::next_denied`]). A page whose mapping became valid since is resolved again instead.
     Failed,
 }
 
@@ -66,6 +77,16 @@ struct Entry {
     /// since one last did (or since it was recorded); at [`FAILED_IDLE_PASSES`] the entry goes
     /// ([`DeferredPages::pass_ended`]).
     idle: u8,
+    /// [`State::Failed`]: confirmed under the locks the failure depends on, which the driver still holds: the answer
+    /// is given ([`DeferredPages::recheck`]); cleared when it drops them ([`DeferredPages::disarm`]).
+    armed: bool,
+    /// [`State::Failed`]: a fault the failure covers found it unconfirmed (or it was just recorded): the driver is to
+    /// confirm it ([`DeferredPages::next_denied`]).
+    wanted: bool,
+    /// The page was resolved again once because its mapping allowed it at a confirmation: a second failure is
+    /// confirmed whatever the mapping says, so a page `hmm_range_fault` or its DMA mapping keeps failing on is not
+    /// resolved again for ever. A new entry starts without it.
+    retried: bool,
 }
 
 /// Error-free service passes of its GPU after which a failed answer that no fault looked up goes: its faults did not
@@ -107,12 +128,14 @@ impl DeferredPages {
     /// The answer to a replayable fault on pageable page `key` (`write`: a write or atomic access):
     /// - a page the driver mapped: [`Serviced::Mapped`], and the entry goes (a further fault there, after an
     ///   invalidation, is deferred again);
-    /// - a page the driver failed on, for an access that failure covers ([`State::Failed`]): [`Serviced::NotManaged`],
-    ///   and the entry stays: the pass cancels the fault precisely, which flushes, replays and services the refetched
+    /// - a page the driver failed on, for an access that failure covers ([`State::Failed`]), while the failure is
+    ///   confirmed ([`Self::recheck`]): [`Serviced::NotManaged`], and the entry stays: the pass cancels the fault
+    ///   precisely, which flushes, replays and services the refetched
     ///   fault again, and that fault, and any other such fault on the page in the pass, must find the same answer to
     ///   reach its cancel. The entry goes at the end of the pass in which a cancel completed ([`Self::cancelled`],
     ///   [`Self::pass_ended`]). A read on a page that failed for a write is [`Serviced::Deferred`], to be decided on
-    ///   its own once the write's cancel released the entry;
+    ///   its own once the write's cancel released the entry. An unconfirmed failure is [`Serviced::Deferred`] and
+    ///   wanted for confirmation ([`Self::next_denied`]);
     /// - otherwise [`Serviced::Deferred`], the page queued (once; a write fault on a page queued for a read makes it a
     ///   write) in a free entry or, with every entry taken, a mapped one (which no later fault may come for). A VA
     ///   space that holds [`DEFERRED_PAGES_PER_VA_SPACE`] entries already takes only one of its own mapped entries, so
@@ -138,6 +161,12 @@ impl DeferredPages {
                     State::Failed if e.write && !write => Serviced::Deferred,
                     State::Failed => {
                         e.looked_up = true;
+                        if !e.armed {
+                            // decided under locks the driver has dropped since: it confirms the failure under them
+                            // first, so a mapping or permission change in between does not cancel the fault
+                            e.wanted = true;
+                            return Serviced::Deferred;
+                        }
                         // a failed write's cancel names writes and atomics only
                         if e.write {
                             Serviced::WritesDenied
@@ -175,6 +204,9 @@ impl DeferredPages {
                 cancelled: false,
                 looked_up: false,
                 idle: 0,
+                armed: false,
+                wanted: false,
+                retried: false,
             });
         }
         Serviced::Deferred
@@ -207,6 +239,9 @@ impl DeferredPages {
         e.cancelled = false;
         e.looked_up = false;
         e.idle = 0;
+        e.armed = false;
+        // a new failure is confirmed right away: the GPU's fault on it comes back after the replay
+        e.wanted = !mapped;
         e.state = if !mapped {
             // the failure covers the access it was resolved for: a read's every access, a write's writes
             e.write = write;
@@ -236,6 +271,51 @@ impl DeferredPages {
             if e.state == State::Resolving {
                 e.state = State::Queued;
             }
+        }
+    }
+
+    /// The next failed page whose failure is to be confirmed (a fault it covers found it unconfirmed, or it was just
+    /// recorded), with whether it failed for a write; it is not given again until a fault wants it once more. The
+    /// driver checks it again under the locks the failure depends on ([`Self::recheck`]); when it cannot take them now,
+    /// the page stays failed and unconfirmed, and its next fault asks again.
+    pub fn next_denied(&mut self) -> Option<(PageKey, bool)> {
+        let e = self
+            .entries
+            .iter_mut()
+            .flatten()
+            .find(|e| e.state == State::Failed && e.wanted && !e.armed)?;
+        e.wanted = false;
+        Some((e.key, e.write))
+    }
+
+    /// The driver checked the failed page `key` again under the locks its failure depends on, which it holds until
+    /// [`Self::disarm`]: `serviceable` when its mapping now allows the access it failed for. Such a page is queued and
+    /// resolved again, once ([`Entry::retried`]); any other is confirmed, and its faults are answered failed while the
+    /// locks are held. Returns whether the failure is confirmed.
+    pub fn recheck(&mut self, key: PageKey, serviceable: bool) -> bool {
+        let Some(i) = self.find(&key) else {
+            return false;
+        };
+        let Some(e) = self.entries[i].as_mut() else {
+            return false;
+        };
+        if e.state != State::Failed {
+            return false;
+        }
+        if serviceable && !e.retried {
+            e.retried = true;
+            e.wanted = false;
+            e.state = State::Queued;
+            return false;
+        }
+        e.armed = true;
+        true
+    }
+
+    /// The driver dropped the locks it confirmed failures under: none is answered until confirmed again.
+    pub fn disarm(&mut self) {
+        for e in self.entries.iter_mut().flatten() {
+            e.armed = false;
         }
     }
 

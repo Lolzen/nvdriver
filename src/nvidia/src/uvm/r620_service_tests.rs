@@ -2373,6 +2373,10 @@ fn a_failed_hmm_page_reaches_its_precise_cancel() {
     assert_eq!(hmm.next_queued(), Some((key, false)));
     hmm.resolved(key, false, false);
     assert_eq!(hmm.state(&key), Some(State::Failed));
+    assert!(
+        hmm.recheck(key, false),
+        "confirmed under the locks it depends on"
+    );
     h.gpu.hmm = Some(hmm);
     h.gpu.fault(pending(1, KNOWN, addr, READ), 0);
     let p = h.pass();
@@ -2384,14 +2388,52 @@ fn a_failed_hmm_page_reaches_its_precise_cancel() {
     assert_eq!(h.gpu.hmm.unwrap().state(&key), None);
 }
 
-/// A failed HMM page answered for one fault: the setup of the tests below.
+/// A failed HMM page answered for one fault, its failure confirmed: the setup of the tests below.
 fn failed_hmm_page(addr: u64) -> (DeferredPages, PageKey) {
     let mut hmm = DeferredPages::EMPTY;
     let key = hmm_key(PDB, addr);
     assert_eq!(hmm.on_fault(key, false), Serviced::Deferred);
     assert_eq!(hmm.next_queued(), Some((key, false)));
     hmm.resolved(key, false, false);
+    assert!(hmm.recheck(key, false));
     (hmm, key)
+}
+
+/// #2975 review: a failure the driver has not confirmed under the locks it depends on (it dropped them after the
+/// failure) cancels nothing: the fault is replayed, the page wanted for confirmation; a mapping made meanwhile then
+/// gets the page resolved again, and the next pass maps it instead of cancelling it.
+#[test]
+fn an_unconfirmed_hmm_failure_cancels_no_fault() {
+    let mut h = harness3(64, vec![entry(KNOWN, PDB)], vec![]);
+    let addr = 0x7f12_3456_7000;
+    let mut hmm = DeferredPages::EMPTY;
+    let key = hmm_key(PDB, addr);
+    assert_eq!(hmm.on_fault(key, false), Serviced::Deferred);
+    assert_eq!(hmm.next_queued(), Some((key, false)));
+    hmm.resolved(key, false, false);
+    // what the new failure asked for is taken; the fault below asks again
+    assert_eq!(hmm.next_denied(), Some((key, false)));
+    h.gpu.hmm = Some(hmm);
+    h.gpu.fault(pending(1, KNOWN, addr, READ), 0);
+    let p = h.pass();
+    assert!(p.result.is_ok());
+    assert!(p.deferred);
+    assert!(h.gpu.cancelled.is_empty(), "{:?}", h.gpu.cancelled);
+    assert!(h.gpu.pushes.contains(&Push::Replay(Replay::Start)));
+    let mut hmm = h.gpu.hmm.take().unwrap();
+    assert_eq!(hmm.state(&key), Some(State::Failed));
+    assert_eq!(hmm.next_denied(), Some((key, false)));
+    // the process mapped the page: the confirmation finds it serviceable and HMM maps it
+    assert!(!hmm.recheck(key, true));
+    assert_eq!(hmm.next_queued(), Some((key, false)));
+    hmm.resolved(key, false, true);
+    h.gpu.hmm = Some(hmm);
+    let serviced = h.st.stats.serviced;
+    let p = h.pass();
+    assert!(p.result.is_ok());
+    assert!(h.gpu.cancelled.is_empty(), "{:?}", h.gpu.cancelled);
+    assert!(h.st.stats.serviced > serviced, "answered Mapped");
+    assert_ne!(h.gpu.hmm.unwrap().state(&key), Some(State::Failed));
 }
 
 /// Two engines fault on one failed HMM page: a precise cancel names one engine, so the other's fault, refetched after
@@ -2450,6 +2492,7 @@ fn a_denied_hmm_write_cancels_only_writes_and_atomics() {
     assert_eq!(hmm.on_fault(key, true), Serviced::Deferred);
     assert_eq!(hmm.next_queued(), Some((key, true)));
     hmm.resolved(key, true, false);
+    assert!(hmm.recheck(key, false));
     h.gpu.hmm = Some(hmm);
     h.gpu.fault(pending(1, KNOWN, addr, WRITE), 0);
     h.gpu.fault(pending(2, KNOWN, addr, READ), 0);

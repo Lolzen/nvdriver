@@ -175,6 +175,34 @@ pub const PATHS: &[Path] = &[
         ],
     },
     Path {
+        name: "HMM denials (nv_rs_uvm_hmm_deny: a failed page checked again and its faults cancelled under the locks \
+               the failure depends on, all only tried, as stock's service_fault_batch_for_cancel holds mmap_lock and \
+               the VA space lock; the R620 passes run inside)",
+        servicer: false,
+        steps: &[
+            TryTake(Uvm),
+            Take(HmmDeferred),
+            Drop(HmmDeferred),
+            Drop(Uvm),
+            TryTake(RmapiNode),
+            TryTake(MmapLock),
+            TryTake(Uvm),
+            Take(HmmDeferred),
+            Drop(HmmDeferred),
+            Take(FaultService),
+            Push,
+            Take(HmmDeferred),
+            Drop(HmmDeferred),
+            Push,
+            Drop(FaultService),
+            Take(HmmDeferred),
+            Drop(HmmDeferred),
+            Drop(Uvm),
+            Drop(MmapLock),
+            Drop(RmapiNode),
+        ],
+    },
+    Path {
         name: "page tree creation and end (SysmemPageTree::init, destroy, lose_vid_area: the tree's deferred pages go)",
         servicer: false,
         steps: &[

@@ -7799,7 +7799,9 @@ fn with_hmm_deferred<R>(f: impl FnOnce(&mut nv_rs_core::uvm::hmm_faults::Deferre
 /// `ServiceIo::service_fault` of the R620 replayable servicer in mode 3 (`uvm_r620`, HMM H3b), for the fault at
 /// `address` in the GPU VA space `va_space` (the instance table's name of its tree) on `gpu_id`. Answered from
 /// [`HMM_DEFERRED`] alone (#2071 step 2c): a page resolved earlier is [`Serviced::Mapped`] (replayed) or, once resolving
-/// it failed, [`Serviced::NotManaged`] until the pass in which a precise cancel of its faults completed ended
+/// it failed and while the HMM pass holds that failure confirmed under the locks it depends on
+/// ([`nv_rs_uvm_hmm_recheck`], [`nv_rs_uvm_hmm_cancel_denied`]), [`Serviced::NotManaged`], until the pass in which a
+/// precise cancel of its faults completed ended
 /// ([`r620_hmm_cancelled`], [`r620_hmm_pass_ended`]), or a channel of its VA space was released; any other
 /// fault is deferred. Whether its address is pageable at all is decided
 /// by the fault worker's HMM pass under `nv_rs_uvm_lock` ([`nv_rs_uvm_hmm_next`]): a fault outside every VA range of a
@@ -8316,6 +8318,89 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next(
         ptr::write(migrations, moves);
     }
     true
+}
+
+/// HMM: the next failed page whose failure the HMM pass confirms
+/// ([`nv_rs_core::uvm::hmm_faults::DeferredPages::next_denied`]), with the file of its VA space (`state`, the C
+/// handle's `state`; null when its tree or owner went, and the failure is then confirmed without an mm), the GPU, the
+/// VA space's key, its address and whether it failed for a write. False when none is wanted.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`; the out pointers are writable.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_next_denied(
+    state: *mut *mut UvmFile,
+    gpu_id: *mut u32,
+    va_space: *mut u64,
+    address: *mut u64,
+    write: *mut bool,
+) -> bool {
+    let Some((key, w)) = with_hmm_deferred(|deferred| deferred.next_denied()) else {
+        return false;
+    };
+    // SAFETY: the caller holds `nv_rs_uvm_lock`, under which an active tree's owner is a live file (see
+    // `nv_rs_uvm_hmm_next`).
+    let file = unsafe { hmm_tree(key.gpu, key.va_space) }.map_or(ptr::null_mut(), |(_, file)| file);
+    // SAFETY: the caller's out pointers are writable.
+    unsafe {
+        ptr::write(state, file);
+        ptr::write(gpu_id, key.gpu);
+        ptr::write(va_space, key.va_space);
+        ptr::write(address, key.page);
+        ptr::write(write, w);
+    }
+    true
+}
+
+/// HMM: a page [`nv_rs_uvm_hmm_next_denied`] gave the HMM pass, checked again under the locks its failure depends on.
+/// `vma_ok`: the caller found a VMA at `address` in the VA space's mm that allows the access (`nv_rs_hmm_vma_check`,
+/// not an I/O or PFN mapping, writable for a write). The rest is [`nv_rs_uvm_hmm_next`]'s decision again: the GPU
+/// still services pageable faults, the VA space's tree and owner are live, and the address is pageable there
+/// (`service_fault_batch_dispatch`, uvm_gpu_replayable_faults.c:1961-1974). A page that is serviceable now is queued
+/// and resolved again; any other failure is confirmed until [`nv_rs_uvm_hmm_cancel_denied`]. Returns whether it is.
+///
+/// # Safety
+/// The caller holds the RM API node lock, the `mmap_lock` of the VA space's mm (when it has one) and `nv_rs_uvm_lock`,
+/// and keeps them until [`nv_rs_uvm_hmm_cancel_denied`] returned.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_recheck(gpu_id: u32, va_space: u64, address: u64, vma_ok: bool) -> bool {
+    let key = nv_rs_core::uvm::hmm_faults::PageKey {
+        gpu: gpu_id,
+        va_space,
+        page: address & !0xfff,
+    };
+    // SAFETY: the caller holds `nv_rs_uvm_lock`, under which an active tree's owner is a live file (see
+    // `nv_rs_uvm_hmm_next`).
+    let file = unsafe { hmm_tree(gpu_id, va_space) }.map(|(_, file)| file);
+    let serviceable = vma_ok
+        && crate::uvm_r620::gpu_hmm(gpu_id)
+        && file.is_some_and(|file| {
+            // SAFETY: as above, a live file.
+            let owner = unsafe { &*file };
+            owner.pageable_fault(&environment(owner), key.page)
+        });
+    with_hmm_deferred(|deferred| deferred.recheck(key, serviceable))
+}
+
+/// HMM: the faults of the failures [`nv_rs_uvm_hmm_recheck`] confirmed are cancelled while the caller still holds the
+/// locks they were confirmed under, as stock cancels under the `mmap_lock` and the VA space lock it decided under
+/// (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04): the R620 pass of every GPU,
+/// those whose pushes need the GPU's memory under the RM API node lock as the fault poll worker runs them. Then no
+/// failure stays confirmed. Under `nv_rs_uvm_lock`, the UVM ioctls wait for these passes (stock's VA space lock is held
+/// across its cancel too).
+///
+/// # Safety
+/// The caller holds the RM API node lock, the `mmap_lock` [`nv_rs_uvm_hmm_recheck`] needs and `nv_rs_uvm_lock`, and
+/// neither the fault service mutex nor the deferred-pages mutex.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_cancel_denied() {
+    // SAFETY: the caller holds the RM API node lock and then `nv_rs_uvm_lock`.
+    unsafe { with_rmapi_lock(r620_poll) };
+    crate::uvm_r620::poll_without_rm_lock();
+    with_hmm_deferred(|deferred| deferred.disarm());
 }
 
 /// HMM H3b-3: the fault worker's outcome for a page [`nv_rs_uvm_hmm_next`] gave it. `dma` 0: the page could not be

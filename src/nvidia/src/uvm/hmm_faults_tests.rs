@@ -49,6 +49,10 @@ fn a_failed_page_stays_failed_until_the_pass_of_its_cancel_ended() {
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, true)));
     d.resolved(K, true, false);
+    assert!(
+        d.recheck(K, false),
+        "confirmed under the locks it depends on"
+    );
     assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
     // the precise cancel refetches the fault: it finds the same answer
     assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
@@ -236,6 +240,7 @@ fn a_failed_write_does_not_cancel_a_read_of_the_page() {
     assert_eq!(d.on_fault(K, false), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, true)));
     d.resolved(K, true, false);
+    assert!(d.recheck(K, false));
     assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
     assert_eq!(d.on_fault(K, false), Serviced::Deferred, "the read waits");
     assert_eq!(d.state(&K), Some(State::Failed));
@@ -250,6 +255,7 @@ fn a_failed_write_does_not_cancel_a_read_of_the_page() {
     assert_eq!(d.on_fault(K, false), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, false)));
     d.resolved(K, false, false);
+    assert!(d.recheck(K, false));
     assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
 }
 
@@ -262,6 +268,7 @@ fn a_failed_page_no_fault_looks_up_goes_after_idle_passes() {
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, true)));
     d.resolved(K, true, false);
+    assert!(d.recheck(K, false));
     // another GPU's passes do not age it
     for _ in 0..FAILED_IDLE_PASSES {
         d.pass_ended(K.gpu + 1);
@@ -406,4 +413,107 @@ fn a_full_table_of_answered_pages_makes_room_for_a_new_one() {
     }
     assert_eq!(busy.on_fault(key(1000), false), Serviced::Deferred);
     assert_eq!(busy.state(&key(1000)), None);
+}
+
+/// #2975 review: a failure is decided under locks the driver drops before the GPU's fault comes back. Until the driver
+/// confirmed it again under them, a fault it covers is deferred, not answered failed, and the page is wanted for
+/// confirmation once per fault.
+#[test]
+fn an_unconfirmed_failure_is_deferred_and_wanted_for_confirmation() {
+    let mut d = DeferredPages::EMPTY;
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, false);
+    // a new failure is wanted at once, before any fault looked it up
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert_eq!(d.next_denied(), None, "given once");
+    // the driver could not take the locks: the next fault is deferred and wants it again
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+    assert_eq!(d.state(&K), Some(State::Failed));
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert_eq!(d.next_denied(), None);
+    // a looked-up unconfirmed answer does not age out under the faults that want it
+    for _ in 0..FAILED_IDLE_PASSES {
+        assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+        d.pass_ended(K.gpu);
+    }
+    assert_eq!(d.state(&K), Some(State::Failed));
+}
+
+/// #2975 review, the interleaving: HMM fails a page (no VMA), the process maps the page before the precise cancel's
+/// refetch, and the refetched fault is serviced instead of cancelled: the confirmation under the mm's lock finds the
+/// mapping and resolves the page again.
+#[test]
+fn a_page_mapped_after_its_failure_is_resolved_again_not_cancelled() {
+    let mut d = DeferredPages::EMPTY;
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, true)));
+    d.resolved(K, true, false);
+    // the mapping changes here; the GPU's fault comes back
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred, "not WritesDenied");
+    assert_eq!(d.next_denied(), Some((K, true)));
+    assert!(!d.recheck(K, true), "serviceable now: not confirmed");
+    assert_eq!(d.state(&K), Some(State::Queued));
+    assert!(d.has_queued());
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, true)));
+    d.resolved(K, true, true);
+    assert_eq!(d.on_fault(K, true), Serviced::Mapped);
+    assert_eq!(d.state(&K), None);
+}
+
+/// A confirmed failure is answered while the driver holds the locks it was confirmed under, and only then: once it
+/// dropped them ([`DeferredPages::disarm`]) a fault is deferred again until the next confirmation.
+#[test]
+fn a_confirmed_failure_is_answered_until_the_driver_drops_its_locks() {
+    let mut d = DeferredPages::EMPTY;
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, false);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert!(d.recheck(K, false));
+    assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
+    assert_eq!(
+        d.next_denied(),
+        None,
+        "a confirmed failure is not asked for"
+    );
+    d.disarm();
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    // a page not failed is not confirmed
+    let other = PageKey {
+        page: K.page + 0x1000,
+        ..K
+    };
+    assert!(!d.recheck(other, false));
+    assert_eq!(d.on_fault(other, false), Serviced::Deferred);
+    assert!(!d.recheck(other, false), "queued, not failed");
+    assert_eq!(d.state(&other), Some(State::Queued));
+}
+
+/// A page whose mapping allows the access but that fails again after it was resolved again (its `hmm_range_fault` or
+/// DMA mapping fails) is confirmed the second time, so its fault is cancelled rather than deferred for ever.
+#[test]
+fn a_page_failing_again_after_its_retry_is_confirmed() {
+    let mut d = DeferredPages::EMPTY;
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, false);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert!(!d.recheck(K, true));
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, false);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert!(d.recheck(K, true), "retried once already");
+    assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
+    // the page's entry goes with its cancel; a later fault there starts over, with a retry of its own
+    d.cancelled(K);
+    d.pass_ended(K.gpu);
+    assert_eq!(d.state(&K), None);
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, false);
+    assert!(!d.recheck(K, true));
 }
