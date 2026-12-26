@@ -1295,7 +1295,9 @@ a new entry starts at SD-26.
      (`uvm.c:143-149`, `:758-767`) until the module is reloaded (its reset, `uvm_global_reset_fatal_error`, is
      called only by `uvm_channel_test.c`). nvidia_rs narrows that to the one GPU's pageable fault service, with the
      GPU's next boot as its recovery; stock has no separate channel for prefetch copies either, and none is added
-     here.
+     here. That boot restores the service, not the data: the copy back of every VA space's device pages on that GPU
+     needs the same channel, so a CPU access to one fails with SIGBUS from the timeout on, the eviction before the
+     GPU's teardown cannot move them, and restarting the GPU discards every process's data migrated to it (SD-114).
      Another call that finds
      the service withdrawn so, before its next page or under the locks before a copy (`HMM_TARGET_WITHDRAWN` from
      `nv_rs_uvm_hmm_migrated_check`: the fault buffer still published, the channel not ready), ends with
