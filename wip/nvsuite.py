@@ -262,13 +262,24 @@ class Suite:
         return subprocess.run(["pgrep", "-x", "sddm"], stdout=subprocess.DEVNULL).returncode == 0
 
     def sddm_x(self):
-        """(DISPLAY, XAUTHORITY) of the X server sddm started, from its command line."""
+        """(DISPLAY, XAUTHORITY) of the X server sddm started, from its command line. sddm usually starts X with
+        `-displayfd` and no display number: then the display is the one of the X sockets that answers with that
+        server's authority."""
         for line in self.capture(["ps", "-eo", "args"]).splitlines():
             if re.match(r"^\S*X(org)?\s", line) and " -auth " in line:
                 d = re.search(r"\s(:\d+)", line)
                 a = re.search(r"-auth\s+(\S+)", line)
-                if d and a:
+                if not a:
+                    continue
+                if d:
                     return d.group(1), a.group(1)
+                try:
+                    socks = sorted(os.listdir("/tmp/.X11-unix"))
+                except OSError:
+                    socks = []
+                for sock in socks:
+                    if re.fullmatch(r"X\d+", sock) and self.x_alive((":" + sock[1:], a.group(1))):
+                        return ":" + sock[1:], a.group(1)
         return None
 
     def x_alive(self, disp):
