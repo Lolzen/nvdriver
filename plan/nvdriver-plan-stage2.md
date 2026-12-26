@@ -269,13 +269,25 @@ gehalten. Evidenzkategorie [O] (Stock beobachtet, nur Userspace), getrennt von d
 | S4 | E5 | Monitore, Modi, Vsync; Hotplug, DPMS; DP nach Monitor-aus | `nvd18`, `nvd19`, `nvd23` | `nvrs-diag18/19/23-stock` |
 | S5 | E3, E5 | UUID CUDA = Vulkan, NVDEC/NVENC | `nvd17` | `nvrs-diag17-stock` |
 | S6 | E8 | Suspend mit Desktop | `nvd22` (zuletzt, Desktop geht weg) | `nvrs-diag22-stock` |
-| S7 | E15 | `cuMemAdvise` mit und ohne folgendes Prefetch, auf `malloc`- und Managed-Speicher: UVM-Ioctl-Folge, Status, Attribute | `capture_stock.sh run e15-<mem>-<mode> -- …/uvm-prefetch-advise-test 0000:0d:00.0 --memory <mem> --mode <mode>` je `malloc`/`managed` × `full`/`advise-only` | `captures/e15-*.jsonl`, JSON-Zeile mit `failed_calls` |
+| S7 ✓ | E15 | `cuMemAdvise` mit und ohne folgendes Prefetch, auf `malloc`- und Managed-Speicher: UVM-Ioctl-Folge, Status, Attribute | `capture_stock.sh run e15-<mem>-<mode> -- …/uvm-prefetch-advise-test 0000:0d:00.0 --memory <mem> --mode <mode>` je `malloc`/`managed` × `full`/`advise-only` | `captures/e15-*.jsonl`, JSON-Zeile mit `failed_calls` |
 | S8 | E4, #3151 | provozierter Kanal-Fault: Fehlercode, Xid, Erholung im selben Prozess | `capture_stock.sh run e4-rc -- …/cuda-rc-recovery-parity 0000:0d:00.0`; dazu `dmesg \| grep Xid` | `captures/e4-rc.jsonl`, Xid-Zeilen |
 
 - **Reihenfolge:** S1 zuerst (fasst S2 bis S5 teils schon ab), S6 zuletzt.
 - **S7:** `tools/uvm_prefetch_advise_test.c` (`wip-tools`) kann `--memory malloc` und `--mode advise-only`. Auf
   `malloc`-Speicher bricht ein abgelehnter Advise-, Attribut- oder Prefetch-Aufruf den Lauf nicht ab, sondern landet mit
   Status in `failed_calls`; „passed“ entscheiden dort nur die Kernel-Daten. Bauen wie im Kopf der Datei.
+- **S7 erledigt (26.12., Stock 615.71.09, AD102, [O]):** alle vier Läufe bestanden, Kernel-Daten gleich. Ergebnis:
+  - libcuda gibt die Advises auch für `malloc` an UVM weiter, in derselben Folge wie für Managed:
+    `SET_PREFERRED_LOCATION`, `SET_ACCESSED_BY`, `ENABLE_READ_DUPLICATION`, `SET_PREFERRED_LOCATION` (halbe Range,
+    CPU), `DISABLE_READ_DUPLICATION`, `UNSET_ACCESSED_BY`, `UNSET_PREFERRED_LOCATION`. Jeder Aufruf: `rc=0`,
+    `rmStatus=NV_OK`, auch `ENABLE_READ_DUPLICATION` auf HMM (passt zu H4f-3: `uvm_hmm_set_read_duplication` tut
+    nichts).
+  - Prefetch wird auf beiden Speicherarten `UVM_MIGRATE` (8 Aufrufe in `full`, alle `NV_OK`); `advise-only` hat keinen.
+  - `cuMemRangeGetAttribute` hat keinen UVM-Ioctl: auf `malloc` meldet libcuda nach jedem Advise und Prefetch die
+    Ausgangswerte (`read_mostly 0`, `preferred -2`, `last_prefetch -2`), auf Managed die gesetzten.
+  - Nur Managed: `DISABLE_READ_DUPLICATION` vor dem ersten Advise und die UNSETs beider Puffer beim `cuMemFree`.
+  - `PAGEABLE_MEM_ACCESS` = 1, `MM_INITIALIZE` = `NV_OK`.
+  - Für den nvidia_rs-Lauf: dieselben vier Läufe, die Folge muss gleich sein und jeder Status `NV_OK`.
 - **Offen vor S8:** `cuda_rc_recovery_parity.c` lädt SM70-Kernel; ob sie auf AD102 laufen (PTX statt SASS), zuerst
   ohne Capture prüfen. Den ECC-ACK-Pfad aus dem #3151-Hold provoziert S8 nicht; der braucht einen GSP-RM-Lauf unter
   nvidia_rs.
