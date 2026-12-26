@@ -1,6 +1,9 @@
 //! Tests of `hmm_policy` (HMM H4f-3): a file's preferred-location and accessed-by policy on pageable memory.
+extern crate std;
+
 use super::hmm_policy::*;
 use super::va_space::ProcessorId;
+use std::{vec, vec::Vec};
 
 const A: u64 = 0x7f00_0000_0000;
 const PAGE: u64 = 0x1000;
