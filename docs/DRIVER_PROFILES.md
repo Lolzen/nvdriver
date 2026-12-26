@@ -212,8 +212,8 @@ they change anything. Build the bridge for the release first
 
 ## Checklist: a new release, through to evidence
 
-The steps above in the order they are done. Each one needs the ones before it; when a step fails, the list stops
-there.
+The steps above in the order they are done. Each one needs the ones before it (the optional desktop step aside);
+when a step fails, the list stops there.
 
 1. **Extract.** `python3 tools/driver_profile.py add` from a clean clone of NVIDIA's tag for the release
    ([Adding a release](#adding-a-release)). Done when `add` ends without `MISSING` and has written
@@ -228,18 +228,21 @@ there.
 4. **Offline gates.** `python3 tools/driver_profile.py generate --check`, `cargo test --workspace`, `make modules`,
    then every step of `sh tools/validate_all.sh`, the `live` one included. Done when the module's
    `modinfo -F nv_rs_profiles` lists the release.
-5. **Modeset bridge.** `make modeset-bridge NV_RS_MODESET_RELEASE=<release>`, needed by the Stage 1 desktop scripts
-   for that release.
-6. **Trial on the card.** Install the release's own driver (it provides the GSP-RM firmware and the userspace the
+5. **Trial on the card.** Install the release's own driver (it provides the GSP-RM firmware and the userspace the
    trial uses), then `bash tools/ada_single_gpu_trial.sh prepare` while that driver is loaded. This records the
    stock reference of the same release; a reference recorded on another driver is not compared, and the run says so.
-   Then `sudo GSP_RM=<release> bash tools/ada_single_gpu_trial.sh run` in the test boot, and
+   `prepare` goes on when the stock parity suite fails (only a timeout stops it): check its output for
+   `WARN: reference parity run failed`, and read `reference-parity.err` beside `reference-parity.json` in
+   `~/nvdriver-baseline/nvrs-ada` (`$NVRS_BASE/nvrs-ada`). After such a failure the reference is empty or partial and proves nothing; run `prepare` again once the
+   cause is fixed. Then `sudo GSP_RM=<release> bash tools/ada_single_gpu_trial.sh run` in the test boot, and
    `bash tools/ada_single_gpu_trial.sh report` after the next normal boot. `result=pass` in `summary.txt` only says
    every step completed. Compare the run's `parity.out` with `reference/reference-parity.json` (every check and
    digest) and write down each difference.
-7. **Desktop (optional, display GPU).** Stage 1 through `tools/install_desktop_boot.sh` with the release installed;
-   the scripts need no change. Stage 2 is 580-only.
-8. **Evidence.** Record the run in `docs/PARITY_AND_UNLOCKS.md` next to the GPU's architecture:
+6. **Desktop (optional, display GPU).** Build the modeset bridge after `prepare`, whose `make clean` removes it:
+   `make modeset-bridge NV_RS_MODESET_RELEASE=<release>` with the release's own driver installed, so that its
+   conformance check compares the bridge with the symbols and CRCs of that stock release. Then Stage 1 through
+   `tools/install_desktop_boot.sh`; the scripts need no change. Stage 2 is 580-only.
+7. **Evidence.** Record the run in `docs/PARITY_AND_UNLOCKS.md` next to the GPU's architecture:
    - the release and the GPU;
    - the commit the module was built from, and whether the tree was clean;
    - the steps that ran;
