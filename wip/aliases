@@ -9,6 +9,28 @@ NVDIAG="$NVR/wip/nvdiag.sh"
 
 alias nvhelp='bash "$NVDIAG" help'
 
+# --- Werkzeuge von wip-tools holen, ohne den Branch zu wechseln ------------------------------------------------------
+# nvpull: wip/ (nvsuite, nvdiag, Aliase) vom Branch wip-tools; verweigert, solange in wip/ lokale Änderungen liegen.
+nvpull() {
+    git -C "$NVR" fetch -q origin wip-tools || return 1
+    if ! git -C "$NVR" diff --quiet -- wip/; then
+        echo "nvpull: lokale Änderungen in wip/ (git -C $NVR diff --stat -- wip/); erst sichern oder verwerfen"
+        return 1
+    fi
+    git -C "$NVR" checkout origin/wip-tools -- wip/ && . "$NVR/wip/aliases" && echo "wip/ auf $(git -C "$NVR" rev-parse --short origin/wip-tools)"
+}
+# nvtests: baut die Stock-Vergleichstests von wip-tools nach target/hardware-hello (Advise/Prefetch, RC-Erholung)
+nvtests() {
+    git -C "$NVR" fetch -q origin wip-tools || return 1
+    mkdir -p "$NVR/target/hardware-hello" || return 1
+    local t
+    for t in uvm_prefetch_advise_test cuda_rc_recovery_parity; do
+        git -C "$NVR" show "origin/wip-tools:tools/$t.c" | cc -O2 -Wall -Wextra -x c - -ldl \
+            -o "$NVR/target/hardware-hello/$(echo "$t" | sed 's/_test$//; s/_/-/g')" || return 1
+    done
+    ls -l "$NVR/target/hardware-hello"
+}
+
 # --- Bauen und Laden -----------------------------------------------------------------------------------------------
 # nvidia_rs und die Bridge für die installierte Stock-Version 615.71.09
 alias nvbuild='cd /home/gee/nvdriver && make modules && make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09; cd - >/dev/null'
