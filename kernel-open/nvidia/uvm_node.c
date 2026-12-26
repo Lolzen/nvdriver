@@ -2085,7 +2085,7 @@ extern u32 nv_rs_uvm_hmm_policy_gpu(u32 processor);
 /* HMM H4f-3c-2 (uvm_node.rs), under the table's lock, at most `cap` written: where a preferred location set
  * (processor 0: the unset) changes it from a GPU in its own accessed-by, as [first, last, that GPU's processor code];
  * and the accessed-by GPUs to map after a UVM_MIGRATE to the CPU, as [first, last, mask of GPU minors] */
-extern size_t nv_rs_uvm_hmm_policy_old_accessed(const void *table, u64 base, u64 length, u32 processor, s32 nid,
+extern size_t nv_rs_uvm_hmm_policy_old_accessed(const void *table, u64 base, u64 length, u32 processor, int nid,
                                                 u64 (*out)[3], size_t cap);
 extern size_t nv_rs_uvm_hmm_policy_accessed(const void *table, u64 base, u64 length, u64 (*out)[3], size_t cap);
 /* the page tree of the file's GPU VA space on gpu_id, if it takes new maps; under nv_rs_uvm_lock */
