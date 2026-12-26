@@ -143,9 +143,9 @@ fn post_os_file_data(
 /// in one go, as stock handles it when it arrives: notifier memory busy with an overlapping DMA unmap is waited for
 /// (`memory_os::wait_out_unmaps`), and a stop is traced (the record names no channel nvidia_rs holds, or a
 /// notifier could not be written). Records stay in order: a later RC of the same channel must not be overwritten by an
-/// earlier one. An `ECC_NOTIFIER_WRITE_ACK` GSP-RM asked for between records is sent once the ones before the request
-/// are handled. The caller prints the GPU's Xid lines after this, as stock writes the notifier before the Xid is
-/// reported.
+/// earlier one. An `ECC_NOTIFIER_WRITE_ACK` GSP-RM asked for between records is sent as soon as the ones before the
+/// request are handled, before the next record, whose notifier may have to wait for an unmap. The caller prints the
+/// GPU's Xid lines after this, as stock writes the notifier before the Xid is reported.
 fn write_rc_notifiers<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
     g: &mut Ga10xGpu,
     gpu: u32,
@@ -183,6 +183,8 @@ fn write_rc_notifiers<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
                 0,
             ),
         }
+        // the acks this record completed (a failed send is not tried again in this pass)
+        g.flush_new_ecc_acks();
     }
     g.flush_new_ecc_acks();
 }
