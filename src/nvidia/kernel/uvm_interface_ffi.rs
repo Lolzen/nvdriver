@@ -1531,17 +1531,23 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_own_page_fault_intr(device: u64, own: b
     // service (stock cannot service those faults), and no managed mmap runs across the change, so each mmap maps
     // its range for this GPU either eagerly or for demand faults, not partly each way.
     #[cfg(not(nv_rs_edu_guest))]
-    if let Err(st) = crate::rmapi_node::with_uvm_backing_and_uvm_lock(|engines| {
+    if let Err(st) = crate::rmapi_node::with_uvm_backing_and_uvm_lock(|| {
         use crate::uvm_node::{TakeBackfill, map_managed_for_take};
+        // mapped with no borrow of the live engines held: its TLB flushes reach them
         let backfill = if own { map_managed_for_take(gpu_id, false) } else { TakeBackfill::Complete };
         if backfill == TakeBackfill::Failed {
             return Err(nv_rs_core::uvm::status::NO_MEMORY);
         }
-        engines.set_fault_intr_owner(gpu_id, own)?;
-        if backfill == TakeBackfill::Partial {
-            engines.owe_take_backfill(gpu_id);
+        // SAFETY: both locks are held (`with_uvm_backing_and_uvm_lock`) and no other borrow of the engines is live.
+        unsafe {
+            crate::rmapi_node::with_live_engines_locked(|engines| {
+                engines.set_fault_intr_owner(gpu_id, own)?;
+                if backfill == TakeBackfill::Partial {
+                    engines.owe_take_backfill(gpu_id);
+                }
+                Ok(())
+            })
         }
-        Ok(())
     }) {
         // refused, and nvidia_rs keeps servicing the ring
         return st.0;

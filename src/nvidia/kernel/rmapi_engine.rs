@@ -483,11 +483,17 @@ fn serviced_fault_ring(on: bool) {
     }
 }
 
-/// [`serviced_fault_ring`]`(false)` from inside a pass, which runs on the fault poll worker under its legacy mutex:
-/// stopping the worker there would wait for the worker. Only the count goes down; the worker clears its legacy reason
-/// after the pass once no ring is counted ([`nv_rs_uvm_fault_rings_idle`]).
-fn serviced_fault_ring_gone_in_pass() {
-    let _ = SERVICED_FAULT_RINGS.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+/// [`serviced_fault_ring`] from inside a legacy pass, which runs on the fault poll worker under its legacy mutex:
+/// stopping the worker there would wait for the worker, and starting it would take `nv_rs_uvm_fault_poll_mutex`,
+/// which a stop holds while it waits for the worker. Only the count changes. The pass runs with the legacy reason
+/// set, and the worker clears it after the pass only once no ring is counted ([`nv_rs_uvm_fault_rings_idle`]), so a
+/// ring counted again here keeps it.
+fn serviced_fault_ring_in_pass(on: bool) {
+    if on {
+        SERVICED_FAULT_RINGS.fetch_add(1, Ordering::AcqRel);
+    } else {
+        let _ = SERVICED_FAULT_RINGS.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+    }
 }
 
 /// Whether no fault ring keeps the fault poll worker running ([`SERVICED_FAULT_RINGS`]). The worker asks after a pass,
@@ -2375,17 +2381,19 @@ impl LiveEngine {
     }
 
     /// Brings this ring's share of [`SERVICED_FAULT_RINGS`] in line with [`Self::fault_ring_keeps_worker`]. Caller
-    /// holds the RM API node lock; `in_pass` when that is the fault poll worker's pass, which cannot stop the worker.
+    /// holds the RM API node lock; `in_pass` when that is the fault poll worker's legacy pass, which neither stops nor
+    /// starts the worker it runs on: only the count changes, and the worker keeps or clears its legacy reason after
+    /// the pass from it (`nv_rs_uvm_fault_poll_settle_legacy`).
     fn recount_fault_ring(&mut self, in_pass: bool) {
         let keeps = self.fault_ring_keeps_worker();
         if keeps == self.fault_ring_counted {
             return;
         }
         self.fault_ring_counted = keeps;
-        if keeps || !in_pass {
-            serviced_fault_ring(keeps);
+        if in_pass {
+            serviced_fault_ring_in_pass(keeps);
         } else {
-            serviced_fault_ring_gone_in_pass();
+            serviced_fault_ring(keeps);
         }
     }
 
@@ -11669,6 +11677,13 @@ pub(crate) fn pci_write32_checked(pci: *mut c_void, offset: u64, val: u32) -> Re
 
 /// Multi-GPU dispatcher routing `rmapi::channel::Engine` calls by `gpu_id` to per-GPU
 /// `LiveEngine` instances.
+/// [`LiveEnginePool::owed_take_backfills`]: the first `len` of `gpus`.
+#[derive(Clone, Copy)]
+pub struct OwedTakeBackfills {
+    pub gpus: [u32; MAX_LIVE_GPUS],
+    pub len: usize,
+}
+
 pub struct LiveEnginePool {
     engines: [LiveEngine; MAX_LIVE_GPUS],
     replayable_cancel_cursor: usize,
@@ -11825,15 +11840,31 @@ impl LiveEnginePool {
         }
     }
 
-    /// A fault poll pass: for each GPU whose take still owes managed pages, `backfill(gpu_id)` maps them and answers
-    /// whether all are mapped now; those GPUs owe nothing more. Caller holds the RM API node lock and
-    /// `nv_rs_uvm_lock`.
-    pub fn retry_take_backfills(&mut self, mut backfill: impl FnMut(u32) -> bool) {
-        for eng in self.engines.iter_mut() {
-            if eng.active && eng.take_backfill_owed && uvm_owns_fault_intr(eng.gpu_id) && backfill(eng.gpu_id) {
-                eng.take_backfill_owed = false;
-                eng.recount_fault_ring(true);
+    /// The GPUs whose take still owes managed pages, for a fault poll pass to map them with no borrow of the pool
+    /// held: the mapping flushes TLBs, which on a pre-GSP GPU reaches the live engines again. Caller holds the RM
+    /// API node lock.
+    pub fn owed_take_backfills(&self) -> OwedTakeBackfills {
+        let mut owed = OwedTakeBackfills { gpus: [0; MAX_LIVE_GPUS], len: 0 };
+        for eng in self.engines.iter() {
+            if eng.active && eng.take_backfill_owed && uvm_owns_fault_intr(eng.gpu_id) {
+                owed.gpus[owed.len] = eng.gpu_id;
+                owed.len += 1;
             }
+        }
+        owed
+    }
+
+    /// A fault poll pass mapped every managed page the take of `gpu_id` left out ([`Self::owed_take_backfills`]):
+    /// it owes nothing more, unless stock gave the interrupt back meanwhile. Caller holds the RM API node lock, from
+    /// the worker's legacy pass.
+    pub fn take_backfill_done(&mut self, gpu_id: u32) {
+        if let Some(eng) = self.by_gpu_mut(gpu_id)
+            && eng.active
+            && eng.take_backfill_owed
+            && uvm_owns_fault_intr(gpu_id)
+        {
+            eng.take_backfill_owed = false;
+            eng.recount_fault_ring(true);
         }
     }
 
@@ -11853,7 +11884,11 @@ impl LiveEnginePool {
         fault.inst_ptr = inst_ptr;
         fault.page_va = page_va;
         fault.is_fatal = true;
-        eng.fault_ring.requeue_ready_cancelled(fault)
+        let requeued = eng.fault_ring.requeue_ready_cancelled(fault);
+        // a ring stock owns stopped keeping the worker when its last cancel was taken; RC recovery asked to retry
+        // it, so the worker must pass again (called from the worker's legacy pass)
+        eng.recount_fault_ring(true);
+        requeued
     }
 
     pub fn service_all_replayable_faults(
@@ -28593,7 +28628,8 @@ mod tests {
     }
 
     /// A cancel the hardware completed before stock nvidia-uvm.ko took the interrupt still reaches RC recovery while
-    /// stock owns the ring, and the ring keeps the fault poll worker running until it has (#2714 BB4).
+    /// stock owns the ring, and the ring keeps the fault poll worker running until it has (#2714 BB4), also when RC
+    /// recovery asks to retry it.
     #[test]
     fn a_completed_cancel_reaches_rc_recovery_while_stock_owns_the_ring() {
         let mock = MockPraminGuard::install();
@@ -28614,6 +28650,14 @@ mod tests {
         let f = s.first_cancelled.unwrap();
         assert_eq!((f.inst_ptr, f.page_va, s.raw_fetched), (INST, VA, 0));
         assert!(!pool.engines[0].fault_ring_keeps_worker());
+        assert!(!pool.engines[0].fault_ring_counted);
+        // RC recovery asks to retry it: the ring keeps the worker again until RC takes it
+        assert!(pool.requeue_replayable_cancelled(GPU, INST, VA));
+        assert!(pool.engines[0].fault_ring_keeps_worker());
+        assert!(pool.engines[0].fault_ring_counted);
+        let (s, _) = pool.service_all_replayable_faults(&mut mapper).unwrap();
+        assert_eq!(s.first_cancelled.map(|f| f.inst_ptr), Some(INST));
+        assert!(!pool.engines[0].fault_ring_counted);
         assert!(pool.service_all_replayable_faults(&mut mapper).is_none());
         pool.set_fault_intr_owner(GPU, false).unwrap();
         assert!(pool.engines[0].fault_ring_keeps_worker());
@@ -28661,17 +28705,12 @@ mod tests {
         pool.owe_take_backfill(GPU);
         assert!(pool.engines[0].fault_ring_keeps_worker());
 
-        let mut asked = 0;
-        pool.retry_take_backfills(|gpu| {
-            assert_eq!(gpu, GPU);
-            asked += 1;
-            false
-        });
-        assert_eq!(asked, 1);
+        let owed = pool.owed_take_backfills();
+        assert_eq!(&owed.gpus[..owed.len], &[GPU]);
         assert!(pool.engines[0].fault_ring_keeps_worker(), "still left out");
-        pool.retry_take_backfills(|_| true);
+        pool.take_backfill_done(GPU);
         assert!(!pool.engines[0].fault_ring_keeps_worker());
-        pool.retry_take_backfills(|_| panic!("nothing is owed"));
+        assert_eq!(pool.owed_take_backfills().len, 0, "nothing is owed");
 
         pool.owe_take_backfill(GPU);
         pool.set_fault_intr_owner(GPU, false).unwrap();

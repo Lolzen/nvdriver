@@ -508,14 +508,17 @@ void nv_rs_uvm_fault_poll_stop(void)
 /* After a pass, with no lock held: a ring that stopped keeping the worker during the pass (one stock nvidia-uvm.ko
  * owns, once the cancels it completed before the take reached RC recovery) could not stop the worker it ran on, so
  * the legacy reason is cleared here once no ring is counted (`nv_rs_uvm_fault_rings_idle`, rmapi_engine.rs). A ring
- * counted again is counted before its start sets the reason, under the same mutex. */
+ * counted again is counted before its start sets the reason, under the same mutex. The mutex is only tried: a start,
+ * stop or R620 change holding it may be waiting for this worker (cancel_delayed_work_sync). It sets the reasons
+ * itself, and a reason left set is settled after the next pass. */
 bool nv_rs_uvm_fault_rings_idle(void);
 
 static void nv_rs_uvm_fault_poll_settle_legacy(void)
 {
     int active;
 
-    mutex_lock(&nv_rs_uvm_fault_poll_mutex);
+    if (!mutex_trylock(&nv_rs_uvm_fault_poll_mutex))
+        return;
     active = atomic_read(&nv_rs_uvm_fault_poll_active);
     if ((active & NV_RS_UVM_FAULT_POLL_LEGACY) && nv_rs_uvm_fault_rings_idle())
         atomic_set(&nv_rs_uvm_fault_poll_active, active & ~NV_RS_UVM_FAULT_POLL_LEGACY);

@@ -8925,19 +8925,21 @@ pub(crate) fn with_uvm_backing<T>(
     }
 }
 
-/// [`with_uvm_backing`] with `nv_rs_uvm_lock` held as well, both taken in RM lock order and waiting for a managed mmap
-/// (`nv_rs_uvm_lock_both`, uvm_node.c): for a change the managed mappings must see whole.
+/// `run` with the RM API node lock and `nv_rs_uvm_lock` held, both taken in RM lock order and waiting for a managed
+/// mmap (`nv_rs_uvm_lock_both`, uvm_node.c): for a change the managed mappings must see whole. `run` reaches the live
+/// engines through short borrows ([`with_live_engines_locked`]), none held across a mapping, whose TLB flushes reach
+/// them too.
 #[cfg(not(nv_rs_edu_guest))]
-pub(crate) fn with_uvm_backing_and_uvm_lock<T>(inspect: impl FnOnce(&mut LiveEnginePool) -> T) -> T {
+pub(crate) fn with_uvm_backing_and_uvm_lock<T>(run: impl FnOnce() -> T) -> T {
     unsafe extern "C" {
         fn nv_rs_uvm_lock_both();
         fn nv_rs_uvm_unlock_both();
     }
-    // SAFETY: process context with neither lock held (callers release theirs first), which may sleep; the pool is
-    // read and changed only under the RM API node lock, which is held until the unlock.
+    // SAFETY: process context with neither lock held (callers release theirs first), which may sleep; both are held
+    // until the unlock.
     unsafe {
         nv_rs_uvm_lock_both();
-        let result = inspect(&mut *ptr::addr_of_mut!(LIVE_ENGINES));
+        let result = run();
         nv_rs_uvm_unlock_both();
         result
     }
@@ -9143,12 +9145,21 @@ pub(crate) unsafe fn gpu_replayable_fault_buffer_enabled(_gpu_id: u32) -> bool {
     false
 }
 
-/// [`LiveEnginePool::retry_take_backfills`] on the live engines. Caller holds the RM API node lock and
-/// `nv_rs_uvm_lock`.
+/// A fault poll pass: for each GPU whose take still owes managed pages ([`LiveEnginePool::owed_take_backfills`]),
+/// `backfill(gpu_id)` maps them and answers whether all are mapped now; those GPUs owe nothing more
+/// ([`LiveEnginePool::take_backfill_done`]). `backfill` runs with no borrow of the live engines held, since its TLB
+/// flushes reach them. Caller holds the RM API node lock and `nv_rs_uvm_lock`, on the worker's legacy pass.
 #[cfg(not(nv_rs_edu_guest))]
-pub(crate) unsafe fn retry_take_backfills(backfill: impl FnMut(u32) -> bool) {
-    // SAFETY: the caller holds the RM API node lock, which serializes every access to `LIVE_ENGINES`.
-    unsafe { (&mut *ptr::addr_of_mut!(LIVE_ENGINES)).retry_take_backfills(backfill) }
+pub(crate) unsafe fn retry_take_backfills(mut backfill: impl FnMut(u32) -> bool) {
+    // SAFETY: the caller holds the RM API node lock, which serializes every access to `LIVE_ENGINES`; the borrow
+    // ends with the call.
+    let owed = unsafe { (*ptr::addr_of!(LIVE_ENGINES)).owed_take_backfills() };
+    for &gpu in &owed.gpus[..owed.len] {
+        if backfill(gpu) {
+            // SAFETY: as above, a new borrow after `backfill` returned.
+            unsafe { (*ptr::addr_of_mut!(LIVE_ENGINES)).take_backfill_done(gpu) };
+        }
+    }
 }
 
 #[cfg(nv_rs_edu_guest)]
