@@ -98,9 +98,9 @@ impl DeferredPages {
     ///   on the page in the pass, must find the same answer to reach its cancel. The entry goes at the end of the pass
     ///   in which a cancel completed ([`Self::cancelled`], [`Self::pass_ended`]);
     /// - otherwise [`Serviced::Deferred`], the page queued (once; a write fault on a page queued for a read makes it a
-    ///   write) in a free entry or, with every entry taken, an answered one: a mapped one (which no later fault may come
-    ///   for) first, else a failed one (its faults then are deferred and resolved again: one more round, not a lost
-    ///   cancel). A VA space that holds [`DEFERRED_PAGES_PER_VA_SPACE`] entries already takes only one of its own
+    ///   write) in a free entry or, with every entry taken, an answered one: a mapped one (which no later fault may
+    ///   come for) first, else a failed one (its faults then are deferred and resolved again: one more round, not a
+    ///   lost cancel). A VA space that holds [`DEFERRED_PAGES_PER_VA_SPACE`] entries already takes only one of its own
     ///   mapped entries, so mapped answers no fault came back for do not keep its new pages from HMM, and its failed
     ///   answers stay for the cancels of their faults, which a precise cancel refetches in the same pass. Without such
     ///   an entry the page is not queued now and its next fault, after the replay, tries again.
