@@ -60,8 +60,11 @@ struct Entry {
     state: State,
     /// [`State::Failed`]: the precise cancel of a fault on the page completed in the current pass.
     cancelled: bool,
-    /// [`State::Failed`]: service passes of the GPU that ended without an error since a fault last found the answer
-    /// (or since it was recorded); at [`FAILED_IDLE_PASSES`] the entry goes ([`DeferredPages::pass_ended`]).
+    /// [`State::Failed`]: a fault found the answer in the current pass.
+    looked_up: bool,
+    /// [`State::Failed`]: service passes of the GPU that ended without an error and in which no fault found the answer,
+    /// since one last did (or since it was recorded); at [`FAILED_IDLE_PASSES`] the entry goes
+    /// ([`DeferredPages::pass_ended`]).
     idle: u8,
 }
 
@@ -133,7 +136,7 @@ impl DeferredPages {
                     // failed for a write only: the read is decided on its own after the write's cancel
                     State::Failed if e.write && !write => Serviced::Deferred,
                     State::Failed => {
-                        e.idle = 0;
+                        e.looked_up = true;
                         // a failed write's cancel names writes and atomics only
                         if e.write {
                             Serviced::WritesDenied
@@ -169,6 +172,7 @@ impl DeferredPages {
                 write,
                 state: State::Queued,
                 cancelled: false,
+                looked_up: false,
                 idle: 0,
             });
         }
@@ -200,6 +204,7 @@ impl DeferredPages {
             return;
         }
         e.cancelled = false;
+        e.looked_up = false;
         e.idle = 0;
         e.state = if !mapped {
             // the failure covers the access it was resolved for: a read's every access, a write's writes
@@ -267,7 +272,12 @@ impl DeferredPages {
             if e.key.gpu != gpu || e.state != State::Failed {
                 continue;
             }
-            e.idle = e.idle.saturating_add(1);
+            if e.looked_up {
+                e.looked_up = false;
+                e.idle = 0;
+            } else {
+                e.idle = e.idle.saturating_add(1);
+            }
             if e.cancelled || e.idle >= FAILED_IDLE_PASSES {
                 *slot = None;
             }
