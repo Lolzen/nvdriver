@@ -275,7 +275,11 @@ a new entry starts at SD-26.
   as 10 s, the wait loop was not followed). It compares whatever it read from `0x9a0290`. With a display object the
   script has more steps (`_nv056276rm`, `0xa488b8` to `0xa48abe`).
 - **nvdriver:** sends the same words for a board without a display object, and waits for the answer with the limit of the
-  PMU transport. A failed read of `0x9a0290` sends nothing, and the step is left out when the start ends anyway. Board
+  PMU transport. `run_pmu_sequence` acquires `FixedSurface::SeqScript` before writing `0x0020_6f60` (a bare timeout or
+  an irregular active reply keeps the staging buffer held until a clean late reply retires it or `shut_down()` runs; a
+  failed retirement keeps it held until `shut_down()`) and requires a full, clean caller reply with zero `rpc[0x10]`
+  and zero `timeoutStat` (`rpc[0x14..0x18]`). A failed read of `0x9a0290` sends nothing, and the step is left out when
+  the start ends anyway. Board
   `0x1db2` gets the script without the display steps. The older NVLink script goes out with no variables, where stock
   reserves ten for every script (`_nv056273rm`). When the precharge time is not confirmed (the PMU answers with an
   error or not in time, or the time does not read back), nvdriver leaves the memory clock alone until the next start:
@@ -289,7 +293,7 @@ a new entry starts at SD-26.
 - **Suspect it when:** note `504d001f` appears at a start, the kernel log says "did not confirm the memory's precharge
   time", or a picture on a `0x1db2` board flickers once at the start. No `0x1db2` was tested.
 - **Code:** `src/nvidia/kernel/pmu_bringup.rs` (`run_pmu_sequence`, `runtime_hbm_precharge`),
-  `src/nvidia/src/gpu/hbm_precharge.rs`. **Status:** open.
+  `src/nvidia/src/gpu/pmu_fbq.rs` (`FixedSurface::SeqScript`), `src/nvidia/src/gpu/hbm_precharge.rs`. **Status:** open.
 
 ### SD-211: the PMU of a GV100 is asked for the speed fuse without a VFE load
 
@@ -3045,16 +3049,18 @@ a new entry starts at SD-26.
 ### SD-186: the limits of the power inputs of a GV100 are kept by nvdriver's clock governor, without balancing
 - **Stock:** the PMU evaluates the Power Policy rows. For each input limit (class 4) it takes limit / measured, scales
   the measured power of the core with it and uses the result as a limit of the core (`0x13926`); the lowest wins
-  (`0x16c70`). A Quadro has 66 W for input 0 and 175 W for inputs 1 and 2, a Tesla V100 PCIe 66 W and 240 W. A balance
-  row, which only the Quadro has, moves a PWM duty toward the input with more room (`0x143a1`). On two Quadros under
-  load, input 0 had 27.4 % of the total with stock and 21.6 % with nvdriver; that this row is the reason is inferred.
+  (`0x16c70`). A row with bit 0 of its byte 16 set requests no limit (`_nv013040rm` `0x2941de`, PMU `0x142e0`); on the
+  ROMs read that is the 1,001 W row. A Quadro has 66 W for input 0 and 175 W for inputs 1 and 2, a Tesla V100 PCIe 66
+  W and 240 W. A balance row, which only the Quadro has, moves a PWM duty toward the input with more room (`0x143a1`).
+  On two Quadros under load, input 0 had 27.4 % of the total with stock and 21.6 % with nvdriver; that this row is the
+  reason is inferred.
 - **nvdriver:** the 200 ms tick reads the inputs from the power copy-out and turns each limit into the total at which
   the input would reach it: limit * total / measured. `PowerCapGovernor` holds the total to the lowest of these and
   the power limit. There is no filter like stock's and no balancing, so a Quadro is held at up to about 223 W under
-  heavy load, where stock was seen at up to 241 W. A row counts only if it is in mW, its limits are in order, its
-  maximum is at most 1,000 W and its rated value at least 25 W. Rows of class 5 are not applied: stock programs them
-  into the power sensor as hardware thresholds, in mA on the ROMs read. NVML and hwmon still report the limit on the
-  total, and the clock reason is SW Power Cap for an input too.
+  heavy load, where stock was seen at up to 241 W. A row counts only if it requests a limit and is in mW, its limits
+  are in order, its maximum is at most 1,000 W and its rated value at least 25 W. Rows of class 5 are not applied:
+  stock programs them into the power sensor as hardware thresholds, in mA on the ROMs read. NVML and hwmon still
+  report the limit on the total, and the clock reason is SW Power Cap for an input too.
 - **Start of a load:** the cap acts after the first reading over a limit. Until the clock is low enough, a load can be
   above a limit for a short time. In two card runs one of two Quadros read up to 192 W on inputs 1 and 2 and needed up
   to 1.7 s to get below 175 W. With a limit of 200 W on the total, the total of both cards stayed above 200 W for 1.5
@@ -3378,6 +3384,16 @@ a new entry starts at SD-26.
 - **Suspect it when:** `nvidia-smi -q -d SUPPORTED_CLOCKS` differs from stock on a GV100 board or a P100 with
   other clock programs, or `nvidia-smi -ac` or `-rac` says that this is not supported on a V100 or a P100.
 - **Code:** `src/nvidia/src/rmapi/gv100_clock_steps.rs`, `CMD_PERF_E0_E0A6` in `src/nvidia/src/rmapi/gpu.rs`.
+- **Status:** open.
+
+### SD-236: GV100 A8 reports the ROM limit in both programmable clock fields
+
+- **Stock:** `_nv050866rm` (`0x8a5454..0x8a5622`) clamps the second programmable limit in `0x2080a0a8` against the live clock program.
+- **nvdriver:** uses the VBIOS limit for both programmable fields. Fixed clocks keep zero in the second field. NVML's P0/P2 results read the first field.
+- **Why:** the query path has the VBIOS values but has no live program ceiling for each domain.
+- **Stock's likely reason:** guess: internal clients need both the board limit and the ceiling of the live clock program.
+- **Suspect it when:** a raw second limit is higher than stock's on a GV100 with a lower live program ceiling.
+- **Code:** `perf_pstates_gv100` in `src/nvidia/src/rmapi/nvml_ctrl.rs` (stock divergence SD-236).
 - **Status:** open.
 
 ### SD-178: the SMs of a GV100 are not numbered in stock's order

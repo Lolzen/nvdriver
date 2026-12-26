@@ -136,6 +136,8 @@ struct Reg {
     pwm1: Cell<u32>,
     pwm_reads: Vec<u32>,
     fail_read: Option<u32>,
+    half_fault: bool,
+    temp_reads: usize,
     icd_sel: Cell<u32>,
     icd_writes: RefCell<Vec<u32>>,
     fan_source: u32,
@@ -149,6 +151,11 @@ struct Reg {
 
 impl RegisterIo for Reg {
     fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        if offset == GPC_REQUEST && self.half_fault && self.gpc_ndiv() == 174 {
+            self.half_fault = false;
+            return Ok(0xbad0_0001);
+        }
+        self.temp_reads += usize::from(offset == gv100_p0_boost::THERM_TEMP_C);
         if self.clocks.contains_key(&offset) || matches!(offset, VID0_PWM_0 | VID0_PWM_1) {
             return Reg::read32(self, offset);
         }
@@ -181,6 +188,8 @@ impl Default for Reg {
             pwm1: Cell::new(0x0043),
             pwm_reads: Vec::new(),
             fail_read: None,
+            half_fault: false,
+            temp_reads: 0,
             icd_sel: Cell::new(0),
             icd_writes: RefCell::new(Vec::new()),
             fan_source: 0x0800_0000,
@@ -739,6 +748,8 @@ struct PmuIo<'a, 'b> {
     deadline_ns: u64,
     /// The PMU answers no command after this many.
     silent_after: Option<usize>,
+    /// Optional `(rpc[0x10], rpc[0x14..0x18])` written into an `RM_PMU_UNIT_SEQ` reply.
+    seq_reply: Option<(u8, u32)>,
     /// What the PMU writes for each cooler that a fan status query asks for.
     fan_row: [u8; 0x30],
     /// The GPC clock when the last fan status query came, and whether the PMU halts at the next one.
@@ -855,6 +866,7 @@ impl<'a, 'b> PmuIo<'a, 'b> {
             power_reply_ns: None,
             deadline_ns: 0,
             silent_after: None,
+            seq_reply: None,
             fan_row: fan_row(2, 0x469),
             gpc_at_fan_status: None,
             halt_at_fan_status: false,
@@ -1183,6 +1195,12 @@ impl Io for PmuIo<'_, '_> {
         } else {
             0
         };
+        if self.surface[at + 1] == 0x02
+            && let Some((err_code, timeout_stat)) = self.seq_reply
+        {
+            self.surface[at + 0x10] = err_code;
+            self.surface[at + 0x14..at + 0x18].copy_from_slice(&timeout_stat.to_le_bytes());
+        }
         let is_voltage_get = self.is_voltage_get(at);
         let set_target = self.volt_set_target(at);
         let get_reply = self
@@ -4304,6 +4322,140 @@ fn an_idle_clock_above_the_floor_goes_down_without_a_power_reading() {
     });
 }
 
+/// A partial thermal downstep latches the hotter tier immediately so the power-cap path in the same tick
+/// never reverses it back up to Full.
+#[test]
+fn a_partial_thermal_downstep_keeps_the_hot_ceiling_in_the_same_tick() {
+    runtime_case(693_750, |io| {
+        let mut run = started(io, 750_000);
+        io.copy_out_power = vec![(0, 100_000)];
+        ask(|a| a.gpc_ndiv = 190);
+        seconds(io, &mut run, 3);
+        assert_eq!(io.registers.gpc_ndiv(), 190);
+        io.registers.clocks.insert(gv100_p0_boost::THERM_TEMP_C, 82);
+        io.registers.gpc_writes.clear();
+        io.registers.half_fault = true;
+        tick_once(io, &mut run);
+        assert!(!io.registers.half_fault, "{:?}", io.registers.gpc_writes);
+        assert_eq!(run.p0_state.restore.unwrap().tier, ThermalTier::Hot);
+        assert!(io.registers.gpc_ndiv() <= 174, "writes {:?}", io.registers.gpc_writes);
+        seconds(io, &mut run, 2);
+        assert_eq!(io.registers.gpc_ndiv(), 160);
+    });
+}
+
+/// Elevated idle clocks obey the thermal ceiling both on a sensorless board already Hot and when a board
+/// heats up while idling (and slow ticks keep tracking temperature without restoring active clocks).
+#[test]
+fn elevated_idle_clocks_sample_and_obey_the_thermal_tier() {
+    // 1) Already Hot on a sensorless board: entering LowPower with idle_khz=1290 MHz caps at 160.
+    runtime_case(693_750, |io| {
+        let mut run = started(io, 750_000);
+        *io.state.status_shape.borrow_mut() = None;
+        io.registers.clocks.insert(gv100_p0_boost::THERM_TEMP_C, 82);
+        seconds(io, &mut run, 2);
+        assert_eq!((run.p0_state.restore.unwrap().tier, io.registers.gpc_ndiv()), (ThermalTier::Hot, 160));
+        ask(|a| { a.gpu_pct = 0; a.idle_khz = 1_290_000; });
+        seconds(io, &mut run, 5);
+        assert_eq!(run.tick_aux.idle_gov.mode(), pmu_pmgr::IdlePstateMode::LowPower);
+        assert!(io.registers.gpc_ndiv() <= 160, "idle GPC {}", io.registers.gpc_ndiv());
+    });
+    // 2) Cool board enters LowPower at 40, heats to 82 C, then raises idle_khz=1290 MHz -> capped at 160.
+    runtime_case(693_750, |io| {
+        let mut run = started(io, 750_000);
+        watch_an_input(io);
+        io.copy_out_power = vec![(0, 50_000), (3, 12_000)];
+        ask(|a| a.gpu_pct = 0);
+        seconds(io, &mut run, 3);
+        assert_eq!(run.tick_aux.idle_gov.mode(), pmu_pmgr::IdlePstateMode::LowPower);
+        assert!(io.registers.gpc_ndiv() <= 74);
+        io.registers.clocks.insert(gv100_p0_boost::THERM_TEMP_C, 82);
+        seconds(io, &mut run, 2);
+        assert_eq!(run.p0_state.restore.unwrap().tier, ThermalTier::Hot);
+        ask(|a| a.idle_khz = 1_290_000);
+        seconds(io, &mut run, 5);
+        assert_eq!(run.tick_aux.idle_gov.mode(), pmu_pmgr::IdlePstateMode::LowPower);
+        assert!(io.registers.gpc_ndiv() <= 160, "idle GPC {}", io.registers.gpc_ndiv());
+        // Cooling back down while idling at 40 updates tier to Full without raising clocks while LowPower.
+        ask(|a| a.idle_khz = 300_000);
+        seconds(io, &mut run, 2);
+        assert_eq!(io.registers.gpc_ndiv(), 40);
+        io.registers.clocks.insert(gv100_p0_boost::THERM_TEMP_C, 50);
+        seconds(io, &mut run, 2);
+        assert_eq!(run.p0_state.restore.unwrap().tier, ThermalTier::Full);
+        assert_eq!(io.registers.gpc_ndiv(), 40);
+        // Raising idle_khz on a fast (non-1Hz) tick right after temp hits 82 C still samples first.
+        tick_once(io, &mut run);
+        io.registers.clocks.insert(gv100_p0_boost::THERM_TEMP_C, 82);
+        ask(|a| {
+            a.idle_khz = 1_290_000;
+            a.lock.1 += 1;
+        });
+        tick_once(io, &mut run);
+        assert_eq!((run.p0_state.restore.unwrap().tier, io.registers.gpc_ndiv()), (ThermalTier::Hot, 160));
+    });
+    // 3) Board already idling at 172 heats to 82 C -> slow tick lowers idle clock to 160. The level ends only at
+    // 76 C. Then the idle clock that the user asked for comes back.
+    runtime_case(693_750, |io| {
+        let mut run = started(io, 750_000);
+        io.copy_out_power = vec![(0, 50_000)];
+        ask(|a| { a.gpu_pct = 0; a.idle_khz = 1_290_000; });
+        seconds(io, &mut run, 3);
+        assert_eq!((run.tick_aux.idle_gov.mode(), io.registers.gpc_ndiv()), (pmu_pmgr::IdlePstateMode::LowPower, 172));
+        for (temp, tier, ndiv) in
+            [(82, ThermalTier::Hot, 160), (77, ThermalTier::Hot, 160), (50, ThermalTier::Full, 172)]
+        {
+            io.registers.clocks.insert(gv100_p0_boost::THERM_TEMP_C, temp);
+            seconds(io, &mut run, 2);
+            assert_eq!((run.p0_state.restore.unwrap().tier, io.registers.gpc_ndiv()), (tier, ndiv), "{temp} C");
+        }
+        assert_eq!(run.tick_aux.idle_gov.mode(), pmu_pmgr::IdlePstateMode::LowPower);
+    });
+}
+
+/// With an idle clock above the floor, a busy board reads the temperature once a second, for the thermal guard, also
+/// when a clock lock changes in between. The tick in which the board goes idle has no guard and reads it as well.
+#[test]
+fn an_elevated_idle_clock_adds_no_temperature_read_while_busy_and_none_is_missed_on_entry() {
+    runtime_case(693_750, |io| {
+        let mut run = started(io, 750_000);
+        ask(|a| a.idle_khz = 1_290_000);
+        seconds(io, &mut run, 2);
+        io.registers.temp_reads = 0;
+        tick_once(io, &mut run);
+        assert_eq!(io.registers.temp_reads, 1);
+        io.registers.clocks.insert(gv100_p0_boost::THERM_TEMP_C, 82);
+        for _ in 0..4 {
+            ask(|a| a.lock.1 += 1);
+            tick_once(io, &mut run);
+        }
+        assert_eq!((run.p0_state.restore.unwrap().tier, io.registers.temp_reads), (ThermalTier::Full, 1));
+        tick_once(io, &mut run);
+        assert_eq!(run.tick_aux.idle_gov.mode(), pmu_pmgr::IdlePstateMode::Active);
+        assert_eq!((run.p0_state.restore.unwrap().tier, io.registers.temp_reads), (ThermalTier::Hot, 2));
+        assert_eq!(io.registers.gpc_ndiv(), 160);
+        // Without load but kept awake by RM activity, the default idle clock adds no read either.
+        for _ in 0..5 {
+            ask(|a| { a.gpu_pct = 0; a.idle_khz = 0; a.activity += 1; });
+            tick_once(io, &mut run);
+        }
+        assert_eq!((run.tick_aux.idle_gov.mode(), io.registers.temp_reads), (pmu_pmgr::IdlePstateMode::Active, 3));
+    });
+    // Cool until just before the board goes idle, in the first tick at all and after a busy second.
+    for busy in [0, 1] {
+        runtime_case(693_750, |io| {
+            let mut run = started(io, 750_000);
+            io.copy_out_power = vec![(0, 50_000)];
+            seconds(io, &mut run, busy);
+            io.registers.clocks.insert(gv100_p0_boost::THERM_TEMP_C, 82);
+            ask(|a| { a.gpu_pct = 0; a.idle_khz = 1_290_000; });
+            tick_once(io, &mut run);
+            assert_eq!(run.tick_aux.idle_gov.mode(), pmu_pmgr::IdlePstateMode::LowPower);
+            assert_eq!((run.p0_state.restore.unwrap().tier, io.registers.gpc_ndiv()), (ThermalTier::Hot, 160));
+        });
+    }
+}
+
 /// The rail carries the full clock and the PMU answers. Only the kept power cap holds the clock in a tick that skips
 /// the power read.
 #[test]
@@ -5172,4 +5324,77 @@ fn missing_runtime_vbios_keeps_probe_power_limits_while_parsed_tables_update_the
     *io.state.pmu_vbios.borrow_mut() = Some(PmuVbios(rom));
     let _ = publish_vbios_limits_and_vf(&mut io);
     assert_eq!(VBIOS_LIMIT_OPS.with(|v| v.borrow().clone()), vec![None, Some((100_000, 250_000, 250_000))]);
+}
+
+#[test]
+fn run_pmu_sequence_holds_script_surface_across_timeout_until_clean_late_reply() {
+    let (state, rpc) = (State::default(), RefCell::new([0; pmu_volt::RPC_SIZE_VOLT_SET_VOLTAGE]));
+    let mut io = PmuIo::started(&state, &rpc);
+    io.surface.resize(0x0020_8000, 0);
+
+    io.mode = Mode::Silent;
+    let hshub_24b = [0x1111_1111u32; 6];
+    assert!(!run_pmu_sequence(&mut io, &hshub_24b, 0));
+    let late_seq = io.posts.last().unwrap().seq;
+    let staged = io.surface[0x0020_6f60..0x0020_6f78].to_vec();
+    assert_eq!(io.posts.len(), 1);
+
+    // A second script must not overwrite 0x206f60 or post while the first is unretired.
+    let precharge = nv_rs_core::gpu::hbm_precharge::PRECHARGE_SEQUENCE;
+    assert!(!run_pmu_sequence(&mut io, &precharge, 4));
+    assert_eq!(&io.surface[0x0020_6f60..0x0020_6f78], &staged[..]);
+    assert_eq!(io.posts.len(), 1);
+
+    // An irregular late reply (bad checksum) must not release 0x206f60 either.
+    let mut bad = io.reply_frame(late_seq);
+    bad[0xe] ^= 1;
+    io.enqueue_raw(&bad);
+    assert!(!run_pmu_sequence(&mut io, &precharge, 4));
+    assert_eq!(&io.surface[0x0020_6f60..0x0020_6f78], &staged[..]);
+    assert_eq!(io.posts.len(), 1);
+
+    // Once the clean late reply retires the cancelled command, staging and posting succeed.
+    io.enqueue_reply(late_seq);
+    io.mode = Mode::AutoReply;
+    assert!(run_pmu_sequence(&mut io, &precharge, 4));
+    assert_eq!(io.posts.len(), 2);
+    assert_eq!(
+        &io.surface[0x0020_6f60..0x0020_6f64],
+        &precharge[0].to_le_bytes()
+    );
+}
+
+#[test]
+fn run_pmu_sequence_rejects_script_errors_timeouts_and_unclean_replies() {
+    let words = [0x0002_0016u32, 0];
+    let cases: &[(Mode, Option<(u8, u32)>, bool)] = &[
+        (Mode::AutoReply, None, true),
+        // Synthetic non-zero rpc[0x10] values (e.g. non-zero EXIT operand) and timeoutStat bits.
+        (Mode::AutoReply, Some((0x40, 0)), false),
+        (Mode::AutoReply, Some((0xff, 0)), false),
+        (Mode::AutoReply, Some((0, 0x0000_0001)), false),
+        (Mode::AutoReply, Some((0, 0x8000_0000)), false),
+        (Mode::Unclean(2, 0, 0), None, false),
+        (Mode::Unclean(0, 1, 0), None, false),
+    ];
+    for &(mode, seq_reply, want) in cases {
+        let (state, rpc) =
+            (State::default(), RefCell::new([0; pmu_volt::RPC_SIZE_VOLT_SET_VOLTAGE]));
+        let mut io = PmuIo::started(&state, &rpc);
+        io.surface.resize(0x0020_8000, 0);
+        io.mode = mode;
+        io.seq_reply = seq_reply;
+        assert_eq!(
+            run_pmu_sequence(&mut io, &words, 0),
+            want,
+            "mode={mode:?} seq_reply={seq_reply:?}"
+        );
+        if matches!(mode, Mode::Unclean(0, 1, 0)) {
+            let staged = io.surface[0x0020_6f60..0x0020_6f68].to_vec();
+            let other = [0x2222_2222u32, 0x3333_3333];
+            io.mode = Mode::AutoReply;
+            assert!(!run_pmu_sequence(&mut io, &other, 0));
+            assert_eq!(&io.surface[0x0020_6f60..0x0020_6f68], &staged[..]);
+        }
+    }
 }
