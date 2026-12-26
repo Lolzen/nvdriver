@@ -60,6 +60,65 @@ impl HmmPolicy {
     }
 }
 
+/// Where the VA space knows a pageable page to be resident when a GPU faults on it: the residency of stock's HMM block
+/// for the page (`uvm_va_block_page_get_closest_resident`, `uvm_va_block.c:2552-2568` [OGKM 615]). Stock learns a
+/// page's CPU residency when it services the page to the CPU or moves it back there (`populate_region`), and forgets
+/// it at every invalidation of the page (`uvm_va_block_remove_cpu_chunks` in `hmm_invalidate`) and when the page moves
+/// to a GPU: a page the CPU has but no fault or migration of the VA space touched since is resident nowhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resident {
+    Nowhere,
+    Cpu,
+    /// In the faulting GPU's video memory.
+    Faulting,
+    /// In another GPU's video memory.
+    OtherGpu,
+}
+
+/// Where a GPU fault on a pageable page makes it resident, of the places nvidia_rs can put it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// The faulting GPU's video memory (migrated there, or left there).
+    Faulting,
+    /// System memory, mapped from the GPU where it is.
+    Cpu,
+}
+
+/// `block_select_processor_residency` (`uvm_va_block.c:11283-11433` [OGKM 615]) for a replayable fault of GPU
+/// `faulting` on a page of an HMM block, after its first test (`uvm_hmm_must_use_sysmem`, migrations off: the CPU),
+/// which the caller makes. What stock's branches reduce to here:
+/// - read duplication: HMM never sets it (`uvm_hmm_set_read_duplication`), so `can_read_duplicate` is false;
+/// - the faulting GPU is the preferred location: it;
+/// - no thrashing pin: nvidia_rs has no thrashing detection, so the hint is always `NONE`;
+/// - resident nowhere: the preferred location when the faulting GPU can access it, else the faulting GPU;
+/// - the faulting GPU in `accessed_by` and able to access the resident copy: that copy stays;
+/// - `map_remote_on_atomic_fault`: false, the resident copy being in system memory (its own test) or on a GPU without
+///   native atomics to the faulting one;
+/// - resident elsewhere and the preferred location accessible: the preferred location;
+/// - else the faulting GPU.
+///
+/// "Accessible" is `va_space->accessible_from`: every GPU reaches system memory, and nvidia_rs registers no peer access
+/// between GPUs, so another GPU's memory is never accessible from the faulting one. A preferred location on another GPU
+/// therefore never wins, and a page resident on another GPU moves to the faulting one unless the CPU is preferred.
+pub fn select_residency(
+    policy: &HmmPolicy,
+    faulting: ProcessorId,
+    resident: Resident,
+) -> Placement {
+    let preferred = policy.preferred_location();
+    if preferred == Some(faulting) {
+        return Placement::Faulting;
+    }
+    let preferred_cpu = preferred == Some(ProcessorId::Cpu);
+    match resident {
+        Resident::Nowhere if preferred_cpu => Placement::Cpu,
+        Resident::Nowhere | Resident::Faulting => Placement::Faulting,
+        Resident::Cpu if policy.is_accessed_by(faulting) || preferred_cpu => Placement::Cpu,
+        Resident::OtherGpu if preferred_cpu => Placement::Cpu,
+        Resident::Cpu | Resident::OtherGpu => Placement::Faulting,
+    }
+}
+
 /// A policy ioctl over pageable memory (`UVM_API_RANGE_TYPE_CDMM`) after the checks the VA space makes: what it
 /// changes, and `status`, the answer of its processor checks, which the kernel side gives after the type check's VMA
 /// half (`uvm_is_valid_vma_range`) passed ([OGKM 615] `uvm_policy.c:290-890`).

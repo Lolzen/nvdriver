@@ -218,3 +218,92 @@ fn an_unmap_never_fails_on_a_full_table() {
         Some(ProcessorId::Cpu)
     );
 }
+
+/// The policy of one page set through the table, as the fault path reads it.
+fn policy(preferred: Option<ProcessorId>, accessed_by: &[ProcessorId]) -> HmmPolicy {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 1);
+    if preferred.is_some() {
+        p.set_preferred_location(s, e, preferred, -1).unwrap();
+    }
+    for &q in accessed_by {
+        p.set_accessed_by(s, e, q, true).unwrap();
+    }
+    p.policy_at(s)
+}
+
+const GPU: ProcessorId = ProcessorId::Gpu(1);
+const OTHER: ProcessorId = ProcessorId::Gpu(4);
+const ALL: [Resident; 4] = [
+    Resident::Nowhere,
+    Resident::Cpu,
+    Resident::Faulting,
+    Resident::OtherGpu,
+];
+
+#[test]
+fn without_a_policy_the_faulting_gpu_gets_the_page() {
+    for r in ALL {
+        assert_eq!(
+            select_residency(&HmmPolicy::default(), GPU, r),
+            Placement::Faulting,
+            "{r:?}"
+        );
+    }
+}
+
+#[test]
+fn the_faulting_gpu_as_preferred_location_always_gets_the_page() {
+    let p = policy(Some(GPU), &[GPU, ProcessorId::Cpu]);
+    for r in ALL {
+        assert_eq!(select_residency(&p, GPU, r), Placement::Faulting, "{r:?}");
+    }
+}
+
+#[test]
+fn a_preferred_cpu_keeps_the_page_in_system_memory_unless_it_is_on_the_faulting_gpu() {
+    let p = policy(Some(ProcessorId::Cpu), &[]);
+    assert_eq!(select_residency(&p, GPU, Resident::Nowhere), Placement::Cpu);
+    assert_eq!(select_residency(&p, GPU, Resident::Cpu), Placement::Cpu);
+    assert_eq!(
+        select_residency(&p, GPU, Resident::OtherGpu),
+        Placement::Cpu
+    );
+    assert_eq!(
+        select_residency(&p, GPU, Resident::Faulting),
+        Placement::Faulting
+    );
+}
+
+#[test]
+fn accessed_by_keeps_a_page_where_the_va_space_knows_it_in_system_memory() {
+    let p = policy(None, &[GPU]);
+    assert_eq!(select_residency(&p, GPU, Resident::Cpu), Placement::Cpu);
+    // resident nowhere: accessed_by is not read, the faulting GPU gets it
+    assert_eq!(
+        select_residency(&p, GPU, Resident::Nowhere),
+        Placement::Faulting
+    );
+    // another GPU's memory is not accessible without peer access
+    assert_eq!(
+        select_residency(&p, GPU, Resident::OtherGpu),
+        Placement::Faulting
+    );
+    // another processor in accessed_by does not keep the page from the faulting GPU
+    let q = policy(None, &[OTHER, ProcessorId::Cpu]);
+    assert_eq!(
+        select_residency(&q, GPU, Resident::Cpu),
+        Placement::Faulting
+    );
+}
+
+#[test]
+fn another_gpu_as_preferred_location_is_out_of_reach_and_the_faulting_gpu_gets_the_page() {
+    let p = policy(Some(OTHER), &[]);
+    for r in ALL {
+        assert_eq!(select_residency(&p, GPU, r), Placement::Faulting, "{r:?}");
+    }
+    // with the faulting GPU in accessed_by, a page known in system memory stays there
+    let q = policy(Some(OTHER), &[GPU]);
+    assert_eq!(select_residency(&q, GPU, Resident::Cpu), Placement::Cpu);
+}

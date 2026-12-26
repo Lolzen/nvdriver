@@ -520,7 +520,7 @@ and the status of the work is the ioctl's.
 
 nvidia_rs's HMM blocks (`struct nv_rs_hmm_block`) are per GPU page tree, not per VA space, and exist only once a GPU
 mapped a page, so the policy cannot live in them: it is a per-file table of page spans in the C side, under a leaf lock
-of its own, read by the fault worker and by `UVM_MIGRATE`'s GPU path and cleared by the file's notifier on an unmap or
+of its own, read by the fault worker and cleared by the file's notifier on an unmap or
 clear event. As for `UVM_MIGRATE` (§14.2), the ioctl checks what stock checks under the locks (`VaSpace`: the span no
 VA range covers, pageable access and the mm, then the processor), records the request, and the C side does the VMA
 check, the `current->mm` check and the policy work after `nv_rs_uvm_lock` and the RM API node lock go.
@@ -530,8 +530,8 @@ check, the `current->mm` check and the policy work after `nv_rs_uvm_lock` and th
 | Step | Content |
 |---|---|
 | **H4f-3a** | The six ioctls accept a pageable span: the checks in stock's order up to the processor in `VaSpace`, the rest after the locks (VMA cover -> `NV_ERR_INVALID_ADDRESS`, `current->mm` for the preferred location -> `NV_ERR_NOT_SUPPORTED`). Read duplication then answers `NV_OK` and does nothing, as stock. Preferred location and accessed-by are recorded in the file's policy table (split at the span's ends, merged where equal, `NV_ERR_NO_MEMORY` when full) and cleared on unmap and at the file's end. No mapping changes and no residency decision reads them yet (SD for the gap until H4f-3b/c). |
-| **H4f-3b** | Residency: the HMM pass and `UVM_MIGRATE` choose as `block_select_processor_residency` does for the pages nvidia_rs can place (system memory or the faulting GPU's video memory): a preferred CPU, or a page resident on the CPU with the GPU in `accessed_by`, is mapped where it is, without migration. |
-| **H4f-3c** | The set-time effects: a new preferred GPU's mappings of pages not in its video memory retired (`preferred_location_unmap_remote_pages`), and accessed-by's remote mappings of the span's present pages (`hmm_set_accessed_by_start_end_locked`), each through the tree's existing PTE write and retire paths. |
+| **H4f-3b** | Residency of a GPU fault: the fault worker chooses as `block_select_processor_residency` does for the pages nvidia_rs can place (system memory or the faulting GPU's video memory): a preferred CPU, or a page the VA space knows in system memory with the GPU in `accessed_by`, is mapped where it is, without migration. `UVM_MIGRATE` reads no policy for residency: its destination is the caller's (`uvm_hmm_va_block_migrate_locked`, `uvm_hmm.c:3319` [OGKM 615]). |
+| **H4f-3c** | The set-time effects: a new preferred GPU's mappings of pages not in its video memory retired (`preferred_location_unmap_remote_pages`), and accessed-by's remote mappings of the span's present pages (`hmm_set_accessed_by_start_end_locked`), each through the tree's existing PTE write and retire paths; and `UVM_MIGRATE`'s accessed-by mappings after a migration (`uvm_va_block_add_mappings_after_migration`, `uvm_migrate.c:90-197` [OGKM 615]). |
 
 ### 15.3a Status of H4f-3a
 
@@ -544,6 +544,25 @@ check, the `current->mm` check and the policy work after `nv_rs_uvm_lock` and th
   (VMA cover, the processor checks' status, `current->mm` for the preferred location, read duplication `NV_OK`, the
   table). A policy interval notifier over the hull of the set spans clears the table on `MMU_NOTIFY_UNMAP` and
   `MMU_NOTIFY_CLEAR`; a wider one replaces it, inserted before the mmap_lock is taken. The gap until 3b/3c is SD-279.
+
+### 15.3b Status of H4f-3b
+
+- `uvm::hmm_policy::select_residency`: `block_select_processor_residency` (`uvm_va_block.c:11283-11433` [OGKM 615])
+  reduced to a GPU fault on an HMM page without read duplication (never on HMM), thrashing hints (none in nvidia_rs),
+  peer access (none registered, so `accessible_from` of another GPU never holds the faulting one) or native atomics:
+  the faulting GPU when it is preferred or the page is in its video memory; the CPU when the CPU is preferred, or when
+  the page is known in system memory and the faulting GPU is in `accessed_by`; else the faulting GPU. A page in another
+  GPU's video memory decides as one resident nowhere.
+- The VA space's knowledge of a page's CPU residency, stock's HMM block residency: `nv_rs_hmm_block.cpu_resident`, set
+  where stock's `populate_region` runs on the fault path (a GPU fault answered with the system page,
+  `hmm_block_cpu_fault_locked`; a device page moved back by a CPU fault, `devmem_fault`), cleared at the block's
+  invalidation of the page (`uvm_va_block_remove_cpu_chunks` in `hmm_invalidate`, `uvm_hmm.c:416-510`) and when the
+  page moves to a GPU. Stock has one block per VA space and nvidia_rs one per GPU, so a page counts as known when any
+  block of the file has the bit (`nv_rs_uvm_hmm_cpu_known`).
+- `nv_rs_uvm_hmm_migrate` asks the policy (`nv_rs_uvm_hmm_policy_keeps_cpu` -> `nv_rs_uvm_hmm_policy_cpu`) before it
+  retires other GPUs' mappings for a copy; a page kept in system memory drops the prepared copy and H3 maps it where it
+  is. A page already in the faulting GPU's video memory (`NV_RS_HMM_MIGRATE_SAME`) and a `UVM_MIGRATE` page are not
+  asked. What remains is in SD-279.
 
 ### 15.4 Evidence still to take
 

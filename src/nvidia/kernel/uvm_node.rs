@@ -9213,6 +9213,44 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_clear(
     unsafe { (*table).clear(start, last) };
 }
 
+/// HMM H4f-3b: whether a fault of GPU `gpu_id` on the pageable page at `address` leaves it in system memory under the
+/// policy in `table` (`block_select_processor_residency` as [`nv_rs_core::uvm::hmm_policy::select_residency`] reduces
+/// it), where the page is not in that GPU's video memory and `cpu_resident` says whether the VA space knows it in
+/// system memory (stock's HMM block residency). False with no table, or for a GPU that is not registered as a minor
+/// any more (its fault is going away with it).
+///
+/// # Safety
+/// `table` is null or the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, and the caller holds its lock and
+/// the RM API node lock (the GPU's minor).
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_cpu(
+    table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    gpu_id: u32,
+    address: u64,
+    cpu_resident: bool,
+) -> bool {
+    use nv_rs_core::uvm::hmm_policy::{Placement, Resident, select_residency};
+
+    if table.is_null() {
+        return false;
+    }
+    // SAFETY: the caller holds the RM API node lock (`# Safety`), under which the GPU table changes.
+    let Some(minor) = (unsafe { rmapi_node::minor_of_gpu_id(gpu_id) }) else {
+        return false;
+    };
+    // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+    let policy = unsafe { (*table).policy_at(address) };
+    // a page of another GPU's video memory decides as one resident nowhere: neither is accessible without peers, so
+    // both go to the CPU exactly when it is preferred (select_residency)
+    let resident = if cpu_resident {
+        Resident::Cpu
+    } else {
+        Resident::Nowhere
+    };
+    select_residency(&policy, nv_rs_core::uvm::va_space::ProcessorId::Gpu(minor), resident) == Placement::Cpu
+}
+
 /// Which allocation of `file`'s semaphore pools holds the semaphore at `addr` now (0: none), read by the C side under
 /// the `nv_rs_uvm_lock` of the `UVM_MIGRATE` that checked it, before that lock goes; the deferred release
 /// ([`nv_rs_uvm_file_semaphore_release`]) then signals that allocation only. Stock holds the VA space lock across the

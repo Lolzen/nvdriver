@@ -554,7 +554,7 @@ a new entry starts at SD-26.
 - **Status:** open. Measured on an RTX 4090, 6 driver loads per build: beside a program that allocates and frees 4 GiB in
   a loop, `GPU_GET_ID` waits 0.08 ms at most (96 ms before, stock 131 ms).
 
-### SD-279: the policy of pageable memory is recorded but does nothing yet, and has room for 64 spans
+### SD-279: the policy of pageable memory acts only on a GPU fault's residency, and has room for 64 spans
 - **Stock:** for a range that no VA range covers (`UVM_API_RANGE_TYPE_CDMM`, `uvm_policy.c:60-104`,
   open-gpu-kernel-modules 615.71.09), `UVM_SET_PREFERRED_LOCATION` and `UVM_SET_ACCESSED_BY` split the HMM blocks'
   policy at the range's ends (`uvm_hmm_set_preferred_location`, `uvm_hmm.c:1122-1198`; `uvm_hmm_set_accessed_by`,
@@ -569,20 +569,27 @@ a new entry starts at SD-26.
   `nv_rs_uvm_hmm_policy_api`, as `UVM_MIGRATE` (SD-172). The policy goes into a per-file table of 64 spans of equal
   policy (`HmmPolicies`); a set that would need more fails with `NV_ERR_NO_MEMORY` and changes nothing. A policy
   notifier over the hull of every span set so far drops the policy where an unmap or a clear invalidation goes; with
-  no span free to split one, the part of that span past the invalidated range goes too. Two differences remain:
-  1. Nothing reads the table yet (HMM H4f-3a): no page is unmapped, no accessed-by GPU is mapped, and faults pick
-     residency as before. H4f-3b adds the residency choice, H4f-3c the effects at set time.
-  2. More than 64 spans with different policies in one VA space give `NV_ERR_NO_MEMORY` where stock has room.
+  no span free to split one, the part of that span past the invalidated range goes too. A GPU fault picks residency
+  from it (H4f-3b, `select_residency`). These differences remain:
+  1. The effects at set time are missing (H4f-3c): no page is unmapped for a new preferred location, no accessed-by
+     GPU is mapped when it is set, and `UVM_MIGRATE` maps no accessed-by GPU after its migration.
+  2. The residency choice has no thrashing pin (nvidia_rs detects no thrashing) and learns a page's CPU residency
+     only on the fault path: stock's `update_residency_info` (the accessed-by set, access counters, tools) also learns
+     it, so a page those touched but no fault did counts as resident nowhere here, and an accessed-by GPU's fault
+     migrates it where stock maps it in system memory. The residency is per GPU block, read across the file's blocks.
+  3. More than 64 spans with different policies in one VA space give `NV_ERR_NO_MEMORY` where stock has room.
 - **Why:** the ioctls answer as stock's from the first step, so CUDA's `cudaMemAdvise` on `malloc` memory sees the
   statuses it expects while the effects are built. A fixed table needs no allocation under the policy lock, which the
   notifier's invalidate takes and where nothing may sleep.
 - **Stock's likely reason:** n/a: stock keeps the policy in its HMM blocks, which nvidia_rs's blocks do not yet carry.
-- **Suspect it when:** `cudaMemAdvise` on pageable memory returns success but the pages do not move or map as advised,
-  or a program that advises many disjoint ranges gets `cudaErrorMemoryAllocation`.
+- **Suspect it when:** `cudaMemAdvise` on pageable memory returns success but the pages are not mapped or unmapped at
+  once as advised, an accessed-by GPU's first fault migrates a page the CPU wrote, or a program that advises many
+  disjoint ranges gets `cudaErrorMemoryAllocation`.
 - **Code:** `src/nvidia/src/uvm/hmm_policy.rs` (`HmmPolicies`), `src/nvidia/src/uvm/va_space.rs` (`pageable_span`,
   `defer_policy`), `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_hmm_policy_api`, comment `stock divergence SD-279`),
-  `kernel-open/nvidia/hmm_adapter.c` (`nv_rs_hmm_policy_invalidate`).
-- **Status:** open, until H4f-3b and H4f-3c; offline only.
+  `kernel-open/nvidia/hmm_adapter.c` (`nv_rs_hmm_policy_invalidate`); the residency in `hmm_policy.rs`
+  (`select_residency`) and `uvm_node.c` (`nv_rs_uvm_hmm_policy_keeps_cpu`, `cpu_resident`).
+- **Status:** open, until H4f-3c; offline only.
 
 ### SD-79: a DMA segment that is not made of whole pages below 2^64 is refused
 - **Stock:** `nv_load_dma_map_scatterlist` (580.178.04 `nv-dma.c:298-324`) reads one address per page from every DMA
