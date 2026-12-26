@@ -85,7 +85,8 @@ struct Entry {
     wanted: bool,
     /// The page was resolved again once because a confirmation found its mapping allowing the access its failure was
     /// resolved under, unchanged: a further failure under such a mapping is confirmed, so a page `hmm_range_fault` or
-    /// its DMA mapping keeps failing on is not resolved again for ever. A new entry starts without it.
+    /// its DMA mapping keeps failing on is not resolved again for ever. A new entry starts without it, and so does the
+    /// first resolution under a mapping the process changed since ([`Entry::by_mapping`], [`Entry::unmapped`]).
     retried: bool,
     /// [`State::Failed`]: the failure was resolved under a mapping that did not allow the access
     /// ([`DeferredPages::failed_by_mapping`]). A confirmation that finds the access allowed sees a mapping the process
@@ -94,6 +95,10 @@ struct Entry {
     /// mapping changes, each followed by a new resolution; one that fails under a mapping allowing the access is
     /// bounded by `retried`.
     by_mapping: bool,
+    /// The process unmapped the page's address since the driver took the page ([`DeferredPages::mapping_gone`]): a
+    /// mapping a confirmation finds there now is not the one the last resolution looked at, even when both allow the
+    /// access, so it counts as changed like [`Entry::by_mapping`]. Cleared when the driver takes the page again.
+    unmapped: bool,
 }
 
 /// Error-free service passes of its GPU after which a failed answer that no fault looked up goes: its faults did not
@@ -215,6 +220,7 @@ impl DeferredPages {
                 wanted: false,
                 retried: false,
                 by_mapping: false,
+                unmapped: false,
             });
         }
         Serviced::Deferred
@@ -228,6 +234,8 @@ impl DeferredPages {
             .flatten()
             .find(|e| e.state == State::Queued)?;
         e.state = State::Resolving;
+        // an unmap from here on is one the resolution may not have seen
+        e.unmapped = false;
         Some((e.key, e.write))
     }
 
@@ -312,10 +320,10 @@ impl DeferredPages {
 
     /// The driver checked the failed page `key` again under the locks its failure depends on, which it holds until
     /// [`Self::disarm`]: `serviceable` when its mapping now allows the access it failed for. Such a page is queued and
-    /// resolved again: always when its failure was resolved under a mapping that did not allow the access
-    /// ([`Entry::by_mapping`]), once ([`Entry::retried`]) when it was resolved under one that did. Any other is
-    /// confirmed, and its faults are answered failed while the locks are held. Returns whether the failure is
-    /// confirmed.
+    /// resolved again: always when that mapping is not the one its failure was resolved under, which did not allow the
+    /// access ([`Entry::by_mapping`]) or was unmapped since ([`Entry::unmapped`]); once ([`Entry::retried`]) when it is
+    /// the same one. Any other is confirmed, and its faults are answered failed while the locks are held. Returns
+    /// whether the failure is confirmed.
     pub fn recheck(&mut self, key: PageKey, serviceable: bool) -> bool {
         let Some(i) = self.find(&key) else {
             return false;
@@ -326,9 +334,11 @@ impl DeferredPages {
         if e.state != State::Failed {
             return false;
         }
-        if serviceable && (e.by_mapping || !e.retried) {
-            // a mapping change since the failure spends no retry: the next failure under this mapping still has one
-            e.retried |= !e.by_mapping;
+        let changed = e.by_mapping || e.unmapped;
+        if serviceable && (changed || !e.retried) {
+            // the retry is the mapping's: a changed one starts with its own, whatever an earlier one spent. Rounds
+            // under one mapping stay bounded, and only the process's own mapping changes give new ones
+            e.retried = !changed;
             e.wanted = false;
             e.state = State::Queued;
             return false;
@@ -341,6 +351,24 @@ impl DeferredPages {
     pub fn disarm(&mut self) {
         for e in self.entries.iter_mut().flatten() {
             e.armed = false;
+        }
+    }
+
+    /// The process unmapped `[start, end)` in the GPU VA space `va_space` on `gpu` (`munmap`, `mremap`, a `MAP_FIXED`
+    /// mapping over it): a page there that is being resolved or failed no longer has the mapping it was looked at
+    /// under ([`Entry::unmapped`]), and one queued again starts over with its retry. The driver reports it before the
+    /// process can map the address again.
+    pub fn mapping_gone(&mut self, gpu: u32, va_space: u64, start: u64, end: u64) {
+        for e in self.entries.iter_mut().flatten() {
+            if e.key.gpu == gpu && e.key.va_space == va_space && (start..end).contains(&e.key.page)
+            {
+                match e.state {
+                    State::Resolving | State::Failed => e.unmapped = true,
+                    // not looked at yet: resolved under what is there next, with that mapping's own retry
+                    State::Queued => e.retried = false,
+                    State::Mapped => {}
+                }
+            }
         }
     }
 

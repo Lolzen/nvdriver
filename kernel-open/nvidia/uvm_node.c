@@ -1292,6 +1292,7 @@ struct nv_rs_hmm_block {
 
 extern bool nv_rs_uvm_hmm_clear_pte(const struct nv_rs_hmm_pte_slot *slot, u32 gpu_id);
 extern void nv_rs_uvm_hmm_unmapped(u32 gpu_id, u64 va_space, u64 address, u64 size);
+extern void nv_rs_uvm_hmm_mapping_gone(u32 gpu_id, u64 va_space, u64 start, u64 end);
 extern bool nv_rs_uvm_hmm_tlb_invalidate(u32 gpu_id);
 extern bool nv_rs_uvm_hmm_gpu_ending(u32 gpu_id);
 /* uvm_node.rs, under nv_rs_hmm_lock: a TLB invalidate of the GPU can still be issued (it is published, or its end has
@@ -1544,6 +1545,17 @@ void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end)
         nv_rs_hmm_lock();
     }
     block->invalidating--;
+}
+
+/* The process unmapped [start, end) (hmm_adapter.c, before the block's pages there are retired): a page of the block
+ * whose resolution failed is not confirmed as failed under the mapping that takes the address next
+ * (nv_rs_uvm_hmm_mapping_gone). Under nv_rs_hmm_lock. */
+void nv_rs_uvm_hmm_vma_unmapped(u64 cookie, u64 start, u64 end)
+{
+    struct nv_rs_hmm_block *block = (struct nv_rs_hmm_block *)(uintptr_t)cookie;
+
+    if (block)
+        nv_rs_uvm_hmm_mapping_gone(block->gpu_id, block->va_space, max(start, block->start), min(end, block->end));
 }
 
 /* GA10x end, the first step of nv_rs_uvm_vid_area_ending: uvm_hmm_unregister_gpu's unmap of the GPU from every block

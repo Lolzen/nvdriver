@@ -7893,6 +7893,20 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_unmapped(gpu_id: u32, va_space: u64, addr
     });
 }
 
+/// HMM H3c: the process unmapped `[start, end)` (an `MMU_NOTIFY_UNMAP` callback: `munmap`, `mremap`, a `MAP_FIXED`
+/// mapping over it), so a deferred page of the tree `(gpu_id, va_space)` there that failed, or is being resolved, is
+/// not confirmed as failed under a mapping made since (`DeferredPages::mapping_gone`). The callback returns before the
+/// process can map the address again, and [`nv_rs_uvm_hmm_recheck`] runs under the `mmap_lock`, so a check that finds a
+/// new mapping comes after this.
+///
+/// # Safety
+/// The caller holds `nv_rs_hmm_lock`, which ranks above the deferred pages' mutex.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_mapping_gone(gpu_id: u32, va_space: u64, start: u64, end: u64) {
+    with_hmm_deferred(|deferred| deferred.mapping_gone(gpu_id, va_space, start, end));
+}
+
 /// Where the 4 KiB PTE of one HMM page is (HMM H3c): the HMM invalidation callback clears it without
 /// `nv_rs_uvm_lock` or the RM API lock ([`nv_rs_uvm_hmm_clear_pte`]). A tree keeps every table until
 /// [`SysmemPageTree::destroy`], so the slot stays valid until `nv_rs_uvm_hmm_tree_gone` reports the tree, or its video
@@ -11656,6 +11670,29 @@ mod tests {
         with_hmm_deferred(|deferred| deferred.disarm());
         assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Read), Serviced::Deferred, "disarmed");
         with_hmm_deferred(|deferred| deferred.forget_va_space(GPU, VA_SPACE));
+
+        // the notifier's unmap report reaches the page it covers only: its failure is then one of a mapping that went
+        for (start, again) in [(PAGE + 0x1000, false), (PAGE, true)] {
+            assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Read), Serviced::Deferred);
+            with_hmm_deferred(|deferred| {
+                // twice under one mapping: its retry is spent
+                for _ in 0..2 {
+                    while deferred.next_queued().is_some_and(|(k, _)| k != key) {}
+                    deferred.resolved(key, false, false);
+                    if deferred.recheck(key, true) {
+                        deferred.disarm();
+                    }
+                }
+            });
+            assert_eq!(state(), Some(State::Failed));
+            // SAFETY: the test thread is the only user of the deferred pages.
+            unsafe { nv_rs_uvm_hmm_mapping_gone(GPU, VA_SPACE, start, start + 0x1000) };
+            assert_eq!(with_hmm_deferred(|deferred| deferred.recheck(key, true)), !again);
+            with_hmm_deferred(|deferred| {
+                deferred.disarm();
+                deferred.forget_va_space(GPU, VA_SPACE);
+            });
+        }
 
         // a page resolved mapped, then its PTE retired
         assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Write), Serviced::Deferred);

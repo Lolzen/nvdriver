@@ -13,6 +13,9 @@ attempts failed:
 - the end's own unmap retires every block of its GPU, the orphans' too but not a lost tree's, and only those, under
   nv_rs_uvm_lock and nv_rs_hmm_lock, with one TLB invalidate a round for all of them, and tries again while the GPU is
   reachable, for at most NV_RS_UVM_HMM_END_MS.
+
+The notifier itself (nv_rs_hmm_invalidate, hmm_adapter.c) reports an unmap of the block's pages to the deferred faults
+(nv_rs_uvm_hmm_vma_unmapped) before it retires them, clamped to the block, and reports no other event.
 """
 
 import os
@@ -24,6 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "kernel-open/nvidia/uvm_node.c"
+ADAPTER = ROOT / "kernel-open/nvidia/hmm_adapter.c"
 
 
 def definition(source, pattern, name):
@@ -367,8 +371,93 @@ int main(void)
 }
 """
 
+UNMAP_FIXTURE = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
+enum mmu_notifier_event {
+    MMU_NOTIFY_UNMAP, MMU_NOTIFY_CLEAR, MMU_NOTIFY_PROTECTION_VMA, MMU_NOTIFY_PROTECTION_PAGE, MMU_NOTIFY_SOFT_DIRTY,
+    MMU_NOTIFY_RELEASE, MMU_NOTIFY_MIGRATE, MMU_NOTIFY_EXCLUSIVE,
+};
+struct mmu_notifier_range { u64 start, end; enum mmu_notifier_event event; void *owner; bool blockable; };
+struct mmu_interval_notifier { unsigned long seq; };
+struct nv_rs_hmm_notifier { struct mmu_interval_notifier mni; u64 cookie; };
+struct nv_rs_hmm_block { u32 gpu_id; u64 va_space, start, end; };
+struct mutex { bool locked; };
+static struct mutex nv_rs_hmm_mutex;
+static void mutex_lock(struct mutex *m) { assert(!m->locked); m->locked = true; }
+static void mutex_unlock(struct mutex *m) { assert(m->locked); m->locked = false; }
+static void mmu_interval_set_seq(struct mmu_interval_notifier *mni, unsigned long seq) { mni->seq = seq; }
+static bool mmu_notifier_range_blockable(const struct mmu_notifier_range *range) { return range->blockable; }
+static int owner;
+static void *nv_rs_hmm_devmem_owner_id(void) { return &owner; }
+
+static unsigned gone, retired;
+static u64 gone_start, gone_end;
+static void nv_rs_uvm_hmm_mapping_gone(u32 gpu_id, u64 va_space, u64 start, u64 end)
+{
+    assert(nv_rs_hmm_mutex.locked && gpu_id == 3 && va_space == 0x7000 && !retired);
+    gone++;
+    gone_start = start;
+    gone_end = end;
+}
+static void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end)
+{
+    assert(nv_rs_hmm_mutex.locked && cookie && start < end);
+    retired++;
+}
+"""
+
+UNMAP_CHECKS = r"""
+static struct nv_rs_hmm_block block = { .gpu_id = 3, .va_space = 0x7000, .start = 0x40000000, .end = 0x40200000 };
+
+static bool notify(enum mmu_notifier_event event, void *by, bool blockable)
+{
+    struct nv_rs_hmm_notifier n = { .cookie = (u64)(uintptr_t)&block };
+    struct mmu_notifier_range range = {
+        .start = 0x3ff00000, .end = 0x40003000, .event = event, .owner = by, .blockable = blockable,
+    };
+
+    gone = retired = 0;
+    return nv_rs_hmm_invalidate(&n.mni, &range, 5);
+}
+
+int main(void)
+{
+    static const enum mmu_notifier_event others[] = {
+        MMU_NOTIFY_CLEAR, MMU_NOTIFY_PROTECTION_VMA, MMU_NOTIFY_PROTECTION_PAGE, MMU_NOTIFY_MIGRATE,
+    };
+
+    assert(notify(MMU_NOTIFY_UNMAP, NULL, true));
+    assert(gone == 1 && retired == 1 && gone_start == 0x40000000 && gone_end == 0x40003000);
+    /* the mapping stays: the pages are retired, nothing is reported */
+    for (unsigned i = 0; i < sizeof(others) / sizeof(others[0]); i++)
+        assert(notify(others[i], NULL, true) && !gone && retired == 1);
+    /* the driver's own migration, the mm's release, and a range that may not block */
+    assert(notify(MMU_NOTIFY_MIGRATE, &owner, true) && !gone && !retired);
+    assert(notify(MMU_NOTIFY_RELEASE, NULL, true) && !gone && !retired);
+    assert(!notify(MMU_NOTIFY_CLEAR, NULL, false) && !gone && !retired);
+    assert(!nv_rs_hmm_mutex.locked);
+    return 0;
+}
+"""
+
 
 class HmmEndInvalidateTest(unittest.TestCase):
+    def test_the_notifier_reports_an_unmap_and_no_other_event(self):
+        self.run_fixture((
+            UNMAP_FIXTURE,
+            function(SOURCE.read_text(encoding="utf-8"), "nv_rs_uvm_hmm_vma_unmapped"),
+            function(ADAPTER.read_text(encoding="utf-8"), "nv_rs_hmm_invalidate"),
+            UNMAP_CHECKS,
+        ))
+
     def test_confirmed_flush_retries_failed_pte_clear_before_release(self):
         source = SOURCE.read_text(encoding="utf-8")
         helpers = ("stale_drop", "page_drop", "page_hold", "retire_unmap", "retire_release", "retire_pass")

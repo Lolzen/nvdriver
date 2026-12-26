@@ -547,7 +547,14 @@ fn a_retry_spent_under_one_mapping_does_not_confirm_a_failure_under_another() {
     d.failed_by_mapping(K, false);
     assert_eq!(d.next_denied(), Some((K, false)));
     assert!(!d.recheck(K, true));
-    // a failure under a mapping that allows the access, its retry spent already: confirmed
+    // failures under the mapping that is there now: its own one retry, then confirmed
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, false);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert!(
+        !d.recheck(K, true),
+        "the retry an earlier mapping spent is not this one's"
+    );
     assert_eq!(d.next_queued(), Some((K, false)));
     d.resolved(K, false, false);
     assert_eq!(d.next_denied(), Some((K, false)));
@@ -585,4 +592,71 @@ fn a_failure_the_mapping_caused_is_confirmed_while_the_mapping_stays_and_spends_
     assert_eq!(d.next_denied(), Some((K, true)));
     assert!(d.recheck(K, true));
     d.disarm();
+}
+
+/// #2975 review (CodeRabbit): a failure under a mapping that allowed the access, its retry spent, then that mapping
+/// replaced by another that allows it too: the failure is not confirmed under the new mapping, whether the old one
+/// went after the failure, while the page was resolved, or while it was queued for that retry (its next resolution is
+/// then the new mapping's first). Failures under the new mapping stop after its one retry.
+#[test]
+fn a_failure_is_not_confirmed_under_a_mapping_that_replaced_an_allowing_one() {
+    let end = K.page + 0x1000;
+    for gone_in in [State::Queued, State::Resolving, State::Failed] {
+        let mut d = DeferredPages::EMPTY;
+        assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+        assert_eq!(d.next_queued(), Some((K, false)));
+        d.resolved(K, false, false);
+        assert_eq!(d.next_denied(), Some((K, false)));
+        assert!(!d.recheck(K, true), "the first mapping's retry");
+        let unmap = |d: &mut DeferredPages| {
+            if d.state(&K) == Some(gone_in) {
+                d.mapping_gone(K.gpu, K.va_space, K.page, end);
+            }
+        };
+        unmap(&mut d);
+        assert_eq!(d.next_queued(), Some((K, false)));
+        unmap(&mut d);
+        if gone_in != State::Queued {
+            d.resolved(K, false, false);
+            unmap(&mut d);
+            assert_eq!(d.next_denied(), Some((K, false)));
+            assert!(!d.recheck(K, true), "another mapping is there now");
+            assert_eq!(d.state(&K), Some(State::Queued));
+            assert_eq!(d.next_queued(), Some((K, false)));
+        }
+        // the new mapping fails too: one retry of its own, then confirmed
+        d.resolved(K, false, false);
+        assert_eq!(d.next_denied(), Some((K, false)));
+        assert!(!d.recheck(K, true));
+        assert_eq!(d.next_queued(), Some((K, false)));
+        d.resolved(K, false, false);
+        assert_eq!(d.next_denied(), Some((K, false)));
+        assert!(d.recheck(K, true), "an unchanged failure stops");
+        assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
+        d.disarm();
+    }
+}
+
+/// An unmap changes only the pages it covers, in its own GPU VA space, and with no mapping there afterwards the
+/// failure is confirmed.
+#[test]
+fn an_unmap_elsewhere_leaves_a_failure_and_an_unmapped_page_is_confirmed() {
+    let mut d = DeferredPages::EMPTY;
+    let end = K.page + 0x1000;
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, false);
+    assert!(!d.recheck(K, true));
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, false);
+    d.mapping_gone(K.gpu + 1, K.va_space, K.page, end);
+    d.mapping_gone(K.gpu, K.va_space + 0x1000, K.page, end);
+    d.mapping_gone(K.gpu, K.va_space, end, end + 0x1000);
+    d.mapping_gone(K.gpu, K.va_space, K.page - 0x1000, K.page);
+    assert!(d.recheck(K, true), "the mapping it failed under twice");
+    d.disarm();
+    d.mapping_gone(K.gpu, K.va_space, K.page - 0x1000, end);
+    assert!(d.recheck(K, false), "nothing mapped there now");
+    d.disarm();
+    assert!(!d.recheck(K, true), "mapped again since");
 }
