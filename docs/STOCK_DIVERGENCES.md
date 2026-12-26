@@ -360,13 +360,15 @@ a new entry starts at SD-26.
 - **Why**: One order for every record. Letting a later record pass the busy head would deliver subdevice notifications out of fault order and could hand a SINGLE action to the later fault instead of the waiting one; per-channel ordering alone would not prevent that. The wait ends with the unmap that made the memory busy.
 - **Stock's likely reason**: Stock has nothing to wait for: its notifier memory is mapped for CPU-RM, so the write cannot be refused.
 - **Suspect it when**: A client's RC notification (error notifier, error context DMA event, `NV2080_NOTIFIERS_RC_ERROR` on a subdevice) arrives late, after another client's channel faulted while a DMA unmap of its notifier memory was in progress; when the wait outlasts the Xid hold, the trace shows `RC: error notifier still busy, Xid lines no longer wait for it`.
-- **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`), `kernel-open/nvidia/rmapi_node.c` (`nv_rs_rmapi_os_kernel_write_waiting`).
+- **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`), `src/nvidia/kernel/rmapi_memory.rs` (`wait_out_unmaps`), `kernel-open/nvidia/rmapi_node.c` (`nv_rs_rmapi_os_wait_pending_unmap`).
 - **Status**: **Closed** by the commit that makes the RC notifier writes wait out the unmap. The only part of an unmap
   that runs without `nv_rs_rmapi_alloc_lock` is its `dma_unmap_*` call (`nv_rs_rmapi_dma_map_unmap_hw`), which takes
   none of the driver's locks and waits for nothing of it, so a write that finds its memory busy now sleeps until that
-  call ends (`nv_rs_rmapi_os_kernel_write_waiting`) and is then made. Every record is handled in one go, in order, as in
-  stock; the Xid lines follow the writes without a hold, and the work-submit token and `SET_ERROR_NOTIFIER` writes,
-  which share the writer, no longer answer `BUSY_RETRY` either.
+  call ends (`wait_out_unmaps`) and is then made. Every record is handled in one go, in order, as in stock; the Xid
+  lines follow the writes without a hold, and the work-submit token and `SET_ERROR_NOTIFIER` writes, which share the
+  writer, no longer answer `BUSY_RETRY` either. The other kernel writes and compare-and-swaps into client memory
+  (`alloc_locked_kernel_write`, `alloc_locked_cmpxchg_u64`/`_u32`, used by the `0x00da` fast path and the GSP-RM
+  semaphore and notifier releases) wait the same way instead of giving up after about 1 ms.
 
 ### SD-118 — The RC error list stays empty on a GPU without GSP-RM
 

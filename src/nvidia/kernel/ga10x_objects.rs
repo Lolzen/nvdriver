@@ -19,9 +19,7 @@ use nv_rs_core::gpu::gsp_xid::ChannelProcess;
 use nv_rs_core::uvm::channel_stop::{self, ChannelStop};
 
 unsafe extern "C" {
-    /// Waits out an overlapping DMA unmap rather than answering busy, as stock's notifier writes never find their
-    /// memory busy (rmapi_node.c).
-    fn nv_rs_rmapi_os_kernel_write_waiting(
+    fn nv_rs_rmapi_os_kernel_write(
         gpu_id: u32,
         token: u64,
         offset: u64,
@@ -3605,21 +3603,19 @@ fn write_notifier_slot(
     {
         let gpu_id = unsafe { nv_rs_pci_gpu_id(g.mem.regs.0) };
         let (prefix_len, tail_len) = fw::notifier_prefix_tail(base);
-        let st =
-            unsafe { nv_rs_rmapi_os_kernel_write_waiting(gpu_id, ch.err, base, rec.as_ptr(), prefix_len) };
+        // an overlapping DMA unmap is waited out, as stock's notifier writes never find their memory busy
+        let write = |offset: u64, bytes: &[u8]| {
+            // SAFETY: `bytes` outlives the call; the writer bounds-checks `offset` against the pages of `ch.err`.
+            crate::rmapi_memory::wait_out_unmaps(|| unsafe {
+                nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, offset, bytes.as_ptr(), bytes.len())
+            })
+        };
+        let st = write(base, &rec[..prefix_len]);
         if st != 0 {
             return st;
         }
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-        return unsafe {
-            nv_rs_rmapi_os_kernel_write_waiting(
-                gpu_id,
-                ch.err,
-                base + prefix_len as u64,
-                rec[prefix_len..].as_ptr(),
-                tail_len,
-            )
-        };
+        return write(base + prefix_len as u64, &rec[prefix_len..prefix_len + tail_len]);
     }
     // stock divergence SD-56; without video memory of its own the notifier is in system memory
     if ch.err_vram && !g.mem.zero_fb && g.mem.hw_gone() {
@@ -3953,7 +3949,7 @@ pub(crate) enum RcOutcome {
 ///   `krcErrorSendEventNotifications_KERNEL`: the error context DMAs of the scope, no fallback, and the subdevice
 ///   notification also for a VF record without a channel.
 ///
-/// Notifier memory busy with an overlapping DMA unmap is waited for (`nv_rs_rmapi_os_kernel_write_waiting`), as stock
+/// Notifier memory busy with an overlapping DMA unmap is waited for (`rmapi_memory::wait_out_unmaps`), as stock
 /// never finds it busy, so every record is handled in one go. For a TSG-scope record, `rc.tsg_limit` keeps out
 /// members allocated after the record was queued, in the writes and in the client notifications.
 ///

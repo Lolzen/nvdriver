@@ -310,6 +310,7 @@ u32 nv_rs_test_last_xid_line(uint8_t *out, u32 len)
 }
 /* An error-notifier write answers what the test set. */
 static u32 kernel_write_status;
+static int kernel_write_unmap_ended;
 void nv_rs_test_kernel_write_status(u32 status) { kernel_write_status = status; }
 /* While the log is on, the writes into the memory of client allocations: `token << 32 | offset` and the bytes. */
 static bool kernel_write_log_on;
@@ -373,9 +374,14 @@ u32 nv_rs_rmapi_os_kernel_write(u32, u64 token, u64 offset, const uint8_t *bytes
         kernel_write_at[kernel_write_count] = token << 32 | offset;
         memcpy(kernel_write_bytes[kernel_write_count++], bytes, length);
     }
+    if (kernel_write_unmap_ended) {
+        kernel_write_unmap_ended = 0;
+        return 0;
+    }
     return kernel_write_status;
 }
-/* The kernel waits out an overlapping DMA unmap (BUSY_RETRY, 0x03) and then writes: a busy status counts one wait. */
+/* A wait for an overlapping DMA unmap (a write answered BUSY_RETRY): counted, and the unmap ends, so the write made
+ * again goes through; the next one finds its memory busy again. */
 static u32 kernel_write_waits;
 u32 nv_rs_test_kernel_write_waits(void)
 {
@@ -384,18 +390,12 @@ u32 nv_rs_test_kernel_write_waits(void)
     kernel_write_waits = 0;
     return waits;
 }
-u32 nv_rs_rmapi_os_kernel_write_waiting(u32 gpu, u64 token, u64 offset, const uint8_t *bytes, size_t length)
+long nv_rs_rmapi_os_pending_unmap_ends(void) { return kernel_write_waits; }
+void nv_rs_rmapi_os_wait_pending_unmap(long ends)
 {
-    u32 status = kernel_write_status;
-    u32 rc;
-
-    if (status == 0x03) {
-        kernel_write_waits++;
-        kernel_write_status = 0;
-    }
-    rc = nv_rs_rmapi_os_kernel_write(gpu, token, offset, bytes, length);
-    kernel_write_status = status;
-    return rc;
+    (void)ends;
+    kernel_write_waits++;
+    kernel_write_unmap_ended = 1;
 }
 static _Thread_local u32 test_pci_gpu_id = UINT32_MAX;
 void nv_rs_test_pci_gpu_id_set(u32 gpu_id) { test_pci_gpu_id = gpu_id; }
@@ -786,7 +786,6 @@ bool nv_rs_rmapi_gp104_ce_config(u32, u32 *) { return false; }
 u64 nv_rs_rmapi_os_ctl_fd_owner(int) { return 0; }
 u64 nv_rs_rmapi_os_file_owner(void *filp) { (void)filp; return 0; }
 u32 nv_rs_rmapi_os_ns_pid(u32 pid) { return pid; }
-void nv_rs_rmapi_os_sleep_us(u32) {}
 bool nv_rs_rmapi_userd_block_available(u32, u32, u64) { return false; }
 void nv_rs_uvm_fault_poll_start(void) {}
 void nv_rs_uvm_fault_poll_r620(bool on) { (void)on; }
