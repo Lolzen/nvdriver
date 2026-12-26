@@ -300,6 +300,17 @@ impl DeferredPages {
         }
     }
 
+    /// Every page of `gpu` goes: its pass no longer runs (its UVM kernel channel cannot push), so no fault of it is
+    /// answered or cancelled again, and its entries must not keep their slots from the other GPUs. A late answer of
+    /// the driver for one of them is not recorded ([`Self::resolved`]).
+    pub fn forget_gpu(&mut self, gpu: u32) {
+        for e in self.entries.iter_mut() {
+            if e.is_some_and(|e| e.key.gpu == gpu) {
+                *e = None;
+            }
+        }
+    }
+
     /// Every page of the GPU VA space `va_space` on `gpu` goes: its tree is gone.
     pub fn forget_va_space(&mut self, gpu: u32, va_space: u64) {
         for e in self.entries.iter_mut() {

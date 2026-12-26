@@ -7849,6 +7849,14 @@ pub(crate) fn r620_hmm_pass_ended(gpu_id: u32) {
     with_hmm_deferred(|deferred| deferred.pass_ended(gpu_id));
 }
 
+/// The R620 pass skips `gpu_id` for good (its UVM kernel channel cannot push, `uvm_r620::poll` under the fault service
+/// mutex): its deferred pages go, so failed answers no cancel can complete any more do not hold slots of the shared
+/// table from the other GPUs.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) fn r620_hmm_gpu_skipped(gpu_id: u32) {
+    with_hmm_deferred(|deferred| deferred.forget_gpu(gpu_id));
+}
+
 /// A channel of the GPU VA space `va_space` on `gpu_id` was released (`uvm_r620::channel_released`): HMM's failed
 /// answers there go, so none outlives the faults it was for or cancels another channel's fault on a page that became
 /// pageable since, and so do its pages still queued or being resolved, whose late failure could otherwise do the same.

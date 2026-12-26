@@ -283,6 +283,25 @@ fn a_failed_page_no_fault_looks_up_goes_after_idle_passes() {
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
 }
 
+/// A GPU whose pass no longer runs gives back every slot it held, and the driver's late answer is not recorded;
+/// other GPUs' pages stay.
+#[test]
+fn a_skipped_gpu_gives_back_its_slots() {
+    let mut d = DeferredPages::EMPTY;
+    let other = PageKey {
+        gpu: K.gpu + 1,
+        ..K
+    };
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.on_fault(other, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.forget_gpu(K.gpu);
+    assert_eq!(d.state(&K), None);
+    d.resolved(K, false, false);
+    assert_eq!(d.state(&K), None, "a late failure is not recorded");
+    assert_eq!(d.state(&other), Some(State::Queued));
+}
+
 #[test]
 fn a_write_after_a_read_is_resolved_again_for_the_write() {
     let mut d = DeferredPages::EMPTY;

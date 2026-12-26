@@ -700,6 +700,8 @@ fn poll(vram: bool) -> u32 {
         // advertising pageable faults
         if !crate::uvm_kchan::ready_gpu(gpu_id) {
             hmm_off(slot);
+            // its pass does not run again: its deferred pages give their slots back to the other GPUs
+            crate::uvm_node::r620_hmm_gpu_skipped(gpu_id);
             continue;
         }
         // SAFETY: a published slot's `svc` is its live `Service`, a heap allocation of its own, reached only under the
