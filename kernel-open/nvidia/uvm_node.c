@@ -3643,12 +3643,12 @@ static int nv_rs_uvm_hmm_migrated_accessed(struct nv_rs_uvm_handle *handle, stru
  * gpu_id (have_target, read under nv_rs_uvm_lock: nv_rs_uvm_hmm_migrate_target), after the VMA checks of the whole
  * range (nv_rs_uvm_hmm_migrate_gpu_range). Without a target (the tree went, or the GPU services no pageable faults) its
  * VMAs get the same checks, without a page populated, and its pages move at their first GPU fault
- * (stock divergence SD-172, which also lists what may change between the checks and this, and that the semaphore then signals the
- * accepted request, not GPU residency). Pages made resident on the CPU get their accessed-by GPUs' mappings afterwards
- * (H4f-3c-2, nv_rs_uvm_hmm_migrated_accessed). HMM migration is synchronous (uvm_hmm.c:3316-3318), so the semaphore of
- * an asynchronous one is released after it, if it went well (uvm_migrate.c:1024-1031), and only in the pool allocation
- * the ioctl checked (sema_serial, read before its locks went): a pool freed since gives NV_ERR_INVALID_ADDRESS, also
- * when another one took its place. The status replaces the one the ioctl wrote. */
+ * (stock divergence SD-172, which also lists what may change between the checks and this, and that the semaphore then
+ * signals the accepted request, not GPU residency). Pages made resident on the CPU get their accessed-by GPUs' mappings
+ * afterwards (H4f-3c-2, nv_rs_uvm_hmm_migrated_accessed). HMM migration is synchronous (uvm_hmm.c:3316-3318), so the
+ * semaphore of an asynchronous one is released after it, if it went well (uvm_migrate.c:1024-1031), and only in the
+ * pool allocation the ioctl checked (sema_serial, read before its locks went): a pool freed since gives
+ * NV_ERR_INVALID_ADDRESS, also when another one took its place. The status replaces the one the ioctl wrote. */
 static int nv_rs_uvm_hmm_migrate_api(struct nv_rs_uvm_handle *handle, u8 *buf, size_t size, bool to_gpu,
                                      bool have_target, u32 gpu_id, u64 va_space, u64 tree_gen, u64 sema_serial)
 {
