@@ -93,7 +93,7 @@ pub struct ControlCache {
 }
 
 fn word(params: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(params[offset..offset + 4].try_into().unwrap())
+    crate::le::idx::u32(params, offset)
 }
 
 /// `rmapiControlIsCacheable` for a request from user space.
@@ -179,9 +179,7 @@ impl ControlCache {
             if len == 0 || len > params.len() {
                 return false;
             }
-            for (target, source) in params[..len].iter_mut().zip(&entry.data[..len]) {
-                *target = core::hint::black_box(*source);
-            }
+            crate::le::idx::copy(&mut params[..len], &entry.data[..len]);
             return true;
         }
         if method.id != CMD_BYTE_TABLE {
@@ -212,7 +210,7 @@ impl ControlCache {
         }
         if method.flags & FLAG_CACHEABLE != 0 {
             if let Some(entry) = self.find(instance, method.id) {
-                return entry.data[..usize::from(entry.len)] == *params;
+                return crate::le::idx::eq(&entry.data[..usize::from(entry.len)], params);
             }
             if params.is_empty() || params.len() > ENTRY_BYTES {
                 return true;
@@ -223,9 +221,7 @@ impl ControlCache {
                 slot.cmd = method.id;
                 slot.flags = method.flags;
                 slot.len = params.len() as u16;
-                for (target, source) in slot.data.iter_mut().zip(params) {
-                    *target = core::hint::black_box(*source);
-                }
+                crate::le::idx::copy(&mut slot.data[..params.len()], params);
             }
             return true;
         }

@@ -3124,6 +3124,11 @@ pub trait OsMemory {
     fn caller_ns_pid(&self, pid: u32) -> u32 {
         pid
     }
+    /// The calling task is in the init PID namespace (`os_is_init_ns`: `task_active_pid_ns(current) ==
+    /// &init_pid_ns`).
+    fn caller_in_init_pid_ns(&self) -> bool {
+        true
+    }
     /// Validates and retains a `/dev/nvidia-caps` file descriptor for `minor`
     /// (`osRmCapAcquire` / `nv_cap_validate_and_dup_fd`, `os.c:4992-5073`, `nv-caps.c:506-559`).
     /// Returns `Err(status::NOT_SUPPORTED)` when `nvidia-caps` is not registered so callers can
@@ -3737,7 +3742,8 @@ pub struct Object {
     /// Bytes of the object (`Memory::Length`).
     pub size: u64,
     pub backing: Backing,
-    /// The ThirdPartyP2P object the video memory is registered with (0x503c0104).
+    /// The ThirdPartyP2P object the video memory is registered with (0x503c0104), 0 for none. A copy of the object
+    /// starts without a registration. The registered address is not kept (stock divergence SD-273).
     pub p2p: u32,
     /// True when allocated with `NVOS32_ATTR2_PROTECTION_DEVICE_READ_ONLY`.
     pub device_read_only: bool,
@@ -8288,6 +8294,15 @@ impl<A: RmAlloc> Table<A> {
     pub fn find_mut(&mut self, client: u32, handle: u32) -> Option<&mut Object> {
         let slot = self.obj_slot(client, handle)?;
         self.objects[slot].as_mut()
+    }
+    /// Ends every registration with the ThirdPartyP2P object `p2p` of `client`, which is being freed
+    /// (`thirdpartyp2pDestruct_IMPL`, 580.178.04 `third_party_p2p.c`).
+    pub(super) fn end_p2p_registrations(&mut self, client: u32, p2p: u32) {
+        for object in self.objects.iter_mut().flatten() {
+            if object.client == client && object.p2p == p2p {
+                object.p2p = 0;
+            }
+        }
     }
     pub(super) fn object_id(&self, client: u32, handle: u32) -> Option<u64> {
         self.obj_slot(client, handle)
