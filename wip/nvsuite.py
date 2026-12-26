@@ -778,6 +778,9 @@ def main():
         s.desk = (args.display, args.xauth)
 
     tests = select(args)
+    if args.select and not tests:
+        # a mistyped name would otherwise run nothing and still end as BESTANDEN
+        sys.exit(f"nvsuite: kein Test passt zu {', '.join(args.select)} (alle Namen: nvsuite --list)")
     steps, skips, known = plan(s, tests, args)
     s.say(f"nvsuite {stamp}: Treiber {s.driver()}, {sum(len(ts) for _, ts in steps)} Tests geplant, "
           f"{len(skips)} übersprungen")
