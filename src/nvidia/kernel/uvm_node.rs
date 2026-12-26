@@ -8460,10 +8460,12 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_map(
     } else {
         None
     };
-    // SAFETY: the caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock` after the page's
-    // preparation, and `slot` is null or writable.
     let live = tree.is_some();
-    let mapped = tree.is_some_and(|tree| unsafe { write_hmm_pte(tree, page, vid, true, writable, slot, &mut written) });
+    let mapped = tree.is_some_and(|tree| {
+        // SAFETY: the caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock` after the page's
+        // preparation, and `slot` is null or writable.
+        unsafe { write_hmm_pte(tree, page, vid, true, writable, slot, &mut written) }
+    });
     if mapped {
         HMM_MAPPED
     } else if written {
