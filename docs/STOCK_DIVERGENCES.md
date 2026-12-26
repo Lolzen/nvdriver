@@ -1358,7 +1358,9 @@ a new entry starts at SD-26.
   fetches again, and another engine's fault on the page (a cancel names one engine), find it too; then a later fault
   there is decided again. It covers the access it was resolved for: a failed read every access, a failed write (a
   read-only mapping, say) only writes and atomics, while a read of the page waits for the write's cancel or the answer's
-  expiry and is then decided on its own. It also goes when a channel of its VA space is released, together with the VA
+  expiry and is then decided on its own: until then each of its faults is deferred and replayed, for up to two
+  error-free service passes when no write fault comes back, so a timed read first touch behind a denied write takes
+  that round trip. It also goes when a channel of its VA space is released, together with the VA
   space's pages still queued or being resolved (so no answer outlives the faults it was for or cancels another channel's
   fault after the page became pageable), with its VA space, with its GPU's pass once the GPU's UVM kernel channel can no
   longer push, or after two service passes of its GPU without an error in which no fault it covers looked it up (a read

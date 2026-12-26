@@ -8482,9 +8482,12 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
                     tree.flush_tlb_checked().is_ok()
                 })
             });
-        // the deferred mutex is not held across the mapping and its TLB invalidate above (a leaf); the entry cannot go
-        // meanwhile: it goes only with its tree, under `nv_rs_uvm_lock`, and a retirement clears a PTE under
-        // `nv_rs_hmm_lock` ([`nv_rs_uvm_hmm_unmapped`]), both held here
+        // the deferred mutex is not held across the mapping and its TLB invalidate above (a leaf). The entry can go
+        // meanwhile: with its tree, under `nv_rs_uvm_lock`, held here, but also from the R620 side without that lock,
+        // when a channel of its VA space is released (`DeferredPages::channel_released`) or its GPU's pass stops
+        // (`DeferredPages::forget_gpu`); the answer below is then not recorded (`DeferredPages::resolved` finds no
+        // entry), and the GPU's next fault there is resolved again. A retirement clears a PTE under `nv_rs_hmm_lock`
+        // ([`nv_rs_uvm_hmm_unmapped`]), also held here
         with_hmm_deferred(|deferred| {
             if written && !mapped {
                 // the PTE is there but its invalidate unconfirmed: resolved again by the next pass until it is, so
