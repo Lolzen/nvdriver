@@ -255,6 +255,32 @@ Alle Läufe auf einem **reinen master-Build**, jeweils mit Stock 615 als Verglei
 E1 bis E6, E12 und E13 können in einem Lauf zusammengefasst werden: ein master-Build, erst der Trial, dann der
 Desktop, dann HMM und der Reload.
 
+### 5.1 Stock-Referenzläufe (jetzt, unter Stock 615.71.09)
+
+Die Vergleichsbasis für E5 bis E8, E13 und E15 läuft unter Stock, ohne Neuladen und ohne nvidia_rs. Jeder Lauf liegt
+danach als `nvrs-diagNN-stock.tar.gz` bzw. unter `~/nvdriver-baseline/` vor; der spätere master-Lauf wird dagegen
+gehalten. Evidenzkategorie [O] (Stock beobachtet, nur Userspace), getrennt von den nvidia_rs-Läufen.
+
+| # | Für | Was | Befehl (aus dem Stock-Desktop) | Ergebnis |
+|---|---|---|---|---|
+| S1 | Q2, alle E | nvsuite-Referenz der Release auffrischen (fb.heap, Erwartungen je Test) | `nvsuite` | `~/nvdriver-baseline/nvsuite-stock/615.71.09/` |
+| S2 | E6, H4f-2/-3 | HMM: CUDA auf `malloc`, Migration, Prefetch (Xid-Zahl, wo die Seiten liegen) | `nvd24`, `nvd26`, `nvd27` | `nvrs-diag24/26/27-stock` |
+| S3 | E7 | Heap-Lücke: FB-Region und CUDA-Heap | `nvd25` | `nvrs-diag25-stock` |
+| S4 | E5 | Monitore, Modi, Vsync; Hotplug, DPMS; DP nach Monitor-aus | `nvd18`, `nvd19`, `nvd23` | `nvrs-diag18/19/23-stock` |
+| S5 | E3, E5 | UUID CUDA = Vulkan, NVDEC/NVENC | `nvd17` | `nvrs-diag17-stock` |
+| S6 | E8 | Suspend mit Desktop | `nvd22` (zuletzt, Desktop geht weg) | `nvrs-diag22-stock` |
+| S7 | E15 | `cuMemAdvise` + Prefetch: UVM-Ioctl-Folge und Status | `capture_stock.sh run e15-advise-<mode> -- …/uvm-prefetch-advise-test 0000:0d:00.0 --mode <mode>` je `full`, `prefetched-only`, `unprefetched-only` | `captures/e15-advise-*.jsonl` |
+| S8 | E4, #3151 | provozierter Kanal-Fault: Fehlercode, Xid, Erholung im selben Prozess | `capture_stock.sh run e4-rc -- …/cuda-rc-recovery-parity 0000:0d:00.0`; dazu `dmesg \| grep Xid` | `captures/e4-rc.jsonl`, Xid-Zeilen |
+
+- **Reihenfolge:** S1 zuerst (fasst S2 bis S5 teils schon ab), S6 zuletzt.
+- **Offen vor S7:** `uvm_prefetch_advise_test.c` prüft Managed Memory; E15 will `malloc`-Speicher. Den Test um eine
+  `malloc`-Variante erweitern, bevor S7 für H4f-3 zählt. Bis dahin belegt S7 nur den Managed-Pfad.
+- **Offen vor S8:** `cuda_rc_recovery_parity.c` lädt SM70-Kernel; ob sie auf AD102 laufen (PTX statt SASS), zuerst
+  ohne Capture prüfen. Den ECC-ACK-Pfad aus dem #3151-Hold provoziert S8 nicht; der braucht einen GSP-RM-Lauf unter
+  nvidia_rs.
+- **Nicht unter Stock:** der #3150-Hold (Fault-Ring-Übergabe an stock nvidia-uvm.ko) ist nur unter nvidia_rs
+  messbar und bleibt bei E14.
+
 ---
 
 ## 6. Querschnitt Q: neue Profile leicht machen
