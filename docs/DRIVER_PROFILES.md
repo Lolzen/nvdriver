@@ -231,10 +231,14 @@ when a step fails, the list stops there.
 5. **Trial on the card.** Install the release's own driver (it provides the GSP-RM firmware and the userspace the
    trial uses), then `bash tools/ada_single_gpu_trial.sh prepare` while that driver is loaded. This records the
    stock reference of the same release; a reference recorded on another driver is not compared, and the run says so.
-   `prepare` goes on when the stock parity suite fails (only a timeout stops it): check its output for
-   `WARN: reference parity run failed`, and read `reference-parity.err` beside `reference-parity.json` in
-   `~/nvdriver-baseline/nvrs-ada` (`$NVRS_BASE/nvrs-ada`). After such a failure the reference is empty or partial
-   and proves nothing; run `prepare` again once the cause is fixed. Then
+   Two things stop `prepare` during the reference run (`ABORT:`): a step that timed out, and the kernel health check
+   after each step (a new stop taint or a stuck driver task: `kernel unhealthy ...; do not open /dev/nvidia* again in
+   this boot`). After either, follow AGENTS.md section 2 before anything opens `/dev/nvidia*`; after the health stop,
+   nothing may until a reboot, and `prepare` runs again only after one, since each run takes a new taint baseline and
+   would not see the earlier stop. Any other failure of the stock parity suite does not stop `prepare`: check its
+   output for `WARN: reference parity run failed`, and read `reference-parity.err` beside `reference-parity.json` in
+   `~/nvdriver-baseline/nvrs-ada` (`$NVRS_BASE/nvrs-ada`). That reference is empty or partial and proves nothing; run
+   `prepare` again once the cause is fixed. Then
    `sudo GSP_RM=<release> bash tools/ada_single_gpu_trial.sh run` in the test boot, and
    `bash tools/ada_single_gpu_trial.sh report` after the next normal boot. `result=pass` in `summary.txt` only says
    every step completed. Compare the run's `parity.out` with `reference/reference-parity.json` (every check and
