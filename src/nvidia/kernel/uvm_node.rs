@@ -8482,11 +8482,16 @@ pub const HMM_TARGET_NOT_PAGEABLE: u32 = 1;
 /// [`nv_rs_uvm_hmm_migrated_check`]: the tree went (or another tree got its root address), it was unregistered, it
 /// refuses new maps (quarantined, or its teardown invalidate pending), or the GPU no longer services pageable faults.
 pub const HMM_TARGET_GONE: u32 = 2;
+/// [`nv_rs_uvm_hmm_migrated_check`]: the GPU's pageable-fault service was withdrawn because its UVM kernel channel
+/// broke (a push or copy failed or timed out: `uvm_r620::kchan_broken`) while its fault buffer is still published. The
+/// service comes back only with the GPU's next boot, which builds the channel and publishes the buffer again; until
+/// then a pageable `UVM_MIGRATE` to it fails rather than leave its pages to a fault service that is gone.
+pub const HMM_TARGET_WITHDRAWN: u32 = 3;
 
 /// HMM H4f-2: whether a pageable `UVM_MIGRATE` of `file` may still move `address` to the tree `va_space` of `gpu_id`
 /// that [`nv_rs_uvm_hmm_migrate_target`] gave, checked before each page is copied, since the ioctl's locks went
-/// meanwhile: [`HMM_TARGET_LIVE`], [`HMM_TARGET_NOT_PAGEABLE`] or [`HMM_TARGET_GONE`]. Stock holds the VA space lock
-/// across the whole migration, so its GPU VA space cannot go before the last page
+/// meanwhile: [`HMM_TARGET_LIVE`], [`HMM_TARGET_NOT_PAGEABLE`], [`HMM_TARGET_GONE`] or [`HMM_TARGET_WITHDRAWN`]. Stock
+/// holds the VA space lock across the whole migration, so its GPU VA space cannot go before the last page
 /// ([OGKM 615] `uvm_migrate.c:991-1031`).
 ///
 /// # Safety
@@ -8501,6 +8506,11 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_check(
     address: u64,
 ) -> u32 {
     if !crate::uvm_r620::gpu_hmm(gpu_id) {
+        // a published fault buffer without a ready channel: the service was withdrawn by the channel's failure, not
+        // ended with the GPU or its buffer
+        if crate::uvm_r620::published(gpu_id) && !crate::uvm_kchan::ready_gpu(gpu_id) {
+            return HMM_TARGET_WITHDRAWN;
+        }
         return HMM_TARGET_GONE;
     }
     // SAFETY: the caller holds `nv_rs_uvm_lock`.

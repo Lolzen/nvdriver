@@ -2116,10 +2116,12 @@ extern void nv_rs_uvm_hmm_migrated_prepare(void *file, u32 gpu_id, u64 va_space,
 extern u32 nv_rs_uvm_hmm_migrated_map(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address, u64 vid,
                                       bool writable, struct nv_rs_hmm_pte_slot *slot);
 /* uvm_node.rs, under nv_rs_uvm_lock: whether that tree is still live and registered and the page still pageable there,
- * before the page is copied (HMM_TARGET_LIVE, HMM_TARGET_NOT_PAGEABLE: a range owns it now, HMM_TARGET_GONE) */
+ * before the page is copied (HMM_TARGET_LIVE, HMM_TARGET_NOT_PAGEABLE: a range owns it now, HMM_TARGET_GONE,
+ * HMM_TARGET_WITHDRAWN: the GPU's pageable fault service withdrawn by its broken UVM kernel channel) */
 #define NV_RS_HMM_TARGET_LIVE 0u
 #define NV_RS_HMM_TARGET_NOT_PAGEABLE 1u
 #define NV_RS_HMM_TARGET_GONE 2u
+#define NV_RS_HMM_TARGET_WITHDRAWN 3u
 extern u32 nv_rs_uvm_hmm_migrated_check(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address);
 
 /* Under nv_rs_uvm_lock: each deferred page's VA-space file with its mm retained (uvm_va_space_mm_or_current_retain),
@@ -2339,7 +2341,8 @@ static bool nv_rs_uvm_hmm_va_evictable(void *block, u64 hmm_pfn, void *ctx)
 
 /* GPU removal evicts every device page a block holds (nv_rs_uvm_hmm_gpu_evict), except one whose address is busy. A
  * page no block holds (its VA space ended without it moving back) has no address known here, so it is not evicted
- * under the RM API node lock either: its next CPU access gets a zeroed page (nv_rs_hmm_devmem_migrate_to_ram). */
+ * under the RM API node lock either: its next CPU access fails with SIGBUS once the GPU went
+ * (nv_rs_hmm_devmem_migrate_to_ram). */
 static bool nv_rs_uvm_hmm_gpu_evictable(void *block, u64 hmm_pfn, void *ctx)
 {
     (void)ctx;
@@ -2404,11 +2407,12 @@ static void nv_rs_uvm_hmm_evict(struct nv_rs_uvm_handle *va)
 /* uvm_hmm_unregister_gpu at GPU removal (uvm_va_space_unregister_gpu for each VA space, uvm_hmm.c:322-375), from GA10x
  * end while the GPU can still copy, before its video memory and client objects go (nv_rs_uvm_vid_area_ending, under
  * the RM API node lock; also before a suspend's teardown, which loses video memory): after the GPU's HMM PTEs were
- * retired (nv_rs_uvm_hmm_gpu_unmap), every device page of the GPU goes back to system memory (a zeroed page when the
- * copy fails, as stock), the emptied roots go back, and the device is retired (nv_rs_hmm_devmem_set_dead): no
- * migration, CPU fault or root allocation uses its video memory again. A page that cannot move now (its address busy,
- * see nv_rs_uvm_hmm_page_busy, or still busy after NV_RS_UVM_HMM_EVICT_TRIES) stays, and its next CPU access gets a
- * zeroed page. Takes the device mutex, then nv_rs_uvm_lock. */
+ * retired (nv_rs_uvm_hmm_gpu_unmap), every device page of the GPU goes back to system memory (only a copied page is
+ * installed: a page whose copy keeps failing stays, where stock installs a zeroed page; stock divergence SD-114), the
+ * emptied roots go back, and the device is retired (nv_rs_hmm_devmem_set_dead): no migration, CPU fault or root
+ * allocation uses its video memory again. A page that cannot move now (its address busy, see nv_rs_uvm_hmm_page_busy,
+ * its copy failing, or still busy after NV_RS_UVM_HMM_EVICT_TRIES) stays, and its next CPU access fails with SIGBUS
+ * rather than finding zeros. Takes the device mutex, then nv_rs_uvm_lock. */
 static void nv_rs_uvm_hmm_gpu_evict(u32 gpu_id)
 {
     struct nv_rs_hmm_devmem *devmem = NULL;
@@ -2628,6 +2632,8 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
             nv_rs_rmapi_node_unlock();
             if (target == NV_RS_HMM_TARGET_GONE)
                 d->err = -ENODEV;
+            else if (target == NV_RS_HMM_TARGET_WITHDRAWN)
+                d->err = -EIO;
             goto drop;
         }
     }
@@ -3273,7 +3279,8 @@ static u32 nv_rs_uvm_errno_status(int err)
  * on the last try it is made resident on the CPU instead (or, without a device page, left). -ENOMEM: the page moved,
  * its GPU PTE could not be written. -ETIMEDOUT or -EIO: its copy timed out or failed, the page in system memory; -EIO
  * also when it moved but the GPU may still translate it through a mapping not confirmed gone.
- * NV_RS_UVM_HMM_MIGRATE_GONE: the destination tree or GPU went since the ioctl's checks, and the page did not move.
+ * NV_RS_UVM_HMM_MIGRATE_GONE: the destination tree or GPU went since the ioctl's checks, and the page did not move;
+ * -EIO also when the GPU's pageable fault service was withdrawn by its broken channel since then.
  * Takes the mmap_lock for read, with no other lock held; the caller retains the mm. */
 static int nv_rs_uvm_hmm_migrate_gpu_page(struct nv_rs_uvm_handle *handle, struct mm_struct *mm, u32 gpu_id,
                                           u64 va_space, u64 tree_gen, u64 addr, bool last_try)
@@ -3328,7 +3335,8 @@ static int nv_rs_uvm_hmm_migrate_gpu_page(struct nv_rs_uvm_handle *handle, struc
  * stops: -EINTR on a fatal signal (nobody reads its status), -EFAULT once the VA space's mm file is closing (its
  * release waits for this retainer), and NV_RS_UVM_HMM_MIGRATE_GONE while the entry gate is closing for system sleep
  * (the closer waits NV_RS_GATE_DRAIN_MS for the tasks inside): the rest of the span stays where it is, as when the
- * destination went (stock divergence SD-172). */
+ * destination went (stock divergence SD-172). -EIO once the GPU's pageable fault service was withdrawn by its broken
+ * UVM kernel channel (NV_RS_HMM_TARGET_WITHDRAWN). */
 static int nv_rs_uvm_hmm_migrate_stop(struct nv_rs_uvm_handle *handle, u32 gpu_id, u64 va_space, u64 tree_gen,
                                      u64 addr)
 {
@@ -3347,6 +3355,10 @@ static int nv_rs_uvm_hmm_migrate_stop(struct nv_rs_uvm_handle *handle, u32 gpu_i
     mutex_unlock(&nv_rs_uvm_lock);
     if (target == NV_RS_HMM_TARGET_GONE)
         return NV_RS_UVM_HMM_MIGRATE_GONE;
+    /* the GPU's pageable fault service was withdrawn by a broken channel: the pages not reached have no fault to
+     * move them, so the call fails (NV_ERR_RC_ERROR, its semaphore not released) rather than report them accepted */
+    if (target == NV_RS_HMM_TARGET_WITHDRAWN)
+        return -EIO;
     return 0;
 }
 
