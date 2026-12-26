@@ -28716,7 +28716,10 @@ mod tests {
         pool.engines[0].fault_ring.pending_replay_start = true;
         let status = u64::from(nv_rs_core::uvm::replayable_faults::MMU_INVALIDATE_STATUS);
 
-        // the invalidate FIFO never has space
+        // the invalidate FIFO never has space (the mock's own value reports some)
+        mock.with(|m| {
+            m.plain_regs.insert(status, 0);
+        });
         assert!(pool.set_fault_intr_owner(GPU, true).is_err());
         assert!(pool.gpu_fault_buffer_enabled(GPU), "the ring stays nvidia_rs's");
         assert!(pool.engines[0].fault_ring.pending_replay_start);
