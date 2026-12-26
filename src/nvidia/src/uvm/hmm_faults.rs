@@ -97,7 +97,8 @@ struct Entry {
     by_mapping: bool,
     /// The process unmapped the page's address since the driver took the page ([`DeferredPages::mapping_gone`]): a
     /// mapping a confirmation finds there now is not the one the last resolution looked at, even when both allow the
-    /// access, so it counts as changed like [`Entry::by_mapping`]. Cleared when the driver takes the page again.
+    /// access, so it counts as changed like [`Entry::by_mapping`]. Cleared when the driver takes the page again, which
+    /// then starts with a retry of its own.
     unmapped: bool,
 }
 
@@ -234,6 +235,11 @@ impl DeferredPages {
             .flatten()
             .find(|e| e.state == State::Queued)?;
         e.state = State::Resolving;
+        // unmapped while an earlier round resolved it, which ended without an answer ([`Self::requeue`]): the retry was
+        // spent under the mapping that went
+        if e.unmapped {
+            e.retried = false;
+        }
         // an unmap from here on is one the resolution may not have seen
         e.unmapped = false;
         Some((e.key, e.write))

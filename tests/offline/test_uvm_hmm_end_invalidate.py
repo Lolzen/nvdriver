@@ -388,7 +388,7 @@ enum mmu_notifier_event {
 struct mmu_notifier_range { u64 start, end; enum mmu_notifier_event event; void *owner; bool blockable; };
 struct mmu_interval_notifier { unsigned long seq; };
 struct nv_rs_hmm_notifier { struct mmu_interval_notifier mni; u64 cookie; };
-struct nv_rs_hmm_block { u32 gpu_id; u64 va_space, start, end; };
+struct nv_rs_hmm_block { u32 gpu_id; u64 va_space, start, end; bool treeless; };
 struct mutex { bool locked; };
 static struct mutex nv_rs_hmm_mutex;
 static void mutex_lock(struct mutex *m) { assert(!m->locked); m->locked = true; }
@@ -443,6 +443,9 @@ int main(void)
     assert(notify(MMU_NOTIFY_MIGRATE, &owner, true) && !gone && !retired);
     assert(notify(MMU_NOTIFY_RELEASE, NULL, true) && !gone && !retired);
     assert(!notify(MMU_NOTIFY_CLEAR, NULL, false) && !gone && !retired);
+    /* its tree went: another process's tree may have its name, so only the block's pages are retired */
+    block.treeless = true;
+    assert(notify(MMU_NOTIFY_UNMAP, NULL, true) && !gone && retired == 1);
     assert(!nv_rs_hmm_mutex.locked);
     return 0;
 }

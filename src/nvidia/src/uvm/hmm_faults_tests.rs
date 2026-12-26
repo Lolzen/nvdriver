@@ -637,6 +637,35 @@ fn a_failure_is_not_confirmed_under_a_mapping_that_replaced_an_allowing_one() {
     }
 }
 
+/// The mapping goes while the page is being resolved, and the resolution ends without an answer: the next one starts
+/// with the new mapping's retry. Without an unmap a page queued again keeps the retry it spent.
+#[test]
+fn a_page_queued_again_after_an_unmap_has_the_new_mappings_retry() {
+    let requeues: [fn(&mut DeferredPages); 2] = [|d| d.requeue(K), |d| d.requeue_resolving()];
+    for requeue in requeues {
+        for unmapped in [true, false] {
+            let mut d = DeferredPages::EMPTY;
+            assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+            assert_eq!(d.next_queued(), Some((K, false)));
+            d.resolved(K, false, false);
+            assert!(!d.recheck(K, true), "the first mapping's retry");
+            assert_eq!(d.next_queued(), Some((K, false)));
+            if unmapped {
+                d.mapping_gone(K.gpu, K.va_space, K.page, K.page + 0x1000);
+            }
+            requeue(&mut d);
+            assert_eq!(d.next_queued(), Some((K, false)));
+            d.resolved(K, false, false);
+            if unmapped {
+                assert!(!d.recheck(K, true), "the new mapping's retry");
+                assert_eq!(d.next_queued(), Some((K, false)));
+                d.resolved(K, false, false);
+            }
+            assert!(d.recheck(K, true), "an unchanged failure stops");
+        }
+    }
+}
+
 /// An unmap changes only the pages it covers, in its own GPU VA space, and with no mapping there afterwards the
 /// failure is confirmed.
 #[test]

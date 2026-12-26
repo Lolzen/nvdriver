@@ -1282,6 +1282,10 @@ struct nv_rs_hmm_block {
     /* the tree lost its video memory before its GPU's DMA was confirmed stopped: its pages are held until
      * nv_rs_uvm_hmm_gpu_quiesced */
     bool lost;
+    /* the tree went or lost its video memory: another file's tree may have its name (the root address) since, so an
+     * unmap in this block's mm says nothing about the pages deferred under it (nv_rs_uvm_hmm_vma_unmapped), until the
+     * fault worker finds the block again for a tree of its own file (nv_rs_uvm_hmm_block). Under nv_rs_hmm_lock. */
+    bool treeless;
     /* nv_rs_uvm_hmm_blocks_free moved the block to the orphans while its notifier is being removed: a scan may drop
      * its pages but not free it (retire_link is that release's own list) */
     bool retiring;
@@ -1549,12 +1553,13 @@ void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end)
 
 /* The process unmapped [start, end) (hmm_adapter.c, before the block's pages there are retired): a page of the block
  * whose resolution failed is not confirmed as failed under the mapping that takes the address next
- * (nv_rs_uvm_hmm_mapping_gone). Under nv_rs_hmm_lock. */
+ * (nv_rs_uvm_hmm_mapping_gone). Not for a block whose tree went: its name may be another process's tree. Under
+ * nv_rs_hmm_lock. */
 void nv_rs_uvm_hmm_vma_unmapped(u64 cookie, u64 start, u64 end)
 {
     struct nv_rs_hmm_block *block = (struct nv_rs_hmm_block *)(uintptr_t)cookie;
 
-    if (block)
+    if (block && !block->treeless)
         nv_rs_uvm_hmm_mapping_gone(block->gpu_id, block->va_space, max(start, block->start), min(end, block->end));
 }
 
@@ -1771,6 +1776,7 @@ static void nv_rs_uvm_hmm_orphan_free(struct nv_rs_hmm_block *block)
             nv_rs_uvm_hmm_page_drop(block, i);
     }
     block->lost = false;
+    block->treeless = true;
     if (block->retiring)
         return;
     list_del(&block->link);
@@ -1809,6 +1815,7 @@ void nv_rs_uvm_hmm_tree_gone(u32 gpu_id, u64 va_space)
                     nv_rs_uvm_hmm_page_drop(block, i);
             }
             block->kept = false;
+            block->treeless = true;
         }
     }
     /* and the pages the closed files' blocks still held for it */
@@ -1835,6 +1842,7 @@ static void nv_rs_uvm_hmm_block_lost(struct nv_rs_hmm_block *block)
     }
     block->kept = false;
     block->lost = true;
+    block->treeless = true;
 }
 
 void nv_rs_uvm_hmm_tree_lost(u32 gpu_id, u64 va_space)
@@ -2051,6 +2059,7 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
         if (block->gpu_id != gpu_id || block->va_space != va_space)
             continue;
         if (addr >= block->start && addr < block->end) {
+            block->treeless = false;
             found = block;
             break;
         }
