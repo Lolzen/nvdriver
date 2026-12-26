@@ -3397,10 +3397,12 @@ static int nv_rs_uvm_hmm_migrate_gpu_range(struct nv_rs_uvm_handle *handle, stru
  * pageable migrations are off (uvm_migrate.c:992-995; nvidia_rs's pageable.migrations_enabled is uvm_hmm_migration).
  * A GPU destination with migration on (H4f-2) moves the pages to that GPU and maps them in the page tree `va_space`
  * of gpu_id (have_target, read under nv_rs_uvm_lock: nv_rs_uvm_hmm_migrate_target), after the VMA checks of the whole
- * range (nv_rs_uvm_hmm_migrate_gpu_range). Without a target (the tree went, or the GPU services no pageable faults)
- * its VMAs get the same checks, without a page populated, and its pages move at their first GPU fault (stock
- * divergence SD-172, which also lists what may change between the checks and this, and that the semaphore then
- * signals the accepted request, not GPU residency). HMM migration is synchronous (uvm_hmm.c:3316-3318), so the
+ * range (nv_rs_uvm_hmm_migrate_gpu_range). A target whose GPU's fault service a broken channel withdrew is a target
+ * all the same: its first check fails the call, and a withdrawal after the last page's check is caught by one more
+ * check before the release. Without a target (the tree went, or the GPU's pageable fault service ended with the GPU
+ * or its buffer) its VMAs get the same checks, without a page populated, and its pages move at their first GPU fault
+ * (stock divergence SD-172, which also lists what may change between the checks and this, and that the semaphore
+ * then signals the accepted request, not GPU residency). HMM migration is synchronous (uvm_hmm.c:3316-3318), so the
  * semaphore of an asynchronous one is released after it, if it went well (uvm_migrate.c:1024-1031), and only in the
  * pool allocation the ioctl checked (sema_serial, read before its locks went): a pool freed since gives
  * NV_ERR_INVALID_ADDRESS, also when another one took its place. The status replaces the one the ioctl wrote. */
@@ -3410,6 +3412,7 @@ static int nv_rs_uvm_hmm_migrate_api(struct nv_rs_uvm_handle *handle, u8 *buf, s
     struct mm_struct *mm;
     u64 base, length, sema;
     u32 flags, payload, st;
+    bool to_target = to_gpu && nv_rs_uvm_hmm_migration && have_target;
     int err;
 
     if (size < NV_RS_UVM_MIGRATE_PARAMS_SIZE)
@@ -3444,9 +3447,17 @@ static int nv_rs_uvm_hmm_migrate_api(struct nv_rs_uvm_handle *handle, u8 *buf, s
     }
     st = nv_rs_uvm_errno_status(err);
     /* UVM_MIGRATE_FLAG_ASYNC is bit 0 */
-    if (st == 0 && (flags & 1) && sema) {
+    if (st == 0 && (to_target || ((flags & 1) && sema))) {
         mutex_lock(&nv_rs_uvm_lock);
-        st = nv_rs_uvm_file_semaphore_release(handle->state, sema, payload, sema_serial);
+        /* the pages not moved (a span the destination left, a page made resident on the CPU at its last try, or none
+         * reached at all) rely on the destination GPU's fault service: checked once more under the lock the release
+         * runs under, so a service a broken channel withdrew after the last page's check fails the call
+         * (NV_ERR_RC_ERROR, no release) instead of reporting the request accepted */
+        if (to_target && nv_rs_uvm_hmm_migrated_check(handle->state, gpu_id, va_space, tree_gen, base & PAGE_MASK) ==
+                             NV_RS_HMM_TARGET_WITHDRAWN)
+            st = nv_rs_uvm_errno_status(-EIO);
+        else if ((flags & 1) && sema)
+            st = nv_rs_uvm_file_semaphore_release(handle->state, sema, payload, sema_serial);
         mutex_unlock(&nv_rs_uvm_lock);
     }
     memcpy(buf + NV_RS_UVM_MIGRATE_STATUS, &st, sizeof(st));

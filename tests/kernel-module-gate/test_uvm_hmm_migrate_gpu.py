@@ -347,6 +347,7 @@ int main(void)
     CHECK(migrate(3, 7) == 0x00u, "the status is not NV_OK");
     CHECK(m_copies == 3 && m_commits == 3 && m_maps == 3, "not every page was copied, moved and mapped");
     CHECK(m_released == 1 && !m_resident, "the semaphore was not released once, or a page went to the CPU");
+    CHECK(m_stop_checks == 4, "not one check per page and one before the release");
 
     reset("a PTE that could not be written fails the call with NV_ERR_NO_MEMORY");
     m_map_res = NV_RS_HMM_NO_PTE;
@@ -381,6 +382,22 @@ int main(void)
     m_withdrawn_at_stop = 2;
     CHECK(migrate(4, 7) == 0x60u, "the status is not NV_ERR_RC_ERROR");
     CHECK(m_commits == 1 && !m_resident && !m_released, "the span went on, or the semaphore was released");
+
+    reset("a destination whose fault service was withdrawn before the call fails it at the first check");
+    m_withdrawn_at_stop = 1;
+    CHECK(migrate(3, 7) == 0x60u, "the status is not NV_ERR_RC_ERROR");
+    CHECK(!m_copies && !m_resident && !m_released, "a page moved, or the semaphore was released");
+
+    reset("a fault service withdrawn after the last page's check fails the call before the release");
+    m_withdrawn_at_stop = 4;
+    CHECK(migrate(3, 7) == 0x60u, "the status is not NV_ERR_RC_ERROR");
+    CHECK(m_commits == 3 && m_maps == 3 && !m_released, "the pages did not move, or the semaphore was released");
+
+    reset("a last page left on the CPU, then the service withdrawn, fails the call before the release");
+    m_rm_busy_tries = 1000;
+    m_withdrawn_at_stop = NV_RS_UVM_HMM_MIGRATE_TRIES + 1;
+    CHECK(migrate(1, 7) == 0x60u, "the status is not NV_ERR_RC_ERROR");
+    CHECK(m_resident == 1 && !m_copies && !m_released, "the page did not go to the CPU, or the release ran");
 
     reset("a page whose RM API lock stays busy is made resident on the CPU at its last try");
     m_rm_busy_tries = 1000;

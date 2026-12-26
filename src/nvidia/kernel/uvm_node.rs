@@ -8508,12 +8508,11 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_check(
     address: u64,
 ) -> u32 {
     if !crate::uvm_r620::gpu_hmm(gpu_id) {
-        // a published fault buffer without a ready channel: the service was withdrawn by the channel's failure, not
-        // ended with the GPU or its buffer
-        if crate::uvm_r620::published(gpu_id) && !crate::uvm_kchan::ready_gpu(gpu_id) {
-            return HMM_TARGET_WITHDRAWN;
-        }
-        return HMM_TARGET_GONE;
+        return if hmm_withdrawn(gpu_id) {
+            HMM_TARGET_WITHDRAWN
+        } else {
+            HMM_TARGET_GONE
+        };
     }
     // SAFETY: the caller holds `nv_rs_uvm_lock`.
     match unsafe { hmm_migrated_lookup(file, gpu_id, va_space, generation, address & !0xfff) } {
@@ -9037,11 +9036,22 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
 /// until it has taken it.
 static mut HMM_MIGRATE_TARGET: Option<(usize, u32, u64, u64)> = None;
 
+/// Whether GPU `gpu_id`'s pageable-fault service was withdrawn by its broken UVM kernel channel: its fault buffer is
+/// still published, but the channel is not ready ([`HMM_TARGET_WITHDRAWN`]), rather than ended with the GPU or its
+/// buffer.
+#[cfg(not(nv_rs_edu_guest))]
+fn hmm_withdrawn(gpu_id: u32) -> bool {
+    !crate::uvm_r620::gpu_hmm(gpu_id) && crate::uvm_r620::published(gpu_id) && !crate::uvm_kchan::ready_gpu(gpu_id)
+}
+
 /// The GPU and page-tree key of the GPU VA space `token` of the file at `owner`, if its tree is live, takes new maps
 /// (as [`hmm_migrated_tree`] checks before each page) and its GPU services pageable faults: the pages then move to
 /// that GPU and are mapped in that tree, as stock makes a GPU
 /// destination resident and maps it there (`UVM_MIGRATE_MODE_MAKE_RESIDENT_AND_MAP`, [OGKM 615]
-/// `uvm_migrate.c:651` and `:669`). `None` leaves them where they are (H4f-1).
+/// `uvm_migrate.c:651` and `:669`). A GPU whose service a broken channel withdrew ([`hmm_withdrawn`]) is a target too,
+/// not a missing one: the C side's first check of it ([`nv_rs_uvm_hmm_migrated_check`]) fails the call with
+/// `NV_ERR_RC_ERROR` and no semaphore release, where a missing target would report the request accepted for a fault
+/// service that is gone. `None` leaves the pages where they are (H4f-1).
 ///
 /// # Safety
 /// The caller holds `nv_rs_uvm_lock`.
@@ -9052,7 +9062,11 @@ unsafe fn hmm_migrate_tree(owner: usize, token: u64) -> Option<(u32, u64, u64)> 
     trees
         .iter()
         .find(|t| t.active && !t.vid_lost && t.token == token && t.owner == owner)
-        .filter(|t| t.hold.takes_new_mappings() && !t.is_quarantined() && crate::uvm_r620::gpu_hmm(t.gpu_id))
+        .filter(|t| {
+            t.hold.takes_new_mappings()
+                && !t.is_quarantined()
+                && (crate::uvm_r620::gpu_hmm(t.gpu_id) || hmm_withdrawn(t.gpu_id))
+        })
         .map(|t| (t.gpu_id, t.va_space_key(), t.generation))
 }
 
@@ -9064,8 +9078,9 @@ unsafe fn hmm_migrate_tree(_owner: usize, _token: u64) -> Option<(u32, u64, u64)
 /// HMM H4f-2: the destination of the pageable `UVM_MIGRATE` that [`nv_rs_uvm_file_ioctl`] just deferred for `file` with
 /// `PAGEABLE_MIGRATE_GPU`: the GPU in `gpu_id`, in `va_space` the key of the page tree its pages are mapped in, and in
 /// `generation` that tree's creation generation, which names it among trees that get the same key later.
-/// Taken once. False when that call found no such tree (it went, or its GPU services no pageable faults) or deferred
-/// nothing for `file`: the pages then stay where they are.
+/// Taken once. False when that call found no such tree (it went, or its GPU's pageable fault service ended with the
+/// GPU or its buffer) or deferred nothing for `file`: the pages then stay where they are. A GPU whose service a broken
+/// channel withdrew is given ([`hmm_migrate_tree`]), so the call fails at its first check.
 ///
 /// # Safety
 /// The caller holds `nv_rs_uvm_lock`, and has held it since that call returned; the out pointers are writable.

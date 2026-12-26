@@ -1197,8 +1197,8 @@ a new entry starts at SD-26.
   TLB invalidate is confirmed or its DMA is confirmed stopped (`nv_rs_uvm_hmm_invalidate`). The eviction holds
   `nv_rs_uvm_lock`, and at GPU removal the RM API node lock, which that confirmation (`nv_rs_uvm_hmm_gpu_quiesced`)
   needs. Stock has no such page: it unmaps under its own locks and never keeps a translation it could not retire.
-- **Stock's likely reason:** the data of a device page exists only in that GPU's memory, and a zeroed page lets the
-  device-private pages go so that the GPU can be unregistered. Here a page left on a retired range holds its video
+- **Stock's likely reason:** Guess: the data of a device page exists only in that GPU's memory, and a zeroed page lets
+  the device-private pages go so that the GPU can be unregistered. Here a page left on a retired range holds its video
   memory root until its mapping goes, which the retired range already allows; an explicit fault is chosen over zeros
   that a process would read as its data.
 - **Suspect it when:** after a GPU fault, a copy failure or a TLB invalidate failure with HMM migration on
@@ -1276,7 +1276,12 @@ a new entry starts at SD-26.
      the service withdrawn so, before its next page or under the locks before a copy (`HMM_TARGET_WITHDRAWN` from
      `nv_rs_uvm_hmm_migrated_check`: the fault buffer still published, the channel not ready), ends with
      `NV_ERR_RC_ERROR` as well and does not release its semaphore: its pages not reached have no fault service left
-     to move them, so the call does not report them as accepted. The CPU fallback covers more pages than stock's:
+     to move them, so the call does not report them as accepted. That holds wherever the withdrawal is seen: a call
+     whose destination GPU's service was withdrawn before the ioctl took its target still gets that GPU as its
+     target (`hmm_migrate_tree` tells a withdrawn service from a missing target, which reports `NV_OK`) and fails at
+     its first check, and a withdrawal after the last page's check is caught by one more check under the lock the
+     semaphore release runs under, also when the last page was made resident on the CPU at its last try. The CPU
+     fallback covers more pages than stock's:
      - a page that `uvm_hmm_must_use_sysmem` keeps in system memory (not anonymous, for example a readable
        file-backed mapping; COW-shared after `fork()`; `VM_IO`, `VM_PFNMAP`, `VM_MIXEDMAP`, hugetlb or DAX), as
        stock's;
