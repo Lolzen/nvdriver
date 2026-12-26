@@ -1873,13 +1873,16 @@ fn gp10x_class_lists_match_stock_attach() {
         let [boot, device_id, cmd, selector] = words[..4] else {
             panic!("{line}");
         };
-        // The ECC counter classes are not the stock ones: see `class_db::listed_ecc_class`.
+        // The ECC counter classes are not all the stock ones: see `class_db::listed_ecc_class`. A GP102 keeps
+        // stock's 0xc0e1, the class that stock's NVML takes where it is listed, and no class that cannot be made.
+        let gp102 = boot >> 20 == 0x132;
         let expected: Vec<u32> = words[4..]
             .iter()
             .filter_map(|&class| match class {
+                0xa0e0 | 0xa0e1 if gp102 => None,
                 0xa0e0 => Some(0xc3e0),
                 0xa0e1 => Some(0xc3e1),
-                0xc0e1 => None,
+                0xc0e1 if !gp102 => None,
                 other => Some(other),
             })
             .collect();
@@ -1943,7 +1946,7 @@ fn gp10x_class_lists_match_stock_attach() {
                     matches!(class, 0xc3e0 | 0xc3e1 | 0xc0e0 | 0xc0e1 | 0xa0e0 | 0xa0e1)
                 })
                 .collect();
-            assert_eq!(ecc.len(), 2, "{boot:#x}");
+            assert_eq!(ecc.len(), if gp102 { 1 } else { 2 }, "{boot:#x}");
             for class in ecc {
                 let status = alloc(&mut node, &who, subdevice, class, &[]).0;
                 assert_eq!(status, 0, "{boot:#x} {class:#x}");
@@ -7258,6 +7261,44 @@ fn ctrl_ext_rea_handlers_match_580_oracle() {
     assert_eq!(ctrl_ext::dispatch(0xDEAD_BEEF, &mut []), None);
 }
 
+/// 0x20800a01 / 0x20800a4b / 0x20800af0 reach `ctrl_ext` only from nvdriver's in-kernel callers (user callers are
+/// refused before, as stock: `server_tests::display_internal_controls_are_refused_to_callers_outside_rm_as_stock`).
+/// The answer is the physical handlers' one for a GPU without a display object (`gpu+0x1f70 == 0`, headless GV100):
+/// `_nv057596rm` / `_nv057595rm` / `_nv057993rm` return 0x56 and write nothing (stock divergence SD-245).
+#[test]
+fn ctrl_ext_display_internal_controls_are_headless_not_supported() {
+    use super::ctrl_ext;
+    for (cmd, size) in [
+        (ctrl_ext::CMD_INTERNAL_DISP_0A01, 36),
+        (ctrl_ext::CMD_INTERNAL_DISP_0A4B, 4),
+        (ctrl_ext::CMD_INTERNAL_DISP_0AF0, 0),
+    ] {
+        let mut params = std::vec![0xa5u8; size];
+        assert_eq!(
+            ctrl_ext::dispatch(cmd, &mut params),
+            Some(status::NOT_SUPPORTED),
+            "{cmd:#x}"
+        );
+        assert!(
+            params.iter().all(|&b| b == 0xa5),
+            "{cmd:#x}: nothing written"
+        );
+    }
+}
+
+/// 0x20800a45 reaches `ctrl_ext` only from nvdriver's in-kernel callers (user callers are refused before, as stock:
+/// `server_tests::pfm_dependency_check_is_refused_to_callers_outside_rm_as_stock`). The answer is `_nv058104rm`'s
+/// on GV100, whose Perf object has no Virtual P-state 1.0 container (`perf+0x1ff8 == 0`): INVALID_STATE (stock
+/// divergence SD-246).
+#[test]
+fn ctrl_ext_pfm_dependency_check_is_the_gv100_invalid_state() {
+    use super::ctrl_ext;
+    assert_eq!(
+        ctrl_ext::dispatch(ctrl_ext::CMD_INTERNAL_PERF_CHECK_1FF8, &mut []),
+        Some(status::INVALID_STATE)
+    );
+}
+
 include!("dma_caps_vectors.rs");
 
 /// `0x0080180d` (`_nv022162rm`): the cap byte follows the chip index. The vectors are the 580
@@ -10318,6 +10359,32 @@ fn failsafe_unknown_temperature_and_gp100_default_clocks_match_issue_141() {
         status::NOT_SUPPORTED
     );
     assert_eq!(nvml_ctrl::thermal_channel_status(42, &mut tchs), status::OK);
+    // The memory channel through the dispatch. A GV100 reports its own reading, and without one
+    // the channel leaves the reply's mask. A GP100 has no such channel, and a chip without a decoded
+    // VBIOS table reports the GPU temperature there. Neither looks at the GV100's reading.
+    const GV100: (u32, u32) = (0x1400_00a1, 0x1db4_10de);
+    const GP100: (u32, u32) = (0x1300_00a1, 0x15f8_10de);
+    const GP104: (u32, u32) = (0x1340_00a1, 0x1b80_10de);
+    for ((boot0, pci), reading, memory) in [
+        (GV100, None, None),
+        (GV100, Some(48), Some(48)),
+        (GV100, Some(40), Some(40)),
+        (GP100, Some(48), None),
+        (GP104, Some(48), Some(42)),
+    ] {
+        let mut gpu = Gp100Subdevice::with_chip(boot0, pci);
+        gpu.facts().temp_celsius = 42;
+        gpu.facts().hbm_celsius = reading;
+        let mut reply = std::vec![0u8; 1832];
+        reply[4..8].copy_from_slice(&0x1000_0001u32.to_le_bytes());
+        assert_eq!(gpu.control(0x2080_853b, &mut reply), 0);
+        let channel = |at: usize| (word(&reply, at), word(&reply, at + 4) >> 8);
+        let mask = 1 | u32::from(memory.is_some()) << 28;
+        assert_eq!(word(&reply, 4), mask, "{boot0:#x}");
+        assert_eq!(channel(0x28), (1, 42), "{boot0:#x}");
+        let expected = memory.map_or((0, 0), |celsius| (1, celsius));
+        assert_eq!(channel(0x648), expected, "{boot0:#x}");
+    }
 
     // 3. thermal_system_execute_v2 leaves temp-read opcode unexecuted when temp_celsius == 0,
     //    and succeeds once a valid live reading arrives.
@@ -10648,6 +10715,36 @@ fn clock_event_reasons_are_those_of_the_runtime_worker() {
         let mut expected = idle.clone();
         expected[0x4c] = reasons as u8;
         assert_eq!(reply(reasons), (0, expected));
+    }
+}
+
+/// The reply of `0x2080a081` has the power capping time in ns, as a `u64`, for policy 0 (power) at
+/// `+0x68`, where NVML 580.178.04 reads it (`0xda2d0`). The other policies have no time. Stock's
+/// times from `+0x1c` on are the time below each reference point, not one for each reason, so they
+/// stay 0.
+#[test]
+fn clock_event_counters_have_the_power_capping_time() {
+    let ns: u64 = 0x0000_0012_3456_789a;
+    let mut params = std::vec![0u8; 1872];
+    params[0xc] = 0x3f;
+    let (st, reply) = subdevice_control_with(
+        0x1400_00a1,
+        0x1db5,
+        |facts| facts.power_cap_time_ns = ns,
+        CMD_PERF_GET_CLOCKS_THROTTLE_REASONS_COUNTERS,
+        params,
+    );
+    assert_eq!(st, 0);
+    let time = |at: usize| u64::from(word(&reply, at)) | u64::from(word(&reply, at + 4)) << 32;
+    for bit in 0..6 {
+        assert_eq!(time(0x1c + 8 * bit), 0, "reference point {bit}");
+    }
+    for policy in 0..7 {
+        assert_eq!(
+            time(0x68 + 0x38 * policy),
+            if policy == 0 { ns } else { 0 },
+            "policy {policy}"
+        );
     }
 }
 
@@ -15674,12 +15771,26 @@ fn gtx_1080_ti_name_strings_match_stock() {
     assert!(short[8..].iter().all(|&b| b == 0));
 }
 
+/// The answer to each index of R580's `NV2080_CTRL_CMD_GR_GET_INFO`, asked in one list.
+fn gr_info_r580(arch: [u32; 3], fs: &GrFloorsweeping) -> [u32; 0x3a] {
+    let mut params = [0u8; 16];
+    params[0] = 0x3a;
+    params[8..16].copy_from_slice(&0x1000u64.to_le_bytes());
+    let mut nested = [0u8; 8 * 0x3a];
+    for i in 0..0x3a {
+        nested[8 * i] = i as u8;
+    }
+    assert_eq!(
+        crate::rmapi::gpu::gr_info_for_arch(arch, fs, &params, &mut nested),
+        status::OK
+    );
+    core::array::from_fn(|i| word(&nested, 8 * i + 4))
+}
+
 /// All 58 R580 indices as stock 580.178.04 returns them on a GTX 850M
 /// (GM107, `10de:1391` / `1043:178d`; one GPC with five TPCs).
 #[test]
 fn gr_info_matches_stock_gtx_850m() {
-    use crate::rmapi::gpu::gr_info_for_arch;
-
     #[rustfmt::skip]
     const STOCK: [u32; 0x3a] = [
         0x1, 0x0, 0x0, 0x200, 0x0, 0x10, 0x0, 0x1,
@@ -15696,21 +15807,32 @@ fn gr_info_matches_stock_gtx_850m() {
         gpc_mask: 0x1,
         tpc_masks: [0x1f, 0, 0, 0, 0, 0, 0, 0],
     };
-    let mut params = [0u8; 16];
-    params[0..4].copy_from_slice(&(STOCK.len() as u32).to_le_bytes());
-    params[8..16].copy_from_slice(&0x1000u64.to_le_bytes());
-    let mut nested = [0u8; 8 * 0x3a];
-    for (i, entry) in nested.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-        entry[..4].copy_from_slice(&(i as u32).to_le_bytes());
-    }
-    assert_eq!(
-        gr_info_for_arch([0x110, 7, 0xa2], &fs, &params, &mut nested),
-        status::OK
-    );
-    let got: [u32; 0x3a] = core::array::from_fn(|i| {
-        u32::from_le_bytes(nested[8 * i + 4..8 * i + 8].try_into().unwrap())
-    });
-    assert_eq!(got, STOCK);
+    assert_eq!(gr_info_r580([0x110, 7, 0xa2], &fs), STOCK);
+}
+
+/// Stock 580.178.04 on two Tesla P100-PCIE-16GB (`10de:15f8`), every index asked alone. Index 0 is stock's 1,
+/// where nvdriver answers 8 (stock divergence SD-209).
+#[test]
+fn gr_info_matches_stock_tesla_p100() {
+    #[rustfmt::skip]
+    const STOCK: [u32; 0x3a] = [
+        0x1, 0x0, 0x0, 0x200, 0x0, 0x10, 0x0, 0x6,
+        0x1c, 0x1c, 0x0, 0x0, 0x600, 0x80, 0x20, 0xa0,
+        0xa0, 0x20, 0x20, 0x0, 0x6, 0x8, 0x4, 0x5,
+        0x1, 0x4, 0x1, 0x10, 0x2, 0xe00, 0x3, 0x8,
+        0x1, 0x0, 0x0, 0x0, 0x0, 0x10, 0x0, 0x0,
+        0x0, 0x0, 0x8, 0x0, 0x2, 0x2, 0x2, 0x0,
+        0x0, 0x0, 0x0, 0x0, 0xf, 0x1, 0x0, 0x0,
+        0x0, 0x0,
+    ];
+
+    let fs = GrFloorsweeping {
+        gpc_mask: 0x3f,
+        tpc_masks: [0x1f, 0x1f, 0x1f, 0x1f, 0x0f, 0x0f, 0, 0],
+    };
+    let got = gr_info_r580([0x130, 0, 0xa1], &fs);
+    assert_eq!(got[0], 8);
+    assert_eq!(got[1..], STOCK[1..]);
 }
 
 /// The GPU core count (index 0x1d, what `nvmlDeviceGetNumGpuCores` reads) and the tensor core count (0x23).
@@ -15890,6 +16012,52 @@ fn gr_info_unit_limits_follow_the_chip() {
         [0, 1, 2].map(|i| word(&nested, 8 * i + 4))
     });
     assert_eq!(got, CHIPS.map(|(_, expected)| expected));
+}
+
+/// The unit and subcontext limits of each Pascal chip group, as stock 580.178.04 has them: GP102 run offline, GP100 and
+/// GP107/GP108 from stock's unit tables. GM107 (the GTX 850M above) and GV100 keep their values.
+#[test]
+fn gr_info_pascal_limits_follow_the_chip_group() {
+    use crate::rmapi::gpu::gr_info_for_arch;
+
+    #[rustfmt::skip]
+    const INDEXES: [u8; 15] = [0x14, 0x15, 0x17, 0x19, 0x1b, 0x1c, 0x1e, 0x1f, 0x20, 0x25, 0x28, 0x2b, 0x2c, 0x2d, 0x2e];
+    #[rustfmt::skip]
+    const GP100: [u32; 15] = [6, 8, 5, 4, 16, 2, 3, 8, 1, 16, 0, 0, 2, 2, 2];
+    #[rustfmt::skip]
+    const GP102: [u32; 15] = [6, 6, 5, 4, 6, 3, 2, 2, 1, 12, 0, 0, 2, 2, 2];
+    #[rustfmt::skip]
+    const GP107: [u32; 15] = [2, 2, 3, 4, 2, 1, 3, 2, 1, 4, 0, 0, 2, 2, 2];
+    #[rustfmt::skip]
+    const CHIPS: [([u32; 3], [u32; 15]); 8] = [
+        ([0x110, 7, 0xa2], [1, 2, 5, 4, 2, 2, 3, 1, 1, 2, 0, 0, 1, 1, 1]),
+        ([0x130, 0, 0xa1], GP100),
+        ([0x130, 2, 0xa1], GP102),
+        ([0x130, 4, 0xa1], GP102),
+        ([0x130, 6, 0xa1], GP102),
+        ([0x130, 7, 0xa1], GP107),
+        ([0x130, 8, 0xa1], GP107),
+        ([0x140, 0, 0xa1], [6, 8, 7, 8, 16, 3, 3, 8, 2, 16, 2, 2, 64, 2, 64]),
+    ];
+    let fs = GrFloorsweeping {
+        gpc_mask: 0x1,
+        tpc_masks: [0x1, 0, 0, 0, 0, 0, 0, 0],
+    };
+    for (arch, expected) in CHIPS {
+        let mut params = [0u8; 16];
+        params[0] = INDEXES.len() as u8;
+        params[8..16].copy_from_slice(&0x1000u64.to_le_bytes());
+        let mut nested = [0u8; 8 * INDEXES.len()];
+        for (i, index) in INDEXES.into_iter().enumerate() {
+            nested[8 * i] = index;
+        }
+        assert_eq!(
+            gr_info_for_arch(arch, &fs, &params, &mut nested),
+            status::OK
+        );
+        let got: [u32; 15] = core::array::from_fn(|i| word(&nested, 8 * i + 4));
+        assert_eq!(got, expected, "{arch:x?}");
+    }
 }
 
 #[test]
@@ -18788,9 +18956,13 @@ impl Gp100Subdevice {
 
     /// Runs one subdevice control; returns its RM status.
     fn control(&mut self, cmd: u32, params: &mut Vec<u8>) -> u32 {
+        self.control_on(self.subdevice, cmd, params)
+    }
+
+    fn control_on(&mut self, object: u32, cmd: u32, params: &mut Vec<u8>) -> u32 {
         let mut request = [0u8; 0x20];
         request[0..4].copy_from_slice(&self.client.to_le_bytes());
-        request[4..8].copy_from_slice(&self.subdevice.to_le_bytes());
+        request[4..8].copy_from_slice(&object.to_le_bytes());
         request[8..12].copy_from_slice(&cmd.to_le_bytes());
         request[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
         request[24..28].copy_from_slice(&(params.len() as u32).to_le_bytes());
@@ -39459,9 +39631,10 @@ fn c0e1_geometry_and_active_mask_agree_when_fb_geo_lacks_subp_mask() {
     }
 }
 
-/// Pascal GPUs but GP100 and GP104 list `0xc3e0` and `0xc3e1` (SD-117), and nvidia-smi then asks `0xc3e00101`,
-/// `0xc3e10101`, `0x2080b400` and `0x2080b402` (seen on a Tesla P40). Only the FBPA counters are read there, so no reply
-/// may call the count of another unit valid. A GV100 answers as before, also with zeros that nobody read (SD-148).
+/// GP106, GP107 and GP108 list `0xc3e0` and `0xc3e1` (SD-117), and nvidia-smi then asks `0xc3e00101`,
+/// `0xc3e10101`, `0x2080b400` and `0x2080b402` (seen on a Tesla P40 when it had the same list). Only the FBPA
+/// counters are read on Pascal, so no reply may call the count of another unit valid. A GV100 answers as before, also
+/// with zeros that nobody read (SD-148).
 #[test]
 fn pascal_ecc_replies_have_no_count_that_nobody_read() {
     use crate::rmapi::nvml_ctrl::ECC_UNIT_DRAM as DRAM;
@@ -39497,11 +39670,11 @@ fn pascal_ecc_replies_have_no_count_that_nobody_read() {
             .filter(|class| matches!(class, 0xa0e0 | 0xa0e1 | 0xc0e0 | 0xc0e1 | 0xc3e0 | 0xc3e1))
             .collect();
         ecc.sort_unstable();
-        // A GP100 lists the classes of a GP104. The pair can still be made there.
-        let listed: &[u32] = if boot0 == 0x1300_00a1 {
-            &[0xa0e0, 0xa0e1, 0xc0e1]
-        } else {
-            &[0xc3e0, 0xc3e1]
+        // A GP100 lists the classes of a GP104, a GP102 only 0xc0e1 of them. The GV100 pair can still be made there.
+        let listed: &[u32] = match boot0 {
+            0x1300_00a1 => &[0xa0e0, 0xa0e1, 0xc0e1],
+            0x1320_00a1 => &[0xc0e1],
+            _ => &[0xc3e0, 0xc3e1],
         };
         assert_eq!(ecc, listed, "{boot0:#x}");
 
@@ -39696,5 +39869,40 @@ fn fabric_probe_info_writes_only_the_state() {
         let mut expected = std::vec![0xa5u8; size];
         expected[0] = 0;
         assert_eq!(params, expected, "{abi:?} {size}");
+    }
+}
+
+/// `0x208f1105` on the diag object: stock's two answers (`_nv022589rm`, run offline: result 2 or 3, second word 0)
+/// where the InfoROM read decided on Pascal or GV100, and the fixed refusal everywhere else.
+#[test]
+fn inforom_checksum_validation_answers_only_what_the_read_decided() {
+    let leak = |checksums_ok| {
+        let mut ir = *gp100_test_inforom();
+        ir.checksums_ok = checksums_ok;
+        &*Box::leak(Box::new(ir))
+    };
+    // A Tesla P4, a V100, a GM107 and a GA102.
+    for (boot0, pci, read) in [
+        (0x1340_00a1, 0x1bb3_10de, true),
+        (0x1400_00a1, 0x1db5_10de, true),
+        (0x1170_00a2, 0x1380_10de, false),
+        (0x1720_00a1, 0x2204_10de, false),
+    ] {
+        let mut sub = Gp100Subdevice::with_chip(boot0, pci);
+        let parent = sub.subdevice;
+        let (rc, diag) = alloc(&mut sub.node, &sub.who, parent, CLASS_SUBDEVICE_DIAG, &[]);
+        assert_eq!(rc, 0, "{pci:#x}");
+        for (ok, result) in [(Some(true), 2), (Some(false), 3), (None, 0)] {
+            sub.facts().gp100_inforom = Some(leak(ok));
+            let mut params = std::vec![0xaau8; 8];
+            let rc = sub.control_on(diag, 0x208f_1105, &mut params);
+            let want = match ok {
+                Some(_) if read => (0, std::vec![result, 0, 0, 0, 0, 0, 0, 0]),
+                _ => (0x56, std::vec![0xaa; 8]),
+            };
+            assert_eq!((rc, params), want, "{pci:#x} {ok:?}");
+            let short = sub.control_on(diag, 0x208f_1105, &mut std::vec![0; 4]);
+            assert_ne!(short, 0, "{pci:#x} {ok:?}");
+        }
     }
 }
