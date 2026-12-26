@@ -1887,6 +1887,10 @@ pub struct LiveEngine {
     pub fault_ring_entries: u32,
     /// Whether this ring is counted in [`SERVICED_FAULT_RINGS`] ([`Self::recount_fault_ring`]).
     fault_ring_counted: bool,
+    /// Stock nvidia-uvm.ko took this GPU's interrupt while managed pages it cannot service were left out of the
+    /// take's mapping (a quarantined tree): each fault poll pass tries again
+    /// ([`LiveEnginePool::retry_take_backfills`]).
+    take_backfill_owed: bool,
     /// Persistent kernel UVM CE channel entries per runlist so RM user runlist
     /// rebuilds (`runlist_begin`) preserve stock `nvidia-uvm.ko`'s paging channels.
     pub uvm_rl_entries: [KernelVec<(u16, u16, u64, u64)>; MAX_RUNLISTS],
@@ -2126,6 +2130,7 @@ impl LiveEngine {
             fault_ring_dev: core::ptr::null_mut(),
             fault_ring_entries: 0,
             fault_ring_counted: false,
+            take_backfill_owed: false,
             uvm_rl_entries: [const { KernelVec::new() }; MAX_RUNLISTS],
             p2p_peers: [P2pPeerSlot::empty(); 8],
             nvlink_ready: false,
@@ -2314,6 +2319,7 @@ impl LiveEngine {
     /// (`has_retirement_work`), and the next teardown or start of the GPU asks again.
     #[inline(never)]
     pub fn disable_replayable_fault_buffer(&mut self) {
+        self.take_backfill_owed = false;
         if self.fault_ring_counted {
             self.fault_ring_counted = false;
             serviced_fault_ring(false);
@@ -2357,11 +2363,14 @@ impl LiveEngine {
     }
 
     /// Whether this GPU's ring keeps the fault poll worker running: nvidia_rs services it, or stock nvidia-uvm.ko owns
-    /// it and identities of cancels the hardware completed before the take still wait for RC recovery. Stock does not
-    /// receive those; a pass hands them on without touching the ring ([`ReplayableFaultRing::take_ready_cancelled`]).
+    /// it and identities of cancels the hardware completed before the take still wait for RC recovery, or managed
+    /// pages still wait for the take's mapping. Stock does not receive those cancels; a pass hands them on without
+    /// touching the ring ([`ReplayableFaultRing::take_ready_cancelled`]).
     fn fault_ring_keeps_worker(&self) -> bool {
         self.fault_ring.enabled
-            && (!uvm_owns_fault_intr(self.gpu_id) || self.fault_ring.has_ready_cancelled())
+            && (!uvm_owns_fault_intr(self.gpu_id)
+                || self.fault_ring.has_ready_cancelled()
+                || self.take_backfill_owed)
     }
 
     /// Brings this ring's share of [`SERVICED_FAULT_RINGS`] in line with [`Self::fault_ring_keeps_worker`]. Caller
@@ -11799,9 +11808,32 @@ impl LiveEnginePool {
         }
         UVM_FAULT_INTR_OWNERS.set(gpu_id, own)?;
         if let Some(eng) = self.by_gpu_mut(gpu_id) {
+            // a GPU given back maps what it left out on demand again
+            eng.take_backfill_owed &= own;
             eng.recount_fault_ring(false);
         }
         Ok(())
+    }
+
+    /// The take of `gpu_id` left managed pages out of its mapping: the fault poll worker tries again until they are
+    /// mapped ([`Self::retry_take_backfills`]). Caller holds the RM API node lock.
+    pub fn owe_take_backfill(&mut self, gpu_id: u32) {
+        if let Some(eng) = self.by_gpu_mut(gpu_id).filter(|eng| eng.fault_ring.enabled) {
+            eng.take_backfill_owed = true;
+            eng.recount_fault_ring(false);
+        }
+    }
+
+    /// A fault poll pass: for each GPU whose take still owes managed pages, `backfill(gpu_id)` maps them and answers
+    /// whether all are mapped now; those GPUs owe nothing more. Caller holds the RM API node lock and
+    /// `nv_rs_uvm_lock`.
+    pub fn retry_take_backfills(&mut self, mut backfill: impl FnMut(u32) -> bool) {
+        for eng in self.engines.iter_mut() {
+            if eng.active && eng.take_backfill_owed && uvm_owns_fault_intr(eng.gpu_id) && backfill(eng.gpu_id) {
+                eng.take_backfill_owed = false;
+                eng.recount_fault_ring(true);
+            }
+        }
     }
 
     pub fn requeue_replayable_cancelled(
@@ -28583,6 +28615,67 @@ mod tests {
         assert!(pool.service_all_replayable_faults(&mut mapper).is_none());
         pool.set_fault_intr_owner(GPU, false).unwrap();
         assert!(pool.engines[0].fault_ring_keeps_worker());
+    }
+
+    /// A take while the replay nvidia_rs owes cannot be issued is refused (#2714 BB3): stock receives the ring and its
+    /// cursors, not the retry, so the stalled accesses would wait for the give-back. The ring stays nvidia_rs's with
+    /// the replay owed, and the next take, with the replay going out, hands it over.
+    #[test]
+    fn a_take_is_refused_while_the_owed_replay_cannot_be_issued() {
+        let mock = MockPraminGuard::install();
+        const GPU: u32 = 0x0000_0e49;
+        let mut ring = [[0u32; 8]; 8];
+        let mut pool = LiveEnginePool::new();
+        install_replayable_fault_ring(&mut pool.engines[0], GPU, mock.pci(), &mut ring);
+        pool.engines[0].fault_ring.pending_replay_start = true;
+        let status = u64::from(nv_rs_core::uvm::replayable_faults::MMU_INVALIDATE_STATUS);
+
+        // the invalidate FIFO never has space
+        assert!(pool.set_fault_intr_owner(GPU, true).is_err());
+        assert!(pool.gpu_fault_buffer_enabled(GPU), "the ring stays nvidia_rs's");
+        assert!(pool.engines[0].fault_ring.pending_replay_start);
+
+        // FIFO space and the global ACK
+        mock.with(|m| {
+            m.plain_regs.insert(status, 0x0020_8000);
+        });
+        pool.set_fault_intr_owner(GPU, true).unwrap();
+        assert!(!pool.gpu_fault_buffer_enabled(GPU));
+        assert!(!pool.engines[0].fault_ring.pending_replay_start);
+        pool.set_fault_intr_owner(GPU, false).unwrap();
+    }
+
+    /// Managed pages a take left out keep the fault poll worker running while stock owns the ring, until a pass maps
+    /// them; a give-back ends the debt too, since nvidia_rs maps them on demand again.
+    #[test]
+    fn an_owed_take_backfill_keeps_the_worker_until_a_pass_maps_it() {
+        let mock = MockPraminGuard::install();
+        const GPU: u32 = 0x0000_0e4a;
+        let mut ring = [[0u32; 8]; 8];
+        let mut pool = LiveEnginePool::new();
+        install_replayable_fault_ring(&mut pool.engines[0], GPU, mock.pci(), &mut ring);
+        pool.set_fault_intr_owner(GPU, true).unwrap();
+        assert!(!pool.engines[0].fault_ring_keeps_worker());
+        pool.owe_take_backfill(GPU);
+        assert!(pool.engines[0].fault_ring_keeps_worker());
+
+        let mut asked = 0;
+        pool.retry_take_backfills(|gpu| {
+            assert_eq!(gpu, GPU);
+            asked += 1;
+            false
+        });
+        assert_eq!(asked, 1);
+        assert!(pool.engines[0].fault_ring_keeps_worker(), "still left out");
+        pool.retry_take_backfills(|_| true);
+        assert!(!pool.engines[0].fault_ring_keeps_worker());
+        pool.retry_take_backfills(|_| panic!("nothing is owed"));
+
+        pool.owe_take_backfill(GPU);
+        pool.set_fault_intr_owner(GPU, false).unwrap();
+        pool.set_fault_intr_owner(GPU, true).unwrap();
+        assert!(!pool.engines[0].fault_ring_keeps_worker(), "the give-back ended the debt");
+        pool.set_fault_intr_owner(GPU, false).unwrap();
     }
 
     /// A take while the GET nvidia_rs owes cannot be written is refused: stock would start at a slot whose `VALID`
