@@ -45,8 +45,10 @@ pub enum State {
     /// `uvm_hmm_va_block_find_create`) until the end of the first service pass without an error in or after which the
     /// precise cancel of one of them completed ([`DeferredPages::cancelled`], [`DeferredPages::pass_ended`]), so every
     /// such fault on the page, of any engine, is cancelled; or until a channel of its VA space is released
-    /// ([`DeferredPages::channel_released`]) or its VA space goes. No new page takes its slot: its faults' cancels
-    /// depend on it. A read after a failed write is deferred and decided on its own once the entry went.
+    /// ([`DeferredPages::channel_released`]) or its VA space goes, or [`FAILED_IDLE_PASSES`] such passes looked it up
+    /// for no fault. No new page takes its slot: its faults' cancels depend on it. A read after a failed write is
+    /// deferred and decided on its own once the entry went, and the write's cancel names writes and atomics only
+    /// ([`Serviced::WritesDenied`]).
     Failed,
 }
 
@@ -58,7 +60,16 @@ struct Entry {
     state: State,
     /// [`State::Failed`]: the precise cancel of a fault on the page completed in the current pass.
     cancelled: bool,
+    /// [`State::Failed`]: service passes of the GPU that ended without an error since a fault last found the answer
+    /// (or since it was recorded); at [`FAILED_IDLE_PASSES`] the entry goes ([`DeferredPages::pass_ended`]).
+    idle: u8,
 }
+
+/// Error-free service passes of its GPU after which a failed answer that no fault looked up goes: its faults did not
+/// come back (an instance-wide cancel, a refetch that found none of them), so the slot returns to the table. A fault
+/// that comes later is deferred and resolved again, one more HMM round. A cancel in progress looks the answer up in
+/// the pass that issues it, so it never loses its answer this way.
+pub const FAILED_IDLE_PASSES: u8 = 2;
 
 /// The deferred pages. Valid all-`None`.
 #[derive(Clone, Copy, Debug)]
@@ -121,7 +132,15 @@ impl DeferredPages {
                     }
                     // failed for a write only: the read is decided on its own after the write's cancel
                     State::Failed if e.write && !write => Serviced::Deferred,
-                    State::Failed => Serviced::NotManaged,
+                    State::Failed => {
+                        e.idle = 0;
+                        // a failed write's cancel names writes and atomics only
+                        if e.write {
+                            Serviced::WritesDenied
+                        } else {
+                            Serviced::NotManaged
+                        }
+                    }
                     State::Queued | State::Resolving => {
                         e.write |= write;
                         Serviced::Deferred
@@ -150,6 +169,7 @@ impl DeferredPages {
                 write,
                 state: State::Queued,
                 cancelled: false,
+                idle: 0,
             });
         }
         Serviced::Deferred
@@ -180,6 +200,7 @@ impl DeferredPages {
             return;
         }
         e.cancelled = false;
+        e.idle = 0;
         e.state = if !mapped {
             // the failure covers the access it was resolved for: a read's every access, a write's writes
             e.write = write;
@@ -235,12 +256,20 @@ impl DeferredPages {
     }
 
     /// The service pass of `gpu` ended without an error: the failed pages whose precise cancel completed since the last
-    /// such pass go. A pass that ended early (a cancel that failed) keeps them, so another engine's fault on the page
-    /// that this pass did not cancel still finds the failed answer in the next one.
+    /// such pass go, and so do those no fault looked up in [`FAILED_IDLE_PASSES`] such passes. A pass that ended early
+    /// (a cancel that failed) keeps them, so another engine's fault on the page that this pass did not cancel still
+    /// finds the failed answer in the next one.
     pub fn pass_ended(&mut self, gpu: u32) {
-        for e in self.entries.iter_mut() {
-            if e.is_some_and(|e| e.key.gpu == gpu && e.state == State::Failed && e.cancelled) {
-                *e = None;
+        for slot in self.entries.iter_mut() {
+            let Some(e) = slot.as_mut() else {
+                continue;
+            };
+            if e.key.gpu != gpu || e.state != State::Failed {
+                continue;
+            }
+            e.idle = e.idle.saturating_add(1);
+            if e.cancelled || e.idle >= FAILED_IDLE_PASSES {
+                *slot = None;
             }
         }
     }

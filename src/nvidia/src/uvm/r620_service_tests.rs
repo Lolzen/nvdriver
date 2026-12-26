@@ -2436,6 +2436,34 @@ fn a_failed_hmm_page_keeps_its_answer_when_its_cancel_fails() {
     assert_eq!(h.gpu.hmm.unwrap().state(&key), Some(State::Failed));
 }
 
+/// A write fault on a page HMM failed to resolve for a write (a read-only mapping) is cancelled with
+/// `UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC`, so a read of the page on the same engine is not cancelled with it.
+#[test]
+fn a_denied_hmm_write_cancels_only_writes_and_atomics() {
+    let mut h = harness3(64, vec![entry(KNOWN, PDB)], vec![]);
+    let addr = 0x7f12_3456_7000;
+    let mut hmm = DeferredPages::EMPTY;
+    let key = hmm_key(PDB, addr);
+    assert_eq!(hmm.on_fault(key, true), Serviced::Deferred);
+    assert_eq!(hmm.next_queued(), Some((key, true)));
+    hmm.resolved(key, true, false);
+    h.gpu.hmm = Some(hmm);
+    h.gpu.fault(pending(1, KNOWN, addr, WRITE), 0);
+    let p = h.pass();
+    assert!(p.result.is_ok());
+    assert_eq!(h.gpu.cancelled.len(), 1, "{:?}", h.gpu.cancelled);
+    let modes: Vec<CancelVaMode> = h
+        .gpu
+        .pushes
+        .iter()
+        .filter_map(|p| match *p {
+            Push::Va(_, _, _, mode) => Some(mode),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(modes, vec![CancelVaMode::WriteAndAtomic]);
+}
+
 /// One engine's precise cancel completes and the other's fails in the same pass: the failed answer stays after that
 /// pass, so the remaining fault is cancelled in a later one rather than deferred and resolved again.
 #[test]

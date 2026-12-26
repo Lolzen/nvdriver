@@ -49,9 +49,9 @@ fn a_failed_page_stays_failed_until_the_pass_of_its_cancel_ended() {
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, true)));
     d.resolved(K, true, false);
-    assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
+    assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
     // the precise cancel refetches the fault: it finds the same answer
-    assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
+    assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
     // a pass whose cancel failed (no cancel completed) keeps the answer for the next attempt
     d.pass_ended(K.gpu);
     assert_eq!(d.state(&K), Some(State::Failed));
@@ -60,11 +60,13 @@ fn a_failed_page_stays_failed_until_the_pass_of_its_cancel_ended() {
         page: K.page + 0x1000,
         ..K
     });
+    // (its fault is looked up again in that pass, so it does not age out)
+    assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
     d.pass_ended(K.gpu);
     assert_eq!(d.state(&K), Some(State::Failed));
     d.cancelled(K);
     // another engine's write on the page in the same pass is cancelled too
-    assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
+    assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
     // another GPU's pass ending leaves it
     d.pass_ended(K.gpu + 1);
     assert_eq!(d.state(&K), Some(State::Failed));
@@ -234,7 +236,7 @@ fn a_failed_write_does_not_cancel_a_read_of_the_page() {
     assert_eq!(d.on_fault(K, false), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, true)));
     d.resolved(K, true, false);
-    assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
+    assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
     assert_eq!(d.on_fault(K, false), Serviced::Deferred, "the read waits");
     assert_eq!(d.state(&K), Some(State::Failed));
     // the write's cancel released the entry: the read is resolved on its own
@@ -249,6 +251,36 @@ fn a_failed_write_does_not_cancel_a_read_of_the_page() {
     assert_eq!(d.next_queued(), Some((K, false)));
     d.resolved(K, false, false);
     assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
+}
+
+/// A failed answer no fault looks up (its faults were cancelled instance-wide, or a refetch found none) goes after
+/// [`FAILED_IDLE_PASSES`] error-free passes of its GPU, so it does not keep its slot from the table for good; one that
+/// a fault looks up stays for its cancel.
+#[test]
+fn a_failed_page_no_fault_looks_up_goes_after_idle_passes() {
+    let mut d = DeferredPages::EMPTY;
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, true)));
+    d.resolved(K, true, false);
+    // another GPU's passes do not age it
+    for _ in 0..FAILED_IDLE_PASSES {
+        d.pass_ended(K.gpu + 1);
+    }
+    assert_eq!(d.state(&K), Some(State::Failed));
+    // a pass whose fault looked it up keeps it
+    for _ in 0..FAILED_IDLE_PASSES {
+        assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
+        d.pass_ended(K.gpu);
+    }
+    assert_eq!(d.state(&K), Some(State::Failed));
+    for _ in 1..FAILED_IDLE_PASSES {
+        d.pass_ended(K.gpu);
+    }
+    assert_eq!(d.state(&K), Some(State::Failed));
+    d.pass_ended(K.gpu);
+    assert_eq!(d.state(&K), None, "idle for FAILED_IDLE_PASSES passes");
+    // a later fault there is a new attempt
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred);
 }
 
 #[test]

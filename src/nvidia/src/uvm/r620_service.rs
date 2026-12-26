@@ -772,6 +772,12 @@ pub enum Serviced {
     /// The block was written but its invalidate did not complete (the errno): the UVM kernel channel failed, so the
     /// pass ends and servicing stops ([`ServiceError::Push`]).
     Failed(i32),
+    /// A write or atomic fault on a pageable (HMM) page the driver failed to resolve for a write (a read-only mapping,
+    /// say): handled as [`Self::NotManaged`], but its precise cancel names only write and atomic accesses
+    /// (`UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC`), so a read of the page on the same engine, which the driver
+    /// resolves on its own, is not cancelled with it; stock picks that mode for a write fault whose reads on the page
+    /// are serviced or absent (uvm_gpu_replayable_faults.c:1748-1758 [OGKM 615]).
+    WritesDenied,
     /// A pageable (HMM) address the driver resolves outside this pass (nvidia_rs deviation, HMM H3): stock services it
     /// in the pass (`service_fault_batch_dispatch` -> `uvm_hmm_va_block_find_create` and the block service, under the
     /// mm's `mmap_lock` taken before the VA-space lock, uvm_gpu_replayable_faults.c:2028-2135), but this pass runs
@@ -1000,6 +1006,9 @@ pub const SERVICED: u8 = 4;
 /// Mode 3: the driver resolves the fault outside the pass ([`Serviced::Deferred`]); set together with [`SERVICED`],
 /// which keeps it from being cancelled and lets a duplicate go with it.
 pub const DEFERRED: u8 = 8;
+/// Mode 3: the driver denied the fault's write ([`Serviced::WritesDenied`]): its precise cancel names only write and
+/// atomic accesses.
+pub const CANCEL_WRITES: u8 = 16;
 
 impl Default for Work {
     fn default() -> Self {
@@ -1190,8 +1199,8 @@ fn cancel_global(
 }
 
 /// `cancel_fault_precise_va` (uvm_gpu_replayable_faults.c:426-472) of cached fault `idx` in its VA space with
-/// `UVM_FAULT_CANCEL_VA_MODE_ALL`: one `cancel_faults_va` per 4 KiB of `PAGE_SIZE` (one on x86-64), ended and waited
-/// for.
+/// `UVM_FAULT_CANCEL_VA_MODE_ALL`, or `UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC` for a write the driver denied
+/// ([`CANCEL_WRITES`]): one `cancel_faults_va` per 4 KiB of `PAGE_SIZE` (one on x86-64), ended and waited for.
 fn cancel_va(
     io: &mut impl ServiceIo,
     st: &mut ServiceState,
@@ -1200,13 +1209,18 @@ fn cancel_va(
 ) -> Result<(), ServiceError> {
     let f = &w.batch.faults[idx];
     let pdb = va_space_pdb(w.pdb[idx]);
+    let mode = if w.flags[idx] & CANCEL_WRITES != 0 {
+        CancelVaMode::WriteAndAtomic
+    } else {
+        CancelVaMode::All
+    };
     let mut offset = 0;
     while offset < super::r620_faults::PAGE_SIZE {
         io.cancel_va(
             pdb,
             f.fault_address + offset,
             u32::from(f.mmu_engine_id),
-            CancelVaMode::All,
+            mode,
         )
         .map_err(ServiceError::Push)?;
         offset += 0x1000;
@@ -1489,7 +1503,8 @@ fn try_service(
         return Ok(true);
     }
     let f = w.batch.faults[idx];
-    match io.service_fault(w.pdb[idx], &f) {
+    let served = io.service_fault(w.pdb[idx], &f);
+    match served {
         Serviced::Mapped => {
             w.flags[idx] |= SERVICED;
             w.count_duplicates(k, dup);
@@ -1506,7 +1521,10 @@ fn try_service(
             Ok(true)
         }
         // a VA space being destroyed: cancelled as before (its channels are stopped by the thread destroying it)
-        Serviced::NotManaged | Serviced::Gone => {
+        Serviced::NotManaged | Serviced::Gone | Serviced::WritesDenied => {
+            if served == Serviced::WritesDenied {
+                w.flags[idx] |= CANCEL_WRITES;
+            }
             st.stats.not_managed = st.stats.not_managed.saturating_add(1);
             Ok(false)
         }

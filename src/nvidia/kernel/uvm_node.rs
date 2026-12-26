@@ -9338,6 +9338,11 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mm_shutdown(file: *mut UvmFile) {
         if !valid(file) {
             return;
         }
+        // the answers go before the mm is marked released: the R620 pass takes neither lock of this path, so it could
+        // otherwise replay a mapped answer after that mark. No answer becomes mapped again meanwhile, since the HMM
+        // pass maps under nv_rs_uvm_lock, which the caller holds until the mark is set.
+        // SAFETY: the caller holds the UVM lock (`# Safety`).
+        forget_hmm_pages_of(file);
         // the release path holds the RM API node's lock and then nv_rs_uvm_lock (uvm_node.c), as for
         // nv_rs_uvm_file_release: the channels it stops are RM objects
         with_rmapi_lock(|| {
@@ -9347,8 +9352,6 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mm_shutdown(file: *mut UvmFile) {
             let _ = (&mut *file).mm_shutdown(&mut backend);
             *ptr::addr_of_mut!(CURRENT_UVM_FILE) = 0;
         });
-        // SAFETY: the caller holds the UVM lock (`# Safety`).
-        forget_hmm_pages_of(file);
     }
 }
 
