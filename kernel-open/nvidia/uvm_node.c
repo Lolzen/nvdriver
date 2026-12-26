@@ -2149,6 +2149,23 @@ out:
     return devmem;
 }
 
+/* Whether `devmem`, which nv_rs_uvm_devmem_get gave for `gpu_id` without a reference, still is that GPU's live
+ * device: a retired one whose last root went back is returned to the kept ranges, and a later nv_rs_uvm_devmem_get may
+ * set it up again for another GPU, its retired mark cleared, so that mark alone does not tell. Every release of a slot
+ * holds the RM API node lock (nv_rs_uvm_hmm_slot_release), so under that lock the answer stays true until it goes.
+ * Takes the device mutex; the caller holds the RM API node lock and neither nv_rs_uvm_lock nor the device mutex. */
+static bool nv_rs_uvm_devmem_current(u32 gpu_id, const struct nv_rs_hmm_devmem *devmem)
+{
+    bool current = false;
+    u32 i;
+
+    mutex_lock(&nv_rs_uvm_devmem_mutex);
+    for (i = 0; i < NV_RS_UVM_DEVMEM_GPUS && !current; i++)
+        current = nv_rs_uvm_devmem[i].devmem == devmem && nv_rs_uvm_devmem[i].gpu_id == gpu_id;
+    mutex_unlock(&nv_rs_uvm_devmem_mutex);
+    return current && !nv_rs_hmm_devmem_dead(devmem);
+}
+
 /* Whether `block` (a device page's zone_device_data) is one of the VA space `ctx`'s blocks. The list does not change
  * meanwhile: the mm file's release runs this after the last retainer, so neither the worker nor a pageable
  * UVM_MIGRATE adds a block. */
@@ -2388,7 +2405,12 @@ static void nv_rs_uvm_hmm_prealloc(struct nv_rs_uvm_deferred *d)
         mutex_lock(&nv_rs_uvm_devmem_mutex);
         nv_rs_uvm_hmm_dead_roots_release(d->gpu_id, d->devmem);
         mutex_unlock(&nv_rs_uvm_devmem_mutex);
-        err = nv_rs_hmm_devmem_dead(d->devmem) ? -ENODEV : nv_rs_uvm_hmm_vram_root_alloc(d->gpu_id, &offset, &handle);
+        /* the device may have been retired and set up again for another GPU since it was found: a root of this GPU
+         * goes only to this GPU's device */
+        if (!nv_rs_uvm_devmem_current(d->gpu_id, d->devmem))
+            err = -ENODEV;
+        else
+            err = nv_rs_uvm_hmm_vram_root_alloc(d->gpu_id, &offset, &handle);
         if (!err && nv_rs_hmm_devmem_add_root(d->devmem, root, offset, handle)) {
             nv_rs_uvm_hmm_vram_root_free(d->gpu_id, handle);
             err = -EINVAL;
@@ -2491,18 +2513,18 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
         d->err = -EBUSY;
         goto drop;
     }
-    if (!mutex_trylock(&nv_rs_uvm_lock)) {
-        nv_rs_rmapi_node_unlock();
-        d->err = -EBUSY;
-        goto drop;
-    }
-    /* its GPU went since the device memory was found: its gpu_id may name another GPU by now (checked under the RM API
-     * lock, which the removal holds) */
-    if (nv_rs_hmm_devmem_dead(d->devmem)) {
-        mutex_unlock(&nv_rs_uvm_lock);
+    /* its GPU went since the device memory was found (its gpu_id may name another GPU by now), or the device was set
+     * up again for another GPU: checked under the RM API lock, which the removal and every release of a device hold,
+     * before nv_rs_uvm_lock is taken, so the device mutex is not taken under it */
+    if (!nv_rs_uvm_devmem_current(d->gpu_id, d->devmem)) {
         nv_rs_rmapi_node_unlock();
         if (d->api)
             d->err = -ENODEV;
+        goto drop;
+    }
+    if (!mutex_trylock(&nv_rs_uvm_lock)) {
+        nv_rs_rmapi_node_unlock();
+        d->err = -EBUSY;
         goto drop;
     }
     /* a page of UVM_MIGRATE (d->api): its destination tree may have gone since the ioctl's checks, which stock's VA
@@ -2550,6 +2572,10 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
     nv_rs_hmm_unlock();
     err = what == NV_RS_HMM_MIGRATE_COPY ? nv_rs_uvm_hmm_copy(d->gpu_id, vid, true, src, false, PAGE_SIZE) : 0;
     if (err) {
+        /* a UVM_MIGRATE whose copy failed fails, the page left in system memory: a timeout also withdrew the GPU's
+         * pageable fault service (its channel takes no further push), which the caller must not take as success */
+        if (d->api)
+            d->err = err == -ETIMEDOUT ? -ETIMEDOUT : -EIO;
         if (err == -ETIMEDOUT) {
             /* the GPU may still read the source and write the destination: both are kept, before the RM API lock goes
              * so that a teardown taking it next releases them */
@@ -3150,9 +3176,10 @@ static u32 nv_rs_uvm_errno_status(int err)
  * A page without a device page for it (no device memory set up, none free) stays where it is, populated by nothing:
  * stock's uvm_va_block_populate_pages_gpu fails the call instead. -EBUSY: a lock was busy and the page did not move;
  * on the last try it is made resident on the CPU instead (or, without a device page, left). -ENOMEM: the page moved,
- * its GPU PTE could not be written. NV_RS_UVM_HMM_MIGRATE_GONE: the destination tree or GPU went since the ioctl's
- * checks, and the page did not move. Takes the mmap_lock for read, with no other lock held; the caller retains the
- * mm. */
+ * its GPU PTE could not be written. -ETIMEDOUT or -EIO: its copy timed out or failed, the page in system memory; -EIO
+ * also when it moved but the GPU may still translate it through a mapping not confirmed gone.
+ * NV_RS_UVM_HMM_MIGRATE_GONE: the destination tree or GPU went since the ioctl's checks, and the page did not move.
+ * Takes the mmap_lock for read, with no other lock held; the caller retains the mm. */
 static int nv_rs_uvm_hmm_migrate_gpu_page(struct nv_rs_uvm_handle *handle, struct mm_struct *mm, u32 gpu_id,
                                           u64 va_space, u64 tree_gen, u64 addr, bool last_try)
 {
@@ -3185,7 +3212,7 @@ static int nv_rs_uvm_hmm_migrate_gpu_page(struct nv_rs_uvm_handle *handle, struc
             if (d.block)
                 nv_rs_uvm_hmm_migrate(&d, writable);
         }
-        if (d.migrated)
+        if (d.migrated || d.err == -ETIMEDOUT || d.err == -EIO)
             err = d.err;
         else if (d.err == -EBUSY && !last_try)
             err = -EBUSY;
