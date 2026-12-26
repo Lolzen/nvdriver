@@ -287,8 +287,8 @@ Desktop, dann HMM und der Reload.
 | | Punkt | Stand |
 |---|---|---|
 | Q1 | Skripte release-frei | ☑ #2166, #2224, #2231 |
-| Q2 | nvsuite-Erwartungen je Profil | ☐ |
-| Q3 | Checkliste „neues Profil“ bis zur Evidenz in `docs/DRIVER_PROFILES.md` | ☐ |
+| Q2 | nvsuite-Erwartungen je Profil | ☑ `wip-tools` 7c9d4271 (aus dem Stock-Lauf derselben Release; `fb.heap` je Release) |
+| Q3 | Checkliste „neues Profil“ bis zur Evidenz in `docs/DRIVER_PROFILES.md` | ◐ `review/profile-checklist` ebf2c596, PR offen |
 | Q4 | Stage-2-ABI je Profil | ☐ (Teil von Phase 3) |
 | Q5 | Profile 620.85.02 und 621.73.03 im Baum | ☑ auf master |
 
