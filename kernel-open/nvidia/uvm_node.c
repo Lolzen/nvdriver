@@ -2156,14 +2156,14 @@ out:
  * Takes the device mutex; the caller holds the RM API node lock and neither nv_rs_uvm_lock nor the device mutex. */
 static bool nv_rs_uvm_devmem_current(u32 gpu_id, const struct nv_rs_hmm_devmem *devmem)
 {
-    bool current = false;
+    bool found = false;
     u32 i;
 
     mutex_lock(&nv_rs_uvm_devmem_mutex);
-    for (i = 0; i < NV_RS_UVM_DEVMEM_GPUS && !current; i++)
-        current = nv_rs_uvm_devmem[i].devmem == devmem && nv_rs_uvm_devmem[i].gpu_id == gpu_id;
+    for (i = 0; i < NV_RS_UVM_DEVMEM_GPUS && !found; i++)
+        found = nv_rs_uvm_devmem[i].devmem == devmem && nv_rs_uvm_devmem[i].gpu_id == gpu_id;
     mutex_unlock(&nv_rs_uvm_devmem_mutex);
-    return current && !nv_rs_hmm_devmem_dead(devmem);
+    return found && !nv_rs_hmm_devmem_dead(devmem);
 }
 
 /* Whether `block` (a device page's zone_device_data) is one of the VA space `ctx`'s blocks. The list does not change
