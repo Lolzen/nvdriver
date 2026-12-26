@@ -961,11 +961,13 @@ impl ServiceIo for Gpu {
             let (gone, keep): (Vec<Pending>, Vec<Pending>) = g
                 .pending
                 .iter()
-                // CANCEL_TARGETED_VA covers the faults of the one engine it names
+                // CANCEL_TARGETED_VA covers the faults of the one engine it names, and with
+                // UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC only its writes and atomics
                 .partition(|p| {
                     pdb_of(p.inst) == Some(pdb.address)
                         && p.addr == fault_address
                         && 64 + p.veid == mmu_engine_id
+                        && (mode == CancelVaMode::All || (p.access != READ && p.access != PREFETCH))
                 });
             for p in gone {
                 g.cancelled.push((p, Cancel::Va(pdb.address)));
@@ -2437,7 +2439,8 @@ fn a_failed_hmm_page_keeps_its_answer_when_its_cancel_fails() {
 }
 
 /// A write fault on a page HMM failed to resolve for a write (a read-only mapping) is cancelled with
-/// `UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC`, so a read of the page on the same engine is not cancelled with it.
+/// `UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC`, so a read of the page on the same engine is not cancelled with it: the
+/// read stays pending, to be decided by HMM on its own.
 #[test]
 fn a_denied_hmm_write_cancels_only_writes_and_atomics() {
     let mut h = harness3(64, vec![entry(KNOWN, PDB)], vec![]);
@@ -2449,9 +2452,16 @@ fn a_denied_hmm_write_cancels_only_writes_and_atomics() {
     hmm.resolved(key, true, false);
     h.gpu.hmm = Some(hmm);
     h.gpu.fault(pending(1, KNOWN, addr, WRITE), 0);
+    h.gpu.fault(pending(2, KNOWN, addr, READ), 0);
     let p = h.pass();
     assert!(p.result.is_ok());
     assert_eq!(h.gpu.cancelled.len(), 1, "{:?}", h.gpu.cancelled);
+    assert_eq!(h.gpu.cancelled[0].0.id, 1, "only the write is cancelled");
+    assert!(
+        h.gpu.pending.iter().any(|p| p.id == 2 && p.access == READ),
+        "the read stays pending: {:?}",
+        h.gpu.pending
+    );
     let modes: Vec<CancelVaMode> = h
         .gpu
         .pushes

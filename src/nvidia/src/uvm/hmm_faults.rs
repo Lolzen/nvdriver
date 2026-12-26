@@ -133,7 +133,8 @@ impl DeferredPages {
                         self.entries[i] = None;
                         Serviced::Mapped
                     }
-                    // failed for a write only: the read is decided on its own after the write's cancel
+                    // failed for a write only: the read is decided on its own after the write's cancel or the
+                    // answer's expiry; deferred, not answered, it does not keep the answer (`looked_up`)
                     State::Failed if e.write && !write => Serviced::Deferred,
                     State::Failed => {
                         e.looked_up = true;

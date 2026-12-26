@@ -764,7 +764,8 @@ pub(crate) fn close(gpu_id: u32) {
 }
 
 /// [`poll`] of the GPUs whose pushes need the GPU's memory: the fault poll worker calls it under the RM API node lock
-/// and `nv_rs_uvm_lock`.
+/// and `nv_rs_uvm_lock`, both only tried, so while a UVM ioctl holds `nv_rs_uvm_lock` these GPUs' passes wait for a
+/// later poll, in mode 3 too, fatal faults included (stock divergence SD-175).
 #[inline(never)]
 pub(crate) fn poll_under_rm_lock() -> u32 {
     poll(true)
