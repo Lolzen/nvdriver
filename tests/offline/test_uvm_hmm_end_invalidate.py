@@ -91,8 +91,8 @@ struct nv_rs_uvm_handle {
 static struct list_head nv_rs_uvm_handles = LIST_HEAD_INIT(nv_rs_uvm_handles);
 static struct list_head nv_rs_hmm_orphans = LIST_HEAD_INIT(nv_rs_hmm_orphans);
 
-/* time in ms (HZ 1000): a sleep and each unconfirmed TLB wait advance it */
-static unsigned long jiffies;
+/* time in ms (HZ 1000): initial lock waits, sleeps and unconfirmed TLB waits advance it */
+static unsigned long jiffies, lock_wait;
 #define msecs_to_jiffies(m) ((unsigned long)(m))
 #define time_after(a, b) ((long)((b) - (a)) < 0)
 /* the GPU's TLB poll timeout, spent by each try it does not confirm */
@@ -106,9 +106,20 @@ static bool uvm_locked, hmm_locked;
 
 struct mutex { int unused; };
 static struct mutex nv_rs_uvm_lock;
-static void mutex_lock(struct mutex *m) { assert(m == &nv_rs_uvm_lock && !uvm_locked && !hmm_locked); uvm_locked = true; }
+static void mutex_lock(struct mutex *m)
+{
+    assert(m == &nv_rs_uvm_lock && !uvm_locked && !hmm_locked);
+    jiffies += lock_wait;
+    uvm_locked = true;
+}
 static void mutex_unlock(struct mutex *m) { assert(m == &nv_rs_uvm_lock && uvm_locked && !hmm_locked); uvm_locked = false; }
-static void nv_rs_hmm_lock(void) { assert(!hmm_locked); hmm_locked = true; }
+static void nv_rs_hmm_lock(void)
+{
+    assert(!hmm_locked);
+    jiffies += lock_wait;
+    lock_wait = 0;
+    hmm_locked = true;
+}
 static void nv_rs_hmm_unlock(void) { assert(hmm_locked); hmm_locked = false; }
 static void msleep(unsigned ms) { assert(ms == 1 && !hmm_locked); sleeps++; jiffies += ms; }
 #define pr_err_ratelimited(...) (kept_logs++)
@@ -239,10 +250,11 @@ int main(void)
     assert(a1.first == 0 && a1.last == NV_RS_HMM_BLOCK_PAGES - 1 && o1.last == NV_RS_HMM_BLOCK_PAGES - 1);
     assert(!uvm_locked && !hmm_locked);
 
-    /* an attempt not confirmed is tried again while the GPU is reachable; nothing goes before a confirmation */
+    /* Each initial lock wait exceeds the budget. The first failed flush must still get a retry. */
     for (unsigned k = 0; k < 5; k++)
         all[k]->passes = all[k]->released = 0;
     reset(false, true, 1);
+    lock_wait = NV_RS_UVM_HMM_END_MS + 1;
     nv_rs_uvm_hmm_gpu_unmap(7);
     assert(a1.passes == 2 && c1.passes == 2 && o1.passes == 2 && attempts == 2 && sleeps == 1 && kept_logs == 0);
     assert(a1.released == 1 && c1.released == 1 && o1.released == 1);
@@ -306,20 +318,20 @@ static bool nv_rs_uvm_hmm_clear_pte(const unsigned *slot, unsigned gpu_id)
 }
 static bool nv_rs_uvm_hmm_tlb_invalidate(unsigned gpu_id)
 {
-    assert(clears[0] == 1 && clears[1] == flushes + 1);
+    assert(clears[0] == 1 && clears[1] == (flushes ? 2 : 1));
     flushes++;
-    return true;
+    return flushes != 2;
 }
 static void nv_rs_hmm_pfn_get(u64 pfn) { assert(pfn == 10 || pfn == 11); gets[pfn - 10]++; }
 static void nv_rs_hmm_pfn_put(u64 pfn)
 {
     if (!pfn) return; /* stale_drop also passes an empty PFN */
-    assert((pfn == 10 && flushes == 1) || (pfn == 11 && flushes == 2));
+    assert((pfn == 10 && flushes == 1) || (pfn == 11 && flushes == 3));
     pfn_puts[pfn - 10]++;
 }
 static void nv_rs_hmm_dma_unmap(void *dev, u64 dma)
 {
-    assert((dma == 20 && flushes == 1) || (dma == 21 && flushes == 2));
+    assert((dma == 20 && flushes == 1) || (dma == 21 && flushes == 3));
     unmaps[dma - 20]++;
 }
 """
@@ -337,8 +349,12 @@ int main(void)
     assert(b.mapped[1] && b.held[1] && b.dma[1] == 21 && b.pfn[1] == 11);
     assert(gets[1] == 1 && !unmaps[1] && !pfn_puts[1]);
 
+    /* The second PTE now clears, but its flush fails. Retry the flush alone before releasing the page. */
+    assert(!nv_rs_uvm_hmm_retire_pass(&b, 0, 1));
+    assert(flushes == 2 && !b.mapped[1] && b.held[1] && b.dma[1] == 21 && b.pfn[1] == 11);
+    assert(!unmaps[1] && !pfn_puts[1]);
     assert(nv_rs_uvm_hmm_retire_pass(&b, 0, 1));
-    assert(flushes == 2 && clears[0] == 1 && clears[1] == 2);
+    assert(flushes == 3 && clears[0] == 1 && clears[1] == 2);
     assert(!b.mapped[1] && !b.held[1] && !b.dma[1] && !b.pfn[1]);
     for (unsigned i = 0; i < 2; i++)
         assert(gets[i] == 1 && pfn_puts[i] == 1 && unmaps[i] == 1);

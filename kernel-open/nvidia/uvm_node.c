@@ -1559,11 +1559,12 @@ static bool nv_rs_uvm_hmm_gpu_blocks_step(u32 gpu_id, bool release, bool *mapped
 
 static void nv_rs_uvm_hmm_gpu_unmap(u32 gpu_id)
 {
-    unsigned long deadline = jiffies + msecs_to_jiffies(NV_RS_UVM_HMM_END_MS);
+    unsigned long deadline;
     bool confirmed, mapped_left;
 
     mutex_lock(&nv_rs_uvm_lock);
     nv_rs_hmm_lock();
+    deadline = jiffies + msecs_to_jiffies(NV_RS_UVM_HMM_END_MS);
     for (;;) {
         mapped_left = false;
         /* every block's PTEs first, then one TLB invalidate of the GPU for all of them */
