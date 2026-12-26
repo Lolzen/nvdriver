@@ -2076,7 +2076,7 @@ extern u32 nv_rs_uvm_hmm_migrated_check(void *file, u32 gpu_id, u64 va_space, u6
 extern bool nv_rs_uvm_hmm_policy_cpu(const void *table, u32 gpu_id, u64 address, bool cpu_resident);
 /* HMM H4f-3c (uvm_node.rs): the ranges of [base, base + length) where a preferred location of `processor` changes the
  * table's (NULL: none), as [first, last] pairs, at most `cap` written; under the table's lock */
-extern size_t nv_rs_uvm_hmm_policy_changes(const void *table, u64 base, u64 length, u32 processor, s32 nid,
+extern size_t nv_rs_uvm_hmm_policy_changes(const void *table, u64 base, u64 length, u32 processor, int nid,
                                            u64 (*out)[2], size_t cap);
 /* the gpu_id of a policy processor code's GPU, 0 for none; under the RM API node lock */
 extern u32 nv_rs_uvm_hmm_policy_gpu(u32 processor);
