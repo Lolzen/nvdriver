@@ -311,7 +311,7 @@ static mut RMAPI_LOCK_HELD: bool = false;
 ///
 /// # Safety
 /// The caller holds `nv_rs_rmapi_node_lock` and then `nv_rs_uvm_lock`.
-unsafe fn with_rmapi_lock<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) unsafe fn with_rmapi_lock<T>(f: impl FnOnce() -> T) -> T {
     let held = unsafe { ptr::replace(ptr::addr_of_mut!(RMAPI_LOCK_HELD), true) };
     let result = f();
     unsafe { *ptr::addr_of_mut!(RMAPI_LOCK_HELD) = held };

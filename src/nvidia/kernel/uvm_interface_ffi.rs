@@ -1532,9 +1532,15 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_own_page_fault_intr(device: u64, own: b
     // its range for this GPU either eagerly or for demand faults, not partly each way.
     #[cfg(not(nv_rs_edu_guest))]
     if let Err(st) = crate::rmapi_node::with_uvm_backing_and_uvm_lock(|| {
-        use crate::uvm_node::{TakeBackfill, map_managed_for_take};
-        // mapped with no borrow of the live engines held: its TLB flushes reach them
-        let backfill = if own { map_managed_for_take(gpu_id, false) } else { TakeBackfill::Complete };
+        use crate::uvm_node::{TakeBackfill, map_managed_for_take, with_rmapi_lock};
+        // mapped with no borrow of the live engines held: its TLB flushes reach them. As an entry holding the node
+        // lock, as the worker's retry maps, so new tables of a video-memory tree go to video memory there too.
+        let backfill = if own {
+            // SAFETY: `with_uvm_backing_and_uvm_lock` holds the RM API node lock and then `nv_rs_uvm_lock`.
+            unsafe { with_rmapi_lock(|| map_managed_for_take(gpu_id, false)) }
+        } else {
+            TakeBackfill::Complete
+        };
         if backfill == TakeBackfill::Failed {
             return Err(nv_rs_core::uvm::status::NO_MEMORY);
         }
