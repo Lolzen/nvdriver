@@ -26,7 +26,7 @@ nvtests() {
     local t
     for t in uvm_prefetch_advise_test cuda_rc_recovery_parity; do
         git -C "$NVR" show "origin/wip-tools:tools/$t.c" | cc -O2 -Wall -Wextra -x c - -ldl \
-            -o "$NVR/target/hardware-hello/$(echo "$t" | sed 's/_test$//; s/_/-/g')" || return 1
+            -o "$NVR/target/hardware-hello/$(echo "$t" | tr _ -)" || return 1
     done
     ls -l "$NVR/target/hardware-hello"
 }
