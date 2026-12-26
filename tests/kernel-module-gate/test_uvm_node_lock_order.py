@@ -2345,6 +2345,9 @@ u32 nv_rs_uvm_hmm_migrated_map(void *file, u32 gpu_id, u64 va_space, u64 tree_ge
 u32 nv_rs_uvm_hmm_migrated_check(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address) {
     (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address; return 2;
 }
+bool nv_rs_uvm_hmm_policy_cpu(const void *table, u32 gpu_id, u64 address, bool cpu_resident) {
+    (void)table; (void)gpu_id; (void)address; (void)cpu_resident; return false;
+}
 void nv_rs_uvm_file_refuse_pageable(void *file) { (void)file; }
 bool nv_rs_uvm_hmm_next(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write,
                         bool *migrations) {
