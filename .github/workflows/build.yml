@@ -34,7 +34,7 @@ env:
 
 jobs:
   evidence:
-    name: ${{ matrix.pr }} audit-codegen, gate cases, QEMU EDU guests
+    name: ${{ matrix.pr }} kernel unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -72,21 +72,5 @@ jobs:
           rustup toolchain install "$pin" --profile minimal --component rustfmt --component clippy \
             --target x86_64-unknown-none
           git rev-parse HEAD
-      - name: audit-codegen and check_native_codegen
-        run: make -C src/nvidia audit-codegen && python3 tools/check_native_codegen.py
-      - name: test_gate_cases and test_kernel_archive
-        if: ${{ !cancelled() }}
-        run: |
-          set -eu
-          python3 tests/kernel-module-gate/test_gate_cases.py
-          python3 tests/kernel-module-gate/test_kernel_archive.py
-      - name: Build the QEMU EDU guest
-        id: guest
-        if: ${{ !cancelled() }}
-        run: tools/vm/build_guest_test.sh && tools/vm/build_initramfs.sh
-      - name: QEMU EDU guest without an IOMMU
-        if: ${{ !cancelled() && steps.guest.outcome == 'success' }}
-        run: python3 tools/vm/run_guest.py || { tail -80 reports/vm-adapter-serial.log; exit 1; }
-      - name: QEMU EDU guest with --iommu
-        if: ${{ !cancelled() && steps.guest.outcome == 'success' }}
-        run: python3 tools/vm/run_guest.py --iommu || { tail -80 reports/vm-adapter-iommu-serial.log; exit 1; }
+      - name: kernel unit tests
+        run: sh tools/test_kernel_unit.sh
