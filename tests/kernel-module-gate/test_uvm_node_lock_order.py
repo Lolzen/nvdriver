@@ -2266,6 +2266,10 @@ static bool bitmap_empty(const unsigned long *src, unsigned int nbits) {
 }
 static void set_bit(unsigned long nr, unsigned long *addr) { addr[nr / 64] |= 1UL << (nr % 64); }
 static void clear_bit(unsigned long nr, unsigned long *addr) { addr[nr / 64] &= ~(1UL << (nr % 64)); }
+static void bitmap_clear(unsigned long *map, unsigned int start, unsigned int len) {
+    while (len--)
+        clear_bit(start++, map);
+}
 static bool test_bit(unsigned long nr, const unsigned long *addr) {
     return (addr[nr / 64] & (1UL << (nr % 64))) != 0;
 }
