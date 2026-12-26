@@ -1777,6 +1777,7 @@ typedef struct { unsigned long pgprot; } pgprot_t;
 #define ESRCH 3
 #define EFAULT 14
 #define EBUSY 16
+#define EINTR 4
 #define ERESTARTSYS 512
 #define VM_READ       0x0001UL
 #define VM_WRITE      0x0002UL
