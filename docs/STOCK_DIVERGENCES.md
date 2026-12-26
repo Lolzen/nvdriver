@@ -1137,14 +1137,17 @@ a new entry starts at SD-26.
   duplicates another fault of the batch is counted invalid too. A fault without an answer is deferred without looking
   at the VA space; the fault worker's HMM pass then decides under `nv_rs_uvm_lock` whether its address is pageable
   (stock's `service_fault_batch_dispatch` choice), and one that is not fails there and is cancelled precisely at the
-  GPU's next fault on it, one replay later than stock cancels it. The failed answer stays until the end of the pass in
-  which a precise cancel of one of its faults completed, so the fault the cancel fetches again, and another engine's
-  fault on the page (a cancel names one engine), find it too; then a later fault there is decided again. It also goes
-  when a channel of its VA space is released (so it neither outlives the faults it was for nor cancels another
-  channel's fault after the page became pageable), with its VA space, or when the table needs its slot and holds no
-  mapped page; the faults on the page are then resolved again. One GPU VA space holds at most a quarter of the 64
-  deferred pages (`DEFERRED_PAGES_PER_VA_SPACE`): faults are admitted before the HMM pass checks them, and one fault
-  source must not take every slot from other VA spaces and GPUs. A PTE retirement withdraws a page's mapped answer,
+  GPU's next fault on it, one replay later than stock cancels it. The failed answer stays until the end of the first
+  pass without an error in or after which a precise cancel of one of its faults completed, so the fault the cancel
+  fetches again, and another engine's fault on the page (a cancel names one engine), find it too; then a later fault
+  there is decided again. It also goes when a channel of its VA space is released, together with the VA space's pages
+  still queued or being resolved (so no answer outlives the faults it was for or cancels another channel's fault after
+  the page became pageable), with its VA space, or when a new page needs its slot and no mapped page can make room;
+  the faults on the page are then resolved again. One GPU VA space holds at most a quarter of the 64 deferred pages
+  (`DEFERRED_PAGES_PER_VA_SPACE`): faults are admitted before the HMM pass checks them, and one fault source must not
+  take every slot from other VA spaces and GPUs. A VA space at that share makes room from its own answered pages, a
+  mapped one first; while all of its pages are queued or being resolved, or the whole table is, a new page is not
+  queued and its fault is replayed until an entry frees. A PTE retirement withdraws a page's mapped answer,
   and the shutdown of a VA space's mm every answer of its trees, so the pass reads neither the page tree nor the mm.
 - **Why:** the BAR0 window is the RM API node's; `nv_rs_uvm_lock` covers every UVM ioctl and ranks above the fault
   service mutex (stock takes its VA space lock after the ISR lock, uvm_gpu_replayable_faults.c:2069-2071), so the

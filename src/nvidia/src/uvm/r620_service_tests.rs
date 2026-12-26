@@ -533,6 +533,8 @@ struct Gpu {
     fail_pushes: bool,
     /// Only the cancels by VA fail (-110).
     fail_cancel_va: bool,
+    /// Only this many cancels by VA succeed; the later ones fail (-110).
+    cancel_va_left: Option<u32>,
     // ---- mode 3 (managed plan S4a): the driver's block service ----
     /// The live managed blocks (2 MiB windows) of each tree's owner, by the tree's PDB; a tree not here is gone.
     managed: Vec<(u64, BTreeSet<u64>)>,
@@ -602,6 +604,7 @@ impl Gpu {
             taken: BTreeSet::new(),
             fail_pushes: false,
             fail_cancel_va: false,
+            cancel_va_left: None,
             managed: Vec::new(),
             ptes_written: BTreeSet::new(),
             mapped: BTreeSet::new(),
@@ -941,8 +944,11 @@ impl ServiceIo for Gpu {
         self.producer(|g| {
             g.pushes
                 .push(Push::Va(pdb, fault_address, mmu_engine_id, mode));
-            if g.fail_pushes || g.fail_cancel_va {
+            if g.fail_pushes || g.fail_cancel_va || g.cancel_va_left == Some(0) {
                 return Err(-110);
+            }
+            if let Some(left) = g.cancel_va_left.as_mut() {
+                *left -= 1;
             }
             assert_eq!(pdb.aperture, PhysAperture::Sys);
             let table = g.table.clone();
@@ -1073,8 +1079,10 @@ impl Harness {
         let (st, w) = (&mut self.st, &mut *self.w);
         let table = self.gpu.table.clone();
         let pass = self.gpu.locked(|g, l| service_pass(g, l, st, w, &table));
-        // `uvm_r620::poll` after each pass (`uvm_node::r620_hmm_pass_ended`)
-        if let Some(hmm) = self.gpu.hmm.as_mut() {
+        // `uvm_r620::poll` after each pass without an error (`uvm_node::r620_hmm_pass_ended`)
+        if let Some(hmm) = self.gpu.hmm.as_mut()
+            && pass.result.is_ok()
+        {
             hmm.pass_ended(0);
         }
         pass
@@ -2428,12 +2436,37 @@ fn a_failed_hmm_page_keeps_its_answer_when_its_cancel_fails() {
     assert_eq!(h.gpu.hmm.unwrap().state(&key), Some(State::Failed));
 }
 
+/// One engine's precise cancel completes and the other's fails in the same pass: the failed answer stays after that
+/// pass, so the remaining fault is cancelled in a later one rather than deferred and resolved again.
+#[test]
+fn a_cancelled_failed_page_stays_failed_after_a_pass_that_ended_early() {
+    let mut h = harness3(64, vec![entry(KNOWN, PDB)], vec![]);
+    let addr = 0x7f12_3456_7000;
+    let (hmm, key) = failed_hmm_page(addr);
+    h.gpu.hmm = Some(hmm);
+    h.gpu.fault(pending(1, KNOWN, addr, READ), 0);
+    h.gpu.fault(
+        Pending {
+            veid: 1,
+            ..pending(2, KNOWN, addr, READ)
+        },
+        0,
+    );
+    h.gpu.cancel_va_left = Some(1);
+    let p = h.pass();
+    assert_eq!(p.result, Err(ServiceError::Push(-110)));
+    assert_eq!(h.gpu.cancelled.len(), 1, "{:?}", h.gpu.cancelled);
+    assert_eq!(h.gpu.hmm.unwrap().state(&key), Some(State::Failed));
+}
+
 /// Mode 3 services no prefetch fault: one that duplicates a deferred fault (it sorts after the read on its address)
 /// counts as invalid, as one offered alone, so enough of them filter prefetch faults.
 #[test]
 fn a_duplicate_prefetch_of_a_deferred_fault_counts_as_invalid() {
-    let mut h = harness3(4, vec![entry(KNOWN, PDB)], vec![]);
-    assert_eq!(h.st.max_batch_size, 4);
+    // a ring of 8 holds all four packets (one slot tells a full ring from an empty one); the filter's threshold is
+    // that of a batch of 4
+    let mut h = harness3(8, vec![entry(KNOWN, PDB)], vec![]);
+    h.st.max_batch_size = 4;
     h.gpu.hmm = Some(DeferredPages::EMPTY);
     let addr = 0x7f12_3456_7000;
     // one prefetch of three instances, then the read on another uTLB: a prefetch fetched after the read would be
@@ -2449,7 +2482,9 @@ fn a_duplicate_prefetch_of_a_deferred_fault_counts_as_invalid() {
         );
     }
     h.gpu.fault(pending(4, KNOWN, addr, READ), 0);
+    assert_eq!(h.gpu.dropped, 0, "the read reaches the pass");
     assert!(h.pass().result.is_ok());
+    assert!(h.gpu.hmm.unwrap().has_queued(), "the read was deferred");
     assert_eq!(h.st.stats.prefetch_disables, 1);
     assert!(!h.st.prefetch_enabled);
 }

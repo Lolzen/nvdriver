@@ -7842,8 +7842,8 @@ pub(crate) fn r620_hmm_cancelled(gpu_id: u32, va_space: u64, address: u64) {
     with_hmm_deferred(|deferred| deferred.cancelled(key));
 }
 
-/// The R620 service pass of `gpu_id` ended (`uvm_r620::poll`, under the fault service mutex): the failed pages whose
-/// precise cancel completed in it are decided again on their next fault.
+/// The R620 service pass of `gpu_id` ended without an error (`uvm_r620::poll`, under the fault service mutex): the
+/// failed pages whose precise cancel completed since the last such pass are decided again on their next fault.
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) fn r620_hmm_pass_ended(gpu_id: u32) {
     with_hmm_deferred(|deferred| deferred.pass_ended(gpu_id));
@@ -7851,7 +7851,7 @@ pub(crate) fn r620_hmm_pass_ended(gpu_id: u32) {
 
 /// A channel of the GPU VA space `va_space` on `gpu_id` was released (`uvm_r620::channel_released`): HMM's failed
 /// answers there go, so none outlives the faults it was for or cancels another channel's fault on a page that became
-/// pageable since.
+/// pageable since, and so do its pages still queued or being resolved, whose late failure could otherwise do the same.
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) fn r620_hmm_channel_released(gpu_id: u32, va_space: u64) {
     with_hmm_deferred(|deferred| deferred.channel_released(gpu_id, va_space));
@@ -9331,7 +9331,8 @@ pub unsafe extern "C" fn nv_rs_uvm_file_mm_shutdown(file: *mut UvmFile) {
 unsafe fn forget_hmm_pages_of(file: *const UvmFile) {
     // SAFETY: the caller holds `nv_rs_uvm_lock`, under which alone the trees change.
     let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
-    for t in trees.iter().filter(|t| t.active && t.owner == file as usize) {
+    // a lost tree keeps its root key, which a successor's tree may hold since (`destroy` checks the same)
+    for t in trees.iter().filter(|t| t.active && !t.vid_lost && t.owner == file as usize) {
         with_hmm_deferred(|deferred| deferred.forget_va_space(t.gpu_id, t.va_space_key()));
     }
 }
@@ -11494,6 +11495,9 @@ mod tests {
         assert!(!unsafe { nv_rs_uvm_hmm_next(&mut file, &mut gpu, &mut va, &mut addr, &mut write, &mut moves) });
         assert_eq!(state(), Some(State::Failed));
         assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Read), Serviced::NotManaged);
+        // the failed answer stays for every fault until its cancel's pass ended or its VA space goes
+        assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Write), Serviced::NotManaged);
+        with_hmm_deferred(|deferred| deferred.forget_va_space(GPU, VA_SPACE));
 
         // a page resolved mapped, then its PTE retired
         assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Write), Serviced::Deferred);

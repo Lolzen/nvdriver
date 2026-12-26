@@ -17,7 +17,8 @@ use super::r620_service::Serviced;
 pub const DEFERRED_PAGES: usize = 64;
 
 /// Entries one GPU VA space may hold at once: a fault source that keeps faulting on pages HMM cannot resolve (they
-/// are admitted before the HMM pass checks them) leaves the rest of the table to other VA spaces and GPUs.
+/// are admitted before the HMM pass checks them) leaves the rest of the table to other VA spaces and GPUs. A VA space
+/// at its share makes room from its own answered entries ([`DeferredPages::on_fault`]).
 pub const DEFERRED_PAGES_PER_VA_SPACE: usize = DEFERRED_PAGES / 4;
 
 /// One page of one GPU VA space: the GPU, the VA space's name in the instance table (`va_space_key` of its tree's
@@ -40,16 +41,11 @@ pub enum State {
     Mapped,
     /// The page could not be resolved (no valid VMA, `hmm_range_fault` failed): every fault on it is handled as one
     /// outside any VA range (stock's `NV_ERR_INVALID_ADDRESS` from `uvm_hmm_va_block_find_create`) until the end of
-    /// the service pass in which the precise cancel of one of them completed ([`DeferredPages::cancelled`],
-    /// [`DeferredPages::pass_ended`]), so every fault on the page in that pass, of any engine, is cancelled; or until
-    /// a channel of its VA space is released ([`DeferredPages::channel_released`]), its VA space goes, or the table
-    /// needs the slot and holds no mapped page.
+    /// the first service pass without an error in or after which the precise cancel of one of them completed
+    /// ([`DeferredPages::cancelled`], [`DeferredPages::pass_ended`]), so every fault on the page, of any engine, is
+    /// cancelled; or until a channel of its VA space is released ([`DeferredPages::channel_released`]), its VA space
+    /// goes, or a new page needs the slot and no mapped page can make room ([`DeferredPages::on_fault`]).
     Failed,
-}
-
-/// Whether a slot holds an entry in state `s`.
-fn in_state(s: State) -> impl Fn(&Option<Entry>) -> bool {
-    move |e| e.is_some_and(|e| e.state == s)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +80,17 @@ impl DeferredPages {
             .position(|e| e.is_some_and(|e| e.key == *key))
     }
 
+    /// An answered entry of a page `fits` admits that a new page may take: a mapped one (which no later fault may come
+    /// for) first, else a failed one (its faults then are deferred and resolved again: one more round, not a lost
+    /// cancel).
+    fn answered(&self, fits: impl Fn(&PageKey) -> bool) -> Option<usize> {
+        [State::Mapped, State::Failed].into_iter().find_map(|s| {
+            self.entries
+                .iter()
+                .position(|e| e.is_some_and(|e| e.state == s && fits(&e.key)))
+        })
+    }
+
     /// The answer to a replayable fault on pageable page `key` (`write`: a write or atomic access):
     /// - a page the driver mapped: [`Serviced::Mapped`], and the entry goes (a further fault there, after an
     ///   invalidation, is deferred again);
@@ -92,10 +99,10 @@ impl DeferredPages {
     ///   on the page in the pass, must find the same answer to reach its cancel. The entry goes at the end of the pass
     ///   in which a cancel completed ([`Self::cancelled`], [`Self::pass_ended`]);
     /// - otherwise [`Serviced::Deferred`], the page queued (once; a write fault on a page queued for a read makes it a
-    ///   write), unless its VA space holds [`DEFERRED_PAGES_PER_VA_SPACE`] entries already. With every entry taken, a
-    ///   mapped one (which no later fault may come for) makes room, else a failed one (its faults then are deferred
-    ///   and resolved again: one more round, not a lost cancel); otherwise the page is not queued now and its next
-    ///   fault, after the replay, tries again.
+    ///   write) in a free entry or, with every entry taken, an answered one ([`Self::answered`]). A VA space that holds
+    ///   [`DEFERRED_PAGES_PER_VA_SPACE`] entries already takes only one of its own answered entries, so mapped answers
+    ///   no fault came back for do not keep its new pages from HMM. Without such an entry the page is not queued now
+    ///   and its next fault, after the replay, tries again.
     pub fn on_fault(&mut self, key: PageKey, write: bool) -> Serviced {
         if let Some(i) = self.find(&key) {
             if let Some(e) = self.entries[i].as_mut() {
@@ -118,21 +125,21 @@ impl DeferredPages {
                 };
             }
         }
+        let same_space = |k: &PageKey| k.gpu == key.gpu && k.va_space == key.va_space;
         let held = self
             .entries
             .iter()
             .flatten()
-            .filter(|e| e.key.gpu == key.gpu && e.key.va_space == key.va_space)
+            .filter(|e| same_space(&e.key))
             .count();
-        if held >= DEFERRED_PAGES_PER_VA_SPACE {
-            return Serviced::Deferred;
-        }
-        let free = self
-            .entries
-            .iter()
-            .position(|e| e.is_none())
-            .or_else(|| self.entries.iter().position(in_state(State::Mapped)))
-            .or_else(|| self.entries.iter().position(in_state(State::Failed)));
+        let free = if held >= DEFERRED_PAGES_PER_VA_SPACE {
+            self.answered(same_space)
+        } else {
+            self.entries
+                .iter()
+                .position(|e| e.is_none())
+                .or_else(|| self.answered(|_| true))
+        };
         if let Some(slot) = free.map(|i| &mut self.entries[i]) {
             *slot = Some(Entry {
                 key,
@@ -221,7 +228,9 @@ impl DeferredPages {
         }
     }
 
-    /// The service pass of `gpu` ended: the failed pages whose precise cancel completed in it go.
+    /// The service pass of `gpu` ended without an error: the failed pages whose precise cancel completed since the last
+    /// such pass go. A pass that ended early (a cancel that failed) keeps them, so another engine's fault on the page
+    /// that this pass did not cancel still finds the failed answer in the next one.
     pub fn pass_ended(&mut self, gpu: u32) {
         for e in self.entries.iter_mut() {
             if e.is_some_and(|e| e.key.gpu == gpu && e.state == State::Failed && e.cancelled) {
@@ -230,14 +239,16 @@ impl DeferredPages {
         }
     }
 
-    /// A channel of the GPU VA space `va_space` on `gpu` was released: its failed pages go. A fault of that channel
-    /// that would have been cancelled with the answer is gone with it (its packets flushed), and the answer must not
-    /// cancel another channel's fault after the page became pageable. A live channel's fault on such a page is
-    /// deferred and resolved again (one more round).
+    /// A channel of the GPU VA space `va_space` on `gpu` was released: its pages go but the mapped ones. A fault of
+    /// that channel that would have been cancelled with a failed answer is gone with it (its packets flushed), and the
+    /// answer must not cancel another channel's fault after the page became pageable; a page still queued or being
+    /// resolved may be that channel's too, and the driver's late answer for it is not recorded ([`Self::resolved`]).
+    /// A live channel's fault on such a page is deferred and resolved again (one more round). A mapped answer stays:
+    /// the page is mapped in the VA space's tree, whichever channel faulted on it.
     pub fn channel_released(&mut self, gpu: u32, va_space: u64) {
         for e in self.entries.iter_mut() {
             if e.is_some_and(|e| {
-                e.key.gpu == gpu && e.key.va_space == va_space && e.state == State::Failed
+                e.key.gpu == gpu && e.key.va_space == va_space && e.state != State::Mapped
             }) {
                 *e = None;
             }

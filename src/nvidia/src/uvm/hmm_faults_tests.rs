@@ -158,7 +158,24 @@ fn a_released_channel_takes_the_failed_pages_of_its_va_space() {
     while let Some((k, _)) = d.next_queued() {
         d.resolved(k, false, k == mapped);
     }
+    // unfinished work of the VA space: one page being resolved, one queued
+    let resolving = PageKey {
+        page: K.page + 0x2000,
+        ..K
+    };
+    let queued = PageKey {
+        page: K.page + 0x3000,
+        ..K
+    };
+    for k in [resolving, queued] {
+        assert_eq!(d.on_fault(k, false), Serviced::Deferred);
+    }
+    assert_eq!(d.next_queued(), Some((resolving, false)));
     d.channel_released(K.gpu, K.va_space);
+    // the released channel's late failure is not recorded for a successor's fault
+    d.resolved(resolving, false, false);
+    assert_eq!(d.state(&resolving), None);
+    assert_eq!(d.state(&queued), None);
     assert_eq!(
         d.state(&K),
         None,
@@ -167,6 +184,42 @@ fn a_released_channel_takes_the_failed_pages_of_its_va_space() {
     assert_eq!(d.state(&mapped), Some(State::Mapped));
     assert_eq!(d.state(&other), Some(State::Failed));
     assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+}
+
+/// A VA space at its share makes room from its own answered pages, a mapped one first, so answers no fault came
+/// back for do not keep its new pages from HMM; another VA space's answered page does not make room for it.
+#[test]
+fn a_va_space_at_its_share_replaces_its_own_answered_pages() {
+    let mut d = DeferredPages::EMPTY;
+    let page = |i: u64| PageKey { page: i << 12, ..K };
+    let share = DEFERRED_PAGES_PER_VA_SPACE as u64;
+    let other = elsewhere(0, K.page);
+    assert_eq!(d.on_fault(other, false), Serviced::Deferred);
+    for i in 0..share {
+        assert_eq!(d.on_fault(page(i), false), Serviced::Deferred);
+    }
+    // page 0 and the other VA space's page mapped, the rest failed
+    while let Some((k, _)) = d.next_queued() {
+        d.resolved(k, false, k == page(0) || k == other);
+    }
+    let failed = |d: &DeferredPages| {
+        (1..share)
+            .filter(|&i| d.state(&page(i)) == Some(State::Failed))
+            .count()
+    };
+    assert_eq!(d.on_fault(page(100), false), Serviced::Deferred);
+    assert_eq!(d.state(&page(100)), Some(State::Queued));
+    assert_eq!(d.state(&page(0)), None, "its mapped page made room");
+    assert_eq!(d.state(&other), Some(State::Mapped));
+    assert_eq!(failed(&d), DEFERRED_PAGES_PER_VA_SPACE - 1);
+    assert_eq!(d.on_fault(page(101), false), Serviced::Deferred);
+    assert_eq!(d.state(&page(101)), Some(State::Queued));
+    assert_eq!(
+        failed(&d),
+        DEFERRED_PAGES_PER_VA_SPACE - 2,
+        "then a failed one"
+    );
+    assert_eq!(d.state(&other), Some(State::Mapped));
 }
 
 #[test]
