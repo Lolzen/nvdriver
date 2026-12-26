@@ -3152,6 +3152,7 @@ pub struct GpuFacts {
     pub bios_version_read: bool,
     /// Per-board P0 / Boost clock ratings parsed from PROM VBIOS (`BIT 'C'` + `BIT 'P'`).
     pub vbios_clocks: Option<crate::rmapi::nvml_ctrl::VbiosP0Clocks>,
+    pub gv100_nvlink_caps: Option<crate::gpu::nvlink_gv100::Gv100NvlinkCaps>,
     /// Cached Tesla P40/P4 clocks or GV100 P-state rows.
     pub vbios_tesla_clocks: Option<&'static crate::rmapi::nvml_ctrl::VbiosTeslaClocks>,
     /// Live `NV_THERM` threshold registers (`0x20054`, `0x204a0`, `0x2070c`, `0x20714`, `0x20718`)
@@ -3596,6 +3597,7 @@ impl GpuFacts {
             bios_version: 0x8800_4300,
             bios_oem_version: 0x03,
             bios_version_read: false,
+            gv100_nvlink_caps: None,
             vbios_clocks: None,
             vbios_tesla_clocks: None,
             thermal_event_regs: None,
@@ -7045,6 +7047,42 @@ pub fn ce_all_caps_for_arch(
         }
         _ => ce_all_caps(active_nvlink_mask, params),
     }
+}
+
+/// [`ce_all_caps_for_arch`] for the copy-engine state of this GPU.
+fn ce_all_caps_loaded(gpu: &GpuFacts, params: &mut [u8]) -> NvStatus {
+    let mapping = match gpu.ce {
+        CeState::Loaded(mapping) => Some(mapping),
+        CeState::Unknown => CeMapping::default_for_arch(gpu.arch()),
+        CeState::NotLoaded => None,
+        CeState::Invalidated => return status::INVALID_STATE,
+    };
+    match mapping {
+        Some(mapping) => ce_all_caps_for_arch(gpu.arch(), gpu.active_nvlink_mask, &mapping, params),
+        None => status::NOT_SUPPORTED,
+    }
+}
+
+/// `NV2080_CTRL_CMD_CE_GET_CAPS_V2` (0x20802a03): `ceEngineType` at 0, `capsTbl[2]` at 4, taken
+/// from `all`, the `GET_ALL_CAPS` reply. Stock 580.178.04 takes COPY0.. (9) and
+/// COMP_DECOMP_COPY0.. (0x40); any other type, and an engine that is not present, is
+/// NOT_SUPPORTED with nothing written.
+fn ce_caps_v2(all: &[u8], params: &mut [u8]) -> NvStatus {
+    if params.len() < 8 {
+        return status::INVALID_PARAM_STRUCT;
+    }
+    let lce = match get(params, 0) {
+        engine @ 9..29 => engine - 9,
+        engine @ 0x40..0x54 => engine - 0x40,
+        _ => return status::NOT_SUPPORTED,
+    };
+    if lce >= 8 || all[0x80] & (1 << lce) == 0 {
+        return status::NOT_SUPPORTED;
+    }
+    // two bytes: stock leaves the two bytes after `capsTbl` as they were
+    params[4] = all[2 * lce as usize];
+    params[5] = all[2 * lce as usize + 1];
+    status::OK
 }
 
 /// GV100 `NV2080_CTRL_CMD_CE_GET_ALL_CAPS` facts: the present mask and the cap word of each
@@ -11920,6 +11958,7 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
                     if self.p2p[idx].is_some_and(|e| e.client == client && e.handle == handle)
                         && self.p2p.clear_slot(idx).is_some()
                     {
+                        self.memory.end_p2p_registrations(client, handle);
                         self.p2p_live = self.p2p_live.saturating_sub(1);
                     }
                 }
@@ -15052,6 +15091,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             | channel::CLASS_COMPUTE_PASCAL_B
             | channel::CLASS_3D_VOLTA
             | channel::CLASS_TWOD
+            | channel::CLASS_I2M
             | channel::CLASS_COPY
             | channel::CLASS_COPY_MAXWELL
             | channel::CLASS_COPY_PASCAL_A
@@ -16082,6 +16122,12 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                     }
                 }
             }
+            ctrl_ext4::CMD_PMGR_A60B if gpu.is_gv100() && gpu.is_physical() => {
+                match self.gpus.power_log(entry.gpu_id) {
+                    Some(log) => log.reply(params),
+                    None => status::INVALID_STATE,
+                }
+            }
             CMD_NVLINK_GET_PLATFORM_INFO => {
                 clear(params);
                 status::OK
@@ -16662,6 +16708,19 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             {
                 crate::gpu::nvlink::encode_status_tu102(entry.gpu_id, gpu.pci_device_id, params)
             }
+            CMD_NVLINK_CAPS if gpu.is_gv100() && gpu.is_physical() => {
+                crate::gpu::nvlink::encode_caps_gv100(gpu.gv100_nvlink_caps, params)
+            }
+            CMD_NVLINK_STATUS
+                if gpu.is_gv100()
+                    && gpu.is_physical()
+                    && gpu
+                        .gv100_nvlink_caps
+                        .is_none_or(|caps| caps.discovered == 0)
+                    && params.len() == crate::gpu::nvlink::STATUS_PARAMS_BYTES_580 =>
+            {
+                crate::gpu::nvlink::encode_status_without_kernel_nvlink(params)
+            }
             CMD_NVLINK_CAPS => {
                 use crate::gpu::chip_arch::ArchFamily;
                 let profile = crate::gpu::nvlink::NvlinkProfile::for_family(if is_tu102(gpu) {
@@ -16674,6 +16733,9 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             }
             CMD_NVLINK_STATUS => {
                 let local_pci = gpu.pci_device_id;
+                let caps = gpu.gv100_nvlink_caps.filter(|_| {
+                    gpu.is_physical() && params.len() == crate::gpu::nvlink::STATUS_PARAMS_BYTES_580
+                });
                 let links = gpu.nvlink_links;
                 let mut remote_pcis = [local_pci; 6];
                 for (i, link) in links.iter().enumerate() {
@@ -16690,6 +16752,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                     local_pci,
                     &links,
                     &remote_pcis,
+                    caps,
                     params,
                 );
                 if st == status::OK
@@ -17087,19 +17150,41 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 put(params, 4, mask);
                 status::OK
             }
-            CMD_CE_ALL_CAPS => match gpu.ce {
-                CeState::Loaded(mapping) => {
-                    ce_all_caps_for_arch(gpu.arch(), gpu.active_nvlink_mask, &mapping, params)
+            CMD_CE_ALL_CAPS => ce_all_caps_loaded(gpu, params),
+            // NV2080_CTRL_CMD_CE_GET_CAPS_V2: one copy engine of the reply above. Stock 580.178.04
+            // run offline on GM107, GP102 and GV100; other chips keep the refusal of `ctrl_ext6`.
+            ctrl_ext6::CMD_CE_2A03
+                if matches!(gpu.arch(), [0x110, 7, _] | [0x130, 2, _] | [0x140, 0, _]) =>
+            {
+                // hygiene-allow: black_box (136 bytes of zero would become a memset call)
+                let mut all = [core::hint::black_box([0u8; 8]); 17];
+                match ce_all_caps_loaded(gpu, all.as_flattened_mut()) {
+                    status::OK => ce_caps_v2(all.as_flattened(), params),
+                    refused => refused,
                 }
-                CeState::Unknown => match CeMapping::default_for_arch(gpu.arch()) {
-                    Some(mapping) => {
-                        ce_all_caps_for_arch(gpu.arch(), gpu.active_nvlink_mask, &mapping, params)
-                    }
-                    None => status::NOT_SUPPORTED,
-                },
-                CeState::NotLoaded => status::NOT_SUPPORTED,
-                CeState::Invalidated => status::INVALID_STATE,
-            },
+            }
+            // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION for NV2080_NOTIFIERS_FIFO_EVENT_MTHD, in the
+            // order of stock's `_nv057625rm`: no event on the subdevice, then the action. No state
+            // is kept, and the interrupt that posts this event is not serviced (SD-221).
+            ctrl_ext7::CMD_SUBDEV_0301
+                if gpu.is_pre_gsp()
+                    && !gpu.is_gv11b()
+                    && params.len() >= 8
+                    && get(params, 0) == event::FIFO_EVENT_MTHD =>
+            {
+                let has_event = self
+                    .classes
+                    .events
+                    .events
+                    .iter()
+                    .flatten()
+                    .any(|e| e.client == object.client && e.source == object.handle);
+                match get(params, 4) {
+                    _ if !has_event => status::INVALID_STATE,
+                    0..=2 => status::OK,
+                    _ => status::INVALID_ARGUMENT,
+                }
+            }
             // 0x20800406 `_nv058659rm` [A]: NV2080_CTRL_CMD_TIMER_GET_GPU_CPU_TIME_CORRELATION_INFO
             // (264 bytes). `source` at +0 (u8), `count` at +1 (u8 <= 16), pairs `(cpu, gpu)` at
             // +0x08 + 16*i and +0x10 + 16*i.
