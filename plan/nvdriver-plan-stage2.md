@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 25.12.2026 (abends), master aeeee340"
+subtitle: "Stand 26.12.2026 (morgens), master 8cd42514"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -19,20 +19,21 @@ timeline
         M3 rm-share da ✓ : #2227 (Neuschnitt von #1206) : Befunde über #2582, #2680
     section Stage 1 · Hardware
         M4 master auf der Karte : Ada-Trial 615 : nvsuite-Grundlauf
-        M5 HMM nutzbar : H1–H4, H4f-1 #2704 gemergt : H4f-2 in Arbeit, dann H4f-3
+        M5 HMM nutzbar : H1–H4, H4f-1 #2704 gemergt : H4f-2 #2978 approved, H4f-3 in Arbeit
         M6 Stage 1 belegt : nvsuite komplett : PARITY Stage 1
     section Stage 2
         M7 Stage-2-Code : nvkms-ABI 615 : modeset + drm
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 25.12. abends.** Phase 2a ist gemergt, seit dem letzten Stand auch #2704 (HMM H4f-1). Im Review ist nur
-> noch #2714 (#2071-4, Runde 4, master-Merge nach Konflikt mit dem Pascal-Ring). Fertig mit grünem Gate, PR noch
-> nicht geöffnet: Producer-Mutex pro GPU und #2071-2c (Mode 3 ohne `nv_rs_uvm_lock`). In Arbeit: H4f-2. Der
-> wichtigste nächste Schritt bleibt
-> **M4**: `docs/PARITY_AND_UNLOCKS.md` hält fest, dass die master-Form (Treiberprofil-Framework, #692 und später) noch
-> nie auf Hardware lief. Alles seit dem 20.12. Gemergte ist auf der Karte nur indirekt belegt; seit dem 24.12. kamen
-> dazu die Fault-Service-Umbauten (#2708, #2713), die nur offline und im Gate geprüft sind.
+> **Stand 26.12. morgens.** Seit dem letzten Stand gemergt: #2714 (Fault-Ring-Rückgabe), #2974 (Producer pro GPU) und
+> drei Follow-ups dazu (#2986, #2987, #2994). Drei PRs sind von CodeRabbit approved und warten auf den Merge: #2975
+> (#2071-2c, Mode 3 ohne `nv_rs_uvm_lock`; ein menschlicher Thread von her2604d ist noch offen), #2978 (H4f-2) und
+> #3047 (HMM-PTEs beim Ende einer GPU). In Arbeit: H4f-3, die Policy-Ioctls auf pageable Speicher (3a-1 fertig,
+> 3a-2 im Gate). **Erster Fremdbeleg auf Hardware:** gigeconomystudio hat #2975 und #2978 auf einer RTX 3090 (GA102,
+> 580.178.04 GSP-RM, 620.85.02 Userspace) getestet: Prefetch- und Fault-Test 10/10, CUDA-IPC 10/10, Taint
+> unverändert. Der wichtigste nächste Schritt bleibt **M4** auf der RTX 4090: `docs/PARITY_AND_UNLOCKS.md` hält fest,
+> dass die master-Form (Treiberprofil-Framework, #692 und später) dort noch nie lief.
 
 ---
 
@@ -43,13 +44,13 @@ flowchart TD
     subgraph P2a["Phase 2a · Stage-1-PRs (fertig bis auf Follow-ups)"]
         direction LR
         DONE["Warteschlange, Serie A, RC-Folgen,<br/>rm-share, Reload-Paar, Installer ✓"]
-        OPEN["#2714 Legacy-Ring<br/>nach own=false<br/>Producer pro GPU · 2c (PR öffnen)"]
+        OPEN["#2975 2c · #2978 H4f-2<br/>#3047 GPU-Ende<br/>(alle approved)"]
         FU["offene Follow-ups<br/>(Abschnitt 2.3)"]
         DONE ~~~ OPEN ~~~ FU
     end
     subgraph P2b["Phase 2b · Lücken"]
         direction LR
-        H13["HMM H1–H4 ✓"] --> H4f1["H4f-1 #2704 ✓"] --> H4b["H4f-2 (in Arbeit) · H4f-3"]
+        H13["HMM H1–H4 ✓"] --> H4f1["H4f-1 #2704 ✓"] --> H4b["H4f-2 #2978 · H4f-3 (in Arbeit)"]
         SUS["Suspend/S3"]
         C2["Compute 615-2"]
         SUS ~~~ C2
@@ -71,37 +72,40 @@ flowchart TD
 
 ## 2. Phase 2a: Stage 1 fertigmachen (PRs)
 
-### 2.1 Gemergt seit dem letzten Stand (24.12.)
+### 2.1 Gemergt seit dem letzten Stand (25.12.)
 
 | Bereich | PRs |
 |---|---|
-| Seit master e1ae1912 | #2704 HMM H4f-1 (09f08376). Fremd, aber für uns relevant: #2263 (Entry-Gate für RM-API- und UVM-Dateien, zu während des System-Sleeps), #2900 (Pascals Replayable-Fault-Ring, `RingModel` in `replayable_faults.rs`), #2799 (kein globaler Cancel für Pakete eines freigegebenen Channels), #2760 (Managed-Speicher idler Programme in den Systemspeicher und zurück), die Sleep-Serie (#2647, #2663, #2735, #2747, #2766, #2822: `sleep_save_vram`, `s2idle_keep_gpu`) |
-| Phase-2a-Rest | #2536 Reload-Paar (#2020-1/-3/-6), #2598 (Stub der Paar-Prüfung in den Reload-Tests) |
-| Installer | #2593 (#2020-5, -9, -13; -11, -12, -14 lehnt `reload_stage1.sh` seit #2536 ab), #2699 (sync um den Modul-Tausch, laufende Stage-1-Bridge bleibt für ihren Boot) |
-| HMM | #2537 H4 (Migration in den Videospeicher, `uvm_hmm_migration`, Standard aus), #2596 (Invalidation wartet nicht mehr auf ein endendes GPU), #2645 (Turing pusht Kopie und Fill über `uvm_kchan`), #2654 (Linux 7.4), #2687 (geleerte Roots eines entfernten Device zurück), #2688 (eigene residente Device-Page wird wieder gemappt) |
-| Fault-Service (#2071-2) | #2708 2a: Pushes über einen Port pro GPU unter dem Producer-Mutex; #2713 2b: der R620-Service läuft unter eigenem Mutex ohne RM-API-Lock, mit `close` ab der ENDING-Markierung. Darin dokumentiert: #2071-1 (SD-173 Push-Timeout 4 s), #2071-5 (SD-174 REGISTER ohne Antwort), SD-175 (ein Mutex für alle GPUs) |
-| rm-share | #2582 (#2227: Ersetzen nutzt die freigegebenen Slots, jeder Share-Typ über den Share-Callback des Objekts), #2680 (fremd: Argumente vor dem Objekt-Lookup geprüft) |
-| RC | #2588 (#1992-7: 580-Fast-Path setzt den Fehlertext-Marker zurück), #2577 (RC-Fehlerzähler und -Record wie Stock) |
-| Kleinkram | #2590 (c1717c56, Zitat `kernel_channel.c:705-716`), #2711 (keine Slice-Kopien und `starts_with` mehr im Kernel, `nv_rs_core::le::idx`) |
+| Fault-Service | #2714 (#2071-4: Stock-`nvidia-uvm.ko` gibt den Fault-Ring zurück, er wird ab dem Hardware-GET wieder bedient), #2974 (ein Producer-Mutex pro Push-Port einer GPU) |
+| Follow-ups dazu | #2986 (#2714 BB1/BB5: ein bei der Rückgabe verworfener Cancel gibt RC keine Identität), #2987 (#2974: das Producer-Token entsteht erst nach dem Mutex, Port-Tabellen gleich groß), #2994 (ein bestätigter Cancel, dessen Flush scheitert, gibt RC seine Identitäten) |
+| UVM | #3017 (H2-Folge: ein 610.43.03-Aufrufer latcht seine libcuda-Release beim UVM-Open, `INIT_FLAGS_MASK_R610`) |
+| Fremd, aber relevant | #3018 (SD-278: Videospeicher-Allokation wartet auf den Scrub ohne den RM-API-Lock), #3051 (`test_uvm_node_lock_order.py` ohne O(N²)-Scans), #3045 (gemeinsame Header-Prototypen, `-Wmissing-prototypes`), #3052/#3058 (Kernel-Warnungen, `extern "C"`-Blöcke zusammengefasst) |
 
 ### 2.2 Offen im Review
 
 | PR | Inhalt | Stand |
 |---|---|---|
-| #2714 | #2071-4: ein von Stock-`nvidia-uvm.ko` zurückgegebener Fault-Ring (`own_page_fault_intr(own=false)`) wird wieder bedient, ab dem Hardware-GET; Besitz pro GPU, Zähler der bedienten Ringe | Runde 3 in a6bc4891 (`hw_get` statt Lesen bei der Übergabe, kein Nachholen bei zweiter Übernahme, alter Cancel wird beim Resync zum Replay). CodeRabbit Runde 4: keine neuen Inline-Befunde, Stand weiter CHANGES_REQUESTED; offen Z2 und AA1, dazu R4-1/R4-2 (Abschnitt 2.3). old-llm: LGTM offline. master-Merge 53b8e64d (Konflikt mit #2900: `resync` liest die Cursor jetzt je Ringmodell, `read_cursors`), Gate läuft |
-| (PR noch zu öffnen) | `pr/uvm-kchan-producer-per-gpu` (f31d8ca5): ein Producer-Mutex pro Push-Port einer GPU statt einer für alle (Hinweis aus #2708, Stock `UVM_LOCK_ORDER_CHANNEL` pro Channel-Pool) | Gate grün, Titel `[FIX] uvm_kchan: one producer mutex per GPU's push port` |
-| (PR noch zu öffnen) | `pr/uvm-r620-mode3-lock` (20ee3fb1), #2071-2c: Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock`, nur aus HMMs Deferred-Tabelle unter eigenem Leaf-Mutex (`Lock::HmmDeferred`, Rang 13); die VA-Space-Prüfung macht der HMM-Pass; ein Fault außerhalb von HMM wird einen Replay später gecancelt (SD-175) | Gate grün (51705385558) |
+| #2975 | #2071-2c: Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock`, aus HMMs Deferred-Tabelle unter eigenem Leaf-Mutex (`Lock::HmmDeferred`); Anteil pro VA-Space (16 von 64), `forget_gpu` für übersprungene GPUs, Schreib-Cancel nur für Writes/Atomics (SD-175) | CodeRabbit APPROVED auf 8f761a5e (Runde 8), Gate grün. Offen: menschlicher Thread 5057568242 (her2604d, `uvm_node.rs:11545`, Antwort „will incorporate“). Architekturbefunde SS1/SS2 und RR4–RR6 als Follow-ups (Abschnitt 2.3) |
+| #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | APPROVED auf 721b115e, alles grün, „RTM“. Auf RTX 3090 getestet: mit `uvm_hmm_migration=1` laufen die Kernel danach mit 0,05 ms statt 12 ms; Prefetch ~175 ms für 4096 Seiten (Seite für Seite) |
+| #3047 | HMM: beim Ende einer GPU werden ihre pageable PTEs abgebaut (`uvm-hmm-end-unmap`) | APPROVED auf cbef97ba (6512821693), Gate grün |
+| (PR noch zu öffnen) | `pr/uvm-hmm-policy`: H4f-3a, Policy-Ioctls auf pageable Speicher (Abschnitt 3) | baut auf #2978 auf; öffnen nach dessen Merge (mit master-Merge) |
 
-### 2.3 Offene Follow-ups (Abgleich mit master aeeee340)
+### 2.3 Offene Follow-ups (Abgleich mit master 8cd42514)
 
 | Quelle | Punkt | Vorgehen |
 |---|---|---|
-| #2714 R4-1 / AA1 | Ein beim Übernehmen noch geschuldeter Cancel wird in `hand_over` als globaler Cancel (alle PDBs, alle VAs) abgesetzt und kann fremde gestallte Faults treffen | **Entscheidung nötig:** Vorschlag (auch old-llm) `hand_over` veröffentlicht nur das GET, der Cancel bleibt bis zum Resync und wird dort zum Replay; Gegengewicht: ein Channel bleibt über das Besitzfenster gestallt |
-| #2714 R4-2 / Z2 | Scheitern GET-Schreiben und Wiederholung bei der Übernahme, bekommt Stock einen Ring, dessen GET auf ein von uns schon gelesenes Paket zeigt; `hand_over` meldet keinen Fehler | Antwort: `hw_get` deckt das Zurückgeben ab; ob die Übernahme dann abgelehnt werden soll (Status an Stock), ist offen |
-| #2714 AA5 | Nach dem Resync gehen die Identitäten des nie abgesetzten Cancels mit `mmu_already_cancelled=true` an RC (`uvm_node.c` ~355), RC überspringt seinen MMU-Cancel | eigenes Ergebnis „unbestätigt“ an RC durchreichen, ohne einen alten globalen Cancel zu erlauben; Follow-up oder in #2714 |
-| #2714 AA6 | Managed-mmap entscheidet eager/demand pro Seite neu (`takes_eager_managed_mappings`); eine Übernahme mitten im mmap hinterlässt ein gemischtes Mapping | Follow-up: eine Entscheidung pro mmap bis zur Veröffentlichung, oder Nachziehen, wenn sie sich ändert |
-| H4f-2 | GPU-Ziel von `UVM_MIGRATE` direkt migrieren (H4c-Migration ohne Fault): schließt SD-172 Punkt 1 und den Hinweis Y2 aus #2704 (Semaphore vor Residenz) | **in Arbeit** (`review/uvm-hmm-migrate-gpu`); Plan in `reports/hmm-rea/README.md` §14 |
-| H4f-3 | Policy-Ioctls auf CDMM (`SET_PREFERRED_LOCATION`, `SET_ACCESSED_BY`, Read-Duplication) | nach H4f-2, REA zuerst |
+| #2975 (gigeconomystudio) | Kommentar `uvm_node.rs:8381` veraltet: Resolving-Einträge gehen auch über `channel_released` und `forget_gpu`, ohne `nv_rs_uvm_lock`; der Code ist sicher (`resolved()` ignoriert fehlende Einträge) | nach dem Merge, nur Kommentar |
+| #2975 (gigeconomystudio) | Erstberührung 16 MiB in Mode 3 ~20 % langsamer als master (583–609 ms statt ~500 ms) wegen des Anteils von 16 Seiten pro VA-Space | nach dem Merge: Anteil nur unter Konkurrenz, sonst die ganze Tabelle; SD-175 nachziehen |
+| #2975 SS1 | Fehlgeschlagene Antworten halten gemeinsame Plätze, solange die haltenden GPUs ihre Pässe mit Fehler beenden und ihre kchans bereit bleiben; andere VA-Spaces werden nicht mehr zugelassen | nach dem Merge, REA zuerst: Altern/Freigabe bei erfolgreichen Pässen, Rückgewinnung bei der Zulassung, Teardown |
+| #2975 SS2 | Ein Channel-Release verwirft auch die wartenden Faults eines lebenden Geschwister-Channels im selben VA-Space (Cleanup läuft auch ohne Treffer in der Instanz-Tabelle) | nach dem Merge: Cleanup auf die freigegebene Registrierung beschränken |
+| #2975 RR4–RR6 | RR4: seitenweite Ablehnung nach einem Engine-Cancel; RR5: eine frühere HMM-Ablehnung cancelt einen inzwischen bedienbaren Fault; RR6: Zulassung vor der Pageable-Prüfung | mit SS2 prüfen; CodeRabbit: „bounded follow-up“ |
+| #2975 → #3047, #3003 | Die Unmap-Pfade rufen `nv_rs_uvm_hmm_clear_pte` direkt; nach #2975 sollten sie `nv_rs_uvm_hmm_cleared` nehmen, sonst bleibt eine Mapped-Antwort bis zum nächsten Fault (ein unnötiger Replay) | per master-Merge in die Branches, nie Cherry-Pick |
+| #3047 | Der Retry beim GPU-Ende (`nv_rs_uvm_hmm_gpu_unmap`, `NV_RS_UVM_HMM_END_MS`) hält RM-API-Lock und `nv_rs_uvm_lock` über seine `msleep`s | eigener PR nach dem Merge; Locks der Aufrufer per REA zuerst |
+| #2978 LL2 | Nach einem Copy-Timeout ist der pageable Fault-Service der GPU zurückgezogen; andere Aufrufer erfahren das nur als frühes `NV_OK` | Follow-up: allen Nutzern der GPU melden, dass der Service Recovery braucht |
+| #2714 BB3/BB4 | BB3: ein bei der Übernahme gescheiterter Replay lehnt die Übernahme ab wie ein geschuldetes GET; BB4: abgeschlossene Cancels an RC liefern, auch wenn Stock den Ring gerade hat | ein PR; Daten dazu aus E14 |
+| #2714 BB2/AA6 | Managed-mmap entscheidet eager/demand pro Seite neu; eine Übernahme mitten im mmap hinterlässt ein gemischtes Mapping | eigener PR: eine Entscheidung pro mmap |
+| #2994 (trivial) | Scheitert der FB-Flush wiederholt, kann dieselbe Fehler-Identität zweimal an RC gehen (doppeltes Xid, kein zweiter Cancel); `first_unqueued` unterscheidet nicht „nie gequeued“ von „schon an RC“ | optional |
+| H4f-3b/c | Residenzwahl nach der Policy, Effekte beim Setzen (SD-279) | nach 3a, Abschnitt 3 |
 | SD-32 | Ein belegter Notifier hält alle späteren RC-Records der GPU (Head-of-Line). Die Ordnung über alle Records ist Absicht (SINGLE-Aktionen, Subdevice-Reihenfolge) | nur mit Designvorschlag (neues Ordnungsmodell) |
 | #2020-2 | GPU-Removal: neue RMAPI-Opens ab der Modeset-Removal-Markierung abweisen | **mit Phase 3** |
 | #2020-10 | PRIME-Export bei nativem DRM: disownte Sysmem-Objekte über die Host-Seiten bedienen | **mit Phase 3** |
@@ -109,6 +113,11 @@ flowchart TD
 
 **Weggefallen** (auf master erledigt oder als Stock-Parität belegt):
 
+- **Seit 25.12. erledigt:**
+  - #2714 gemergt; R4-1/R4-2 (AA1/Z2) sind damit aus der Liste genommen (kommt ein Befund wieder, am Code von
+    master nachprüfen). AA5 (= BB1/BB5) über #2986.
+  - Producer pro GPU über #2974, dessen Härtung über #2987; #2071-2c liegt in #2975.
+  - H4f-2 liegt fertig in #2978.
 - **Seit 24.12. erledigt:**
   - #2020-5, -9, -13 über #2593; -11, -12, -14 lehnt `reload_stage1.sh` seit #2536 ab.
   - #2227 (1) und (2) über #2582, Argumentprüfung über #2680. Nicht ausdrücklich behandelt: PID-only-Delegation bei
@@ -143,6 +152,8 @@ Befunde, die geprüft und bewusst so gelassen wurden. Kommt einer davon wieder, 
 | #2704 Y1 | Halter des VA-Space-fd kann das gebundene mm eines anderen Prozesses befüllen | Stock `uvm_api_migrate` nimmt das gebundene mm (`uvm_va_space_mm_or_current_retain_lock`, `uvm_migrate.c:879`), ohne `current->mm` zu vergleichen; der einzige mm-Vergleich ist in `mmap` (`uvm.c:786`). |
 | #2704 Y2 | Semaphore eines asynchronen GPU-Migrate signalisiert vor der GPU-Residenz | SD-172 Punkt 1, bis H4f-2. |
 | #2713 V1/W4 (Rest, Minor) | Ein Pass kann noch laufen, wenn die GPU schon ENDING ist | `close` steht direkt nach der ENDING-Markierung und wartet den Pass ab, bevor irgendetwas abgebaut wird: dieselbe Reihenfolge wie vorher unter dem RM-API-Lock. |
+| #2978 LL3 | Daten bereits verschobener Seiten nach einem Kanalbruch | Wiederherstellung folgt den Evict-Regeln (SD-114), auch eine genullte Seite, wenn kein Zurückkopieren geht; eine datenerhaltende Politik betrifft jeden HMM-Migrationspfad. Standard aus (`uvm_hmm_migration=0`). |
+| #2978 (Stock-Vergleich) | Stock 620 migriert pageable Speicher bei `UVM_MIGRATE` nicht auf die GPU | Stock 620 auf x86 setzt `uvm_disable_sam_migration` standardmäßig (`uvm_va_space.c:50-54`), `UVM_MIGRATE` geht dann zur CPU (`uvm_migrate.c:985-988`); genau das macht `uvm_hmm_migration=0`. |
 | #2714 X2 | Ring erst nach erfolgreichem Resync als bedient zählen | Er zählt sofort, damit der Worker läuft; der Worker ist es, der den offenen Resync (`needs_resync`) vor jedem Pass wiederholt. |
 
 ---
@@ -157,7 +168,8 @@ flowchart LR
     H2 --> H3["H3 pageable Faults<br/>#2517 ✓"]
     H3 --> H4["H4 Migration<br/>#2537 ✓ (+ #2645, #2687, #2688, #2596)<br/>H4a Device-Private · H4b CE-Kopie<br/>H4c GPU-Fault → Migration<br/>H4d CPU-Fault zurück · H4e Evict"]
     H4 --> H4F1["H4f-1 UVM_MIGRATE auf CDMM<br/>#2704 ✓"]
-    H4F1 --> H4F2["H4f-2 GPU-Ziel direkt<br/>(SD-172 Punkt 1) · in Arbeit"] --> H4F3["H4f-3 Policy-Ioctls<br/>auf CDMM"]
+    H4F1 --> H4F2["H4f-2 GPU-Ziel direkt<br/>#2978 approved"] --> H4F3["H4f-3 Policy-Ioctls<br/>3a in Arbeit · 3b · 3c"]
+    H4F2 --> END["#3047 PTEs beim<br/>GPU-Ende · approved"]
     H3 -.->|"malloc()-Speicher<br/>auf der GPU"| GOAL(("HMM nutzbar"))
     H5["H5 Tests: Mocks, QEMU,<br/>Trial gegen Stock 615"] -.-> H3 & H4
 ```
@@ -168,8 +180,17 @@ flowchart LR
 - **H4f** (`reports/hmm-rea/README.md` §14): `UVM_MIGRATE` über pageable Speicher.
   - **H4f-1 (#2704):** Stocks Prüfungen, CPU-Ziel befüllt, Opt-out pro VA-Space. Ein GPU-Ziel wandert erst beim
     ersten GPU-Fault (SD-172 Punkt 1).
-  - **H4f-2 (in Arbeit):** GPU-Ziel direkt im Ioctl, über die H4c-Migration ohne Fault.
-  - **H4f-3:** die Policy-Ioctls auf CDMM.
+  - **H4f-2 (#2978, approved):** GPU-Ziel direkt im Ioctl, über die H4c-Migration ohne Fault. Auf RTX 3090 belegt
+    (Fremdtest): Kernel danach mit Videospeicher-Tempo; der Prefetch kopiert Seite für Seite (~43 µs pro Seite).
+  - **H4f-3** (`reports/hmm-rea/README.md` §15): die Policy-Ioctls auf CDMM (`SET/UNSET_PREFERRED_LOCATION`,
+    `SET/UNSET_ACCESSED_BY`, Read-Duplication).
+    - **3a-1 (fertig, Gate grün):** die Policy-Tabelle pro Datei (`HmmPolicies`, 64 Spans).
+    - **3a-2 (im Gate):** die Ioctls nehmen pageable Spans an, Prüfungen in Stocks Reihenfolge, Read-Duplication
+      `NV_OK`, Policy in der Tabelle, gelöscht bei Unmap/Clear über einen eigenen Interval-Notifier. Noch ohne
+      Wirkung (SD-279).
+    - **3b:** Residenzwahl nach `block_select_processor_residency`.
+    - **3c:** Effekte beim Setzen (`preferred_location_unmap_remote_pages`, Accessed-By-Mappings).
+  - **#3047 (approved):** HMM-PTEs einer GPU werden bei ihrem Ende abgebaut.
   - **Danach:** die H4-Kartenbelege auf master neu aufnehmen, mit Stock-Vergleich.
 - **Belege:** OGKM 615 `kernel-open/nvidia-uvm/` (`uvm_va_space_mm.c`, `uvm_hmm.c`, `uvm_migrate*.c`).
 - **H5 ist kein eigener PR,** sondern die Tests, die jeden Schritt begleiten, plus der abschließende Trial.
@@ -245,15 +266,16 @@ Alle Läufe auf einem **reinen master-Build**, jeweils mit Stock 615 als Verglei
 | E3 | **jetzt** (#2227 gemergt) | sddm-Greeter, Login, GLX | rm-share, Vorfall 19.12. | nvdiag 2 + Xorg-Log |
 | E4 | **jetzt** (#2229/#2242 gemergt) | provozierter Kanal-Fault: Error-Notifier, Error-Context-DMA, Xid | RC-Pfad (#2176/#2229/#2242) | `gpu_fault_probe.py` |
 | E5 | **jetzt** (Serie A gemergt) | vblank-Callbacks (RG_SEM), Hotplug, DPMS | Display-Events | nvdiag 18/19, `gsp_route_trace=1` |
-| E6 | **jetzt** (H4 gemergt) | H2: `UVM_MM_INITIALIZE`; H3: `malloc` auf GPU; H4: Migration (`uvm_hmm_migration=1`); nach #2704: `cudaMemPrefetchAsync` auf `malloc`-Speicher (CPU- und GPU-Ziel) | HMM | nvdiag 12, `nvt24`, `nvt26`, `hmm_check.py` |
+| E6 | **jetzt** (H4 gemergt) | H2: `UVM_MM_INITIALIZE`; H3: `malloc` auf GPU; H4: Migration (`uvm_hmm_migration=1`); `cudaMemPrefetchAsync` auf `malloc`-Speicher (CPU- und GPU-Ziel), nach #2978 mit 16 MiB, 256 MiB, 1 GiB. Auf GA102 schon fremd belegt (#2975/#2978), auf AD102 offen | HMM | nvdiag 12, `nvt24`, `nvt26`, `hmm_check.py` |
 | E7 | nach H3 | Compute: FB-Probe gegen Stock (Heap-Abstand) | 615-2 | nvsuite `fb_stats`, nvdiag 10 |
 | E8 | vor dem Suspend-PR | S3 mit laufendem Desktop, zweiter Boot nach Resume | Suspend | nvdiag 21/22 |
 | E9 | Ende Phase 2 | **Spur A2**: Spiele-Benchmarks (Vulkan/Proton) | 615-5 | `ada_gaming_bench.py` |
 | E10 | Phase 3 | Stage 2: Desktop, Video, Entladen | Stage 2 | `nvt29`, nvsuite Stage 2 |
+| E15 | vor H4f-3b | Stock 615: `cudaMemAdvise` (`SetPreferredLocation`, `SetAccessedBy`, `SetReadMostly`) auf `malloc`-Speicher, mit und ohne folgendes Prefetch: UVM-Ioctl-Folge und Status ([O], nur Userspace-Capture) | H4f-3 | `tools/ioctl_capture/capture_stock.sh` |
 | E11 | zurückgestellt | cuda-gdb mit ioctl-Capture | Debugger-Recht | braucht CUDA-Toolkit |
 | E12 | **jetzt** (#2536, #2593, #2699 gemergt) | Live-Reload Stage 1 (Paar-Prüfung, Abbruch zwischen den Kopien, Rollback) | #2020-1/-3/-5/-6/-9 | `tools/reload_stage1.sh` |
-| E13 | **jetzt** (#2708, #2713 gemergt); nach Producer pro GPU und 2c nochmal mit `uvm_r620_faults=3` | R620-Faults unter Last: CUDA mit Managed Memory und HMM, dazu Desktop; danach GPU entladen. Im Log: kein `push timed out` (SD-173), kein `REGISTER … not answered` (SD-174). Mit 2c: pageable Faults auch während UVM-Ioctls bedient | Fault-Service ohne RM-API-Lock | nvdiag 12, `gsp_route_trace=1` |
-| E14 | nach #2714 | V100 (VFIO-VM): Stock-`nvidia-uvm.ko` über die Bridge laden und wieder entladen, danach Managed-Faults auf dem nativen Legacy-Ring | #2071-4 | `tools/vm/run_vfio_guest.py --bdf <bdf>` |
+| E13 | **jetzt** (#2708, #2713, #2974 gemergt); nach #2975 nochmal mit `uvm_r620_faults=3` | R620-Faults unter Last: CUDA mit Managed Memory und HMM, dazu Desktop; danach GPU entladen. Im Log: kein `push timed out` (SD-173), kein `REGISTER … not answered` (SD-174). Mit 2c: pageable Faults auch während UVM-Ioctls bedient | Fault-Service ohne RM-API-Lock | nvdiag 12, `gsp_route_trace=1` |
+| E14 | **jetzt** (#2714, #2986 gemergt) | V100 (VFIO-VM): Stock-`nvidia-uvm.ko` über die Bridge laden und wieder entladen, danach Managed-Faults auf dem nativen Legacy-Ring | #2071-4 | `tools/vm/run_vfio_guest.py --bdf <bdf>` |
 
 E1 bis E6, E12 und E13 können in einem Lauf zusammengefasst werden: ein master-Build, erst der Trial, dann der
 Desktop, dann HMM und der Reload.
@@ -289,6 +311,9 @@ Stock 621.73.03 installieren, Ada-Trial `GSP_RM=621.73.03`, nvsuite für Stage 1
   `FaultIntrOwners`), sonst laufen parallele Tests gegeneinander.
 - **Kernel-Code:** kein `copy_from_slice`/`starts_with` (`tools/check_rust_hygiene.py`, seit #2711), stattdessen
   `nv_rs_core::le::idx`. Jedes `unsafe` mit `// SAFETY:`.
+- **Neue `nv_rs_*`-Exporte** gehören in die `-u`-Liste in `src/nvidia/Makefile`, sonst entfernt `--gc-sections` sie.
+  C-Harnesses, die `nv_rs_uvm_ioctl`, `_open` oder `_release` aus `uvm_node.c` übernehmen
+  (`test_uvm_node_lock_order.py`, `test_uvm_procfs_deferred_remove.py`), brauchen Stubs für jeden neuen Aufruf.
 - **Lock-Ränge** (`lock_order.rs`): RmapiNode → MmapLock → Uvm → FaultService → … → Producer. Den
   FaultService-Mutex halten nur `link`, `poll`, `close`, `unlink`, `with_table`, `abandon` (`uvm_r620.rs`); kein
   HMM-Invalidation-Pfad nimmt ihn. Mit 2c kommt `HmmDeferred` (Rang 13) als strikter Leaf dazu: der Pass nimmt ihn
@@ -313,4 +338,6 @@ Gemergt oder überholt; vor dem Löschen wird jeder Branch einzeln geprüft:
 - inhaltsgleich auf master: `pr/installer-durable` (#2699), `pr/hmm-dead-roots` (#2687)
 - gemergt seit 24.12.: `pr/`/`review/` von #2704 (`uvm-hmm-migrate`), #2536, #2537, #2582, #2588, #2590, #2593, #2596, #2598, #2645, #2687,
   #2688, #2708 (`uvm-kchan-producer`), #2713 (`uvm-r620-service-lock`)
+- gemergt seit 25.12.: `pr/`/`review/` von #2714, #2974 (`uvm-kchan-producer-per-gpu`), #2986
+  (`uvm-giveback-cancel-rc`), #2987, #2994 (`uvm-cancel-acked`)
 - nach den Merges: alle `review/*` der gemergten PRs
