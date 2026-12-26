@@ -1040,8 +1040,9 @@ struct nv_rs_uvm_handle {
     bool mm_notifier;
     /* on nv_rs_uvm_handles, under nv_rs_uvm_lock: the fault worker finds the file of a deferred page by its state */
     struct list_head link;
-    /* VA-space file: the HMM blocks of its mm. Only the fault worker adds one, while it retains the mm; they go
-     * when the mm file's release has seen the last retainer leave, before the mm does. */
+    /* VA-space file: the HMM blocks of its mm. The fault worker and a pageable UVM_MIGRATE to a GPU add them, each
+     * while it retains the mm; they go when the mm file's release has seen the last retainer leave, before the mm
+     * does. */
     struct list_head hmm_blocks;
 };
 
@@ -2574,11 +2575,19 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
     /* a page of UVM_MIGRATE (d->api) has no fault to answer: it is mapped, or left to the GPU's next fault */
     if (test_bit(page, block->held)) {
         /* held since the check above (an invalidation whose TLB invalidate failed): the page moves all the same, and
-         * the hold's reference keeps the system page until its tree goes; the PTE and its record stay untouched */
-        res = d->api ? NV_RS_HMM_NOT_MAPPED :
-                       nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, false, false, NULL);
+         * the hold's reference keeps the system page until its tree goes; the PTE and its record stay untouched. A
+         * UVM_MIGRATE fails then, as for a written PTE whose TLB invalidate is unconfirmed below (not -EBUSY: a try
+         * again would find the page moved and could pull it back to the CPU) */
+        if (d->api) {
+            res = NV_RS_HMM_NOT_MAPPED;
+            d->err = -EIO;
+        } else {
+            res = nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, false, false, NULL);
+        }
     } else if (block->invalidating) {
-        /* an invalidation started since: the page moves, its fault waits for the pass after the invalidation */
+        /* an invalidation started since: the page moves, its fault waits for the pass after the invalidation. A
+         * UVM_MIGRATE succeeds unmapped: stock's invalidation waits for the block lock its migration holds and then
+         * unmaps the page it mapped, which leaves the same state */
         res = d->api ? NV_RS_HMM_NOT_MAPPED :
                        nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, false, true, NULL);
         if (test_bit(page, block->mapped))

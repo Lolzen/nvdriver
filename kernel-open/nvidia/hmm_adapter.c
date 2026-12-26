@@ -1059,7 +1059,8 @@ int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, const struct nv_rs_hm
         /* a device page of another GPU or driver: not migrated here (stock copies GPU to GPU) */
         if (page_pgmap(page) != &devmem->pagemap)
             return NV_RS_HMM_MIGRATE_NONE;
-        /* the link changes under nv_rs_hmm_lock; only `block`'s own fault worker sets it to `block` */
+        /* the link changes under nv_rs_hmm_lock; only a migration into `block` (the fault worker's, or a pageable
+         * UVM_MIGRATE's) sets it to `block` */
         if (READ_ONCE(page->zone_device_data) != block)
             return NV_RS_HMM_MIGRATE_NONE;
         return NV_RS_HMM_MIGRATE_SAME;

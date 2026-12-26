@@ -8220,12 +8220,34 @@ unsafe fn hmm_migrated_page_tree(
     page: u64,
 ) -> Option<&'static mut SysmemPageTree> {
     // SAFETY: the caller holds `nv_rs_uvm_lock`.
-    let (tree, owner) = unsafe { hmm_migrated_tree(file, gpu_id, va_space, generation) }?;
-    owner.pageable_fault(&environment(owner), page).then_some(tree)
+    unsafe { hmm_migrated_lookup(file, gpu_id, va_space, generation, page) }.ok()
+}
+
+/// [`hmm_migrated_page_tree`]'s tree, or why there is none: [`HMM_TARGET_GONE`] (see [`hmm_migrated_tree`]) or
+/// [`HMM_TARGET_NOT_PAGEABLE`] (a range owns `page` now).
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_migrated_lookup(
+    file: *const UvmFile,
+    gpu_id: u32,
+    va_space: u64,
+    generation: u64,
+    page: u64,
+) -> Result<&'static mut SysmemPageTree, u32> {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let (tree, owner) = unsafe { hmm_migrated_tree(file, gpu_id, va_space, generation) }.ok_or(HMM_TARGET_GONE)?;
+    if owner.pageable_fault(&environment(owner), page) {
+        Ok(tree)
+    } else {
+        Err(HMM_TARGET_NOT_PAGEABLE)
+    }
 }
 
 /// The tree [`nv_rs_uvm_hmm_migrate_target`] gave a pageable `UVM_MIGRATE` of `file`, with its owner, if it still is
-/// that one: [`hmm_tree`]'s, owned by `file`, and created as `generation` ([`TREE_GENERATIONS`]). An unregistration and
+/// that one and takes maps: [`hmm_tree`]'s, owned by `file`, created as `generation` ([`TREE_GENERATIONS`]) and not
+/// quarantined (a tree whose directory RM unbound, say, as the fault path's `map_fault_page`). An unregistration and
 /// a new registration of `file` between two pages may give a new tree the same root address, so the same key; stock
 /// holds the VA space lock across the whole call ([OGKM 615] `uvm_migrate.c:991-1031`), and its GPU VA space cannot be
 /// replaced under it.
@@ -8241,7 +8263,7 @@ unsafe fn hmm_migrated_tree(
 ) -> Option<(&'static mut SysmemPageTree, &'static UvmFile)> {
     // SAFETY: the caller holds `nv_rs_uvm_lock`.
     let (tree, owner) = unsafe { hmm_tree(gpu_id, va_space) }?;
-    if owner as *const UvmFile != file || tree.generation != generation {
+    if owner as *const UvmFile != file || tree.generation != generation || tree.is_quarantined() {
         return None;
     }
     // SAFETY: `hmm_tree` gives only a live owner.
@@ -8442,8 +8464,8 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_map(
 pub const HMM_TARGET_LIVE: u32 = 0;
 /// [`nv_rs_uvm_hmm_migrated_check`]: the tree is live, but a range owns `address` now.
 pub const HMM_TARGET_NOT_PAGEABLE: u32 = 1;
-/// [`nv_rs_uvm_hmm_migrated_check`]: the tree went (or another tree got its root address), it was unregistered, or the
-/// GPU no longer services pageable faults.
+/// [`nv_rs_uvm_hmm_migrated_check`]: the tree went (or another tree got its root address), it was unregistered, it
+/// refuses new maps (quarantined, or its teardown invalidate pending), or the GPU no longer services pageable faults.
 pub const HMM_TARGET_GONE: u32 = 2;
 
 /// HMM H4f-2: whether a pageable `UVM_MIGRATE` of `file` may still move `address` to the tree `va_space` of `gpu_id`
@@ -8467,13 +8489,9 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_check(
         return HMM_TARGET_GONE;
     }
     // SAFETY: the caller holds `nv_rs_uvm_lock`.
-    let Some((_, owner)) = (unsafe { hmm_migrated_tree(file, gpu_id, va_space, generation) }) else {
-        return HMM_TARGET_GONE;
-    };
-    if owner.pageable_fault(&environment(owner), address & !0xfff) {
-        HMM_TARGET_LIVE
-    } else {
-        HMM_TARGET_NOT_PAGEABLE
+    match unsafe { hmm_migrated_lookup(file, gpu_id, va_space, generation, address & !0xfff) } {
+        Ok(_) => HMM_TARGET_LIVE,
+        Err(why) => why,
     }
 }
 
@@ -8996,8 +9014,9 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
 /// until it has taken it.
 static mut HMM_MIGRATE_TARGET: Option<(usize, u32, u64, u64)> = None;
 
-/// The GPU and page-tree key of the GPU VA space `token` of the file at `owner`, if its tree is live and its GPU
-/// services pageable faults: the pages then move to that GPU and are mapped in that tree, as stock makes a GPU
+/// The GPU and page-tree key of the GPU VA space `token` of the file at `owner`, if its tree is live, takes new maps
+/// (as [`hmm_migrated_tree`] checks before each page) and its GPU services pageable faults: the pages then move to
+/// that GPU and are mapped in that tree, as stock makes a GPU
 /// destination resident and maps it there (`UVM_MIGRATE_MODE_MAKE_RESIDENT_AND_MAP`, [OGKM 615]
 /// `uvm_migrate.c:651` and `:669`). `None` leaves them where they are (H4f-1).
 ///
@@ -9010,7 +9029,7 @@ unsafe fn hmm_migrate_tree(owner: usize, token: u64) -> Option<(u32, u64, u64)> 
     trees
         .iter()
         .find(|t| t.active && !t.vid_lost && t.token == token && t.owner == owner)
-        .filter(|t| crate::uvm_r620::gpu_hmm(t.gpu_id))
+        .filter(|t| t.hold.takes_new_mappings() && !t.is_quarantined() && crate::uvm_r620::gpu_hmm(t.gpu_id))
         .map(|t| (t.gpu_id, t.va_space_key(), t.generation))
 }
 

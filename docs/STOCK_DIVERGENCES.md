@@ -1181,7 +1181,10 @@ a new entry starts at SD-26.
      the call with `NV_ERR_NO_MEMORY`, the page in video memory, as stock's `block_migrate_add_mappings` failure
      (`uvm_migrate.c:152-197`); one whose PTE was written but whose TLB invalidate was not confirmed ends it with
      `NV_ERR_RC_ERROR`, as stock's when its mapping's push fails, the PTE retired once an invalidate is confirmed, as
-     a fault's. The CPU fallback covers more pages than stock's:
+     a fault's; so does one held by an earlier invalidation whose TLB invalidate was not confirmed, the page in video
+     memory unmapped. One whose block an invalidation entered meanwhile moves unmapped and counts as migrated, as
+     stock's invalidation unmaps it once the migration releases the block lock. The CPU fallback covers more pages
+     than stock's:
      - a page that `uvm_hmm_must_use_sysmem` keeps in system memory (not anonymous, for example a readable
        file-backed mapping; COW-shared after `fork()`; `VM_IO`, `VM_PFNMAP`, `VM_MIXEDMAP`, hugetlb or DAX), as
        stock's;
@@ -1195,8 +1198,9 @@ a new entry starts at SD-26.
        for a new 2 MiB root on the last try): stock's `uvm_va_block_populate_pages_gpu` fails the call instead; a
        page on the destination GPU already stays there;
      - the pages not reached once the GPU VA space's page tree went since the ioctl's checks, was unregistered (a tree
-       whose teardown invalidate failed stays until a later one succeeds, and takes no new mapping), or was replaced
-       by a new registration (a tree of another creation generation, even at the same root address), or once the GPU
+       whose teardown invalidate failed stays until a later one succeeds, and takes no new mapping), was quarantined
+       (its directory unbound by RM, say: it refuses maps until a rebind, as for a fault), or was replaced by a new
+       registration (a tree of another creation generation, even at the same root address), or once the GPU
        stopped servicing pageable faults (`nv_rs_uvm_hmm_migrated_check`, before each page and again under the locks
        before it is copied): the call stops there with `NV_OK`, the pages before it moved, none after it made resident
        on the CPU; stock's VA space lock keeps the GPU VA space for the whole call;
