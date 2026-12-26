@@ -2253,7 +2253,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             gpus_overflow: false,
         });
         if params.len() >= 4 {
-            params[..4].copy_from_slice(&handle.to_le_bytes());
+            crate::le::idx::put_u32(params, 0, handle);
         }
         status::OK
     }
@@ -3498,20 +3498,23 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         {
             return status::INVALID_ARGUMENT;
         }
-        // It checks the lists of these two at the same place, for the same callers.
-        let count = match request.cmd {
-            ctrl_ext3::CMD_GPU_0123 => Some(0),
-            ctrl_ext3::CMD_GPU_0124 => Some(4),
+        // It checks the lists of these three at the same place, for the same callers. Each row has the place of the
+        // count and the bytes of an entry.
+        let list = match request.cmd {
+            ctrl_ext3::CMD_GPU_0123 => Some((0, 4)),
+            ctrl_ext3::CMD_GPU_0124 => Some((4, 4)),
+            ctrl_ext3::CMD_GPU_016E => Some((0, 32)),
             _ => None,
         };
-        if let (Some(count), 16) = (count, params.len()) {
+        if let (Some((count, entry_bytes)), 16) = (list, params.len()) {
             let count = crate::le::idx::u32(params, count);
             let list = crate::le::idx::u64(params, 8);
             let refused = if caller.is_kernel() || request.flags & CONTROL_FLAG_SERIALIZED != 0 {
-                // stock divergence SD-124: `Node::nested_plan` does not map a longer list.
-                list != 0 && count > abi::EMBEDDED_WORDS_MAX
+                // stock divergence SD-124: `Node::nested_plan` does not map a longer list of words. The list of
+                // encoder sessions is never mapped.
+                entry_bytes == 4 && list != 0 && count > abi::EMBEDDED_WORDS_MAX
             } else {
-                abi::embedded_words_refused(count, list)
+                abi::embedded_entries_refused(count, list, entry_bytes)
             };
             if refused {
                 return status::INVALID_ARGUMENT;
@@ -3560,6 +3563,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             client::CMD_P2P_CAPS_MATRIX => client::p2p_caps_matrix(system, params),
             client::CMD_RM_INSTANCE_ID => client::rm_instance_id(system, params),
             client::CMD_GPU_GET_VIDEO_LINKS => client::video_links(system, params),
+            client::CMD_GPU_GET_SVM_SIZE => client::svm_size(system, params),
             client::CMD_DETACH_IDS => client::detach_ids(system, params),
             client::CMD_GET_PCI_INFO => client::get_pci_info(system, params),
             client::CMD_QUERY_DRAIN_STATE => client::query_drain_state(system, params),
@@ -3601,7 +3605,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                 if params.len() < 4 {
                     return status::INVALID_PARAM_STRUCT;
                 }
-                params[0..4].copy_from_slice(&0u32.to_le_bytes());
+                crate::le::idx::put_u32(params, 0, 0);
                 status::OK
             }
             client::CMD_PRIVILEGED_STATUS => self.privileged_status(caller, request.client, params),

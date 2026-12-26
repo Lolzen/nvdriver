@@ -131,16 +131,12 @@ pub fn parse_clk_prog_master_ratio(
     expansion: u32,
     index: usize,
 ) -> Option<ClkProgMasterRatio<'_>> {
-    use crate::gpu::rom_bit::{self, BitClockPtrs, BitTokenId};
+    use crate::gpu::rom_bit::{self, BitClockPtrs};
 
-    if !rom_bit::is_valid_bit_header_at(rom, bit as usize) {
-        return None;
-    }
-    let token = rom_bit::find_bit_token(rom, bit, BitTokenId::Clock).ok()??;
     let BitClockPtrs::V2 {
         clock_programming_ptr,
         ..
-    } = rom_bit::parse_bit_clock_ptrs(rom, &token).ok()?
+    } = rom_bit::parse_last_bit_clock_v2_ptrs(rom, bit)?
     else {
         return None;
     };
@@ -1810,18 +1806,25 @@ fn vfe_equ<S: FnMut(u32, u8)>(vb: &Vbios<'_>, o: &mut Out<'_, S>) -> Option<()> 
 
 // ------------------------------------------------------------------- PERF
 
+/// What the VPSTATE table must have in its header: version 2.0, at least 11 bytes and a base entry that is not empty, as
+/// in stock (`_nv000271rm` `0x282a6a`, `_nv013055rm` `0x27eb47`, `0x27eb7a`, `0x27ec50`), and a whole word in a sub-entry.
+const fn vpstate_header_is_valid(ver: u8, hs: usize, es: usize, ss: usize) -> bool {
+    ver == 0x20 && hs >= 11 && es != 0 && ss >= 4
+}
+
 fn vpstate<S: FnMut(u32, u8)>(vb: &Vbios<'_>, o: &mut Out<'_, S>) -> Option<()> {
     let t = vb.table(0x38)?;
     const HDR: usize = 0x40;
     const STRIDE: usize = 0x110;
-    let (hs, es, n, ss, sn) = (
+    let (ver, hs, es, n, ss, sn) = (
+        vb.b(t)?,
         usize::from(vb.b(t + 1)?),
         usize::from(vb.b(t + 2)?),
         usize::from(vb.b(t + 3)?),
         usize::from(vb.b(t + 4)?),
         usize::from(vb.b(t + 5)?),
     );
-    if ss < 4 || sn > 32 {
+    if !vpstate_header_is_valid(ver, hs, es, ss) || sn > 32 {
         return None;
     }
     o.u32(0, 0x02 | 0x03 << 8 | 0x1b << 16)?; // E255; byte 1 = 3 here [O]
@@ -2658,8 +2661,9 @@ const MIN_INPUT_LIMIT_MW: u32 = 25_000;
 
 /// The VBIOS limits of single power inputs: the policy rows of class 4 (`_nv013040rm`), each for the
 /// channel in byte 1. The PMU works with the rated value. A row is left out if bit 4 of byte 0 is
-/// set (its limits are in mA), or if its limits are out of order or not plausible. That includes
-/// the 1,001 W row of the GV100 ROMs, which limits nothing.
+/// set (its limits are in mA), if bit 0 of byte 16 is set (the PMU evaluates such a row, but
+/// requests no limit for it), or if its limits are out of order or not plausible. The 1,001 W row
+/// of the GV100 ROMs, which limits nothing, has that bit and is not plausible either.
 pub fn pwr_policy_input_limits(vb: &Vbios<'_>) -> PwrInputLimits {
     let mut limits = PwrInputLimits::default();
     let Some((_, first, es, n)) = pwr_policy_rows(vb) else {
@@ -2672,13 +2676,16 @@ pub fn pwr_policy_input_limits(vb: &Vbios<'_>) -> PwrInputLimits {
         let ty = vb.b(row)?;
         let (_, limit_mw, _) = validate_tgp_limits(pwr_policy_limits_at(vb, row)?)?;
         let channel = vb.b(row + 1)?;
-        (pwr_policy_class(ty) == 4 && ty & 0x10 == 0 && limit_mw >= MIN_INPUT_LIMIT_MW).then_some(
-            PwrInputLimit {
+        let requests_limit = es <= 16 || vb.b(row + 16)? & 1 == 0;
+        (pwr_policy_class(ty) == 4
+            && ty & 0x10 == 0
+            && requests_limit
+            && limit_mw >= MIN_INPUT_LIMIT_MW)
+            .then_some(PwrInputLimit {
                 channel,
                 limit_mw,
                 sampled: polled.is_some_and(|mask| e32_contains(mask, channel)),
-            },
-        )
+            })
     });
     for (slot, row) in limits.iter_mut().zip(rows) {
         *slot = row;
@@ -2717,14 +2724,15 @@ pub fn extract_vbios_vf_profile(vb: &Vbios<'_>) -> Option<Gv100VbiosVfProfile> {
     let mut base_gpc_mhz = 0u32;
     let mut rated_gpc_mhz = 0u32;
     if let Some(t) = vb.table(0x38) {
-        let (hs, es, n, ss, sn) = (
+        let (ver, hs, es, n, ss, sn) = (
+            vb.b(t)?,
             usize::from(vb.b(t + 1)?),
             usize::from(vb.b(t + 2)?),
             usize::from(vb.b(t + 3)?),
             usize::from(vb.b(t + 4)?),
             usize::from(vb.b(t + 5)?),
         );
-        if hs >= 10 && ss >= 4 && (1..=32).contains(&sn) {
+        if vpstate_header_is_valid(ver, hs, es, ss) && (1..=32).contains(&sn) {
             let stride = es.checked_add(ss.checked_mul(sn)?)?;
             let read_vp_gpc = |idx: u8| -> Option<u32> {
                 let i = usize::from(idx);
