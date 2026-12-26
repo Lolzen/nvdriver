@@ -100,6 +100,25 @@ static const struct mmu_interval_notifier_ops nv_rs_hmm_notifier_ops = {
     .invalidate = nv_rs_hmm_invalidate,
 };
 
+/*
+ * HMM H4f-3: the policy's part of hmm_invalidate (uvm_hmm.c:502-503 [OGKM 615]): an unmap or clear event takes the
+ * policy of the range (uvm_va_block_munmap_region -> uvm_va_policy_clear), its end made inclusive as stock
+ * computes it; other events leave it. The table is under a leaf spinlock, so a non-blockable range is served too.
+ */
+static bool nv_rs_hmm_policy_invalidate(struct mmu_interval_notifier *mni, const struct mmu_notifier_range *range,
+                                        unsigned long cur_seq)
+{
+    mmu_interval_set_seq(mni, cur_seq);
+    if (range->event == MMU_NOTIFY_UNMAP || range->event == MMU_NOTIFY_CLEAR)
+        nv_rs_uvm_hmm_policy_unmapped(container_of(mni, struct nv_rs_hmm_notifier, mni)->cookie, range->start,
+                                      range->end - 1);
+    return true;
+}
+
+static const struct mmu_interval_notifier_ops nv_rs_hmm_policy_notifier_ops = {
+    .invalidate = nv_rs_hmm_policy_invalidate,
+};
+
 int nv_rs_hmm_register_mm(struct mm_struct *mm)
 {
     int ret;
@@ -125,8 +144,9 @@ int nv_rs_hmm_register_mm_try(struct mm_struct *mm)
     return ret;
 }
 
-int nv_rs_hmm_notifier_insert(struct mm_struct *mm, u64 start, u64 length, u64 cookie,
-                              struct nv_rs_hmm_notifier **out)
+static int nv_rs_hmm_notifier_insert_ops(struct mm_struct *mm, u64 start, u64 length, u64 cookie,
+                                         const struct mmu_interval_notifier_ops *ops,
+                                         struct nv_rs_hmm_notifier **out)
 {
     struct nv_rs_hmm_notifier *notifier;
     int ret;
@@ -137,14 +157,25 @@ int nv_rs_hmm_notifier_insert(struct mm_struct *mm, u64 start, u64 length, u64 c
     if (!notifier)
         return -ENOMEM;
     notifier->cookie = cookie;
-    ret = mmu_interval_notifier_insert(&notifier->mni, mm, (unsigned long)start, (unsigned long)length,
-                                       &nv_rs_hmm_notifier_ops);
+    ret = mmu_interval_notifier_insert(&notifier->mni, mm, (unsigned long)start, (unsigned long)length, ops);
     if (ret) {
         kfree(notifier);
         return ret;
     }
     *out = notifier;
     return 0;
+}
+
+int nv_rs_hmm_notifier_insert(struct mm_struct *mm, u64 start, u64 length, u64 cookie,
+                              struct nv_rs_hmm_notifier **out)
+{
+    return nv_rs_hmm_notifier_insert_ops(mm, start, length, cookie, &nv_rs_hmm_notifier_ops, out);
+}
+
+int nv_rs_hmm_policy_notifier_insert(struct mm_struct *mm, u64 start, u64 length, u64 cookie,
+                                     struct nv_rs_hmm_notifier **out)
+{
+    return nv_rs_hmm_notifier_insert_ops(mm, start, length, cookie, &nv_rs_hmm_policy_notifier_ops, out);
 }
 
 void nv_rs_hmm_notifier_remove(struct nv_rs_hmm_notifier *notifier)
@@ -376,6 +407,12 @@ int nv_rs_hmm_register_mm_try(struct mm_struct *mm)
 
 int nv_rs_hmm_notifier_insert(struct mm_struct *mm, u64 start, u64 length, u64 cookie,
                               struct nv_rs_hmm_notifier **out)
+{
+    return -EOPNOTSUPP;
+}
+
+int nv_rs_hmm_policy_notifier_insert(struct mm_struct *mm, u64 start, u64 length, u64 cookie,
+                                     struct nv_rs_hmm_notifier **out)
 {
     return -EOPNOTSUPP;
 }

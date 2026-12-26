@@ -533,6 +533,18 @@ check, the `current->mm` check and the policy work after `nv_rs_uvm_lock` and th
 | **H4f-3b** | Residency: the HMM pass and `UVM_MIGRATE` choose as `block_select_processor_residency` does for the pages nvidia_rs can place (system memory or the faulting GPU's video memory): a preferred CPU, or a page resident on the CPU with the GPU in `accessed_by`, is mapped where it is, without migration. |
 | **H4f-3c** | The set-time effects: a new preferred GPU's mappings of pages not in its video memory retired (`preferred_location_unmap_remote_pages`), and accessed-by's remote mappings of the span's present pages (`hmm_set_accessed_by_start_end_locked`), each through the tree's existing PTE write and retire paths. |
 
+### 15.3a Status of H4f-3a
+
+- 3a-1: `uvm::hmm_policy::HmmPolicies`, the per-file table (64 spans, split at a set's ends, holes filled, default spans
+  dropped, equal neighbours merged; a set that would need more spans fails before it changes anything; an unmap never
+  fails).
+- 3a-2: the six ioctls on a pageable span. `VaSpace` makes the type check's VA-space half and the processor checks
+  (`pageable_span`, `defer_policy`) and defers through `Backend::defer_pageable_policy`; the kernel side returns
+  `PAGEABLE_POLICY` (4), the C side takes the call under `nv_rs_uvm_lock` and finishes it in `nv_rs_uvm_hmm_policy_api`
+  (VMA cover, the processor checks' status, `current->mm` for the preferred location, read duplication `NV_OK`, the
+  table). A policy interval notifier over the hull of the set spans clears the table on `MMU_NOTIFY_UNMAP` and
+  `MMU_NOTIFY_CLEAR`; a wider one replaces it, inserted before the mmap_lock is taken. The gap until 3b/3c is SD-279.
+
 ### 15.4 Evidence still to take
 
 - [O] Stock 615 on the RTX 4090: `cudaMemAdvise` (`SetPreferredLocation`, `SetAccessedBy`, `SetReadMostly`) on

@@ -32,11 +32,7 @@ pub struct HmmPolicy {
 impl HmmPolicy {
     /// `policy->preferred_location`; `None` for `UVM_ID_INVALID`.
     pub const fn preferred_location(&self) -> Option<ProcessorId> {
-        match self.preferred {
-            0 => None,
-            1 => Some(ProcessorId::Cpu),
-            n => Some(ProcessorId::Gpu((n - 2) as u8)),
-        }
+        processor_of_code(self.preferred)
     }
 
     /// `policy->preferred_nid` (`NUMA_NO_NODE` is -1).
@@ -50,11 +46,7 @@ impl HmmPolicy {
     }
 
     fn set_preferred(&mut self, location: Option<ProcessorId>, nid: i32) {
-        self.preferred = match location {
-            None => 0,
-            Some(ProcessorId::Cpu) => 1,
-            Some(ProcessorId::Gpu(n)) => 2 + u32::from(n),
-        };
+        self.preferred = processor_code(location);
         self.nid = nid.saturating_add(1);
     }
 
@@ -65,6 +57,47 @@ impl HmmPolicy {
         } else {
             self.accessed_by &= !mask;
         }
+    }
+}
+
+/// A policy ioctl over pageable memory (`UVM_API_RANGE_TYPE_CDMM`) after the checks the VA space makes: what it
+/// changes, and `status`, the answer of its processor checks, which the kernel side gives after the type check's VMA
+/// half (`uvm_is_valid_vma_range`) passed ([OGKM 615] `uvm_policy.c:290-890`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PolicyRequest {
+    pub op: PolicyOp,
+    pub status: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyOp {
+    /// `UVM_SET_PREFERRED_LOCATION` (`Some`) or `UVM_UNSET_PREFERRED_LOCATION` (`None`).
+    PreferredLocation {
+        location: Option<ProcessorId>,
+        nid: i32,
+    },
+    /// `UVM_SET_ACCESSED_BY` (`set`) or `UVM_UNSET_ACCESSED_BY`.
+    AccessedBy { processor: ProcessorId, set: bool },
+    /// `UVM_ENABLE_READ_DUPLICATION` or `UVM_DISABLE_READ_DUPLICATION`: nothing to change on HMM.
+    ReadDuplication,
+}
+
+/// A processor as the kernel side carries it: 0 none, 1 the CPU, 2 + n GPU n.
+pub const fn processor_code(processor: Option<ProcessorId>) -> u32 {
+    match processor {
+        None => 0,
+        Some(ProcessorId::Cpu) => 1,
+        Some(ProcessorId::Gpu(n)) => 2 + n as u32,
+    }
+}
+
+/// The processor [`processor_code`] gave `code`; `None` for 0 and for a code no GPU id fits.
+pub const fn processor_of_code(code: u32) -> Option<ProcessorId> {
+    match code {
+        0 => None,
+        1 => Some(ProcessorId::Cpu),
+        n if n - 2 <= u8::MAX as u32 => Some(ProcessorId::Gpu((n - 2) as u8)),
+        _ => None,
     }
 }
 
@@ -166,6 +199,19 @@ impl HmmPolicies {
         set: bool,
     ) -> Result<(), PolicyFull> {
         self.update(start, end, |p| p.set_accessed_by(processor, set))
+    }
+
+    /// A deferred policy ioctl's change over `[start, end]` ([`PolicyRequest`]); read duplication changes nothing.
+    pub fn apply(&mut self, op: PolicyOp, start: u64, end: u64) -> Result<(), PolicyFull> {
+        match op {
+            PolicyOp::PreferredLocation { location, nid } => {
+                self.set_preferred_location(start, end, location, nid)
+            }
+            PolicyOp::AccessedBy { processor, set } => {
+                self.set_accessed_by(start, end, processor, set)
+            }
+            PolicyOp::ReadDuplication => Ok(()),
+        }
     }
 
     /// The CPU mapping of `[start, end]` went (an unmap or clear invalidation): its policy goes

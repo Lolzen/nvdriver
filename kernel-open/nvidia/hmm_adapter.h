@@ -28,6 +28,12 @@ int nv_rs_hmm_register_mm_try(struct mm_struct *mm);
 int nv_rs_hmm_notifier_insert(struct mm_struct *mm, u64 start, u64 length, u64 cookie,
                               struct nv_rs_hmm_notifier **out);
 
+/* HMM H4f-3: a notifier over [start, start + length) of a file's pageable policy (cookie: its handle), whose unmap and
+ * clear events clear the policy there (nv_rs_uvm_hmm_policy_unmapped). The same conditions as
+ * nv_rs_hmm_notifier_insert; removed with nv_rs_hmm_notifier_remove. */
+int nv_rs_hmm_policy_notifier_insert(struct mm_struct *mm, u64 start, u64 length, u64 cookie,
+                                     struct nv_rs_hmm_notifier **out);
+
 /* mmu_interval_notifier_remove: waits for a running invalidate, so no lock the invalidate takes may be held. */
 void nv_rs_hmm_notifier_remove(struct nv_rs_hmm_notifier *notifier);
 

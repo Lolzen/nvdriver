@@ -177,6 +177,9 @@ const EOPNOTSUPP: i32 = -95;
 /// ioctl's locks (`nv_rs_uvm_hmm_migrate_api`, `NV_RS_UVM_PAGEABLE_MIGRATE_CPU` / `_GPU`), to the CPU or to a GPU.
 const PAGEABLE_MIGRATE_CPU: i32 = 2;
 const PAGEABLE_MIGRATE_GPU: i32 = 3;
+/// [`nv_rs_uvm_file_ioctl`]'s return for a policy ioctl over pageable memory that the C side finishes after the
+/// ioctl's locks (`nv_rs_uvm_hmm_policy_api`, `NV_RS_UVM_PAGEABLE_POLICY`), HMM H4f-3.
+const PAGEABLE_POLICY: i32 = 4;
 
 #[derive(Clone, Copy)]
 struct PtPage {
@@ -5122,6 +5125,8 @@ struct KernelUvmBackend {
     /// [`Backend::defer_pageable_migrate`]: the GPU VA space token of the GPU the migration goes to, `None` for the
     /// CPU.
     pageable_migrate: Option<Option<u64>>,
+    /// [`Backend::defer_pageable_policy`]: the policy ioctl the C side finishes (HMM H4f-3).
+    pageable_policy: Option<nv_rs_core::uvm::hmm_policy::PolicyRequest>,
 }
 
 impl KernelUvmBackend {
@@ -6473,6 +6478,9 @@ impl Backend for KernelUvmBackend {
         Ok(close_eager_range(owner, start, end))
     }
 
+    fn defer_pageable_policy(&mut self, request: nv_rs_core::uvm::hmm_policy::PolicyRequest) {
+        self.pageable_policy = Some(request);
+    }
     fn defer_pageable_migrate(&mut self, gpu_va_space: Option<u64>) {
         self.pageable_migrate = Some(gpu_va_space);
     }
@@ -8993,6 +9001,11 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
         };
         ptr::write(diagnostic, backend.diagnostic);
         *ptr::addr_of_mut!(CURRENT_UVM_FILE) = 0;
+        if let (Some(request), 0) = (backend.pageable_policy, rc) {
+            // HMM H4f-3: the C side takes it ([`nv_rs_uvm_hmm_policy_take`]) before `nv_rs_uvm_lock` goes
+            *ptr::addr_of_mut!(HMM_POLICY_CALL) = Some((file as usize, HmmPolicyCall::of(request)));
+            return PAGEABLE_POLICY;
+        }
         match backend.pageable_migrate {
             Some(Some(token)) if rc == 0 => {
                 // HMM H4f-2: the C side takes it ([`nv_rs_uvm_hmm_migrate_target`]) before `nv_rs_uvm_lock` goes
@@ -9074,6 +9087,130 @@ fn take_migrate_target(target: &mut Option<(usize, u32, u64, u64)>, file: usize)
         Some((owner, gpu_id, va_space, generation)) if owner == file => Some((gpu_id, va_space, generation)),
         _ => None,
     }
+}
+
+/// HMM H4f-3: a policy ioctl over pageable memory as the C side carries it from the ioctl to the call's end
+/// (`struct nv_rs_uvm_hmm_policy_call`): `kind` 1 the preferred location (set or unset), 2 accessed-by, 3 read
+/// duplication; `status` the answer of the processor checks, given once the span's VMAs are checked; `processor` as
+/// [`nv_rs_core::uvm::hmm_policy::processor_code`] gives it; `set` for accessed-by; `nid` the preferred CPU node.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HmmPolicyCall {
+    kind: u32,
+    status: u32,
+    processor: u32,
+    set: u32,
+    nid: i32,
+}
+
+impl HmmPolicyCall {
+    fn of(request: nv_rs_core::uvm::hmm_policy::PolicyRequest) -> Self {
+        use nv_rs_core::uvm::hmm_policy::{processor_code, PolicyOp};
+        let (kind, processor, set, nid) = match request.op {
+            PolicyOp::PreferredLocation { location, nid } => (1, processor_code(location), 0, nid),
+            PolicyOp::AccessedBy { processor, set } => (2, processor_code(Some(processor)), u32::from(set), -1),
+            PolicyOp::ReadDuplication => (3, 0, 0, -1),
+        };
+        Self {
+            kind,
+            status: request.status,
+            processor,
+            set,
+            nid,
+        }
+    }
+
+    /// The change the call makes, `None` for one that names no processor it can.
+    fn op(&self) -> Option<nv_rs_core::uvm::hmm_policy::PolicyOp> {
+        use nv_rs_core::uvm::hmm_policy::{processor_of_code, PolicyOp};
+        match self.kind {
+            1 => Some(PolicyOp::PreferredLocation {
+                location: processor_of_code(self.processor),
+                nid: self.nid,
+            }),
+            2 => processor_of_code(self.processor).map(|processor| PolicyOp::AccessedBy {
+                processor,
+                set: self.set != 0,
+            }),
+            3 => Some(PolicyOp::ReadDuplication),
+            _ => None,
+        }
+    }
+}
+
+/// HMM H4f-3: the policy ioctl of the file at `.0` that [`nv_rs_uvm_file_ioctl`] just deferred with
+/// `PAGEABLE_POLICY`, taken by [`nv_rs_uvm_hmm_policy_take`]. Guarded by `nv_rs_uvm_lock`, which the C side holds
+/// from that return until it has taken it.
+static mut HMM_POLICY_CALL: Option<(usize, HmmPolicyCall)> = None;
+
+/// HMM H4f-3: the policy ioctl [`nv_rs_uvm_file_ioctl`] just deferred for `file` with `PAGEABLE_POLICY`, in `call`.
+/// Taken once; false when that call deferred nothing for `file`.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`, and has held it since that call returned; `call` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_take(file: *const UvmFile, call: *mut HmmPolicyCall) -> bool {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`, which guards the deferred call.
+    let taken = unsafe { (*ptr::addr_of_mut!(HMM_POLICY_CALL)).take() };
+    match taken {
+        Some((owner, deferred)) if owner == file as usize => {
+            // SAFETY: the caller passes a writable `call`.
+            unsafe { ptr::write(call, deferred) };
+            true
+        }
+        _ => false,
+    }
+}
+
+/// HMM H4f-3: bytes of a file's pageable policy table ([`nv_rs_core::uvm::hmm_policy::HmmPolicies`]), which the C side
+/// allocates zeroed (the empty table) and 8-byte aligned.
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_uvm_hmm_policy_size() -> usize {
+    core::mem::size_of::<nv_rs_core::uvm::hmm_policy::HmmPolicies>()
+}
+
+/// HMM H4f-3: the deferred policy `call` over `[start, start + length)` in `table`
+/// (`uvm_hmm_set_preferred_location` / `uvm_hmm_set_accessed_by`, [OGKM 615] `uvm_hmm.c:1198-1347`): `NV_OK`, or
+/// `NV_ERR_NO_MEMORY` when the table has no span left for it (stock's policy node it cannot allocate) and changed
+/// nothing.
+///
+/// # Safety
+/// `table` is the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, and the caller holds the lock that guards
+/// it; `call` is readable; `length` is not 0 and the span does not wrap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_apply(
+    table: *mut nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    call: *const HmmPolicyCall,
+    start: u64,
+    length: u64,
+) -> u32 {
+    // SAFETY: the caller passes a readable `call`.
+    let call = unsafe { ptr::read(call) };
+    let Some(op) = call.op() else {
+        return status::INVALID_ARGUMENT.0;
+    };
+    // SAFETY: `table` is the file's table, of plain integers that every byte pattern (zeroed: empty) makes valid, under
+    // the caller's lock (`# Safety`).
+    let table = unsafe { &mut *table };
+    match table.apply(op, start, start + (length - 1)) {
+        Ok(()) => status::OK.0,
+        Err(_) => status::NO_MEMORY.0,
+    }
+}
+
+/// HMM H4f-3: the CPU mapping of `[start, last]` went (an unmap or clear invalidation), and its policy in `table` goes
+/// with it (`uvm_va_policy_clear`).
+///
+/// # Safety
+/// As for [`nv_rs_uvm_hmm_policy_apply`]: `table` is the file's table and the caller holds its lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_clear(
+    table: *mut nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    start: u64,
+    last: u64,
+) {
+    // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+    unsafe { (*table).clear(start, last) };
 }
 
 /// Which allocation of `file`'s semaphore pools holds the semaphore at `addr` now (0: none), read by the C side under

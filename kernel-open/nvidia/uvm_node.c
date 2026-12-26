@@ -58,6 +58,23 @@
  * (nv_rs_uvm_hmm_migrate_api); the same values as uvm_node.rs's PAGEABLE_MIGRATE_CPU / _GPU */
 #define NV_RS_UVM_PAGEABLE_MIGRATE_CPU 2
 #define NV_RS_UVM_PAGEABLE_MIGRATE_GPU 3
+/* HMM H4f-3: nv_rs_uvm_file_ioctl's return for a policy ioctl over pageable memory (UVM_API_RANGE_TYPE_CDMM), which
+ * nv_rs_uvm_hmm_policy_api finishes after the locks; uvm_node.rs's PAGEABLE_POLICY */
+#define NV_RS_UVM_PAGEABLE_POLICY 4
+/* struct nv_rs_uvm_hmm_policy_call's kind (uvm_node.rs's HmmPolicyCall) */
+#define NV_RS_UVM_POLICY_PREFERRED 1u
+#define NV_RS_UVM_POLICY_ACCESSED_BY 2u
+#define NV_RS_UVM_POLICY_READ_DUP 3u
+/* uvm_node.rs's HmmPolicyCall: a deferred policy ioctl. status: what its processor checks answered, given once the
+ * span's VMAs are checked; processor: 0 none, 1 the CPU, 2 + n GPU n; set: accessed-by set or cleared; nid: the
+ * preferred CPU node. */
+struct nv_rs_uvm_hmm_policy_call {
+    u32 kind;
+    u32 status;
+    u32 processor;
+    u32 set;
+    s32 nid;
+};
 struct nv_rs_external_map_diagnostic {
     const char *stage;
     s32 gpu_minor;
@@ -1044,6 +1061,15 @@ struct nv_rs_uvm_handle {
      * while it retains the mm; they go when the mm file's release has seen the last retainer leave, before the mm
      * does. */
     struct list_head hmm_blocks;
+    /* HMM H4f-3, VA-space file: the policy of its pageable memory (uvm_va_policy_t of its HMM blocks), allocated on the
+     * first set, under policy_lock, a leaf the policy notifier's invalidate takes; policy_mutex serializes the
+     * policy ioctls, and with them policy_notifier, which covers [policy_start, policy_end] (inclusive), the hull of
+     * every span set so far, and clears the policy where the CPU mapping goes. */
+    struct mutex policy_mutex;
+    spinlock_t policy_lock;
+    void *policy;
+    struct nv_rs_hmm_notifier *policy_notifier;
+    u64 policy_start, policy_end;
 };
 
 /* Page protection for the CPU PTEs of a UVM VMA: vm_get_page_prot() as in stock, and on x86
@@ -2901,6 +2927,8 @@ static int nv_rs_uvm_open(struct inode *inode, struct file *file)
     init_waitqueue_head(&handle->mm_wait);
     INIT_LIST_HEAD(&handle->link);
     INIT_LIST_HEAD(&handle->hmm_blocks);
+    mutex_init(&handle->policy_mutex);
+    spin_lock_init(&handle->policy_lock);
     handle->state = kvmalloc(nv_rs_uvm_file_size(), GFP_KERNEL_ACCOUNT);
     if (!handle->state) {
         kfree(handle);
@@ -2991,6 +3019,10 @@ static int nv_rs_uvm_release(struct inode *inode, struct file *file)
         file->f_mapping = NULL;
         kfree(handle->mapping);
     }
+    /* the policy goes with its VA space (uvm_hmm_va_space_destroy); after the notifier, whose invalidate reads it */
+    if (handle->policy_notifier)
+        nv_rs_hmm_notifier_remove(handle->policy_notifier);
+    kfree(handle->policy);
     kvfree(handle->state);
     kfree(handle);
     return 0;
@@ -3365,6 +3397,128 @@ static u64 nv_rs_uvm_hmm_migrate_serial(struct nv_rs_uvm_handle *handle, const u
     return sema ? nv_rs_uvm_file_semaphore_serial(handle->state, sema) : 0;
 }
 
+extern bool nv_rs_uvm_hmm_policy_take(void *file, struct nv_rs_uvm_hmm_policy_call *call);
+extern size_t nv_rs_uvm_hmm_policy_size(void);
+extern u32 nv_rs_uvm_hmm_policy_apply(void *table, const struct nv_rs_uvm_hmm_policy_call *call, u64 start,
+                                      u64 length);
+extern void nv_rs_uvm_hmm_policy_clear(void *table, u64 start, u64 last);
+
+/* The policy notifier (hmm_adapter.c) of the VA-space file whose handle is cookie: the CPU mapping of [start, last]
+ * went, and so does its policy (hmm_invalidate -> uvm_va_policy_clear, uvm_hmm.c:502-503 [OGKM 615]). */
+void nv_rs_uvm_hmm_policy_unmapped(u64 cookie, u64 start, u64 last)
+{
+    struct nv_rs_uvm_handle *handle = (struct nv_rs_uvm_handle *)(uintptr_t)cookie;
+
+    spin_lock(&handle->policy_lock);
+    if (handle->policy)
+        nv_rs_uvm_hmm_policy_clear(handle->policy, start, last);
+    spin_unlock(&handle->policy_lock);
+}
+
+/* A set of call over [base, base + length) (a preferred location or an accessed-by processor, not their removal): the
+ * policy notifier must cover it before the change is made, under the mmap_lock, so an unmap the notifier misses
+ * cannot follow it. Under policy_mutex and with no mmap_lock held (the insert may take it); 0, or what the insert
+ * gave. A wider notifier replaces the old one, which comes back in *old for the caller to remove once the change is
+ * in. */
+static int nv_rs_uvm_hmm_policy_cover(struct nv_rs_uvm_handle *handle, struct mm_struct *mm, u64 base, u64 length,
+                                      struct nv_rs_hmm_notifier **old)
+{
+    u64 start = base, end = base + length - 1;
+    struct nv_rs_hmm_notifier *notifier;
+    int err;
+
+    if (handle->policy_notifier) {
+        if (handle->policy_start <= start && end <= handle->policy_end)
+            return 0;
+        start = min(start, handle->policy_start);
+        end = max(end, handle->policy_end);
+    }
+    err = nv_rs_hmm_policy_notifier_insert(mm, start, end - start + 1, (u64)(uintptr_t)handle, &notifier);
+    if (err)
+        return err;
+    *old = handle->policy_notifier;
+    handle->policy_notifier = notifier;
+    handle->policy_start = start;
+    handle->policy_end = end;
+    return 0;
+}
+
+/* HMM H4f-3: the rest of a policy ioctl over pageable memory (UVM_SET_PREFERRED_LOCATION, UVM_UNSET_PREFERRED_LOCATION,
+ * UVM_SET_ACCESSED_BY, UVM_UNSET_ACCESSED_BY, UVM_ENABLE_READ_DUPLICATION, UVM_DISABLE_READ_DUPLICATION; uvm_policy.c
+ * [OGKM 615]) with neither the RM API node lock nor nv_rs_uvm_lock held, as nv_rs_uvm_hmm_migrate_api: the VA space's
+ * mm retained, and under its mmap_lock the type check's VMA half (uvm_is_valid_vma_range: NV_ERR_INVALID_ADDRESS), then
+ * the processor checks the ioctl made (call->status), then, for a preferred location, that the caller is in the mm
+ * (uvm_api_set_preferred_location's current->mm check: NV_ERR_NOT_SUPPORTED), then read duplication, which HMM does
+ * not do (uvm_hmm_set_read_duplication: NV_OK), and the change in the file's table (uvm_hmm_set_preferred_location,
+ * uvm_hmm_set_accessed_by), NV_ERR_NO_MEMORY when there is no room (stock divergence SD-279). The policy has no effect
+ * yet (H4f-3b/3c). The status replaces the one the ioctl wrote, at status_off. */
+static void nv_rs_uvm_hmm_policy_api(struct nv_rs_uvm_handle *handle, u8 *buf, size_t status_off,
+                                     const struct nv_rs_uvm_hmm_policy_call *call)
+{
+    struct nv_rs_hmm_notifier *old = NULL;
+    struct mm_struct *mm;
+    u64 base, length;
+    bool set, sets_policy, in_mm;
+    void *table = NULL;
+    int err = 0;
+    u32 st;
+
+    memcpy(&base, buf, sizeof(base));
+    memcpy(&length, buf + 8, sizeof(length));
+    set = (call->kind == NV_RS_UVM_POLICY_PREFERRED && call->processor) ||
+          (call->kind == NV_RS_UVM_POLICY_ACCESSED_BY && call->set);
+    mutex_lock(&handle->policy_mutex);
+    mm = nv_rs_uvm_mm_retain(handle);
+    if (!mm) {
+        st = 0x1eu; /* NV_ERR_INVALID_ADDRESS: uvm_api_range_type_check without the VA space's mm */
+        goto out;
+    }
+    in_mm = current->mm == mm;
+    sets_policy = call->status == 0 && call->kind != NV_RS_UVM_POLICY_READ_DUP &&
+                  (call->kind != NV_RS_UVM_POLICY_PREFERRED || in_mm);
+    /* before the mmap_lock: the table, and the notifier that clears it, for a change that adds a policy */
+    if (sets_policy && set) {
+        if (!handle->policy) {
+            table = kzalloc(nv_rs_uvm_hmm_policy_size(), GFP_KERNEL_ACCOUNT);
+            if (!table)
+                err = -ENOMEM;
+        }
+        if (!err)
+            err = nv_rs_uvm_hmm_policy_cover(handle, mm, base, length, &old);
+    }
+    mmap_read_lock(mm);
+    if (!nv_rs_hmm_vma_range_valid(mm, base, length))
+        st = 0x1eu; /* NV_ERR_INVALID_ADDRESS */
+    else if (call->status)
+        st = call->status;
+    else if (call->kind == NV_RS_UVM_POLICY_PREFERRED && !in_mm)
+        st = 0x56u; /* NV_ERR_NOT_SUPPORTED */
+    else if (call->kind == NV_RS_UVM_POLICY_READ_DUP)
+        st = 0;
+    else if (err)
+        st = 0x51u; /* NV_ERR_NO_MEMORY */
+    else if (!handle->policy && !table)
+        st = 0; /* a removal from a table nothing was set in */
+    else {
+        spin_lock(&handle->policy_lock);
+        if (!handle->policy) {
+            handle->policy = table;
+            table = NULL;
+        }
+        st = nv_rs_uvm_hmm_policy_apply(handle->policy, call, base, length);
+        spin_unlock(&handle->policy_lock);
+    }
+    mmap_read_unlock(mm);
+    nv_rs_uvm_mm_release(handle);
+out:
+    mutex_unlock(&handle->policy_mutex);
+    /* the old notifier waits for a running invalidate, which takes policy_lock: with none of those held */
+    if (old)
+        nv_rs_hmm_notifier_remove(old);
+    kfree(table);
+    memcpy(buf + status_off, &st, sizeof(st));
+}
+
 static bool nv_rs_uvm_cmd_needs_rm_lock(unsigned int cmd, const u8 *buf, size_t size)
 {
     switch (cmd) {
@@ -3475,6 +3629,10 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
     u32 migrate_gpu_id = 0;
     u64 migrate_va_space = 0;
     u64 migrate_tree_gen = 0;
+    /* HMM H4f-3: a deferred policy ioctl over pageable memory, and where its status goes */
+    struct nv_rs_uvm_hmm_policy_call policy_call = { 0 };
+    bool have_policy = false;
+    size_t policy_status_off = 0;
     struct nv_rs_external_map_diagnostic diagnostic = { 0 };
 
     if (!handle)
@@ -3566,6 +3724,11 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
     if (rc == NV_RS_UVM_PAGEABLE_MIGRATE_GPU)
         have_migrate_target = nv_rs_uvm_hmm_migrate_target(handle->state, &migrate_gpu_id, &migrate_va_space,
                                                            &migrate_tree_gen);
+    /* the policy ioctl deferred, and its status field (every one of them has base and length first) */
+    if (rc == NV_RS_UVM_PAGEABLE_POLICY)
+        have_policy = nv_rs_uvm_hmm_policy_take(handle->state, &policy_call) &&
+                      nv_rs_uvm_file_route_status_offset(handle->state, cmd, &policy_status_off) == 0 &&
+                      policy_status_off + sizeof(u32) <= size && size >= 16;
     /* Resolve the per-file layout under the lock, then read the final status after tools copy. */
     log_runtime = nv_rs_runtime_engines();
     if (log_runtime)
@@ -3598,6 +3761,12 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
     if (rc == NV_RS_UVM_PAGEABLE_MIGRATE_CPU || rc == NV_RS_UVM_PAGEABLE_MIGRATE_GPU)
         rc = nv_rs_uvm_hmm_migrate_api(handle, buf, size, rc == NV_RS_UVM_PAGEABLE_MIGRATE_GPU, have_migrate_target,
                                        migrate_gpu_id, migrate_va_space, migrate_tree_gen, sema_serial);
+    /* and a policy ioctl over pageable memory, the same way */
+    if (rc == NV_RS_UVM_PAGEABLE_POLICY) {
+        if (have_policy)
+            nv_rs_uvm_hmm_policy_api(handle, buf, policy_status_off, &policy_call);
+        rc = have_policy ? 0 : -EINVAL;
+    }
     if (log_runtime) {
         u32 rm_st = 0;
         if (have_status)
