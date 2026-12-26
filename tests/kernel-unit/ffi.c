@@ -375,6 +375,28 @@ u32 nv_rs_rmapi_os_kernel_write(u32, u64 token, u64 offset, const uint8_t *bytes
     }
     return kernel_write_status;
 }
+/* The kernel waits out an overlapping DMA unmap (BUSY_RETRY, 0x03) and then writes: a busy status counts one wait. */
+static u32 kernel_write_waits;
+u32 nv_rs_test_kernel_write_waits(void)
+{
+    u32 waits = kernel_write_waits;
+
+    kernel_write_waits = 0;
+    return waits;
+}
+u32 nv_rs_rmapi_os_kernel_write_waiting(u32 gpu, u64 token, u64 offset, const uint8_t *bytes, size_t length)
+{
+    u32 status = kernel_write_status;
+    u32 rc;
+
+    if (status == 0x03) {
+        kernel_write_waits++;
+        kernel_write_status = 0;
+    }
+    rc = nv_rs_rmapi_os_kernel_write(gpu, token, offset, bytes, length);
+    kernel_write_status = status;
+    return rc;
+}
 static _Thread_local u32 test_pci_gpu_id = UINT32_MAX;
 void nv_rs_test_pci_gpu_id_set(u32 gpu_id) { test_pci_gpu_id = gpu_id; }
 u32 nv_rs_pci_gpu_id(void *) { return test_pci_gpu_id; }

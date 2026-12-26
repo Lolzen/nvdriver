@@ -360,8 +360,13 @@ a new entry starts at SD-26.
 - **Why**: One order for every record. Letting a later record pass the busy head would deliver subdevice notifications out of fault order and could hand a SINGLE action to the later fault instead of the waiting one; per-channel ordering alone would not prevent that. The wait ends with the unmap that made the memory busy.
 - **Stock's likely reason**: Stock has nothing to wait for: its notifier memory is mapped for CPU-RM, so the write cannot be refused.
 - **Suspect it when**: A client's RC notification (error notifier, error context DMA event, `NV2080_NOTIFIERS_RC_ERROR` on a subdevice) arrives late, after another client's channel faulted while a DMA unmap of its notifier memory was in progress; when the wait outlasts the Xid hold, the trace shows `RC: error notifier still busy, Xid lines no longer wait for it`.
-- **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`, comment `stock divergence SD-32`), `src/nvidia/kernel/ga10x_gsp.rs` (`keep_rc_notify`, `RcXidHold`).
-- **Status**: Open.
+- **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`), `kernel-open/nvidia/rmapi_node.c` (`nv_rs_rmapi_os_kernel_write_waiting`).
+- **Status**: **Closed** by the commit that makes the RC notifier writes wait out the unmap. The only part of an unmap
+  that runs without `nv_rs_rmapi_alloc_lock` is its `dma_unmap_*` call (`nv_rs_rmapi_dma_map_unmap_hw`), which takes
+  none of the driver's locks and waits for nothing of it, so a write that finds its memory busy now sleeps until that
+  call ends (`nv_rs_rmapi_os_kernel_write_waiting`) and is then made. Every record is handled in one go, in order, as in
+  stock; the Xid lines follow the writes without a hold, and the work-submit token and `SET_ERROR_NOTIFIER` writes,
+  which share the writer, no longer answer `BUSY_RETRY` either.
 
 ### SD-118 — The RC error list stays empty on a GPU without GSP-RM
 
@@ -1764,8 +1769,7 @@ a new entry starts at SD-26.
 - **nvdriver**: a full teardown. Every program's channel gets `ROBUST_CHANNEL_PREEMPTIVE_REMOVAL` (45) in its error
   notifier and its listeners are woken, then GSP-RM's clients are freed, then GSP-RM is unloaded with `bInPMTransition`
   0. After the resume GSP-RM boots anew: OpenGL reports a guilty reset, CUDA returns an error, programs must start over.
-  A busy notifier (an overlapping DMA unmap) is waited for at most 100 ms over all channels (`RC_ALL_BUSY_MS`); then
-  the channel's listeners are woken without an error code. In normal operation the wait has no limit (SD-32).
+  A notifier busy with an overlapping DMA unmap is waited for, then written.
   When such a program exits, UVM gives its memory back without an unmap or an `UNSET_PAGE_DIRECTORY`, which the new
   GSP-RM could not confirm (`SysmemPageTree::lost_and_stopped`); after a stop that was not confirmed it stays held.
 - **Why**: nothing saves GSP-RM's state or the video memory yet.

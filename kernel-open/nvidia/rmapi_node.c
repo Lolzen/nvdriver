@@ -1305,6 +1305,9 @@ static u32 nv_rs_rmapi_total_pending_dma_unmaps;
 static bool nv_rs_rmapi_pending_unmap_had_busy;
 static LIST_HEAD(nv_rs_rmapi_pending_unmap_list);
 static DECLARE_WAIT_QUEUE_HEAD(nv_rs_rmapi_pending_unmap_wq);
+/* Counts the ends of in-flight unlocked DMA unmaps, raised before each wake of `nv_rs_rmapi_pending_unmap_wq`:
+ * `nv_rs_rmapi_os_kernel_write_waiting` sleeps until it moves. */
+static atomic_long_t nv_rs_rmapi_pending_unmap_ends = ATOMIC_LONG_INIT(0);
 #ifndef NV_RS_PCI_TEST_EDU
 static bool nv_rs_rmapi_events_stopping;
 void nv_rs_rmapi_engine_events_later(void);
@@ -4032,6 +4035,7 @@ void nv_rs_rmapi_os_kernel_unmap_io(u64 address);
 void nv_rs_rmapi_os_kernel_unmap_video(u64 address);
 void *nv_rs_rmapi_os_kernel_address(u64 token);
 u32 nv_rs_rmapi_os_kernel_write(u32 gpu_id, u64 token, u64 offset, const u8 *bytes, size_t length);
+u32 nv_rs_rmapi_os_kernel_write_waiting(u32 gpu_id, u64 token, u64 offset, const u8 *bytes, size_t length);
 void nv_rs_rmapi_os_sleep_us(u32 us);
 u32 nv_rs_rmapi_os_kernel_read(u32 gpu_id, u64 token, u64 offset, u8 *bytes, size_t length);
 u32 nv_rs_rmapi_os_kernel_cmpxchg_u64(u32 gpu_id, u64 token, u64 offset,
@@ -4441,6 +4445,7 @@ static void nv_rs_rmapi_dma_map_free_unmapped(struct nv_rs_rmapi_dma_map *dm)
  * RM event worker to retry Xid notifications, semaphore waiters and mem-mapper ops. */
 static void nv_rs_rmapi_pending_unmap_wake(bool kick_events)
 {
+    atomic_long_inc(&nv_rs_rmapi_pending_unmap_ends);
     wake_up_all(&nv_rs_rmapi_pending_unmap_wq);
 #ifndef NV_RS_PCI_TEST_EDU
     if (kick_events && !smp_load_acquire(&nv_rs_rmapi_events_stopping) && nv_rs_rmapi_state)
@@ -7172,6 +7177,23 @@ u32 nv_rs_rmapi_os_kernel_write(u32 gpu_id, u64 token, u64 offset, const u8 *byt
     }
     mutex_unlock(&nv_rs_rmapi_alloc_lock);
     return rc;
+}
+
+/* `nv_rs_rmapi_os_kernel_write` for the RC error notifiers, which stock writes when GSP-RM's record arrives and never
+ * finds busy: memory busy with an overlapping DMA unmap is waited for and then written. The only unlocked part of an
+ * unmap is its `dma_unmap_*` call (`nv_rs_rmapi_dma_map_unmap_hw`), which takes none of the driver's locks and waits
+ * for nothing of it, so the wait ends whatever the caller holds. The count is read before the write sees the unmap,
+ * and that unmap's end raises it after, so the end is never missed; another unmap's end only means one more try. */
+u32 nv_rs_rmapi_os_kernel_write_waiting(u32 gpu_id, u64 token, u64 offset, const u8 *bytes, size_t length)
+{
+    for (;;) {
+        long ends = atomic_long_read(&nv_rs_rmapi_pending_unmap_ends);
+        u32 rc = nv_rs_rmapi_os_kernel_write(gpu_id, token, offset, bytes, length);
+
+        if (rc != NV_RS_STATUS_BUSY_RETRY)
+            return rc;
+        wait_event(nv_rs_rmapi_pending_unmap_wq, atomic_long_read(&nv_rs_rmapi_pending_unmap_ends) != ends);
+    }
 }
 
 /* Process-context microsecond sleep for bounded BUSY_RETRY backoff in `KernelOs::kernel_write`. */
