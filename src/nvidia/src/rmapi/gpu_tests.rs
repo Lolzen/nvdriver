@@ -10359,6 +10359,32 @@ fn failsafe_unknown_temperature_and_gp100_default_clocks_match_issue_141() {
         status::NOT_SUPPORTED
     );
     assert_eq!(nvml_ctrl::thermal_channel_status(42, &mut tchs), status::OK);
+    // The memory channel through the dispatch. A GV100 reports its own reading, and without one
+    // the channel leaves the reply's mask. A GP100 has no such channel, and a chip without a decoded
+    // VBIOS table reports the GPU temperature there. Neither looks at the GV100's reading.
+    const GV100: (u32, u32) = (0x1400_00a1, 0x1db4_10de);
+    const GP100: (u32, u32) = (0x1300_00a1, 0x15f8_10de);
+    const GP104: (u32, u32) = (0x1340_00a1, 0x1b80_10de);
+    for ((boot0, pci), reading, memory) in [
+        (GV100, None, None),
+        (GV100, Some(48), Some(48)),
+        (GV100, Some(40), Some(40)),
+        (GP100, Some(48), None),
+        (GP104, Some(48), Some(42)),
+    ] {
+        let mut gpu = Gp100Subdevice::with_chip(boot0, pci);
+        gpu.facts().temp_celsius = 42;
+        gpu.facts().hbm_celsius = reading;
+        let mut reply = std::vec![0u8; 1832];
+        reply[4..8].copy_from_slice(&0x1000_0001u32.to_le_bytes());
+        assert_eq!(gpu.control(0x2080_853b, &mut reply), 0);
+        let channel = |at: usize| (word(&reply, at), word(&reply, at + 4) >> 8);
+        let mask = 1 | u32::from(memory.is_some()) << 28;
+        assert_eq!(word(&reply, 4), mask, "{boot0:#x}");
+        assert_eq!(channel(0x28), (1, 42), "{boot0:#x}");
+        let expected = memory.map_or((0, 0), |celsius| (1, celsius));
+        assert_eq!(channel(0x648), expected, "{boot0:#x}");
+    }
 
     // 3. thermal_system_execute_v2 leaves temp-read opcode unexecuted when temp_celsius == 0,
     //    and succeeds once a valid live reading arrives.
@@ -10689,6 +10715,36 @@ fn clock_event_reasons_are_those_of_the_runtime_worker() {
         let mut expected = idle.clone();
         expected[0x4c] = reasons as u8;
         assert_eq!(reply(reasons), (0, expected));
+    }
+}
+
+/// The reply of `0x2080a081` has the power capping time in ns, as a `u64`, for policy 0 (power) at
+/// `+0x68`, where NVML 580.178.04 reads it (`0xda2d0`). The other policies have no time. Stock's
+/// times from `+0x1c` on are the time below each reference point, not one for each reason, so they
+/// stay 0.
+#[test]
+fn clock_event_counters_have_the_power_capping_time() {
+    let ns: u64 = 0x0000_0012_3456_789a;
+    let mut params = std::vec![0u8; 1872];
+    params[0xc] = 0x3f;
+    let (st, reply) = subdevice_control_with(
+        0x1400_00a1,
+        0x1db5,
+        |facts| facts.power_cap_time_ns = ns,
+        CMD_PERF_GET_CLOCKS_THROTTLE_REASONS_COUNTERS,
+        params,
+    );
+    assert_eq!(st, 0);
+    let time = |at: usize| u64::from(word(&reply, at)) | u64::from(word(&reply, at + 4)) << 32;
+    for bit in 0..6 {
+        assert_eq!(time(0x1c + 8 * bit), 0, "reference point {bit}");
+    }
+    for policy in 0..7 {
+        assert_eq!(
+            time(0x68 + 0x38 * policy),
+            if policy == 0 { ns } else { 0 },
+            "policy {policy}"
+        );
     }
 }
 
@@ -18900,9 +18956,13 @@ impl Gp100Subdevice {
 
     /// Runs one subdevice control; returns its RM status.
     fn control(&mut self, cmd: u32, params: &mut Vec<u8>) -> u32 {
+        self.control_on(self.subdevice, cmd, params)
+    }
+
+    fn control_on(&mut self, object: u32, cmd: u32, params: &mut Vec<u8>) -> u32 {
         let mut request = [0u8; 0x20];
         request[0..4].copy_from_slice(&self.client.to_le_bytes());
-        request[4..8].copy_from_slice(&self.subdevice.to_le_bytes());
+        request[4..8].copy_from_slice(&object.to_le_bytes());
         request[8..12].copy_from_slice(&cmd.to_le_bytes());
         request[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
         request[24..28].copy_from_slice(&(params.len() as u32).to_le_bytes());
@@ -39809,5 +39869,40 @@ fn fabric_probe_info_writes_only_the_state() {
         let mut expected = std::vec![0xa5u8; size];
         expected[0] = 0;
         assert_eq!(params, expected, "{abi:?} {size}");
+    }
+}
+
+/// `0x208f1105` on the diag object: stock's two answers (`_nv022589rm`, run offline: result 2 or 3, second word 0)
+/// where the InfoROM read decided on Pascal or GV100, and the fixed refusal everywhere else.
+#[test]
+fn inforom_checksum_validation_answers_only_what_the_read_decided() {
+    let leak = |checksums_ok| {
+        let mut ir = *gp100_test_inforom();
+        ir.checksums_ok = checksums_ok;
+        &*Box::leak(Box::new(ir))
+    };
+    // A Tesla P4, a V100, a GM107 and a GA102.
+    for (boot0, pci, read) in [
+        (0x1340_00a1, 0x1bb3_10de, true),
+        (0x1400_00a1, 0x1db5_10de, true),
+        (0x1170_00a2, 0x1380_10de, false),
+        (0x1720_00a1, 0x2204_10de, false),
+    ] {
+        let mut sub = Gp100Subdevice::with_chip(boot0, pci);
+        let parent = sub.subdevice;
+        let (rc, diag) = alloc(&mut sub.node, &sub.who, parent, CLASS_SUBDEVICE_DIAG, &[]);
+        assert_eq!(rc, 0, "{pci:#x}");
+        for (ok, result) in [(Some(true), 2), (Some(false), 3), (None, 0)] {
+            sub.facts().gp100_inforom = Some(leak(ok));
+            let mut params = std::vec![0xaau8; 8];
+            let rc = sub.control_on(diag, 0x208f_1105, &mut params);
+            let want = match ok {
+                Some(_) if read => (0, std::vec![result, 0, 0, 0, 0, 0, 0, 0]),
+                _ => (0x56, std::vec![0xaa; 8]),
+            };
+            assert_eq!((rc, params), want, "{pci:#x} {ok:?}");
+            let short = sub.control_on(diag, 0x208f_1105, &mut std::vec![0; 4]);
+            assert_ne!(short, 0, "{pci:#x} {ok:?}");
+        }
     }
 }
