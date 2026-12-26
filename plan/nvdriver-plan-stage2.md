@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 26.12.2026 (morgens), master 8cd42514"
+subtitle: "Stand 26.12.2026 (mittags), master c2b20862"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -14,27 +14,21 @@ Danach folgt der Profilwechsel auf 621.73.03.
 ```mermaid
 timeline
     section Stage 1 · Code
-        M1 Warteschlange leer ✓ : 8 PRs gemergt : r620-Sammel-PR (#2178)
-        M2 Event-Kette fertig ✓ : Serie A (#2228/#2319, #2393, #2395, #2387) : RC-Folgen (#2229, #2242)
-        M3 rm-share da ✓ : #2227 (Neuschnitt von #1206) : Befunde über #2582, #2680
+        M1–M3 erledigt ✓ : Warteschlange, Event-Kette, rm-share
     section Stage 1 · Hardware
         M4 master auf der Karte : Ada-Trial 615 : nvsuite-Grundlauf
-        M5 HMM nutzbar : H1–H4, H4f-1 #2704 gemergt : H4f-2 #2978 approved, H4f-3a/3b fertig, 3c offen
+        M5 HMM nutzbar : H1–H4, H4f-1 gemergt : H4f-2 approved, H4f-3 fertig
         M6 Stage 1 belegt : nvsuite komplett : PARITY Stage 1
     section Stage 2
         M7 Stage-2-Code : nvkms-ABI 615 : modeset + drm
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 26.12. morgens.** Seit dem letzten Stand gemergt: #2714 (Fault-Ring-Rückgabe), #2974 (Producer pro GPU) und
-> drei Follow-ups dazu (#2986, #2987, #2994). Drei PRs sind von CodeRabbit approved und warten auf den Merge: #2975
-> (#2071-2c, Mode 3 ohne `nv_rs_uvm_lock`; ein menschlicher Thread von her2604d ist noch offen), #2978 (H4f-2) und
-> #3047 (HMM-PTEs beim Ende einer GPU, auf 8769022a erneut approved). #3097 (Profil-Checkliste, Q3) ist approved.
-> H4f-3 (Policy auf pageable Speicher): 3a und 3b sind fertig und gate-grün (`pr/uvm-hmm-policy`,
-> `pr/uvm-hmm-residency`), 3c ist offen. **Erster Fremdbeleg auf Hardware:** gigeconomystudio hat #2975 und #2978 auf einer RTX 3090 (GA102,
-> 580.178.04 GSP-RM, 620.85.02 Userspace) getestet: Prefetch- und Fault-Test 10/10, CUDA-IPC 10/10, Taint
-> unverändert. Der wichtigste nächste Schritt bleibt **M4** auf der RTX 4090: `docs/PARITY_AND_UNLOCKS.md` hält fest,
-> dass die master-Form (Treiberprofil-Framework, #692 und später) dort noch nie lief.
+> **Stand 26.12. mittags.** Auf master seit 8cd42514 nur Fremd-PRs (Tests, Doku, GV100/PMU); keiner der offenen
+> Follow-ups ist dadurch überholt. Approved und wartend: #2975 (Mode 3 ohne `nv_rs_uvm_lock`), #2978 (H4f-2), #3047
+> (HMM-PTEs beim GPU-Ende), #3097 (Profil-Checkliste). H4f-3 ist vollständig umgesetzt (3a, 3b, 3c-1, 3c-2), als
+> gestapelte Branches, die nach #2978 geöffnet werden. Nächster Schritt bleibt **M4** auf der RTX 4090: die master-Form
+> lief dort noch nie (`docs/PARITY_AND_UNLOCKS.md`); erster Fremdbeleg auf einer RTX 3090 (#2975, #2978) ist grün.
 
 ---
 
@@ -51,7 +45,7 @@ flowchart TD
     end
     subgraph P2b["Phase 2b · Lücken"]
         direction LR
-        H13["HMM H1–H4 ✓"] --> H4f1["H4f-1 #2704 ✓"] --> H4b["H4f-2 #2978 · H4f-3a/3b ✓ · 3c offen"]
+        H13["HMM H1–H4 ✓"] --> H4f1["H4f-1 #2704 ✓"] --> H4b["H4f-2 #2978 · H4f-3 ✓"]
         SUS["Suspend/S3"]
         C2["Compute 615-2"]
         SUS ~~~ C2
@@ -92,8 +86,10 @@ flowchart TD
 | #3097 | Q3: Checkliste „neues Profil“ bis zur Evidenz (`docs/DRIVER_PROFILES.md`) | APPROVED auf 56097230 (6513327449), alle Threads (TT1, TT2, UU1) aufgelöst |
 | (PR noch zu öffnen) | `pr/uvm-hmm-policy`: H4f-3a, Policy-Ioctls auf pageable Speicher (Abschnitt 3) | baut auf #2978 auf; öffnen nach dessen Merge (mit master-Merge) |
 | (PR noch zu öffnen) | `pr/uvm-hmm-residency`: H4f-3b, Residenz eines GPU-Faults nach der Policy (Abschnitt 3) | baut auf `pr/uvm-hmm-policy` auf, Gate grün (c4c9f4dc); öffnen nach dessen Merge |
+| (PR noch zu öffnen) | `pr/uvm-hmm-preferred-unmap`: H4f-3c-1, eine bevorzugte GPU verliert beim Setzen ihre Systemspeicher-Mappings | baut auf 3b auf; Gate läuft |
+| (PR noch zu öffnen) | `pr/uvm-hmm-accessed-map`: H4f-3c-2, Accessed-By-Mappings beim Setzen und nach `UVM_MIGRATE` zur CPU | baut auf 3c-1 auf; Gate läuft |
 
-### 2.3 Offene Follow-ups (Abgleich mit master 8cd42514)
+### 2.3 Offene Follow-ups (Abgleich mit master c2b20862: nichts davon überholt)
 
 | Quelle | Punkt | Vorgehen |
 |---|---|---|
@@ -108,43 +104,11 @@ flowchart TD
 | #2714 BB3/BB4 | BB3: ein bei der Übernahme gescheiterter Replay lehnt die Übernahme ab wie ein geschuldetes GET; BB4: abgeschlossene Cancels an RC liefern, auch wenn Stock den Ring gerade hat | ein PR; Daten dazu aus E14 |
 | #2714 BB2/AA6 | Managed-mmap entscheidet eager/demand pro Seite neu; eine Übernahme mitten im mmap hinterlässt ein gemischtes Mapping | eigener PR: eine Entscheidung pro mmap |
 | #2994 (trivial) | Scheitert der FB-Flush wiederholt, kann dieselbe Fehler-Identität zweimal an RC gehen (doppeltes Xid, kein zweiter Cancel); `first_unqueued` unterscheidet nicht „nie gequeued“ von „schon an RC“ | optional |
-| H4f-3c | Effekte beim Setzen der Policy, Accessed-By-Mappings nach `UVM_MIGRATE` (SD-279) | nach 3b, Abschnitt 3 |
 | #3047 VV1/VV2 | Test für eine unbestätigte TLB-Invalidierung beim Zurückziehen; die 1-s-Frist von `nv_rs_uvm_hmm_gpu_unmap` erst ab gehaltenem Lock (passt zu #65) | nach Merge von #3047 |
 | SD-32 | Ein belegter Notifier hält alle späteren RC-Records der GPU (Head-of-Line). Die Ordnung über alle Records ist Absicht (SINGLE-Aktionen, Subdevice-Reihenfolge) | nur mit Designvorschlag (neues Ordnungsmodell) |
 | #2020-2 | GPU-Removal: neue RMAPI-Opens ab der Modeset-Removal-Markierung abweisen | **mit Phase 3** |
 | #2020-10 | PRIME-Export bei nativem DRM: disownte Sysmem-Objekte über die Host-Seiten bedienen | **mit Phase 3** |
 | #2140 | Native (V100-)Retain ohne VA-Space-Prüfung (`rmapi_node::lookup_channel`), Retain ohne Instanz-Eintrag, Link-Reihenfolge | zurückgestellt: ohne Hardware nicht belegbar |
-
-**Weggefallen** (auf master erledigt oder als Stock-Parität belegt):
-
-- **Seit 25.12. erledigt:**
-  - #2714 gemergt; R4-1/R4-2 (AA1/Z2) sind damit aus der Liste genommen (kommt ein Befund wieder, am Code von
-    master nachprüfen). AA5 (= BB1/BB5) über #2986.
-  - Producer pro GPU über #2974, dessen Härtung über #2987; #2071-2c liegt in #2975.
-  - H4f-2 liegt fertig in #2978.
-- **Seit 24.12. erledigt:**
-  - #2020-5, -9, -13 über #2593; -11, -12, -14 lehnt `reload_stage1.sh` seit #2536 ab.
-  - #2227 (1) und (2) über #2582, Argumentprüfung über #2680. Nicht ausdrücklich behandelt: PID-only-Delegation bei
-    DRM-Fence-Import und UVM-Bridge, Kosten des gemeinsamen Slabs (nur wieder aufnehmen, wenn ein Befund kommt).
-  - #1992-7 über #2588; c1717c56 über #2590.
-  - #2071-1 und -5 als SD-173/SD-174 in #2713 dokumentiert; #2071-2a/2b über #2708/#2713.
-  - H4f-1 über #2704. Producer-Mutex pro GPU und #2071-2c sind fertig (Abschnitt 2.2, PR noch zu öffnen).
-  - `pr/installer-durable` und `pr/hmm-dead-roots` sind inhaltsgleich auf master (#2699, #2687).
-- **#2139 (Notifier-Slot über zwei Seiten): keine Änderung nötig.** Stock (`krcErrorWriteNotifier_CPU`,
-  `notifyFillNotifierMemoryTimestamp`) schreibt über `KernelVAddr` bzw. `memmgrMemBeginTransfer`. Bei uns geht der
-  Sysmem-Pfad von `write_notifier_slot` über `nv_rs_rmapi_os_kernel_write`: vmap der ganzen Allokation,
-  Pending-Unmap-Prüfung über den Seitenbereich, DMA-Sync pro Seite. Der VRAM-Pfad ist nur zusammenhängend.
-- **Stock-Parität:**
-  - #1924-1: Stock gibt die CPU-Mappings vor dem Free-RPC frei und löscht das Objekt unabhängig vom RPC-Status (`rs_client.c:839-848`).
-  - #2140-1: ist über #2140 auf master (`flush_owed`): Ein ausgefallener Release-Flush läuft vor dem nächsten Pass.
-- **#1992:** Punkt 4 (Doku-Verweis) ist auf master korrigiert, 3/5/6/8/9/10 über #2252, #2401, #2405, #2407.
-- **#2071-3 und -6:** über #2400 und #2403.
-- **#2020:** Punkte 4, 7 und 8 in #2020 selbst; der Major zu NOTIFY_VBLANK/FLIP über #2141.
-- **#2138-1:** über #2534.
-- **#2166-Folgen:** über #2181, #2183 und #2231. Q1b (Ada-Trial ohne feste Releases) über #2224.
-- **Kleinere Folgen:** #2137 (PREEMPT_RT-Notiz) über #2232, TSG-Error-Context über #2242, SINGLE-Neuarmierung über #2395.
-- **Ältere Aufgaben:** RUSD `0xde` ist auf master; die Profile 620.85.02 und 621.73.03 liegen unter `src/nvidia/src/profile/`.
-- **#2017 (Guest-ACPI):** geschlossen, der Fix wurde anders gemergt.
 
 ### 2.4 Review-Entscheidungen: Stock-Parität, nicht ändern
 
@@ -158,6 +122,8 @@ Befunde, die geprüft und bewusst so gelassen wurden. Kommt einer davon wieder, 
 | #2713 V1/W4 (Rest, Minor) | Ein Pass kann noch laufen, wenn die GPU schon ENDING ist | `close` steht direkt nach der ENDING-Markierung und wartet den Pass ab, bevor irgendetwas abgebaut wird: dieselbe Reihenfolge wie vorher unter dem RM-API-Lock. |
 | #2978 LL3 | Daten bereits verschobener Seiten nach einem Kanalbruch | Wiederherstellung folgt den Evict-Regeln (SD-114), auch eine genullte Seite, wenn kein Zurückkopieren geht; eine datenerhaltende Politik betrifft jeden HMM-Migrationspfad. Standard aus (`uvm_hmm_migration=0`). |
 | #2978 (Stock-Vergleich) | Stock 620 migriert pageable Speicher bei `UVM_MIGRATE` nicht auf die GPU | Stock 620 auf x86 setzt `uvm_disable_sam_migration` standardmäßig (`uvm_va_space.c:50-54`), `UVM_MIGRATE` geht dann zur CPU (`uvm_migrate.c:985-988`); genau das macht `uvm_hmm_migration=0`. |
+| #1924-1 | Native Teardown gibt Mappings frei und löscht das Objekt unabhängig vom Free-RPC | Stock gibt die CPU-Mappings vor dem Free-RPC frei und löscht das Objekt unabhängig vom RPC-Status (`rs_client.c:839-848`). |
+| #2139 | Notifier-Slot über zwei Seiten | Stock (`krcErrorWriteNotifier_CPU`, `notifyFillNotifierMemoryTimestamp`) schreibt über `KernelVAddr` bzw. `memmgrMemBeginTransfer`; unser Sysmem-Pfad (`nv_rs_rmapi_os_kernel_write`) mappt die ganze Allokation, der VRAM-Pfad ist nur zusammenhängend. |
 | #2714 X2 | Ring erst nach erfolgreichem Resync als bedient zählen | Er zählt sofort, damit der Worker läuft; der Worker ist es, der den offenen Resync (`needs_resync`) vor jedem Pass wiederholt. |
 
 ---
@@ -197,8 +163,12 @@ flowchart LR
       Seite dort bekannt ist und die GPU in `accessed_by` steht; sonst die fault-ende GPU. Die CPU-Residenz wird pro
       Block wie bei Stocks `populate_region`/`remove_cpu_chunks` geführt. `UVM_MIGRATE` liest keine Policy für die
       Residenz (Stock: explizites Ziel). Kein Thrashing-Pin (SD-279).
-    - **3c:** Effekte beim Setzen (`preferred_location_unmap_remote_pages`, Accessed-By-Mappings) und die
-      Accessed-By-Mappings nach `UVM_MIGRATE` (`uvm_va_block_add_mappings_after_migration`).
+    - **3c-1 (fertig, `review/uvm-hmm-preferred-unmap`):** wo `UVM_SET_PREFERRED_LOCATION` den Ort ändert, verliert
+      die neue bevorzugte GPU ihre Systemspeicher-Mappings (`preferred_location_unmap_remote_pages`).
+    - **3c-2 (fertig, `review/uvm-hmm-accessed-map`):** Accessed-By-Mappings auf Systemseiten: beim Setzen von
+      Accessed-By (bekannte Seiten und erste Seite je Block), für eine alte bevorzugte GPU in ihrem eigenen
+      Accessed-By und nach `UVM_MIGRATE` zur CPU. Was noch abweicht, steht in SD-279 (u. a. keine Mappings
+      weiterer GPUs nach einem Fault, keine Peer-Mappings).
   - **#3047 (approved):** HMM-PTEs einer GPU werden bei ihrem Ende abgebaut.
   - **Danach:** die H4-Kartenbelege auf master neu aufnehmen, mit Stock-Vergleich.
 - **Belege:** OGKM 615 `kernel-open/nvidia-uvm/` (`uvm_va_space_mm.c`, `uvm_hmm.c`, `uvm_migrate*.c`).
@@ -237,7 +207,7 @@ flowchart LR
 ## 4. Phase 3: Stage 2 für 615
 
 ```mermaid
-flowchart TD
+flowchart LR
     A["nvkms-ABI 615 extrahieren<br/>(nvkms-api.h, kapi) als Profildaten"] --> B["nvidia_rs_modeset für die 615-Form"]
     A --> C["nvidia_rs_drm für die 615-Form"]
     B --> D["drm-removal neu aufsetzen<br/>(6 eigene Commits aus pr/drm-removal)<br/>+ #2020-2, #2020-10"]
@@ -332,21 +302,3 @@ Stock 621.73.03 installieren, Ada-Trial `GSP_RM=621.73.03`, nvsuite für Stage 1
   `self.read_put`, `self.write_get`, `self.read_cursors`, nie direkt über die GV100-Konstanten.
 - **Stock-Belege:** OGKM-Bäume 580.178.04, 615.71.09, 620.70.06, 620.85.02, 621.73.03. Befunde gegen 615 prüfen,
   bevor ein Review-Punkt umgesetzt wird (Abschnitt 2.4).
-
-## 9. Aufräumen im Fork
-
-Gemergt oder überholt; vor dem Löschen wird jeder Branch einzeln geprüft:
-
-- Event-Kette `*-v5`, `*-v6` und `*-v7` (`pr/gsp-rpc-first-profile-v7`, `pr/disp-event-actions-v7`), `pr/rc-single-arm-order`
-- `pr/gmc-vblank-v5`, `pr/modeset-user-copy-before-kms-ref`, `pr/uvm-r620-instances-v6`, `pr/uvm-r620-table-v1`, `pr/desktop-interrupt-v1`
-- `pr/scripts-profile-release`, `pr/profile-modinfo-v1`, `pr/desktop-sandbox-profiles-v1`
-- `pr/rm-share-v3`, `pr/rm-share-v4`, `review/rm-share-v4`, `pr/readme-restructure`
-- `pr/legacy-share-free`, `review/legacy-share-free-v1` (c1717c56 ist über #2590 übernommen)
-- `pr/uvm-hmm-h3`, `review/uvm-hmm-h3`, `review/uvm-hmm-h3-v1`, die alte `review/uvm-hmm-h4`
-- `pr/test-guest-acpi-power-stub` (#2017 geschlossen)
-- inhaltsgleich auf master: `pr/installer-durable` (#2699), `pr/hmm-dead-roots` (#2687)
-- gemergt seit 24.12.: `pr/`/`review/` von #2704 (`uvm-hmm-migrate`), #2536, #2537, #2582, #2588, #2590, #2593, #2596, #2598, #2645, #2687,
-  #2688, #2708 (`uvm-kchan-producer`), #2713 (`uvm-r620-service-lock`)
-- gemergt seit 25.12.: `pr/`/`review/` von #2714, #2974 (`uvm-kchan-producer-per-gpu`), #2986
-  (`uvm-giveback-cancel-rc`), #2987, #2994 (`uvm-cancel-acked`)
-- nach den Merges: alle `review/*` der gemergten PRs
