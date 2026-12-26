@@ -586,9 +586,9 @@ nvidia_rs, in two steps:
 | Step | Content |
 |---|---|
 | **3c-1** | The preferred GPU's remote mappings: `HmmPolicies::preferred_changes` gives the ranges where the set changes the preferred location (read before the set, under `policy_lock`); after the mmap_lock, `nv_rs_uvm_hmm_unmap_remote` retires that GPU's system-page mappings in them (its blocks' pages with a dma address), through the masked retire (`nv_rs_uvm_hmm_retire_mask`): PTEs cleared, one TLB invalidate, an unconfirmed one holds the pages. |
-| **3c-2** | Accessed-by mappings: at `UVM_SET_ACCESSED_BY` of a GPU (the pages the VA space knows in system memory, and the span's first page), for the old preferred GPU of a `UVM_SET_PREFERRED_LOCATION` in its own `accessed_by`, and after a `UVM_MIGRATE` to the CPU, through H3's system-page mapping without populating. |
+| **3c-2** | Accessed-by mappings: at `UVM_SET_ACCESSED_BY` of a GPU (the pages the VA space knows in system memory, and the span's first page in each block), for the old preferred GPU of a `UVM_SET_PREFERRED_LOCATION` in its own `accessed_by` (`HmmPolicies::preferred_accessed_by`, read before the set), and after a `UVM_MIGRATE` to the CPU for the span's accessed-by GPUs without a preferred GPU, on pages no GPU maps (`HmmPolicies::accessed_by_gpus`). `nv_rs_uvm_hmm_map_accessed` goes a block at a time: under the mmap_lock the GPU's block and a snapshot of its pages that populates nothing (`nv_rs_hmm_range_snapshot`), then under the RM API, UVM and HMM locks H3's system-page mapping (`nv_rs_uvm_hmm_map` without a fault to answer, `nv_rs_uvm_hmm_migrated_map` with `video` false) if no invalidation ran since. |
 
-Status: 3c-1 done (offline). 3c-2 open.
+Status: 3c-1 and 3c-2 done (offline). What still differs is in SD-279.
 
 ### 15.4 Evidence still to take
 

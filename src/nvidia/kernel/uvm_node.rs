@@ -8425,7 +8425,9 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
 
 /// HMM H4f-2: the PTE of a page that a pageable `UVM_MIGRATE` of `file` moved to video memory offset `vid` of `gpu_id`,
 /// in the tree [`nv_rs_uvm_hmm_migrate_target`] gave: [`nv_rs_uvm_hmm_resolved`]'s mapping of a migrated page, with
-/// no deferred fault to answer. A fault of the GPU's on the page meanwhile is the fault worker's, and is left as it is.
+/// no deferred fault to answer. Without `video` (HMM H4f-3c-2), `vid` is instead the dma address of a system page an
+/// accessed-by GPU is mapped to, in the tree [`nv_rs_uvm_hmm_policy_target`] gave. A fault of the GPU's on the page
+/// meanwhile is the fault worker's, and is left as it is.
 /// Returns [`HMM_MAPPED`], [`HMM_WRITTEN`] or [`HMM_NOT_MAPPED`], with `slot` as there, and [`HMM_NO_PTE`] when the
 /// tree is live but the PTE could not be written: stock's `block_migrate_add_mappings` then fails the migration
 /// ([OGKM 615] `uvm_migrate.c:152-197`).
@@ -8442,6 +8444,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_map(
     generation: u64,
     address: u64,
     vid: u64,
+    video: bool,
     writable: bool,
     slot: *mut HmmPteSlot,
 ) -> u32 {
@@ -8456,7 +8459,8 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_map(
     // SAFETY: the caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock` after the page's
     // preparation, and `slot` is null or writable.
     let live = tree.is_some();
-    let mapped = tree.is_some_and(|tree| unsafe { write_hmm_pte(tree, page, vid, true, writable, slot, &mut written) });
+    let mapped =
+        tree.is_some_and(|tree| unsafe { write_hmm_pte(tree, page, vid, video, writable, slot, &mut written) });
     if mapped {
         HMM_MAPPED
     } else if written {
@@ -9037,13 +9041,51 @@ static mut HMM_MIGRATE_TARGET: Option<(usize, u32, u64, u64)> = None;
 /// The caller holds `nv_rs_uvm_lock`.
 #[cfg(not(nv_rs_edu_guest))]
 unsafe fn hmm_migrate_tree(owner: usize, token: u64) -> Option<(u32, u64, u64)> {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    unsafe { hmm_target_tree(owner, |t| t.token == token) }
+}
+
+/// [`hmm_migrate_tree`]'s tree, picked by `which` among the live trees of the file at `owner`.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_target_tree(owner: usize, which: impl Fn(&SysmemPageTree) -> bool) -> Option<(u32, u64, u64)> {
     // SAFETY: the caller holds `nv_rs_uvm_lock`, under which alone the trees change.
     let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
     trees
         .iter()
-        .find(|t| t.active && !t.vid_lost && t.token == token && t.owner == owner)
+        .find(|t| t.active && !t.vid_lost && t.owner == owner && which(t))
         .filter(|t| t.hold.takes_new_mappings() && !t.is_quarantined() && crate::uvm_r620::gpu_hmm(t.gpu_id))
         .map(|t| (t.gpu_id, t.va_space_key(), t.generation))
+}
+
+/// HMM H4f-3c-2: the page tree of `file`'s GPU VA space on `gpu_id` that an accessed-by mapping goes into, as
+/// [`nv_rs_uvm_hmm_migrate_target`] gives a `UVM_MIGRATE`'s: its key in `va_space` and its creation generation in
+/// `generation`, for [`nv_rs_uvm_hmm_migrated_prepare`] and [`nv_rs_uvm_hmm_migrated_map`]. False when `file` has no
+/// such tree there that takes new maps, or the GPU services no pageable faults: stock maps only a GPU with a GPU VA
+/// space in the VA space (`uvm_va_block_map`).
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`; `file` is an initialized file; the out pointers are writable.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_target(
+    file: *const UvmFile,
+    gpu_id: u32,
+    va_space: *mut u64,
+    generation: *mut u64,
+) -> bool {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let Some((_, key, tree_generation)) = (unsafe { hmm_target_tree(file as usize, |t| t.gpu_id == gpu_id) }) else {
+        return false;
+    };
+    // SAFETY: the caller passes writable out pointers.
+    unsafe {
+        ptr::write(va_space, key);
+        ptr::write(generation, tree_generation);
+    }
+    true
 }
 
 #[cfg(nv_rs_edu_guest)]
@@ -9286,6 +9328,67 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_changes(
     }
     // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
     unsafe { (*table).preferred_changes(base, last, location, nid, out) }
+}
+
+/// HMM H4f-3c-2: the parts of `[base, base + length)` where `UVM_SET_PREFERRED_LOCATION` to `processor` (0 for the
+/// unset; with `nid`) changes the preferred location from a GPU in its own accessed-by, read from `table` before the
+/// set, written to `out` as `[first, last, processor code]`
+/// ([`nv_rs_core::uvm::hmm_policy::HmmPolicies::preferred_accessed_by`]). Returns their number, of which at most `cap`
+/// are written; 0 for an empty range.
+///
+/// # Safety
+/// `table` is null or the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, under its lock; `out` holds `cap`
+/// entries.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_old_accessed(
+    table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    base: u64,
+    length: u64,
+    processor: u32,
+    nid: i32,
+    out: *mut [u64; 3],
+    cap: usize,
+) -> usize {
+    let location = nv_rs_core::uvm::hmm_policy::processor_of_code(processor);
+    let Some(last) = length.checked_sub(1).and_then(|l| base.checked_add(l)) else {
+        return 0;
+    };
+    if table.is_null() {
+        return 0;
+    }
+    // SAFETY: `out` holds `cap` entries (`# Safety`), which nothing else touches during the call.
+    let out = unsafe { slice::from_raw_parts_mut(out, cap) };
+    // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+    unsafe { (*table).preferred_accessed_by(base, last, location, nid, out) }
+}
+
+/// HMM H4f-3c-2: the GPUs to map after a `UVM_MIGRATE` made `[base, base + length)` resident on the CPU, per span of
+/// `table`, written to `out` as `[first, last, mask]` with bit n for GPU minor n
+/// ([`nv_rs_core::uvm::hmm_policy::HmmPolicies::accessed_by_gpus`]). Returns their number, of which at most `cap` are
+/// written; 0 without a table or for an empty range.
+///
+/// # Safety
+/// As [`nv_rs_uvm_hmm_policy_old_accessed`].
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_accessed(
+    table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    base: u64,
+    length: u64,
+    out: *mut [u64; 3],
+    cap: usize,
+) -> usize {
+    let Some(last) = length.checked_sub(1).and_then(|l| base.checked_add(l)) else {
+        return 0;
+    };
+    if table.is_null() {
+        return 0;
+    }
+    // SAFETY: `out` holds `cap` entries (`# Safety`), which nothing else touches during the call.
+    let out = unsafe { slice::from_raw_parts_mut(out, cap) };
+    // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+    unsafe { (*table).accessed_by_gpus(base, last, out) }
 }
 
 /// HMM H4f-3c: the `gpu_id` of the GPU a policy processor code names (2 + its minor), 0 for the CPU, none, or a minor

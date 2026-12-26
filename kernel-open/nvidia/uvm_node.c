@@ -2064,7 +2064,7 @@ extern bool nv_rs_uvm_hmm_pending(void);
  * UVM_MIGRATE of `file` moved, in the tree nv_rs_uvm_hmm_migrate_target gave */
 extern void nv_rs_uvm_hmm_migrated_prepare(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address);
 extern u32 nv_rs_uvm_hmm_migrated_map(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address, u64 vid,
-                                      bool writable, struct nv_rs_hmm_pte_slot *slot);
+                                      bool video, bool writable, struct nv_rs_hmm_pte_slot *slot);
 /* uvm_node.rs, under nv_rs_uvm_lock: whether that tree is still live and registered and the page still pageable there,
  * before the page is copied (HMM_TARGET_LIVE, HMM_TARGET_NOT_PAGEABLE: a range owns it now, HMM_TARGET_GONE) */
 #define NV_RS_HMM_TARGET_LIVE 0u
@@ -2082,6 +2082,16 @@ extern size_t nv_rs_uvm_hmm_policy_changes(const void *table, u64 base, u64 leng
 extern u32 nv_rs_uvm_hmm_policy_gpu(u32 processor);
 /* room for every range nv_rs_uvm_hmm_policy_changes can find: one more than the table's spans (PREFERRED_CHANGES) */
 #define NV_RS_HMM_POLICY_CHANGES 65
+/* HMM H4f-3c-2 (uvm_node.rs), under the table's lock, at most `cap` written: where a preferred location set
+ * (processor 0: the unset) changes it from a GPU in its own accessed-by, as [first, last, that GPU's processor code];
+ * and the accessed-by GPUs to map after a UVM_MIGRATE to the CPU, as [first, last, mask of GPU minors] */
+extern size_t nv_rs_uvm_hmm_policy_old_accessed(const void *table, u64 base, u64 length, u32 processor, s32 nid,
+                                                u64 (*out)[3], size_t cap);
+extern size_t nv_rs_uvm_hmm_policy_accessed(const void *table, u64 base, u64 length, u64 (*out)[3], size_t cap);
+/* the page tree of the file's GPU VA space on gpu_id, if it takes new maps; under nv_rs_uvm_lock */
+extern bool nv_rs_uvm_hmm_policy_target(void *file, u32 gpu_id, u64 *va_space, u64 *tree_gen);
+/* room for every entry of either: the table's spans (POLICY_SPANS) */
+#define NV_RS_HMM_POLICY_SPANS 64
 
 /* Under nv_rs_uvm_lock: each deferred page's VA-space file with its mm retained (uvm_va_space_mm_or_current_retain),
  * so the file stays until the pass releases it. */
@@ -2534,8 +2544,8 @@ static void nv_rs_uvm_hmm_cpu_forget(struct nv_rs_uvm_handle *va, u64 addr)
  * instead (block_select_processor_residency, uvm_va_block.c:11283-11433 [OGKM 615]): the CPU preferred, or the page
  * known in system memory with the GPU in accessed_by. A page of UVM_MIGRATE is not asked: its destination is the
  * caller's (uvm_hmm_va_block_migrate_locked reads no policy). No thrashing pin, and the CPU residency is learnt on the
- * fault path only (stock divergence SD-279). Under nv_rs_uvm_lock, the RM API node lock and nv_rs_hmm_lock;
- * policy_lock is a leaf under them. */
+ * fault path and at accessed-by mappings only (stock divergence SD-279). Under nv_rs_uvm_lock, the RM API node lock
+ * and nv_rs_hmm_lock; policy_lock is a leaf under them. */
 static bool nv_rs_uvm_hmm_policy_keeps_cpu(const struct nv_rs_uvm_deferred *d)
 {
     struct nv_rs_uvm_handle *va = d->va;
@@ -2728,7 +2738,7 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
             nv_rs_uvm_hmm_retire(block, page, page);
     } else {
         res = d->api ? nv_rs_uvm_hmm_migrated_map(d->va->state, d->gpu_id, d->va_space, d->tree_gen, d->addr, vid,
-                                                  writable, &block->slot[page]) :
+                                                  true, writable, &block->slot[page]) :
                        nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, vid, true, writable, false,
                                               &block->slot[page]);
         /* the tree is live (checked before the copy) but the PTE could not be written: the page moved, and the
@@ -2864,10 +2874,19 @@ release:
     d->mig = NULL;
 }
 
+/* nv_rs_uvm_hmm_map's answer to a deferred fault whose page it does not map (requeue: queued again); a page mapped
+ * without a fault (d->api, HMM H4f-3c-2) has none. */
+static void nv_rs_uvm_hmm_unanswered(struct nv_rs_uvm_deferred *d, bool requeue)
+{
+    if (!d->api)
+        nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, false, requeue, NULL);
+}
+
 /* Under both locks and nv_rs_hmm_lock, the page unchanged since hmm_range_fault: its dma for the GPU, then the GPU PTE
- * (nv_rs_uvm_hmm_resolved). A dma the new page replaced is returned for the caller to unmap, only once the TLB
- * invalidate after the new PTE was confirmed; when it was not, the replaced page is held (the GPU may still translate
- * to it), and when the PTE was not written at all the old page stays as it was. */
+ * (nv_rs_uvm_hmm_resolved; for a page of an accessed-by mapping, d->api, nv_rs_uvm_hmm_migrated_map). A dma the new
+ * page replaced is returned for the caller to unmap, only once the TLB invalidate after the new PTE was confirmed;
+ * when it was not, the replaced page is held (the GPU may still translate to it), and when the PTE was not written at
+ * all the old page stays as it was. */
 static u64 nv_rs_uvm_hmm_map(struct nv_rs_uvm_deferred *d)
 {
     struct nv_rs_hmm_block *block = d->block;
@@ -2878,26 +2897,26 @@ static u64 nv_rs_uvm_hmm_map(struct nv_rs_uvm_deferred *d)
 
     /* the mm file's release started: the VA space is shut down (UVM_VA_SPACE_MM_STATE_RELEASED) */
     if (d->err || !d->va || !block || !READ_ONCE(d->va->mm_alive)) {
-        nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, false, false, NULL);
+        nv_rs_uvm_hmm_unanswered(d, false);
         return 0;
     }
     /* a CPU invalidation callback is retiring this block and has dropped nv_rs_hmm_lock between retries: do not
      * map into it meanwhile, queue the page for the pass after it finishes */
     if (block->invalidating) {
-        nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, false, true, NULL);
+        nv_rs_uvm_hmm_unanswered(d, true);
         return 0;
     }
     page = (d->addr >> PAGE_SHIFT) & (NV_RS_HMM_BLOCK_PAGES - 1);
     /* a held page is not replaced: its dma and reference stay until the tree goes */
     if (test_bit(page, block->held)) {
-        nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, false, false, NULL);
+        nv_rs_uvm_hmm_unanswered(d, false);
         return 0;
     }
     /* a page whose earlier replacement is still unconfirmed is not replaced again before that one is retired: a TLB
      * invalidate first, and while it fails the page waits for the next pass */
     if ((block->stale_dma[page] || block->stale_pfn[page]) && block->pfn[page] != d->pfn) {
         if (!nv_rs_uvm_hmm_tlb_invalidate(block->gpu_id)) {
-            nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, 0, false, false, true, NULL);
+            nv_rs_uvm_hmm_unanswered(d, true);
             return 0;
         }
         nv_rs_uvm_hmm_stale_drop(block, page);
@@ -2917,8 +2936,16 @@ static u64 nv_rs_uvm_hmm_map(struct nv_rs_uvm_deferred *d)
         if (dma && !block->dev)
             block->dev = dev;
     }
-    res = nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, dma, false,
-                                 nv_rs_hmm_pfn_writable(d->pfn), false, &block->slot[page]);
+    if (d->api) {
+        /* HMM H4f-3c-2: an accessed-by GPU's mapping, with no fault to answer; a missing table leaves it unmapped */
+        res = nv_rs_uvm_hmm_migrated_map(d->va->state, d->gpu_id, d->va_space, d->tree_gen, d->addr, dma, false,
+                                         nv_rs_hmm_pfn_writable(d->pfn), &block->slot[page]);
+        if (res == NV_RS_HMM_NO_PTE)
+            res = NV_RS_HMM_NOT_MAPPED;
+    } else {
+        res = nv_rs_uvm_hmm_resolved(d->gpu_id, d->va_space, d->addr, d->write, dma, false,
+                                     nv_rs_hmm_pfn_writable(d->pfn), false, &block->slot[page]);
+    }
     if (res == NV_RS_HMM_NOT_MAPPED) {
         /* nothing written: the old PTE, if any, still points at the old page, which stays; the new dma goes */
         if (fresh)
@@ -3405,21 +3432,223 @@ static int nv_rs_uvm_hmm_migrate_gpu_range(struct nv_rs_uvm_handle *handle, stru
     return err == NV_RS_UVM_HMM_MIGRATE_GONE ? 0 : err;
 }
 
+/* HMM H4f-3c-2: which pages of a span nv_rs_uvm_hmm_map_accessed maps. KNOWN: those the VA space knows resident in
+ * system memory (uvm_va_block_set_accessed_by_locked; stock's HMM mapping permission comes from its block's CPU
+ * residency, uvm_hmm_compute_mapping_prot, uvm_hmm.c:1577-1600 [OGKM 615]). FIRST: those, and the span's first page in
+ * each block if it is present, learnt without populating it (hmm_set_accessed_by_start_end_locked's
+ * uvm_hmm_va_block_update_residency_info(..., start, false), uvm_hmm.c:1260-1263). MIGRATED: every present page no GPU
+ * maps, after a UVM_MIGRATE made them resident on the CPU (block_migrate_map_unmapped_pages' caller_page_mask,
+ * uvm_migrate.c:105-127). */
+#define NV_RS_HMM_ACCESSED_KNOWN 0
+#define NV_RS_HMM_ACCESSED_FIRST 1
+#define NV_RS_HMM_ACCESSED_MIGRATED 2
+
+/* HMM H4f-3c-2: nv_rs_uvm_hmm_map_accessed's state, too large for the stack: the page being mapped (d), the snapshot
+ * of one block's span (pfn), the pages chosen there (want), the dma addresses their new mappings replaced (stale),
+ * and the caller's entries of the policy table */
+struct nv_rs_uvm_hmm_accessed {
+    struct nv_rs_uvm_deferred d;
+    u64 pfn[NV_RS_HMM_BLOCK_PAGES];
+    u64 stale[NV_RS_HMM_BLOCK_PAGES];
+    DECLARE_BITMAP(want, NV_RS_HMM_BLOCK_PAGES);
+    u64 entries[NV_RS_HMM_POLICY_SPANS][3];
+};
+
+/* HMM H4f-3c-2: whether a GPU maps the page at `addr` of `mm` (a block of the file over it has it mapped), as stock's
+ * HMM block knows of every GPU (va_block->mapped). Under the same locks as nv_rs_uvm_hmm_cpu_known. */
+static bool nv_rs_uvm_hmm_gpu_mapped(struct nv_rs_uvm_handle *va, struct mm_struct *mm, u64 addr)
+{
+    const struct nv_rs_hmm_block *b;
+    u64 i = (addr >> PAGE_SHIFT) & (NV_RS_HMM_BLOCK_PAGES - 1);
+
+    list_for_each_entry(b, &va->hmm_blocks, link) {
+        if (b->mm == mm && addr >= b->start && addr < b->end && test_bit(i, b->mapped))
+            return true;
+    }
+    return false;
+}
+
+/* HMM H4f-3c-2: the pages of [addr, addr + n pages) in w->d.block that `which` chooses, mapped on its GPU through H3's
+ * system-page mapping (nv_rs_uvm_hmm_map with d->api) if the snapshot `seq` of their pfns still holds: present, not
+ * mapped there yet (stock's block_map maps what the processor does not map, and nvidia_rs keeps no permission per PTE
+ * to raise), not held. Takes the RM API node lock, nv_rs_uvm_lock and nv_rs_hmm_lock, without the mmap_lock. 0;
+ * -EBUSY: an invalidation ran since the snapshot, nothing mapped; -ENODEV: the tree went. */
+static int nv_rs_uvm_hmm_accessed_block(struct nv_rs_uvm_handle *handle, struct nv_rs_uvm_hmm_accessed *w, u64 addr,
+                                        u64 n, int which, unsigned long seq)
+{
+    struct nv_rs_uvm_deferred *d = &w->d;
+    struct nv_rs_hmm_block *block = d->block;
+    u64 base = block->start & ~(NV_RS_HMM_BLOCK_SIZE - 1);
+    u64 first = (addr - base) >> PAGE_SHIFT, i, a;
+    bool chosen;
+    int err = 0;
+
+    bitmap_zero(w->want, NV_RS_HMM_BLOCK_PAGES);
+    nv_rs_uvm_lock_with_node(false);
+    if (nv_rs_uvm_hmm_migrated_check(handle->state, d->gpu_id, d->va_space, d->tree_gen, addr) ==
+        NV_RS_HMM_TARGET_GONE) {
+        err = -ENODEV;
+        goto unlock;
+    }
+    nv_rs_hmm_lock();
+    for (i = 0; i < n; i++) {
+        a = addr + (i << PAGE_SHIFT);
+        if (!nv_rs_hmm_pfn_present(w->pfn[i]) || test_bit(first + i, block->mapped) ||
+            test_bit(first + i, block->held))
+            continue;
+        if (which == NV_RS_HMM_ACCESSED_MIGRATED)
+            chosen = !nv_rs_uvm_hmm_gpu_mapped(handle, d->mm, a);
+        else
+            chosen = nv_rs_uvm_hmm_cpu_known(handle, a) || (which == NV_RS_HMM_ACCESSED_FIRST && i == 0);
+        if (chosen)
+            set_bit(first + i, w->want);
+    }
+    nv_rs_hmm_unlock();
+    /* the PTE tables exist before nv_rs_hmm_lock is taken again: no allocation under it (H3c) */
+    for (i = first; i < first + n; i++) {
+        if (test_bit(i, w->want))
+            nv_rs_uvm_hmm_migrated_prepare(handle->state, d->gpu_id, d->va_space, d->tree_gen,
+                                           base + (i << PAGE_SHIFT));
+    }
+    nv_rs_hmm_lock();
+    if (nv_rs_hmm_read_retry(block->notifier, seq)) {
+        err = -EBUSY;
+    } else {
+        for (i = first; i < first + n; i++) {
+            if (!test_bit(i, w->want))
+                continue;
+            d->addr = base + (i << PAGE_SHIFT);
+            d->pfn = w->pfn[i - first];
+            w->stale[i] = nv_rs_uvm_hmm_map(d);
+        }
+    }
+    nv_rs_hmm_unlock();
+unlock:
+    mutex_unlock(&nv_rs_uvm_lock);
+    nv_rs_rmapi_node_unlock();
+    /* as after the fault worker's pass: a replaced page's dma goes once its TLB invalidate was confirmed */
+    for (i = first; !err && i < first + n; i++) {
+        if (test_bit(i, w->want) && w->stale[i])
+            nv_rs_hmm_dma_unmap(block->dev, w->stale[i]);
+    }
+    return err;
+}
+
+/* HMM H4f-3c-2: uvm_va_block_add_mappings (uvm_va_block.c:11167-11220 [OGKM 615]) of the GPU `processor` names over
+ * [first, last] of pageable memory, for the pages `which` chooses (NV_RS_HMM_ACCESSED_*), into that GPU's page tree of
+ * the file (nv_rs_uvm_hmm_policy_target; none: nothing is mapped, as stock maps only a GPU with a GPU VA space), a
+ * block at a time: under the mmap_lock its block (created, as stock's hmm_va_block_find_create does) and a snapshot of
+ * its pages that populates nothing (nv_rs_hmm_range_snapshot), then the mappings (nv_rs_uvm_hmm_accessed_block),
+ * read-only where the CPU's PTE is. A VMA HMM does not manage is skipped; it stops when the tree goes, a fatal signal
+ * is pending, the mm file is closing or the entry gate is closing (as nv_rs_uvm_hmm_migrate_stop), and leaves a block
+ * an invalidation keeps changing after NV_RS_UVM_HMM_MIGRATE_TRIES snapshots. What is not mapped is mapped at the GPU's
+ * fault (stock divergence SD-279). With none of our locks held; the caller retains the mm. */
+static void nv_rs_uvm_hmm_map_accessed(struct nv_rs_uvm_handle *handle, struct mm_struct *mm,
+                                       struct nv_rs_uvm_hmm_accessed *w, u32 processor, u64 first, u64 last,
+                                       int which)
+{
+    struct nv_rs_uvm_deferred *d = &w->d;
+    u64 addr, stop, vm_start = 0, vm_end = 0;
+    bool writable = false, io_pfnmap = false;
+    unsigned long seq = 0;
+    u32 tries = 0;
+    int err;
+
+    memset(d, 0, sizeof(*d));
+    d->va = handle;
+    d->mm = mm;
+    d->api = true;
+    nv_rs_uvm_lock_with_node(false);
+    d->gpu_id = nv_rs_uvm_hmm_policy_gpu(processor);
+    if (d->gpu_id && !nv_rs_uvm_hmm_policy_target(handle->state, d->gpu_id, &d->va_space, &d->tree_gen))
+        d->gpu_id = 0;
+    mutex_unlock(&nv_rs_uvm_lock);
+    nv_rs_rmapi_node_unlock();
+    if (!d->gpu_id)
+        return;
+    addr = first & PAGE_MASK;
+    while (addr <= last) {
+        if (fatal_signal_pending(current) || !READ_ONCE(handle->mm_alive) || nv_rs_gate_closing())
+            return;
+        cond_resched();
+        mmap_read_lock(mm);
+        err = nv_rs_hmm_vma_check(mm, addr, &vm_start, &vm_end, &writable, &io_pfnmap);
+        if (err || io_pfnmap) {
+            mmap_read_unlock(mm);
+            /* no VMA HMM takes there: the next page, or past an I/O or PFN map */
+            addr = err ? addr + PAGE_SIZE : vm_end;
+            tries = 0;
+            continue;
+        }
+        mutex_lock(&nv_rs_uvm_hmm_block_mutex);
+        d->block = nv_rs_uvm_hmm_block(handle, mm, d->gpu_id, d->va_space, addr, vm_start, vm_end);
+        mutex_unlock(&nv_rs_uvm_hmm_block_mutex);
+        if (!d->block) {
+            mmap_read_unlock(mm);
+            return;
+        }
+        stop = min_t(u64, d->block->end - 1, last) + 1;
+        err = nv_rs_hmm_range_snapshot(d->block->notifier, addr, (stop - addr) >> PAGE_SHIFT, w->pfn, &seq);
+        mmap_read_unlock(mm);
+        if (!err)
+            err = nv_rs_uvm_hmm_accessed_block(handle, w, addr, (stop - addr) >> PAGE_SHIFT, which, seq);
+        if (err == -ENODEV)
+            return;
+        if (err == -EBUSY && ++tries < NV_RS_UVM_HMM_MIGRATE_TRIES)
+            continue;
+        tries = 0;
+        addr = stop;
+    }
+}
+
+/* HMM H4f-3c-2: after a UVM_MIGRATE made [base, base + length) resident on the CPU, the accessed-by GPUs of each span,
+ * without a preferred GPU, are mapped to its pages that no GPU maps (block_migrate_add_mappings ->
+ * uvm_va_block_add_mappings_after_migration, uvm_migrate.c:90-197, uvm_va_block.c:10963-11060 [OGKM 615]), read-write
+ * where the CPU's PTE is, never atomic. With none of our locks held; the caller retains the mm. -ENOMEM without room
+ * for the state, as stock's processor mask. */
+static int nv_rs_uvm_hmm_migrated_accessed(struct nv_rs_uvm_handle *handle, struct mm_struct *mm, u64 base,
+                                           u64 length)
+{
+    struct nv_rs_uvm_hmm_accessed *w;
+    size_t n, i;
+    u32 minor;
+
+    /* nothing was ever set: no accessed-by GPU */
+    if (!READ_ONCE(handle->policy))
+        return 0;
+    w = kvmalloc(sizeof(*w), GFP_KERNEL_ACCOUNT);
+    if (!w)
+        return -ENOMEM;
+    spin_lock(&handle->policy_lock);
+    n = nv_rs_uvm_hmm_policy_accessed(handle->policy, base, length, w->entries, NV_RS_HMM_POLICY_SPANS);
+    spin_unlock(&handle->policy_lock);
+    for (i = 0; i < min_t(size_t, n, NV_RS_HMM_POLICY_SPANS); i++) {
+        for (minor = 0; minor < 32; minor++) {
+            if (w->entries[i][2] & (1ull << minor))
+                nv_rs_uvm_hmm_map_accessed(handle, mm, w, 2 + minor, w->entries[i][0], w->entries[i][1],
+                                           NV_RS_HMM_ACCESSED_MIGRATED);
+        }
+    }
+    kvfree(w);
+    return 0;
+}
+
 /* HMM H4f-1: the rest of uvm_api_migrate for a UVM_API_RANGE_TYPE_CDMM range (uvm_migrate.c:991-1031 [OGKM 615]), with
- * neither the RM API node lock nor nv_rs_uvm_lock held: the mmap_lock comes first (uvm_va_space_mm.h's lock order),
- * and a device page's migrate_to_ram takes the RM API node lock. The VA space's mm is retained as
+ * neither the RM API node lock nor nv_rs_uvm_lock held: the mmap_lock comes first (uvm_va_space_mm.h's lock order), and
+ * a device page's migrate_to_ram takes the RM API node lock. The VA space's mm is retained as
  * uvm_va_space_mm_or_current_retain_lock does it; then the type check's VMA half (uvm_is_valid_vma_range), and the
  * migration (uvm_migrate's single HMM pass, uvm_hmm_migrate_ranges): to the CPU when the destination is the CPU or
- * pageable migrations are off (uvm_migrate.c:992-995; nvidia_rs's pageable.migrations_enabled is uvm_hmm_migration).
- * A GPU destination with migration on (H4f-2) moves the pages to that GPU and maps them in the page tree `va_space`
- * of gpu_id (have_target, read under nv_rs_uvm_lock: nv_rs_uvm_hmm_migrate_target), after the VMA checks of the whole
- * range (nv_rs_uvm_hmm_migrate_gpu_range). Without a target (the tree went, or the GPU services no pageable faults)
- * its VMAs get the same checks, without a page populated, and its pages move at their first GPU fault (stock
- * divergence SD-172, which also lists what may change between the checks and this, and that the semaphore then
- * signals the accepted request, not GPU residency). HMM migration is synchronous (uvm_hmm.c:3316-3318), so the
- * semaphore of an asynchronous one is released after it, if it went well (uvm_migrate.c:1024-1031), and only in the
- * pool allocation the ioctl checked (sema_serial, read before its locks went): a pool freed since gives
- * NV_ERR_INVALID_ADDRESS, also when another one took its place. The status replaces the one the ioctl wrote. */
+ * pageable migrations are off (uvm_migrate.c:992-995; nvidia_rs's pageable.migrations_enabled is uvm_hmm_migration). A
+ * GPU destination with migration on (H4f-2) moves the pages to that GPU and maps them in the page tree `va_space` of
+ * gpu_id (have_target, read under nv_rs_uvm_lock: nv_rs_uvm_hmm_migrate_target), after the VMA checks of the whole
+ * range (nv_rs_uvm_hmm_migrate_gpu_range). Without a target (the tree went, or the GPU services no pageable faults) its
+ * VMAs get the same checks, without a page populated, and its pages move at their first GPU fault
+ * (stock divergence SD-172, which also lists what may change between the checks and this, and that the semaphore then signals the
+ * accepted request, not GPU residency). Pages made resident on the CPU get their accessed-by GPUs' mappings afterwards
+ * (H4f-3c-2, nv_rs_uvm_hmm_migrated_accessed). HMM migration is synchronous (uvm_hmm.c:3316-3318), so the semaphore of
+ * an asynchronous one is released after it, if it went well (uvm_migrate.c:1024-1031), and only in the pool allocation
+ * the ioctl checked (sema_serial, read before its locks went): a pool freed since gives NV_ERR_INVALID_ADDRESS, also
+ * when another one took its place. The status replaces the one the ioctl wrote. */
 static int nv_rs_uvm_hmm_migrate_api(struct nv_rs_uvm_handle *handle, u8 *buf, size_t size, bool to_gpu,
                                      bool have_target, u32 gpu_id, u64 va_space, u64 tree_gen, u64 sema_serial)
 {
@@ -3452,6 +3681,9 @@ static int nv_rs_uvm_hmm_migrate_api(struct nv_rs_uvm_handle *handle, u8 *buf, s
         else
             err = nv_rs_hmm_vma_eligible_range(mm, base, length);
         mmap_read_unlock(mm);
+        /* HMM H4f-3c-2: resident on the CPU now, the pages get their accessed-by GPUs' mappings */
+        if (!err && (!to_gpu || !nv_rs_uvm_hmm_migration))
+            err = nv_rs_uvm_hmm_migrated_accessed(handle, mm, base, length);
         /* the pages move after the checks, the mmap_lock taken again for each (its device page is pre-allocated
          * without it) */
         if (!err && to_gpu && nv_rs_uvm_hmm_migration && have_target)
@@ -3581,9 +3813,12 @@ static void nv_rs_uvm_hmm_unmap_remote(struct nv_rs_uvm_handle *handle, struct m
  * (uvm_api_set_preferred_location's current->mm check: NV_ERR_NOT_SUPPORTED), then read duplication, which HMM does
  * not do (uvm_hmm_set_read_duplication: NV_OK), and the change in the file's table (uvm_hmm_set_preferred_location,
  * uvm_hmm_set_accessed_by), NV_ERR_NO_MEMORY when there is no room (stock divergence SD-279). The policy acts on a GPU
- * fault's residency (H4f-3b, nv_rs_uvm_hmm_policy_keeps_cpu); at set time, a preferred GPU's remote mappings go where
- * the set changed it (H4f-3c, nv_rs_uvm_hmm_unmap_remote, after the mmap_lock: the RM API lock comes before it), while
- * accessed-by mappings are not made yet. The status replaces the one the ioctl wrote, at status_off. */
+ * fault's residency (H4f-3b, nv_rs_uvm_hmm_policy_keeps_cpu), and at set time after the mmap_lock (the RM API lock
+ * comes before it): an accessed-by GPU is mapped to the span's pages in system memory (H4f-3c-2,
+ * uvm_hmm_set_accessed_by), and where a preferred location set changes it, an old preferred GPU in its own accessed-by
+ * gets those mappings (H4f-3c-2) and the new preferred GPU's remote mappings go (H4f-3c-1, nv_rs_uvm_hmm_unmap_remote),
+ * as hmm_set_preferred_location_locked does per policy node. The status replaces the one the ioctl wrote, at
+ * status_off. */
 static void nv_rs_uvm_hmm_policy_api(struct nv_rs_uvm_handle *handle, u8 *buf, size_t status_off,
                                      const struct nv_rs_uvm_hmm_policy_call *call)
 {
@@ -3591,8 +3826,9 @@ static void nv_rs_uvm_hmm_policy_api(struct nv_rs_uvm_handle *handle, u8 *buf, s
     struct mm_struct *mm;
     u64 base, length;
     u64 (*changes)[2] = NULL;
-    size_t n_changes = 0;
-    bool set, sets_policy, in_mm, to_gpu;
+    struct nv_rs_uvm_hmm_accessed *w = NULL;
+    size_t n_changes = 0, n_old = 0, i;
+    bool set, sets_policy, in_mm, to_gpu, maps;
     void *table = NULL;
     int err = 0;
     u32 st;
@@ -3612,6 +3848,16 @@ static void nv_rs_uvm_hmm_policy_api(struct nv_rs_uvm_handle *handle, u8 *buf, s
                   (call->kind != NV_RS_UVM_POLICY_PREFERRED || in_mm);
     /* a preferred GPU (2 + its minor): where the set changes it, its remote mappings go afterwards */
     to_gpu = call->kind == NV_RS_UVM_POLICY_PREFERRED && call->processor >= 2;
+    /* accessed-by mappings afterwards: of a GPU set accessed-by, or of old preferred GPUs where a preferred location
+     * set or unset changes it (only where a table has one) */
+    maps = sets_policy &&
+           ((call->kind == NV_RS_UVM_POLICY_ACCESSED_BY && call->set && call->processor >= 2) ||
+            (call->kind == NV_RS_UVM_POLICY_PREFERRED && handle->policy));
+    if (maps) {
+        w = kvmalloc(sizeof(*w), GFP_KERNEL_ACCOUNT);
+        if (!w)
+            err = -ENOMEM;
+    }
     /* before the mmap_lock: the table, and the notifier that clears it, for a change that adds a policy, and the room
      * for the ranges it changes (stock's processor-mask allocation, NV_ERR_NO_MEMORY before any change) */
     if (sets_policy && set) {
@@ -3647,16 +3893,28 @@ static void nv_rs_uvm_hmm_policy_api(struct nv_rs_uvm_handle *handle, u8 *buf, s
         if (changes)
             n_changes = nv_rs_uvm_hmm_policy_changes(handle->policy, base, length, call->processor, call->nid,
                                                      changes, NV_RS_HMM_POLICY_CHANGES);
+        if (w && call->kind == NV_RS_UVM_POLICY_PREFERRED)
+            n_old = nv_rs_uvm_hmm_policy_old_accessed(handle->policy, base, length, call->processor, call->nid,
+                                                      w->entries, NV_RS_HMM_POLICY_SPANS);
         if (!handle->policy) {
             handle->policy = table;
             table = NULL;
         }
         st = nv_rs_uvm_hmm_policy_apply(handle->policy, call, base, length);
-        if (st)
-            n_changes = 0;
         spin_unlock(&handle->policy_lock);
     }
     mmap_read_unlock(mm);
+    /* the effects of a set that went through only */
+    if (st) {
+        n_changes = 0;
+        n_old = 0;
+        maps = false;
+    }
+    if (maps && call->kind == NV_RS_UVM_POLICY_ACCESSED_BY)
+        nv_rs_uvm_hmm_map_accessed(handle, mm, w, call->processor, base, base + length - 1, NV_RS_HMM_ACCESSED_FIRST);
+    for (i = 0; maps && i < min_t(size_t, n_old, NV_RS_HMM_POLICY_SPANS); i++)
+        nv_rs_uvm_hmm_map_accessed(handle, mm, w, (u32)w->entries[i][2], w->entries[i][0], w->entries[i][1],
+                                   NV_RS_HMM_ACCESSED_KNOWN);
     if (n_changes)
         nv_rs_uvm_hmm_unmap_remote(handle, mm, call->processor, (const u64 (*)[2])changes,
                                    min_t(size_t, n_changes, NV_RS_HMM_POLICY_CHANGES));
@@ -3668,6 +3926,7 @@ out:
         nv_rs_hmm_notifier_remove(old);
     kfree(table);
     kfree(changes);
+    kvfree(w);
     memcpy(buf + status_off, &st, sizeof(st));
 }
 

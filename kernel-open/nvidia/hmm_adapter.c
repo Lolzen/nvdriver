@@ -300,16 +300,15 @@ int nv_rs_hmm_vma_eligible_range(struct mm_struct *mm, u64 start, u64 length)
     return nv_rs_hmm_vma_walk(mm, start, length, false);
 }
 
-int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, bool write, u64 *pfns,
-                          unsigned long *seq)
+static int nv_rs_hmm_range_walk(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, unsigned long flags,
+                                u64 *pfns, unsigned long *seq)
 {
     struct hmm_range range = {
         .notifier = notifier ? &notifier->mni : NULL,
         .start = (unsigned long)start,
         .end = (unsigned long)(start + npages * PAGE_SIZE),
         .hmm_pfns = (unsigned long *)pfns,
-        /* stock asks for write access when the fault is a write or the VMA is writable; the caller decides */
-        .default_flags = HMM_PFN_REQ_FAULT | (write ? HMM_PFN_REQ_WRITE : 0),
+        .default_flags = flags,
         .pfn_flags_mask = 0,
         /* device-private pages are H4 (dev_private_owner = &g_uvm_global in stock) */
         .dev_private_owner = NULL,
@@ -326,9 +325,28 @@ int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 np
     return 0;
 }
 
+int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, bool write, u64 *pfns,
+                          unsigned long *seq)
+{
+    /* stock asks for write access when the fault is a write or the VMA is writable; the caller decides */
+    return nv_rs_hmm_range_walk(notifier, start, npages, HMM_PFN_REQ_FAULT | (write ? HMM_PFN_REQ_WRITE : 0), pfns,
+                                seq);
+}
+
+int nv_rs_hmm_range_snapshot(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, u64 *pfns,
+                             unsigned long *seq)
+{
+    return nv_rs_hmm_range_walk(notifier, start, npages, 0, pfns, seq);
+}
+
 bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned long seq)
 {
     return !notifier || mmu_interval_read_retry(&notifier->mni, seq);
+}
+
+bool nv_rs_hmm_pfn_present(u64 hmm_pfn)
+{
+    return (hmm_pfn & HMM_PFN_VALID) && !(hmm_pfn & HMM_PFN_ERROR);
 }
 
 bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)
@@ -443,9 +461,20 @@ int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 np
     return -EOPNOTSUPP;
 }
 
+int nv_rs_hmm_range_snapshot(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, u64 *pfns,
+                             unsigned long *seq)
+{
+    return -EOPNOTSUPP;
+}
+
 bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned long seq)
 {
     return true;
+}
+
+bool nv_rs_hmm_pfn_present(u64 hmm_pfn)
+{
+    return false;
 }
 
 bool nv_rs_hmm_pfn_writable(u64 hmm_pfn)

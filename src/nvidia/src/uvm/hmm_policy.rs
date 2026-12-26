@@ -292,6 +292,72 @@ impl HmmPolicies {
         count
     }
 
+    /// HMM H4f-3c-2: the parts of `[start, end]` where `UVM_SET_PREFERRED_LOCATION` to `location` (with `nid`; `None`
+    /// for the unset) changes the preferred location from a GPU in its own `accessed_by`, read before the set, written
+    /// to `out` as `[first, last, processor_code]` of that GPU: stock maps it there as accessed-by
+    /// (`hmm_set_preferred_location_locked`'s `set_accessed_by_processors`, `uvm_hmm.c:1145-1171` [OGKM 615]). A CPU
+    /// there is left out: on HMM the kernel maps the CPU, and a page in a GPU's memory is a device-private page it
+    /// never maps. Returns how many there are; at most [`POLICY_SPANS`], and those past `out.len()` are not written.
+    pub fn preferred_accessed_by(
+        &self,
+        start: u64,
+        end: u64,
+        location: Option<ProcessorId>,
+        nid: i32,
+        out: &mut [[u64; 3]],
+    ) -> usize {
+        let nid = if location.is_some() { nid } else { -1 };
+        let mut count = 0;
+        for s in self.spans.iter() {
+            if s.used == 0
+                || s.start > end
+                || start > s.end
+                || s.policy.preferred_equal(location, nid)
+            {
+                continue;
+            }
+            let old = s.policy.preferred_location();
+            if !matches!(old, Some(gpu @ ProcessorId::Gpu(_)) if s.policy.is_accessed_by(gpu)) {
+                continue;
+            }
+            if let Some(slot) = out.get_mut(count) {
+                *slot = [
+                    s.start.max(start),
+                    s.end.min(end),
+                    processor_code(old) as u64,
+                ];
+            }
+            count += 1;
+        }
+        count
+    }
+
+    /// HMM H4f-3c-2: the GPUs to map after a `UVM_MIGRATE` made the pages of `[start, end]` resident on the CPU, per
+    /// span, written to `out` as `[first, last, mask]` with bit n for GPU n: the span's `accessed_by` GPUs without
+    /// its preferred location when that is a GPU (`uvm_va_block_add_mappings_after_migration`,
+    /// `uvm_va_block.c:10963-11060` [OGKM 615]: a preferred location with memory that is not the new residency gets
+    /// no remote mapping). Parts no span covers, and spans without such a GPU, give nothing. Returns how many there
+    /// are; at most [`POLICY_SPANS`], and those past `out.len()` are not written.
+    pub fn accessed_by_gpus(&self, start: u64, end: u64, out: &mut [[u64; 3]]) -> usize {
+        let mut count = 0;
+        for s in self.spans.iter() {
+            if s.used == 0 || s.start > end || start > s.end {
+                continue;
+            }
+            let mut mask = s.policy.accessed_by >> 1 & 0xffff_ffff;
+            if let Some(gpu @ ProcessorId::Gpu(_)) = s.policy.preferred_location() {
+                mask &= !(1u64 << (bit(gpu) - 1));
+            }
+            if mask != 0 {
+                if let Some(slot) = out.get_mut(count) {
+                    *slot = [s.start.max(start), s.end.min(end), mask];
+                }
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// Spans in use.
     pub fn len(&self) -> usize {
         self.spans.iter().filter(|s| s.used != 0).count()

@@ -382,3 +382,86 @@ fn a_full_table_gives_one_range_more_than_its_spans() {
     assert_eq!(n, PREFERRED_CHANGES);
     assert_eq!(out[0], [A - PAGE, A - 1]);
 }
+
+fn mapped_by(out: &[[u64; 3]], n: usize) -> Vec<(u64, u64, u64)> {
+    let mut v: Vec<_> = out[..n].iter().map(|r| (r[0], r[1], r[2])).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn an_old_preferred_gpu_in_its_own_accessed_by_is_mapped_where_the_location_changes() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 4);
+    p.set_preferred_location(s, e, Some(GPU), -1).unwrap();
+    p.set_accessed_by(s, e, GPU, true).unwrap();
+    // preferring GPU without being accessed by it: nothing
+    let (s2, e2) = span(8, 2);
+    p.set_preferred_location(s2, e2, Some(OTHER), -1).unwrap();
+    let mut out = [[0u64; 3]; POLICY_SPANS];
+    let (qs, qe) = span(2, 8);
+    let n = p.preferred_accessed_by(qs, qe, Some(ProcessorId::Cpu), -1, &mut out);
+    let (a, b) = span(2, 2);
+    assert_eq!(
+        mapped_by(&out, n),
+        vec![(a, b, processor_code(Some(GPU)) as u64)]
+    );
+    // the unset changes it too
+    let n = p.preferred_accessed_by(qs, qe, None, 0, &mut out);
+    assert_eq!(
+        mapped_by(&out, n),
+        vec![(a, b, processor_code(Some(GPU)) as u64)]
+    );
+}
+
+#[test]
+fn a_preferred_location_that_stays_maps_nothing() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 4);
+    p.set_preferred_location(s, e, Some(GPU), -1).unwrap();
+    p.set_accessed_by(s, e, GPU, true).unwrap();
+    let mut out = [[0u64; 3]; POLICY_SPANS];
+    assert_eq!(p.preferred_accessed_by(s, e, Some(GPU), 3, &mut out), 0);
+}
+
+#[test]
+fn a_cpu_preferred_location_in_its_own_accessed_by_is_left_out() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 4);
+    p.set_preferred_location(s, e, Some(ProcessorId::Cpu), -1)
+        .unwrap();
+    p.set_accessed_by(s, e, ProcessorId::Cpu, true).unwrap();
+    let mut out = [[0u64; 3]; POLICY_SPANS];
+    assert_eq!(p.preferred_accessed_by(s, e, Some(GPU), -1, &mut out), 0);
+}
+
+#[test]
+fn after_a_migration_the_accessed_by_gpus_are_mapped_but_not_a_preferred_one() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 4);
+    p.set_accessed_by(s, e, GPU, true).unwrap();
+    p.set_accessed_by(s, e, OTHER, true).unwrap();
+    p.set_accessed_by(s, e, ProcessorId::Cpu, true).unwrap();
+    let (s2, e2) = span(2, 2);
+    p.set_preferred_location(s2, e2, Some(GPU), -1).unwrap();
+    let mut out = [[0u64; 3]; POLICY_SPANS];
+    let (qs, qe) = span(1, 8);
+    let n = p.accessed_by_gpus(qs, qe, &mut out);
+    let (a, b) = span(1, 1);
+    let (c, d) = span(2, 2);
+    assert_eq!(
+        mapped_by(&out, n),
+        vec![(a, b, 1 << 1 | 1 << 4), (c, d, 1 << 4)]
+    );
+}
+
+#[test]
+fn spans_without_an_accessed_by_gpu_map_nothing_after_a_migration() {
+    let mut p = HmmPolicies::EMPTY;
+    let (s, e) = span(0, 4);
+    p.set_preferred_location(s, e, Some(GPU), -1).unwrap();
+    p.set_accessed_by(s, e, GPU, true).unwrap();
+    p.set_accessed_by(s, e, ProcessorId::Cpu, true).unwrap();
+    let mut out = [[0u64; 3]; POLICY_SPANS];
+    assert_eq!(p.accessed_by_gpus(s, e, &mut out), 0);
+}

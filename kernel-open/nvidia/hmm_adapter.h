@@ -67,6 +67,15 @@ int nv_rs_hmm_vma_eligible_range(struct mm_struct *mm, u64 start, u64 length);
 int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, bool write, u64 *pfns,
                           unsigned long *seq);
 
+/* HMM H4f-3c-2: nv_rs_hmm_range_fault without populating anything (uvm_hmm_va_block_update_residency_info with
+ * populate false, uvm_hmm.c:3820-3884 [OGKM 615]): a page that is not present gives a pfn nv_rs_hmm_pfn_present
+ * refuses. Caller holds the mmap_lock for read. */
+int nv_rs_hmm_range_snapshot(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, u64 *pfns,
+                             unsigned long *seq);
+
+/* Whether an HMM pfn of nv_rs_hmm_range_snapshot names a present page (valid, no error). */
+bool nv_rs_hmm_pfn_present(u64 hmm_pfn);
+
 /* mmu_interval_read_retry under nv_rs_hmm_mutex: true when an invalidation ran since nv_rs_hmm_range_fault. */
 bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned long seq);
 

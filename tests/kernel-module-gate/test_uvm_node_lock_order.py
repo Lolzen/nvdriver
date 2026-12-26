@@ -2338,8 +2338,9 @@ void nv_rs_uvm_hmm_migrated_prepare(void *file, u32 gpu_id, u64 va_space, u64 tr
     (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address;
 }
 u32 nv_rs_uvm_hmm_migrated_map(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address, u64 vid,
-                               bool writable, struct nv_rs_hmm_pte_slot *slot) {
-    (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address; (void)vid; (void)writable; (void)slot;
+                               bool video, bool writable, struct nv_rs_hmm_pte_slot *slot) {
+    (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address; (void)vid; (void)video;
+    (void)writable; (void)slot;
     return 0;
 }
 u32 nv_rs_uvm_hmm_migrated_check(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address) {
