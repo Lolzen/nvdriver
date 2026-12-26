@@ -8281,14 +8281,14 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next(
             // a GPU whose pageable-fault service was revoked (broken UVM kernel channel) does not map a page that
             // was already deferred for it; resolve it as not mapped before publishing state
             if !crate::uvm_r620::gpu_hmm(key.gpu) {
-                deferred.resolved(key, w, false);
+                deferred.failed_by_mapping(key, w);
                 continue;
             }
             // SAFETY: the caller holds `nv_rs_uvm_lock`; an active tree's owner other than `KEPT_OWNER` is a live
             // file: `nv_rs_uvm_file_release` destroys or keeps (`KEPT_OWNER`) every tree of a file under that lock
             // before the file's memory goes.
             let Some((_, file)) = (unsafe { hmm_tree(key.gpu, key.va_space) }) else {
-                deferred.resolved(key, w, false);
+                deferred.failed_by_mapping(key, w);
                 continue;
             };
             // SAFETY: as above, a live file.
@@ -8297,7 +8297,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next(
             // `service_fault_batch_dispatch`'s choice (uvm_gpu_replayable_faults.c:1961-1974): a VA range holds the
             // address, or the VA space has no mm or no pageable access; managed ranges are mapped eagerly
             if !owner.pageable_fault(&env, key.page) {
-                deferred.resolved(key, w, false);
+                deferred.failed_by_mapping(key, w);
                 continue;
             }
             // `uvm_hmm_must_use_sysmem` (uvm_hmm.c:4027-4028): a VA space without pageable migrations keeps the page
@@ -8384,11 +8384,12 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_recheck(gpu_id: u32, va_space: u64, addre
     with_hmm_deferred(|deferred| deferred.recheck(key, serviceable))
 }
 
-/// HMM: the faults of the failures [`nv_rs_uvm_hmm_recheck`] confirmed are cancelled while the caller still holds the
-/// locks they were confirmed under, as stock cancels under the `mmap_lock` and the VA space lock it decided under
-/// (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04): the R620 pass of every GPU,
-/// those whose pushes need the GPU's memory under the RM API node lock as the fault poll worker runs them. Then no
-/// failure stays confirmed. Under `nv_rs_uvm_lock`, the UVM ioctls wait for these passes (stock's VA space lock is held
+/// HMM: the faults of the failure [`nv_rs_uvm_hmm_recheck`] confirmed for GPU `gpu_id` are cancelled while the caller
+/// still holds the locks it was confirmed under, as stock cancels under the `mmap_lock` and the VA space lock it
+/// decided under (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04, one GPU's
+/// batch): that GPU's R620 pass alone ([`crate::uvm_r620::poll_gpu`]), under the RM API node lock when its pushes need
+/// the GPU's memory, as the fault poll worker runs it. No other GPU's pass waits on hardware under these locks. Then no
+/// failure stays confirmed. Under `nv_rs_uvm_lock`, the UVM ioctls wait for this pass (stock's VA space lock is held
 /// across its cancel too).
 ///
 /// # Safety
@@ -8396,10 +8397,10 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_recheck(gpu_id: u32, va_space: u64, addre
 /// neither the fault service mutex nor the deferred-pages mutex.
 #[cfg(not(nv_rs_edu_guest))]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nv_rs_uvm_hmm_cancel_denied() {
+pub unsafe extern "C" fn nv_rs_uvm_hmm_cancel_denied(gpu_id: u32) {
     // SAFETY: the caller holds the RM API node lock and then `nv_rs_uvm_lock`.
-    unsafe { with_rmapi_lock(r620_poll) };
-    crate::uvm_r620::poll_without_rm_lock();
+    unsafe { with_rmapi_lock(|| crate::uvm_r620::poll_gpu(gpu_id, true)) };
+    crate::uvm_r620::poll_gpu(gpu_id, false);
     with_hmm_deferred(|deferred| deferred.disarm());
 }
 
@@ -8409,8 +8410,10 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_cancel_denied() {
 /// (0 is a valid offset there), mapped cached as every video memory page. Otherwise the page is mapped in the VA space's tree at `address` (read-only unless `writable`), the
 /// tree's TLB invalidated, and the GPU's next fault there replayed. A write fault on a page that is not writable
 /// fails, as stock's write `hmm_range_fault` would. `requeue`: the worker could not finish the page now (the
-/// notifier's sequence moved): queued again. Returns whether the page is mapped; then `slot` (if not null) holds
-/// where its PTE is, for the invalidation callback (HMM H3c).
+/// notifier's sequence moved): queued again. `vma_ok`: the worker found a VMA at `address` that allows the access
+/// (the check [`nv_rs_uvm_hmm_recheck`] repeats); a failure without one is a failure its mapping caused
+/// ([`nv_rs_core::uvm::hmm_faults::DeferredPages::failed_by_mapping`]). Returns whether the page is mapped; then
+/// `slot` (if not null) holds where its PTE is, for the invalidation callback (HMM H3c).
 ///
 /// Returns [`HMM_MAPPED`], [`HMM_NOT_MAPPED`], or [`HMM_WRITTEN`] when the PTE is in the table but its TLB
 /// invalidate was not confirmed: the slot is returned all the same (the invalidation clears it), and the caller keeps
@@ -8438,6 +8441,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
     video: bool,
     writable: bool,
     requeue: bool,
+    vma_ok: bool,
     slot: *mut HmmPteSlot,
 ) -> u32 {
     unsafe {
@@ -8486,6 +8490,8 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
                 // the PTE is there but its invalidate unconfirmed: resolved again by the next pass until it is, so
                 // the GPU's next fault there is not answered Mapped before the GPU is known to see the PTE
                 deferred.requeue(key);
+            } else if !mapped && !vma_ok {
+                deferred.failed_by_mapping(key, write);
             } else {
                 deferred.resolved(key, write, mapped);
             }
@@ -11611,7 +11617,8 @@ mod tests {
 
     /// #2071 step 2c: the replayable pass answers from the deferred pages alone. A fault with no answer is deferred
     /// even without a tree; the HMM pass, which looks for the tree, fails it, and the GPU's next fault there is not
-    /// serviced. A page answered mapped whose PTE a retirement cleared is deferred again instead of replayed.
+    /// serviced once the failure is confirmed under the locks it depends on. A page answered mapped whose PTE a
+    /// retirement cleared is deferred again instead of replayed.
     #[test]
     fn the_pass_defers_without_the_tree_and_a_retired_pte_is_resolved_again() {
         use nv_rs_core::uvm::hmm_faults::{PageKey, State};
@@ -11632,9 +11639,19 @@ mod tests {
             (ptr::null_mut::<UvmFile>(), 0u32, 0u64, 0u64, false, false);
         assert!(!unsafe { nv_rs_uvm_hmm_next(&mut file, &mut gpu, &mut va, &mut addr, &mut write, &mut moves) });
         assert_eq!(state(), Some(State::Failed));
+        // unconfirmed: the failure was decided under locks the worker dropped, so its fault is deferred, not cancelled
+        assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Read), Serviced::Deferred);
+        assert_eq!(state(), Some(State::Failed));
+        // the denial stage confirms it under the locks it depends on (no tree: not serviceable whatever the VMA)
+        with_hmm_deferred(|deferred| assert_eq!(deferred.next_denied(), Some((key, false))));
+        // SAFETY: the test thread is the only user of the deferred pages and holds no tree of this GPU.
+        assert!(unsafe { nv_rs_uvm_hmm_recheck(GPU, VA_SPACE, PAGE, true) });
         assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Read), Serviced::NotManaged);
-        // the failed answer stays for every fault until its cancel's pass ended or its VA space goes
+        // the failed answer stays for every fault while it is confirmed, until its cancel's pass ended or its VA space
+        // goes
         assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Write), Serviced::NotManaged);
+        with_hmm_deferred(|deferred| deferred.disarm());
+        assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Read), Serviced::Deferred, "disarmed");
         with_hmm_deferred(|deferred| deferred.forget_va_space(GPU, VA_SPACE));
 
         // a page resolved mapped, then its PTE retired

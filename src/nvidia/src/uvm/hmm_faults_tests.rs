@@ -449,7 +449,7 @@ fn a_page_mapped_after_its_failure_is_resolved_again_not_cancelled() {
     let mut d = DeferredPages::EMPTY;
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, true)));
-    d.resolved(K, true, false);
+    d.failed_by_mapping(K, true);
     // the mapping changes here; the GPU's fault comes back
     assert_eq!(d.on_fault(K, true), Serviced::Deferred, "not WritesDenied");
     assert_eq!(d.next_denied(), Some((K, true)));
@@ -516,4 +516,73 @@ fn a_page_failing_again_after_its_retry_is_confirmed() {
     assert_eq!(d.next_queued(), Some((K, false)));
     d.resolved(K, false, false);
     assert!(!d.recheck(K, true));
+}
+
+/// #2975 review (CodeRabbit, the second interleaving): a page failing for want of a VMA is resolved again once a VMA
+/// is there, the VMA goes again while it is resolved, so HMM records a second failure the mapping caused, and a VMA
+/// comes back before that failure's confirmation. The retry the first round spent does not confirm it: the mapping
+/// changed since, so the page is resolved again, and its fault is not cancelled.
+#[test]
+fn a_retry_spent_under_one_mapping_does_not_confirm_a_failure_under_another() {
+    let mut d = DeferredPages::EMPTY;
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    // an unchanged failure first (`hmm_range_fault` failed with the VMA there): its one retry is spent
+    d.resolved(K, false, false);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert!(!d.recheck(K, true));
+    assert_eq!(d.next_queued(), Some((K, false)));
+    // the VMA is gone while the page is resolved again
+    d.failed_by_mapping(K, false);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    // and back at the confirmation: resolved again, not cancelled
+    assert!(
+        !d.recheck(K, true),
+        "a mapping change since the failure is not confirmed"
+    );
+    assert_eq!(d.state(&K), Some(State::Queued));
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    // as often as the process changes the mapping between a failure and its check
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.failed_by_mapping(K, false);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert!(!d.recheck(K, true));
+    // a failure under a mapping that allows the access, its retry spent already: confirmed
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, false);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert!(
+        d.recheck(K, true),
+        "an unchanged failure stops after its one retry"
+    );
+    assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
+    d.disarm();
+}
+
+/// A failure the mapping caused that is still the mapping's at its check (no VMA there yet) is confirmed; one whose
+/// mapping changed spends no retry, so the first failure under a mapping that allows the access still has its own.
+#[test]
+fn a_failure_the_mapping_caused_is_confirmed_while_the_mapping_stays_and_spends_no_retry() {
+    let mut d = DeferredPages::EMPTY;
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, true)));
+    d.failed_by_mapping(K, true);
+    assert_eq!(d.next_denied(), Some((K, true)));
+    assert!(d.recheck(K, false), "the mapping still refuses the write");
+    assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
+    d.disarm();
+    // the process makes the page writable before the next check
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+    assert_eq!(d.next_denied(), Some((K, true)));
+    assert!(!d.recheck(K, true));
+    assert_eq!(d.next_queued(), Some((K, true)));
+    // `hmm_range_fault` fails under the writable mapping: the retry is still there
+    d.resolved(K, true, false);
+    assert_eq!(d.next_denied(), Some((K, true)));
+    assert!(!d.recheck(K, true), "the mapping change spent no retry");
+    assert_eq!(d.next_queued(), Some((K, true)));
+    d.resolved(K, true, false);
+    assert_eq!(d.next_denied(), Some((K, true)));
+    assert!(d.recheck(K, true));
+    d.disarm();
 }
