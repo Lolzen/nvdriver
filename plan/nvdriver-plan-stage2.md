@@ -82,12 +82,13 @@ flowchart TD
 |---|---|---|
 | #2975 | #2071-2c: Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock`, aus HMMs Deferred-Tabelle unter eigenem Leaf-Mutex (`Lock::HmmDeferred`); Anteil pro VA-Space (16 von 64), `forget_gpu` für übersprungene GPUs, Schreib-Cancel nur für Writes/Atomics (SD-175) | CodeRabbit APPROVED auf 8f761a5e (Runde 8), Gate grün. Offen: menschlicher Thread 5057568242 (her2604d, `uvm_node.rs:11545`, Antwort „will incorporate“). Architekturbefunde SS1/SS2 und RR4–RR6 als Follow-ups (Abschnitt 2.3) |
 | #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | APPROVED auf 721b115e, alles grün, „RTM“. Auf RTX 3090 getestet: mit `uvm_hmm_migration=1` laufen die Kernel danach mit 0,05 ms statt 12 ms; Prefetch ~175 ms für 4096 Seiten (Seite für Seite) |
-| #3047 | HMM: beim Ende einer GPU werden ihre pageable PTEs abgebaut (`uvm-hmm-end-unmap`) | APPROVED auf 8769022a (6513353034), keine Threads. Befunde VV1 (Test für unbestätigten Flush) und VV2 (Retry-Frist erst ab Lock) als Follow-up |
+| #3047 | HMM: beim Ende einer GPU werden ihre pageable PTEs abgebaut (`uvm-hmm-end-unmap`) | APPROVED auf b07f8bd3 (6513593277), keine Threads; VV1/VV2 sind in b07f8bd3 enthalten (Retry-Frist erst ab gehaltenen Locks, Test für den unbestätigten Flush) |
 | #3097 | Q3: Checkliste „neues Profil“ bis zur Evidenz (`docs/DRIVER_PROFILES.md`) | APPROVED auf 56097230 (6513327449), alle Threads (TT1, TT2, UU1) aufgelöst |
 | (PR noch zu öffnen) | `pr/uvm-hmm-policy`: H4f-3a, Policy-Ioctls auf pageable Speicher (Abschnitt 3) | baut auf #2978 auf; öffnen nach dessen Merge (mit master-Merge) |
 | (PR noch zu öffnen) | `pr/uvm-hmm-residency`: H4f-3b, Residenz eines GPU-Faults nach der Policy (Abschnitt 3) | baut auf `pr/uvm-hmm-policy` auf, Gate grün (c4c9f4dc); öffnen nach dessen Merge |
-| (PR noch zu öffnen) | `pr/uvm-hmm-preferred-unmap`: H4f-3c-1, eine bevorzugte GPU verliert beim Setzen ihre Systemspeicher-Mappings | baut auf 3b auf; Gate läuft |
-| (PR noch zu öffnen) | `pr/uvm-hmm-accessed-map`: H4f-3c-2, Accessed-By-Mappings beim Setzen und nach `UVM_MIGRATE` zur CPU | baut auf 3c-1 auf; Gate läuft |
+| (PR noch zu öffnen) | `pr/uvm-hmm-preferred-unmap`: H4f-3c-1, eine bevorzugte GPU verliert beim Setzen ihre Systemspeicher-Mappings | baut auf 3b auf; Gate grün (f5229f12) |
+| (PR noch zu öffnen) | `pr/uvm-hmm-accessed-map`: H4f-3c-2, Accessed-By-Mappings beim Setzen und nach `UVM_MIGRATE` zur CPU | baut auf 3c-1 auf; Gate grün (f81ed672) |
+| (PR noch zu öffnen) | `review/uvm-fault-take-owed`: #2714 BB2–BB4, beim Take durch Stock bleibt nichts geschuldet (Managed-Seiten gemappt, Replay oder Ablehnung, abgeschlossene Cancels an RC) | auf master; Gate läuft |
 
 ### 2.3 Offene Follow-ups (Abgleich mit master c2b20862: nichts davon überholt)
 
@@ -101,10 +102,7 @@ flowchart TD
 | #2975 → #3047, #3003 | Die Unmap-Pfade rufen `nv_rs_uvm_hmm_clear_pte` direkt; nach #2975 sollten sie `nv_rs_uvm_hmm_cleared` nehmen, sonst bleibt eine Mapped-Antwort bis zum nächsten Fault (ein unnötiger Replay) | per master-Merge in die Branches, nie Cherry-Pick |
 | #3047 | Der Retry beim GPU-Ende (`nv_rs_uvm_hmm_gpu_unmap`, `NV_RS_UVM_HMM_END_MS`) hält RM-API-Lock und `nv_rs_uvm_lock` über seine `msleep`s | eigener PR nach dem Merge; Locks der Aufrufer per REA zuerst |
 | #2978 LL2 | Nach einem Copy-Timeout ist der pageable Fault-Service der GPU zurückgezogen; andere Aufrufer erfahren das nur als frühes `NV_OK` | Follow-up: allen Nutzern der GPU melden, dass der Service Recovery braucht |
-| #2714 BB3/BB4 | BB3: ein bei der Übernahme gescheiterter Replay lehnt die Übernahme ab wie ein geschuldetes GET; BB4: abgeschlossene Cancels an RC liefern, auch wenn Stock den Ring gerade hat | ein PR; Daten dazu aus E14 |
-| #2714 BB2/AA6 | Managed-mmap entscheidet eager/demand pro Seite neu; eine Übernahme mitten im mmap hinterlässt ein gemischtes Mapping | eigener PR: eine Entscheidung pro mmap |
 | #2994 (trivial) | Scheitert der FB-Flush wiederholt, kann dieselbe Fehler-Identität zweimal an RC gehen (doppeltes Xid, kein zweiter Cancel); `first_unqueued` unterscheidet nicht „nie gequeued“ von „schon an RC“ | optional |
-| #3047 VV1/VV2 | Test für eine unbestätigte TLB-Invalidierung beim Zurückziehen; die 1-s-Frist von `nv_rs_uvm_hmm_gpu_unmap` erst ab gehaltenem Lock (passt zu #65) | nach Merge von #3047 |
 | SD-32 | Ein belegter Notifier hält alle späteren RC-Records der GPU (Head-of-Line). Die Ordnung über alle Records ist Absicht (SINGLE-Aktionen, Subdevice-Reihenfolge) | nur mit Designvorschlag (neues Ordnungsmodell) |
 | #2020-2 | GPU-Removal: neue RMAPI-Opens ab der Modeset-Removal-Markierung abweisen | **mit Phase 3** |
 | #2020-10 | PRIME-Export bei nativem DRM: disownte Sysmem-Objekte über die Host-Seiten bedienen | **mit Phase 3** |
