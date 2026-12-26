@@ -109,6 +109,7 @@ class Suite:
         self.desk = None  # (DISPLAY, XAUTHORITY) of the desktop the suite was started from, while it lives
         self.greeter = None  # (DISPLAY, XAUTHORITY) of sddm's X server
         self.fresh_greeter = False  # sddm was (re)started on the current load and nobody logged in since
+        self.greeter_marks = {}  # log sizes when sddm was last started for a fresh greeter (greeter_logs)
         self.reloaded = False
         self.current = None  # (test, params of the load, env) while a test runs
         self.loads = []
@@ -303,11 +304,13 @@ class Suite:
             self.stop_own_x()
             if not self.fresh_greeter:
                 # a running sddm may already carry a logged-in desktop: restart it for a fresh login screen
-                self.say("sddm neu starten (frischer Login-Bildschirm)")
+                self.say("sddm neu starten (frischer Login-Bildschirm); bitte nicht anmelden, bis der Test fertig ist")
                 self.desk = None
                 if self.dm_running():
                     self.dm("stop")
                     time.sleep(5)
+                # the logs grow across sessions: the test reads only what this greeter writes
+                self.greeter_marks = {f: os.path.getsize(f) for f in greeter_logs()}
                 self.dm("start")
                 self.fresh_greeter = True
             for _ in range(30):
@@ -356,6 +359,7 @@ class Suite:
         self.desk = None
         self.kmsg(f"reload {extra or 'default'}")
         env = {"NV_RS_PCI_TARGET": PCI, "NV_RS_ALLOW_UNSIGNED": "1", "NV_RS_EXTRA_ARGS": extra}
+        self.greeter_marks = {f: os.path.getsize(f) for f in greeter_logs()}  # the reload restarts sddm
         rc = self.run(["bash", f"{NVR}/tools/reload_stage1.sh"], out=os.path.join(self.out, "reload.log"),
                       append=True, user=False, env=env, timeout=600)
         self.reloaded = True
@@ -401,6 +405,13 @@ def cuda_runs(s, d, prefix, n, parallel=False, timeout=120):
     return files
 
 
+def greeter_logs():
+    """The X and sddm logs the greeter test reads, as far as they exist."""
+    return [f for f in ["/var/log/Xorg.0.log", "/var/log/sddm.log"] + [
+        os.path.join(r, f) for r, _, fs in os.walk("/var/lib/sddm") for f in fs if f.endswith(".log")]
+        if os.path.isfile(f)]
+
+
 @test("desktop.greeter", env="greeter", tools=("glxinfo",))
 def t_greeter(s, d, disp):
     """Login-Bildschirm (sddm) auf dem frisch geladenen Modul: X lebt, Greeter stabil, GLX, Bild nicht schwarz"""
@@ -410,8 +421,22 @@ def t_greeter(s, d, disp):
     time.sleep(10)
     g2 = s.capture(["pgrep", "-f", "sddm-greeter"]).split()
     stable = bool(g1) and g1 == g2
-    s.res("desktop.greeter.process", "PASS" if stable else "FAIL",
-          f"Greeter-PID {' '.join(g2) or 'fehlt'}{'' if stable else f' (vorher {g1})'}")
+    marks = s.greeter_marks
+
+    def since_start(src):
+        """The part of `src` written since sddm was started for this test (all of it if it is new or was cut)."""
+        with open(src, "rb") as f:
+            start = marks.get(src, 0)
+            f.seek(start if start <= os.path.getsize(src) else 0)
+            return f.read()
+
+    logged_in = any(b"LoginSucceeded" in since_start(f) for f in greeter_logs())
+    if not stable and logged_in:
+        # the greeter ends when someone logs in: that says nothing about the driver
+        s.res("desktop.greeter.process", "INFO", f"Anmeldung während des Tests (Greeter vorher {g1})")
+    else:
+        s.res("desktop.greeter.process", "PASS" if stable else "FAIL",
+              f"Greeter-PID {' '.join(g2) or 'fehlt'}{'' if stable else f' (vorher {g1})'}")
     s.run(["glxinfo", "-B"], out=os.path.join(d, "glxinfo.txt"), user=False, display=disp, timeout=30)
     s.res("desktop.greeter.glx", *chk.glx(os.path.join(d, "glxinfo.txt")))
     # root window over Xlib, sampled in memory: only the verdict is kept, never the picture
@@ -420,11 +445,11 @@ def t_greeter(s, d, disp):
     line = (chk.read(os.path.join(d, "screen.txt")) or "FAIL keine Ausgabe").strip().splitlines()[-1]
     s.res("desktop.greeter.picture", *(line.split(" ", 1) + [""])[:2])
     logs = []
-    for src in ["/var/log/Xorg.0.log", "/var/log/sddm.log"] + [
-            os.path.join(r, f) for r, _, fs in os.walk("/var/lib/sddm") for f in fs if f.endswith(".log")]:
-        if os.path.isfile(src) and time.time() - os.path.getmtime(src) < 600:
+    for src in greeter_logs():
+        if time.time() - os.path.getmtime(src) < 600:
             dst = os.path.join(d, src.strip("/").replace("/", "_"))
-            shutil.copy(src, dst)
+            with open(dst, "wb") as f:
+                f.write(since_start(src))
             logs.append(dst)
     s.res("desktop.greeter.logs", *chk.gl_errors(*logs))
 
