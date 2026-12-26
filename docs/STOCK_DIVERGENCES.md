@@ -1261,16 +1261,19 @@ a new entry starts at SD-26.
   GPU's next fault on it, one replay later than stock cancels it. The failed answer stays until the end of the first
   pass without an error in or after which a precise cancel of one of its faults completed, so the fault the cancel
   fetches again, and another engine's fault on the page (a cancel names one engine), find it too; then a later fault
-  there is decided again. It also goes when a channel of its VA space is released, together with the VA space's pages
+  there is decided again. It covers the access it was resolved for: a failed read every access, a failed write (a
+  read-only mapping, say) only writes and atomics, while a read of the page waits for the write's cancel and is then
+  decided on its own. It also goes when a channel of its VA space is released, together with the VA space's pages
   still queued or being resolved (so no answer outlives the faults it was for or cancels another channel's fault after
-  the page became pageable), with its VA space, or when a new page needs its slot and no mapped page can make room;
-  the faults on the page are then resolved again. One GPU VA space holds at most a quarter of the 64 deferred pages
+  the page became pageable), or with its VA space; no new page takes its slot, since the cancels of its faults depend
+  on it. One GPU VA space holds at most a quarter of the 64 deferred pages
   (`DEFERRED_PAGES_PER_VA_SPACE`): faults are admitted before the HMM pass checks them, and one fault source must not
-  take every slot from other VA spaces and GPUs. A VA space at that share makes room from its own mapped pages; while
-  all of its pages are queued, being resolved or failed, or the whole table is, a new page is not queued and its fault
-  is replayed until an entry frees. A failed answer is not checked again before it cancels: a fault on an address that
-  became valid (a new `mmap`) between HMM's failed lookup and the GPU's next fault there is still cancelled, where
-  stock decides once, at the fault's service. A PTE retirement withdraws a page's mapped answer,
+  take every slot from other VA spaces and GPUs. A VA space at that share makes room from its own mapped pages, a full
+  table from any mapped page; while all of the VA space's pages, or the whole table's, are queued, being resolved or
+  failed, a new page is not queued and its fault is replayed until an entry frees. A failed answer is not checked again
+  before it cancels: a fault on an address that became valid (a new `mmap`) between HMM's failed lookup and the GPU's
+  next fault there is still cancelled, where stock decides once, at the fault's service. A PTE retirement withdraws a
+  page's mapped answer,
   and the shutdown of a VA space's mm every answer of its trees, so the pass reads neither the page tree nor the mm.
 - **Why:** the BAR0 window is the RM API node's; `nv_rs_uvm_lock` covers every UVM ioctl and ranks above the fault
   service mutex (stock takes its VA space lock after the ISR lock, uvm_gpu_replayable_faults.c:2069-2071), so the

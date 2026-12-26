@@ -51,7 +51,7 @@ fn a_failed_page_stays_failed_until_the_pass_of_its_cancel_ended() {
     d.resolved(K, true, false);
     assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
     // the precise cancel refetches the fault: it finds the same answer
-    assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
+    assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
     // a pass whose cancel failed (no cancel completed) keeps the answer for the next attempt
     d.pass_ended(K.gpu);
     assert_eq!(d.state(&K), Some(State::Failed));
@@ -63,8 +63,8 @@ fn a_failed_page_stays_failed_until_the_pass_of_its_cancel_ended() {
     d.pass_ended(K.gpu);
     assert_eq!(d.state(&K), Some(State::Failed));
     d.cancelled(K);
-    // another engine's fault on the page in the same pass is cancelled too
-    assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
+    // another engine's write on the page in the same pass is cancelled too
+    assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
     // another GPU's pass ending leaves it
     d.pass_ended(K.gpu + 1);
     assert_eq!(d.state(&K), Some(State::Failed));
@@ -96,14 +96,14 @@ fn a_full_table_makes_room_from_a_mapped_page_first() {
     assert_eq!(d.on_fault(late, false), Serviced::Deferred);
     assert_eq!(d.state(&late), Some(State::Queued));
     assert_eq!(d.state(&spread(0)), None, "the mapped page made room");
-    // then a failed one: its faults are resolved again rather than every new page waiting for slots
+    // never a failed one: the cancels of its faults depend on it
     let later = elsewhere(1, 0x7ffe_f000);
     assert_eq!(d.on_fault(later, false), Serviced::Deferred);
-    assert_eq!(d.state(&later), Some(State::Queued));
+    assert_eq!(d.state(&later), None);
     let failed = (1..DEFERRED_PAGES as u64)
         .filter(|&i| d.state(&spread(i)) == Some(State::Failed))
         .count();
-    assert_eq!(failed, DEFERRED_PAGES - 2);
+    assert_eq!(failed, DEFERRED_PAGES - 1);
 }
 
 #[test]
@@ -222,6 +222,33 @@ fn a_va_space_at_its_share_replaces_its_own_mapped_pages() {
     assert_eq!(d.on_fault(page(101), false), Serviced::Deferred);
     assert_eq!(d.state(&page(101)), Some(State::Queued));
     assert_eq!(d.state(&other), Some(State::Mapped));
+}
+
+/// A failure covers the access it was resolved for: a failed read every access, a failed write (a read-only VMA,
+/// say) only writes and atomics, so another engine's read of the page is not cancelled with the write.
+#[test]
+fn a_failed_write_does_not_cancel_a_read_of_the_page() {
+    let mut d = DeferredPages::EMPTY;
+    // a write and a read together: the entry is resolved for the write, which fails
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, true)));
+    d.resolved(K, true, false);
+    assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred, "the read waits");
+    assert_eq!(d.state(&K), Some(State::Failed));
+    // the write's cancel released the entry: the read is resolved on its own
+    d.cancelled(K);
+    d.pass_ended(K.gpu);
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, true);
+    assert_eq!(d.on_fault(K, false), Serviced::Mapped);
+    // a failed read covers a write too
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, false);
+    assert_eq!(d.on_fault(K, true), Serviced::NotManaged);
 }
 
 #[test]

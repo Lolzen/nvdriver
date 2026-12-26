@@ -39,19 +39,21 @@ pub enum State {
     Resolving,
     /// The page is mapped in the VA space's tree: the GPU's next fault on it is replayed.
     Mapped,
-    /// The page could not be resolved (no valid VMA, `hmm_range_fault` failed): every fault on it is handled as one
-    /// outside any VA range (stock's `NV_ERR_INVALID_ADDRESS` from `uvm_hmm_va_block_find_create`) until the end of
-    /// the first service pass without an error in or after which the precise cancel of one of them completed
-    /// ([`DeferredPages::cancelled`], [`DeferredPages::pass_ended`]), so every fault on the page, of any engine, is
-    /// cancelled; or until a channel of its VA space is released ([`DeferredPages::channel_released`]), its VA space
-    /// goes, or a new page of another VA space below its share needs the slot and no mapped page can make room
-    /// ([`DeferredPages::on_fault`]).
+    /// The page could not be resolved (no valid VMA, `hmm_range_fault` failed) for the access it was resolved for:
+    /// every fault on it that this failure covers (any access after a failed read, a write or atomic after a failed
+    /// write) is handled as one outside any VA range (stock's `NV_ERR_INVALID_ADDRESS` from
+    /// `uvm_hmm_va_block_find_create`) until the end of the first service pass without an error in or after which the
+    /// precise cancel of one of them completed ([`DeferredPages::cancelled`], [`DeferredPages::pass_ended`]), so every
+    /// such fault on the page, of any engine, is cancelled; or until a channel of its VA space is released
+    /// ([`DeferredPages::channel_released`]) or its VA space goes. No new page takes its slot: its faults' cancels
+    /// depend on it. A read after a failed write is deferred and decided on its own once the entry went.
     Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Entry {
     key: PageKey,
+    /// Resolved for a write or atomic access; [`State::Failed`]: it failed for one (a read may still be resolved).
     write: bool,
     state: State,
     /// [`State::Failed`]: the precise cancel of a fault on the page completed in the current pass.
@@ -81,29 +83,28 @@ impl DeferredPages {
             .position(|e| e.is_some_and(|e| e.key == *key))
     }
 
-    /// An entry in one of `states`, tried in that order, of a page `fits` admits, that a new page may take.
-    fn taken_over(&self, states: &[State], fits: impl Fn(&PageKey) -> bool) -> Option<usize> {
-        states.iter().find_map(|&s| {
-            self.entries
-                .iter()
-                .position(|e| e.is_some_and(|e| e.state == s && fits(&e.key)))
-        })
+    /// A mapped entry of a page `fits` admits, which a new page may take: no later fault may come for it.
+    fn mapped_slot(&self, fits: impl Fn(&PageKey) -> bool) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|e| e.is_some_and(|e| e.state == State::Mapped && fits(&e.key)))
     }
 
     /// The answer to a replayable fault on pageable page `key` (`write`: a write or atomic access):
     /// - a page the driver mapped: [`Serviced::Mapped`], and the entry goes (a further fault there, after an
     ///   invalidation, is deferred again);
-    /// - a page the driver failed on: [`Serviced::NotManaged`], and the entry stays: the pass cancels the fault
-    ///   precisely, which flushes, replays and services the refetched fault again, and that fault, and any other fault
-    ///   on the page in the pass, must find the same answer to reach its cancel. The entry goes at the end of the pass
-    ///   in which a cancel completed ([`Self::cancelled`], [`Self::pass_ended`]);
+    /// - a page the driver failed on, for an access that failure covers ([`State::Failed`]): [`Serviced::NotManaged`],
+    ///   and the entry stays: the pass cancels the fault precisely, which flushes, replays and services the refetched
+    ///   fault again, and that fault, and any other such fault on the page in the pass, must find the same answer to
+    ///   reach its cancel. The entry goes at the end of the pass in which a cancel completed ([`Self::cancelled`],
+    ///   [`Self::pass_ended`]). A read on a page that failed for a write is [`Serviced::Deferred`], to be decided on
+    ///   its own once the write's cancel released the entry;
     /// - otherwise [`Serviced::Deferred`], the page queued (once; a write fault on a page queued for a read makes it a
-    ///   write) in a free entry or, with every entry taken, an answered one: a mapped one (which no later fault may
-    ///   come for) first, else a failed one (its faults then are deferred and resolved again: one more round, not a
-    ///   lost cancel). A VA space that holds [`DEFERRED_PAGES_PER_VA_SPACE`] entries already takes only one of its own
-    ///   mapped entries, so mapped answers no fault came back for do not keep its new pages from HMM, and its failed
-    ///   answers stay for the cancels of their faults, which a precise cancel refetches in the same pass. Without such
-    ///   an entry the page is not queued now and its next fault, after the replay, tries again.
+    ///   write) in a free entry or, with every entry taken, a mapped one (which no later fault may come for). A VA
+    ///   space that holds [`DEFERRED_PAGES_PER_VA_SPACE`] entries already takes only one of its own mapped entries, so
+    ///   mapped answers no fault came back for do not keep its new pages from HMM. A failed entry is never taken: the
+    ///   cancels of its faults, which a precise cancel refetches, depend on it. Without a free or mapped entry the page
+    ///   is not queued now and its next fault, after the replay, tries again.
     pub fn on_fault(&mut self, key: PageKey, write: bool) -> Serviced {
         if let Some(i) = self.find(&key) {
             if let Some(e) = self.entries[i].as_mut() {
@@ -118,6 +119,8 @@ impl DeferredPages {
                         self.entries[i] = None;
                         Serviced::Mapped
                     }
+                    // failed for a write only: the read is decided on its own after the write's cancel
+                    State::Failed if e.write && !write => Serviced::Deferred,
                     State::Failed => Serviced::NotManaged,
                     State::Queued | State::Resolving => {
                         e.write |= write;
@@ -134,12 +137,12 @@ impl DeferredPages {
             .filter(|e| same_space(&e.key))
             .count();
         let free = if held >= DEFERRED_PAGES_PER_VA_SPACE {
-            self.taken_over(&[State::Mapped], same_space)
+            self.mapped_slot(same_space)
         } else {
             self.entries
                 .iter()
                 .position(|e| e.is_none())
-                .or_else(|| self.taken_over(&[State::Mapped, State::Failed], |_| true))
+                .or_else(|| self.mapped_slot(|_| true))
         };
         if let Some(slot) = free.map(|i| &mut self.entries[i]) {
             *slot = Some(Entry {
@@ -178,6 +181,8 @@ impl DeferredPages {
         }
         e.cancelled = false;
         e.state = if !mapped {
+            // the failure covers the access it was resolved for: a read's every access, a write's writes
+            e.write = write;
             State::Failed
         } else if e.write && !write {
             State::Queued
