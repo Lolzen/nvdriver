@@ -12,7 +12,8 @@ attempts failed:
   stops at once;
 - the end's own unmap retires every block of its GPU, the orphans' too but not a lost tree's, and only those, under
   nv_rs_uvm_lock and nv_rs_hmm_lock, with one TLB invalidate a round for all of them, and tries again while the GPU is
-  reachable, for at most NV_RS_UVM_HMM_END_MS.
+  reachable, for at most NV_RS_UVM_HMM_END_MS, with neither lock held between two rounds;
+- its eviction holds nv_rs_uvm_lock for each try and not between two.
 
 The notifier itself (nv_rs_hmm_invalidate, hmm_adapter.c) reports an unmap of the block's pages to the deferred faults
 (nv_rs_uvm_hmm_vma_unmapped) before it retires them, clamped to the block, and reports no other event.
@@ -125,7 +126,19 @@ static void nv_rs_hmm_lock(void)
     hmm_locked = true;
 }
 static void nv_rs_hmm_unlock(void) { assert(hmm_locked); hmm_locked = false; }
-static void msleep(unsigned ms) { assert(ms == 1 && !hmm_locked); sleeps++; jiffies += ms; }
+/* neither lock is held across a wait; a file closed then takes its blocks out of the lists */
+static struct nv_rs_hmm_block *closes;
+static void msleep(unsigned ms)
+{
+    assert(ms == 1 && !hmm_locked && !uvm_locked);
+    sleeps++;
+    jiffies += ms;
+    if (closes) {
+        closes->link.prev->next = closes->link.next;
+        closes->link.next->prev = closes->link.prev;
+        closes = NULL;
+    }
+}
 #define pr_err_ratelimited(...) (kept_logs++)
 #define pr_err(...) (kept_logs++)
 
@@ -273,6 +286,15 @@ int main(void)
     assert(kept_logs == 1 && attempts == a1.passes && attempts > 1 && sleeps == attempts - 1);
     assert(jiffies - t0 <= NV_RS_UVM_HMM_END_MS + POLL + 1);
     assert(a1.released == 0 && c1.released == 0 && o1.released == 0);
+
+    /* a block that goes between two rounds is not visited again */
+    for (unsigned k = 0; k < 5; k++)
+        all[k]->passes = all[k]->released = 0;
+    reset(false, true, 1);
+    closes = &c1;
+    nv_rs_uvm_hmm_gpu_unmap(7);
+    assert(a1.passes == 2 && o1.passes == 2 && c1.passes == 1 && attempts == 2 && sleeps == 1 && kept_logs == 0);
+    assert(a1.released == 1 && o1.released == 1 && c1.released == 0);
 
     /* out of reach: one round, logged */
     reset(false, false, 0);
@@ -451,8 +473,95 @@ int main(void)
 }
 """
 
+EVICT_FIXTURE = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define NV_RS_UVM_DEVMEM_GPUS 4
+struct mutex { bool locked; };
+static struct mutex nv_rs_uvm_devmem_mutex, nv_rs_uvm_lock;
+static void mutex_lock(struct mutex *m)
+{
+    assert(!m->locked && (m == &nv_rs_uvm_lock) == nv_rs_uvm_devmem_mutex.locked);
+    m->locked = true;
+}
+static void mutex_unlock(struct mutex *m) { assert(m->locked); m->locked = false; }
+struct nv_rs_hmm_devmem { bool dead; unsigned busy_tries, roots, puts; };
+static struct { u32 gpu_id; struct nv_rs_hmm_devmem *devmem; } nv_rs_uvm_devmem[NV_RS_UVM_DEVMEM_GPUS];
+static unsigned tries_made, sleeps, warned;
+static void msleep(unsigned ms)
+{
+    assert(ms == 1 && !nv_rs_uvm_lock.locked && nv_rs_uvm_devmem_mutex.locked);
+    sleeps++;
+}
+#define pr_warn(...) (warned++)
+static bool nv_rs_uvm_hmm_gpu_evictable(void *block, u64 hmm_pfn, void *ctx) { return true; }
+static bool nv_rs_hmm_devmem_dead(const struct nv_rs_hmm_devmem *d) { return d->dead; }
+static u32 nv_rs_hmm_devmem_evict(struct nv_rs_hmm_devmem *d, bool (*evictable)(void *, u64, void *), void *ctx,
+                                  bool rm_locked)
+{
+    assert(nv_rs_uvm_lock.locked && !d->dead && evictable == nv_rs_uvm_hmm_gpu_evictable && !ctx && rm_locked);
+    tries_made++;
+    return tries_made <= d->busy_tries ? 2 : 0;
+}
+static bool nv_rs_hmm_devmem_take_empty_root(struct nv_rs_hmm_devmem *d, u64 *offset, u32 *handle)
+{
+    if (!d->roots || warned)
+        return false;
+    *offset = 0;
+    *handle = d->roots--;
+    return true;
+}
+static void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle) { assert(gpu_id == 5 && handle); }
+static void nv_rs_hmm_devmem_set_dead(struct nv_rs_hmm_devmem *d) { assert(!nv_rs_uvm_lock.locked); d->dead = true; }
+static bool nv_rs_hmm_devmem_has_roots(const struct nv_rs_hmm_devmem *d) { return d->roots; }
+static void nv_rs_hmm_devmem_put(struct nv_rs_hmm_devmem *d) { d->puts++; }
+"""
+
+EVICT_CHECKS = r"""
+static void evict(struct nv_rs_hmm_devmem *d)
+{
+    tries_made = sleeps = warned = 0;
+    nv_rs_uvm_devmem[1].gpu_id = 5;
+    nv_rs_uvm_devmem[1].devmem = d;
+    nv_rs_uvm_hmm_gpu_evict(5);
+    assert(!nv_rs_uvm_lock.locked && !nv_rs_uvm_devmem_mutex.locked);
+}
+
+int main(void)
+{
+    struct nv_rs_hmm_devmem now = { .roots = 2 }, later = { .roots = 1, .busy_tries = 3 };
+    struct nv_rs_hmm_devmem never = { .roots = 1, .busy_tries = ~0u };
+
+    evict(&now);
+    assert(tries_made == 1 && !sleeps && !warned && now.dead && now.puts == 1 && !nv_rs_uvm_devmem[1].devmem);
+    evict(&later);
+    assert(tries_made == 4 && sleeps == 3 && !warned && later.dead && later.puts == 1);
+    /* pages that never move: given up, the device retired with its roots kept */
+    evict(&never);
+    assert(tries_made == NV_RS_UVM_HMM_EVICT_TRIES && warned == 1 && never.dead && !never.puts);
+    assert(nv_rs_uvm_devmem[1].devmem == &never);
+    /* a retired device is not evicted again */
+    evict(&never);
+    assert(!tries_made);
+    return 0;
+}
+"""
+
 
 class HmmEndInvalidateTest(unittest.TestCase):
+    def test_the_eviction_at_the_end_holds_no_uvm_lock_between_its_tries(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.run_fixture((
+            EVICT_FIXTURE,
+            define(source, "NV_RS_UVM_HMM_EVICT_TRIES"),
+            function(source, "nv_rs_uvm_hmm_gpu_evict"),
+            EVICT_CHECKS,
+        ))
+
     def test_the_notifier_reports_an_unmap_and_no_other_event(self):
         self.run_fixture((
             UNMAP_FIXTURE,

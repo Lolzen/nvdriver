@@ -731,9 +731,7 @@ fn poll(vram: bool, only: Option<u32>) -> u32 {
         fetched = fetched.saturating_add(pass.fetched);
         // a pass that ended early may not have cancelled another engine's fault on a page whose cancel completed:
         // that page's failed answer stays for the next pass
-        if pass.result.is_ok() {
-            crate::uvm_node::r620_hmm_pass_ended(gpu_id);
-        }
+        crate::uvm_node::r620_hmm_pass_ended(gpu_id, pass.result.is_ok());
         if let Err(e) = pass.result {
             service_error(
                 st.pci,
@@ -914,11 +912,13 @@ pub(crate) fn channel_released(gpu_id: u32, va_space: u64, token: u64) {
     let Some(g) = crate::ga10x::get(gpu_id) else {
         return;
     };
-    with_table(g, |table| {
+    // whether the VA space has a channel left is read from the table, not from this removal: the entry may have gone
+    // before (RM's free of the channel or its client, a registration that replaced it)
+    let last = with_table(g, |table| {
         let removed = table.remove_registration(token, va_space);
-        ((), matches!(removed, Some((_, true))))
+        (!table.has_va_space(va_space), matches!(removed, Some((_, true))))
     });
-    crate::uvm_node::r620_hmm_channel_released(gpu_id, va_space);
+    crate::uvm_node::r620_hmm_channel_released(gpu_id, va_space, last.unwrap_or(true));
 }
 
 /// RM freed one channel whose `(client, handle)` a newer channel may since have reused (its deferred

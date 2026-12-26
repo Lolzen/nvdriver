@@ -399,6 +399,7 @@ fn a_registration_removes_only_its_own_entry() {
     assert!(t.insert(1, entry(0x11_0000, 0xb000), false));
     assert_eq!(t.remove_registration(1, 0xa000), None);
     assert_eq!(t.entries(), [entry(0x11_0000, 0xb000)]);
+    assert!(!t.has_va_space(0xa000) && t.has_va_space(0xb000));
     assert_eq!(t.remove_registration(2, 0xb000), None);
     assert_eq!(
         t.remove_registration(1, 0xb000),
@@ -1081,11 +1082,13 @@ impl Harness {
         let (st, w) = (&mut self.st, &mut *self.w);
         let table = self.gpu.table.clone();
         let pass = self.gpu.locked(|g, l| service_pass(g, l, st, w, &table));
-        // `uvm_r620::poll` after each pass without an error (`uvm_node::r620_hmm_pass_ended`)
-        if let Some(hmm) = self.gpu.hmm.as_mut()
-            && pass.result.is_ok()
-        {
-            hmm.pass_ended(0);
+        // `uvm_r620::poll` after each pass (`uvm_node::r620_hmm_pass_ended`)
+        if let Some(hmm) = self.gpu.hmm.as_mut() {
+            if pass.result.is_ok() {
+                hmm.pass_ended(0);
+            } else {
+                hmm.pass_failed(0);
+            }
         }
         pass
     }

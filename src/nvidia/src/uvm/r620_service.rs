@@ -562,6 +562,11 @@ impl InstanceTable {
         Some(out)
     }
 
+    /// Whether a channel of the GPU VA space `va_space` is entered.
+    pub fn has_va_space(&self, va_space: u64) -> bool {
+        self.entries().iter().any(|e| e.va_space == va_space)
+    }
+
     /// Every entry of the GPU VA space whose page tree is rooted at `pdb` leaves (a tree destroyed with channels still
     /// entered); how many, and whether one of them ran on GR.
     pub fn remove_pdb(&mut self, pdb: u64) -> (u32, bool) {

@@ -7802,7 +7802,7 @@ fn with_hmm_deferred<R>(f: impl FnOnce(&mut nv_rs_core::uvm::hmm_faults::Deferre
 /// it failed and while the HMM pass holds that failure confirmed under the locks it depends on
 /// ([`nv_rs_uvm_hmm_recheck`], [`nv_rs_uvm_hmm_cancel_denied`]), [`Serviced::NotManaged`], until the pass in which a
 /// precise cancel of its faults completed ended
-/// ([`r620_hmm_cancelled`], [`r620_hmm_pass_ended`]), or a channel of its VA space was released; any other
+/// ([`r620_hmm_cancelled`], [`r620_hmm_pass_ended`]), or the last channel of its VA space was released; any other
 /// fault is deferred. Whether its address is pageable at all is decided
 /// by the fault worker's HMM pass under `nv_rs_uvm_lock` ([`nv_rs_uvm_hmm_next`]): a fault outside every VA range of a
 /// VA space with its mm and pageable access goes to HMM; any other fails there, managed ranges being mapped eagerly,
@@ -7846,11 +7846,19 @@ pub(crate) fn r620_hmm_cancelled(gpu_id: u32, va_space: u64, address: u64) {
     with_hmm_deferred(|deferred| deferred.cancelled(key));
 }
 
-/// The R620 service pass of `gpu_id` ended without an error (`uvm_r620::poll`, under the fault service mutex): the
-/// failed pages whose precise cancel completed since the last such pass are decided again on their next fault.
+/// The R620 service pass of `gpu_id` ended (`uvm_r620::poll`, under the fault service mutex). `ok`, without an error:
+/// the failed pages whose precise cancel completed since the last such pass are decided again on their next fault.
+/// Otherwise they stay for the next pass, but not for ever against the other GPUs' new pages
+/// ([`nv_rs_core::uvm::hmm_faults::FAILED_STUCK_PASSES`]).
 #[cfg(not(nv_rs_edu_guest))]
-pub(crate) fn r620_hmm_pass_ended(gpu_id: u32) {
-    with_hmm_deferred(|deferred| deferred.pass_ended(gpu_id));
+pub(crate) fn r620_hmm_pass_ended(gpu_id: u32, ok: bool) {
+    with_hmm_deferred(|deferred| {
+        if ok {
+            deferred.pass_ended(gpu_id);
+        } else {
+            deferred.pass_failed(gpu_id);
+        }
+    });
 }
 
 /// The R620 pass skips `gpu_id` for good (its UVM kernel channel cannot push, `uvm_r620::poll` under the fault service
@@ -7861,12 +7869,13 @@ pub(crate) fn r620_hmm_gpu_skipped(gpu_id: u32) {
     with_hmm_deferred(|deferred| deferred.forget_gpu(gpu_id));
 }
 
-/// A channel of the GPU VA space `va_space` on `gpu_id` was released (`uvm_r620::channel_released`): HMM's failed
-/// answers there go, so none outlives the faults it was for or cancels another channel's fault on a page that became
-/// pageable since, and so do its pages still queued or being resolved, whose late failure could otherwise do the same.
+/// A channel of the GPU VA space `va_space` on `gpu_id` was released (`uvm_r620::channel_released`), and with `last`
+/// the instance table has none left of it: HMM's deferred pages there go with the last channel but the mapped ones,
+/// and stay for the others otherwise ([`nv_rs_core::uvm::hmm_faults::DeferredPages::channel_released`]). The caller
+/// holds the RM API node lock, so no failure is confirmed meanwhile ([`nv_rs_uvm_hmm_recheck`]).
 #[cfg(not(nv_rs_edu_guest))]
-pub(crate) fn r620_hmm_channel_released(gpu_id: u32, va_space: u64) {
-    with_hmm_deferred(|deferred| deferred.channel_released(gpu_id, va_space));
+pub(crate) fn r620_hmm_channel_released(gpu_id: u32, va_space: u64, last: bool) {
+    with_hmm_deferred(|deferred| deferred.channel_released(gpu_id, va_space, last));
 }
 
 /// HMM H3c: the PTEs of `[address, address + size)` in the tree `(gpu_id, va_space)` were retired (an invalidation
@@ -8498,7 +8507,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
             });
         // the deferred mutex is not held across the mapping and its TLB invalidate above (a leaf). The entry can go
         // meanwhile: with its tree, under `nv_rs_uvm_lock`, held here, but also from the R620 side without that lock,
-        // when a channel of its VA space is released (`DeferredPages::channel_released`) or its GPU's pass stops
+        // when the last channel of its VA space is released (`DeferredPages::channel_released`) or its GPU's pass stops
         // (`DeferredPages::forget_gpu`); the answer below is then not recorded (`DeferredPages::resolved` finds no
         // entry), and the GPU's next fault there is resolved again. A retirement clears a PTE under `nv_rs_hmm_lock`
         // ([`nv_rs_uvm_hmm_unmapped`]), also held here

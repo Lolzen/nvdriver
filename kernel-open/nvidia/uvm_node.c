@@ -1304,8 +1304,8 @@ extern bool nv_rs_uvm_hmm_gpu_ending(u32 gpu_id);
 extern bool nv_rs_uvm_hmm_gpu_flushable(u32 gpu_id);
 /* How long, in all, nv_rs_uvm_hmm_gpu_unmap and each nv_rs_uvm_hmm_invalidate during a GPU's end try again, 1 ms
  * apart, a TLB invalidate the GPU did not confirm, before the pages it was for are left held: the time of each try's
- * own wait for the GPU (up to its TLB poll timeout) counts, so one GPU that stopped answering holds the locks of
- * either caller about this long, not once per try or per block. A healthy GPU confirms the first one
+ * own wait for the GPU (up to its TLB poll timeout) counts, so one GPU that stopped answering holds up either caller
+ * about this long, not once per try or per block. A healthy GPU confirms the first one
  * (stock divergence SD-269). */
 #define NV_RS_UVM_HMM_END_MS 1000
 extern void nv_rs_uvm_hmm_prepare(u32 gpu_id, u64 va_space, u64 address);
@@ -1574,7 +1574,9 @@ void nv_rs_uvm_hmm_vma_unmapped(u64 cookie, u64 start, u64 end)
  * confirmed is tried again, 1 ms apart, while the GPU can be reached, for about NV_RS_UVM_HMM_END_MS in all (one TLB
  * wait a try, whatever the number of blocks; the round that crosses the limit still ends its wait); what is left then
  * (a GPU that stopped answering) stays held, referenced and DMA-mapped, logged (stock divergence SD-269). Takes
- * nv_rs_uvm_lock (the handle lists), then nv_rs_hmm_lock. */
+ * nv_rs_uvm_lock (the handle lists), then nv_rs_hmm_lock, and holds neither between two tries, so UVM ioctls of the
+ * other GPUs go on. The caller's RM API node lock stays held: every path that maps a pageable page on a GPU or moves
+ * one to its video memory runs under it, and with it dropped the end could be entered twice. */
 static bool nv_rs_uvm_hmm_gpu_block_step(struct nv_rs_hmm_block *block, u32 gpu_id, bool release, bool *mapped_left)
 {
     /* a lost tree's slots are not written again, and its held pages wait for the DMA stop */
@@ -1623,8 +1625,11 @@ static void nv_rs_uvm_hmm_gpu_unmap(u32 gpu_id)
         confirmed = confirmed && !mapped_left;
         if (confirmed || !nv_rs_uvm_hmm_gpu_flushable(gpu_id) || time_after(jiffies, deadline))
             break;
+        /* the handles and blocks may change while neither lock is held: each round walks the lists again */
         nv_rs_hmm_unlock();
+        mutex_unlock(&nv_rs_uvm_lock);
         msleep(1);
+        mutex_lock(&nv_rs_uvm_lock);
         nv_rs_hmm_lock();
     }
     nv_rs_hmm_unlock();
@@ -2418,7 +2423,9 @@ static void nv_rs_uvm_hmm_evict(struct nv_rs_uvm_handle *va)
  * copy fails, as stock), the emptied roots go back, and the device is retired (nv_rs_hmm_devmem_set_dead): no
  * migration, CPU fault or root allocation uses its video memory again. A page that cannot move now (its address busy,
  * see nv_rs_uvm_hmm_page_busy, or still busy after NV_RS_UVM_HMM_EVICT_TRIES) stays, and its next CPU access gets a
- * zeroed page. Takes the device mutex, then nv_rs_uvm_lock. */
+ * zeroed page. Takes the device mutex, then nv_rs_uvm_lock for each try, not across the wait between two (as
+ * nv_rs_uvm_hmm_evict). No page moves to the GPU meanwhile: a migration copies under the RM API node lock, which the
+ * caller holds, and finds the device retired after it. */
 static void nv_rs_uvm_hmm_gpu_evict(u32 gpu_id)
 {
     struct nv_rs_hmm_devmem *devmem = NULL;
@@ -2437,13 +2444,13 @@ static void nv_rs_uvm_hmm_gpu_evict(u32 gpu_id)
         mutex_unlock(&nv_rs_uvm_devmem_mutex);
         return;
     }
-    mutex_lock(&nv_rs_uvm_lock);
     do {
+        mutex_lock(&nv_rs_uvm_lock);
         left = nv_rs_hmm_devmem_evict(devmem, nv_rs_uvm_hmm_gpu_evictable, NULL, true);
+        mutex_unlock(&nv_rs_uvm_lock);
         if (left)
             msleep(1);
     } while (left && ++tries < NV_RS_UVM_HMM_EVICT_TRIES);
-    mutex_unlock(&nv_rs_uvm_lock);
     if (left)
         pr_warn("nvidia_rs: UVM: HMM: GPU %x goes with %u device pages not moved back to system memory\n", gpu_id,
                 left);

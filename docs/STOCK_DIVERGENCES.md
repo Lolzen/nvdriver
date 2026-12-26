@@ -1288,9 +1288,10 @@ Existing entries keep their original numbers.
   (`rmmod` reports it in use), so a page an eviction left or such a copy still reads never reaches unloaded code; a CPU
   access to a page such a copy still reads fails with SIGBUS until the stop is confirmed, rather than faulting again.
 - **Why:** moving such a page makes the kernel invalidate its CPU mapping, and that invalidation waits until the GPU's
-  TLB invalidate is confirmed or its DMA is confirmed stopped (`nv_rs_uvm_hmm_invalidate`). The eviction holds
-  `nv_rs_uvm_lock`, and at GPU removal the RM API node lock, which that confirmation (`nv_rs_uvm_hmm_gpu_quiesced`)
-  needs. Stock has no such page: it unmaps under its own locks and never keeps a translation it could not retire.
+  TLB invalidate is confirmed or its DMA is confirmed stopped (`nv_rs_uvm_hmm_invalidate`). Each try of the eviction
+  holds `nv_rs_uvm_lock` (not the wait between two), and at GPU removal the RM API node lock is held throughout, which
+  that confirmation (`nv_rs_uvm_hmm_gpu_quiesced`) needs. Stock has no such page: it unmaps under its own locks and
+  never keeps a translation it could not retire.
 - **Stock's likely reason:** the data of a device page exists only in that GPU's memory.
 - **Suspect it when:** after a GPU fault or a TLB invalidate failure with HMM migration on (`uvm_hmm_migration=1`), a
   process reads zeros where its data was, or the log has "device pages could not go back to system memory" or "goes
@@ -1315,12 +1316,13 @@ Existing entries keep their original numbers.
   is confirmed the GPU holds no translation to a pageable page. A CPU invalidation in that time goes on trying while the
   GPU is reachable. What differs: an invalidate the GPU does not confirm while still reachable is tried again, 1 ms
   apart, for about one second in all, each try's own wait for the GPU included, the last one possibly ending after it
-  (`NV_RS_UVM_HMM_END_MS`), by the end's unmap, which holds the RM API node lock and `nv_rs_uvm_lock` meanwhile, and by
-  each callback. Then the callback returns, and the pages stay referenced and DMA-mapped (held) until the GPU's DMA stop
-  is confirmed, or for good. Such a GPU, and one whose hardware is gone, may still write through a translation it
-  cached: into a page the CPU write-protected, or after `fork()` into the copy-on-write page the other process keeps.
-  The log has "GPU ... ends with mappings whose TLB invalidate was not confirmed" or "HMM invalidate: GPU ... is
-  ending".
+  (`NV_RS_UVM_HMM_END_MS`), by the end's unmap and by each callback. The unmap holds the RM API node lock meanwhile,
+  which keeps every path that could map a page on the GPU or migrate one to it out, so RM API calls of all GPUs wait
+  that long; it holds `nv_rs_uvm_lock` in each try but not between two, so UVM ioctls that need no RM API call go on.
+  Then the callback returns, and the pages stay referenced and DMA-mapped (held) until the GPU's DMA stop is confirmed,
+  or for good. Such a GPU, and one whose hardware is gone, may still write through a translation it cached: into a page
+  the CPU write-protected, or after `fork()` into the copy-on-write page the other process keeps. The log has "GPU ...
+  ends with mappings whose TLB invalidate was not confirmed" or "HMM invalidate: GPU ... is ending".
 - **Why:** the end waits for `nv_rs_uvm_lock` in `nv_rs_uvm_hmm_gpu_unmap`, and a task holding that lock can reclaim
   into the callback; a callback that waited for the end without a limit could wait for itself. A GPU that answers
   confirms the first invalidate.
@@ -1463,21 +1465,26 @@ Existing entries keep their original numbers.
   was resolved for: a failed read every access, a failed write (a read-only mapping, say) only writes and atomics, while
   a read of the page waits for the write's cancel or the answer's expiry and is then decided on its own: until then each
   of its faults is deferred and replayed, for up to two error-free service passes when no write fault comes back, so a
-  timed read first touch behind a denied write takes that round trip. It also goes when a channel of its VA space is
-  released, together with the VA space's pages still queued or being resolved (so no answer outlives the faults it was
-  for or cancels another channel's fault after the page became pageable), with its VA space, with its GPU's pass once
-  the GPU's UVM kernel channel can no longer push, or after two service passes of its GPU without an error in which no
-  fault it covers looked it up (a read waiting on a failed write is deferred, not answered, and does not count;
-  `FAILED_IDLE_PASSES`: its faults were cancelled otherwise or did not come back, and a later one is resolved again); no
-  new page takes its slot, since the cancels of its faults depend on it. The precise cancel of a write that failed for a
-  write names writes and atomics only (`UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC`, as stock picks for a write fault
-  without an unserviced read). One GPU VA space holds at most a quarter of the 64 deferred pages
-  (`DEFERRED_PAGES_PER_VA_SPACE`): faults are admitted before the HMM pass checks them, and one fault source must not
-  take every slot from other VA spaces and GPUs. A VA space at that share makes room from its own mapped pages, a full
-  table from any mapped page; while all of the VA space's pages, or the whole table's, are queued, being resolved or
-  failed, a new page is not queued and its fault is replayed until an entry frees. A PTE retirement withdraws a page's
-  mapped answer, and the shutdown of a VA space's mm every answer of its trees, so the pass reads neither the page tree
-  nor the mm.
+  timed read first touch behind a denied write takes that round trip. It also goes when the last channel of its VA space
+  is released, together with the VA space's pages still queued or being resolved (no fault comes for them any more);
+  while the VA space has another channel they stay, since an entry does not say whose fault it was for, and a failed
+  answer is confirmed again, its page with a new retry, before it cancels a fault of that channel. It goes with its VA
+  space, with its GPU's pass once the GPU's UVM kernel channel can no longer push, or after two service passes of its
+  GPU without an error in which no fault it covers looked it up (a read waiting on a failed write is deferred, not
+  answered, and does not count; `FAILED_IDLE_PASSES`: its faults were cancelled otherwise or did not come back, and a
+  later one is resolved again). A new page takes its slot only in a full table and only while the failure is not
+  confirmed (no cancel is under way then), from a VA space above its share (below) or, whatever its share, once two
+  passes of its GPU in a row ended with an error (`FAILED_STUCK_PASSES`: no cancel completes and no answer ages out
+  there, and the other GPUs need the slots). The precise cancel of a write that failed for a write names writes and
+  atomics only (`UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC`, as stock picks for a write fault without an unserviced
+  read). One GPU VA space may hold all of the 64 deferred pages while no other needs them, and keeps a quarter of a full
+  table (`DEFERRED_PAGES_PER_VA_SPACE`): faults are admitted before the HMM pass checks them, and one fault source must
+  not take every slot from other VA spaces and GPUs. In a full table a VA space at its share or above makes room from
+  its own mapped pages only; one below it takes any mapped page, else a page of a VA space above its share that is
+  queued (its fault comes back) or whose failure is not confirmed (`DeferredPages::slot_for`). Without such a page the
+  new one is not queued and its fault is replayed until an entry frees. A PTE retirement withdraws a page's mapped
+  answer, and the shutdown of a VA space's mm every answer of its trees, so the pass reads neither the page tree nor the
+  mm.
 - **Why:** the BAR0 window is the RM API node's; `nv_rs_uvm_lock` covers every UVM ioctl and ranks above the fault
   service mutex (stock takes its VA space lock after the ISR lock, uvm_gpu_replayable_faults.c:2069-2071), so the
   pass cannot wait for it and leaves the VA-space lookup to the HMM pass; one mutex keeps the instance table and the
@@ -1485,10 +1492,11 @@ Existing entries keep their original numbers.
 - **Stock's likely reason:** its bottom halves run per GPU on their own work items.
 - **Suspect it when:** one GPU's replayable faults are serviced late while another GPU's pass waits for a push; pageable
   faults stay deferred while UVM ioctls keep `nv_rs_uvm_lock` busy; a mode 3 fault outside HMM is cancelled one replay
-  late, or (its answer released with a channel, or dropped after its faults stopped coming) one HMM round later; a VA
-  space with many faulting pages has them served a quarter of the table at a time; RM API calls stall behind the fault
-  worker on a GPU whose USERD is in video memory, or while it cancels a confirmed HMM failure (then also that process's
-  `mmap_lock` writers), or such a GPU's faults, mode 3 too, wait while UVM ioctls keep `nv_rs_uvm_lock` busy.
+  late, or (its answer unconfirmed after a channel was released, or dropped after its faults stopped coming or for
+  another VA space's page) one HMM round later; a VA space with many faulting pages has them served a quarter of the
+  table at a time while others fill the rest; RM API calls stall behind the fault worker on a GPU whose USERD is in
+  video memory, or while it cancels a confirmed HMM failure (then also that process's `mmap_lock` writers), or such a
+  GPU's faults, mode 3 too, wait while UVM ioctls keep `nv_rs_uvm_lock` busy.
 - **Code:** `src/nvidia/kernel/uvm_r620.rs` (module doc, comment `stock divergence SD-175`; `poll`);
   `src/nvidia/kernel/uvm_node.rs` (`r620_hmm_fault`, `r620_hmm_cancelled`, `r620_hmm_pass_ended`,
   `r620_hmm_channel_released`, `forget_hmm_pages_of`, `nv_rs_uvm_hmm_next`, `nv_rs_uvm_hmm_unmapped`,
