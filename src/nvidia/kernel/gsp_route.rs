@@ -143,29 +143,25 @@ fn post_os_file_data(
 
 /// The CPU-RM half of `_kgspRpcRCTriggered` for each queued RC, oldest first ([`objs::rc_triggered`]): the channel's
 /// error notifier (615.71.09+), its clients (`krcErrorNotifyClients`), then the subdevices. Each record is completed
-/// in one go, as stock handles it when it arrives: notifier memory busy with an overlapping DMA unmap is waited for
-/// (`memory_os::wait_out_unmaps`), and a stop is traced (the record names no channel nvidia_rs holds, or a
-/// notifier could not be written). Records stay in order: a later RC of the same channel must not be overwritten by an
-/// earlier one. What an unmap that hung kept from being written goes first ([`objs::write_late_errors`]). An
-/// `ECC_NOTIFIER_WRITE_ACK` GSP-RM asked for between records is sent as soon as the ones before the request are
-/// handled, before the next record, whose notifier may have to wait for an unmap. The caller prints the GPU's Xid lines
-/// after this, as stock writes the notifier before the Xid is reported.
+/// in one go, as stock handles it when it arrives, and a stop is traced (the record names no channel nvidia_rs holds,
+/// or a notifier could not be written). Records stay in order: a later RC of the same channel must not be overwritten
+/// by an earlier one. An `ECC_NOTIFIER_WRITE_ACK` GSP-RM asked for between records is sent once the ones before the
+/// request are handled. The caller prints the GPU's Xid lines after this, as stock writes the notifier before the Xid
+/// is reported.
 fn write_rc_notifiers<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
     g: &mut Ga10xGpu,
     gpu: u32,
     classes: &nv_rs_core::rmapi::gpu::GpuClasses<N, A>,
 ) {
-    let wake_ctxdma = |g: &Ga10xGpu, client: u32, err_ctxdma: u32, err_ctxdma_id: u64| {
-        notify_error_notifier_listeners(g, gpu, classes, client, err_ctxdma, err_ctxdma_id)
-    };
-    let wake_channel =
-        |g: &Ga10xGpu, client: u32, channel: u32| notify_channel_error_events(g, gpu, classes, client, channel);
-    g.flush_new_ecc_acks();
-    objs::write_late_errors(g, wake_ctxdma, wake_channel);
     while let Some(mut rc) = g.peek_rc_notify() {
-        // what the records before this one completed (a failed send is not tried again in this pass)
-        g.flush_new_ecc_acks();
-        let outcome = objs::rc_triggered(g, &mut rc, wake_ctxdma, wake_channel);
+        let outcome = objs::rc_triggered(
+            g,
+            &mut rc,
+            |g, client, err_ctxdma, err_ctxdma_id| {
+                notify_error_notifier_listeners(g, gpu, classes, client, err_ctxdma, err_ctxdma_id)
+            },
+            |g, client, channel| notify_channel_error_events(g, gpu, classes, client, channel),
+        );
         g.pop_rc_notify();
         match outcome {
             objs::RcOutcome::NotifySubdevices => {
@@ -22788,22 +22784,6 @@ mod tests {
     #[test]
     fn ecc_acks_wait_for_the_rcs_before_their_request_only() {
         use crate::ga10x_gsp::RcNotify;
-        use core::ffi::c_void;
-        unsafe extern "C" {
-            fn nv_rs_test_kernel_write_status(status: u32);
-            fn nv_rs_test_on_unmap_wait(call: Option<unsafe extern "C" fn(*mut c_void)>, arg: *mut c_void);
-        }
-        /// The CMDQ pages written when each wait for an unmap started.
-        struct AtWait {
-            gsp: *const crate::ga10x_gsp::Ga10xGsp,
-            written: std::vec::Vec<u32>,
-        }
-        unsafe extern "C" fn note(arg: *mut c_void) {
-            // SAFETY: `arg` is the `AtWait` of the pass below, alive while the fixture calls this.
-            let at = unsafe { &mut *arg.cast::<AtWait>() };
-            // SAFETY: the transport of that pass; the thread that uses it is in the fixture's wait.
-            at.written.push(unsafe { (*at.gsp).test_cmdq_writes() });
-        }
         let gpu = 1u32;
         let node = Node::new();
         let rc = RcNotify {
@@ -22814,27 +22794,15 @@ mod tests {
             ..RcNotify::default()
         };
         crate::ga10x_gsp::with_test_rm_replies(&[], |gsp| {
-            let pass = |gsp: &mut crate::ga10x_gsp::Ga10xGsp, write_status: u32| {
+            let pass = |gsp: &mut crate::ga10x_gsp::Ga10xGsp| {
                 let before = gsp.test_cmdq_writes();
-                let mut at = AtWait { gsp, written: std::vec::Vec::new() };
-                // SAFETY: fixture switches; `at` outlives the pass, and the call is taken back after it.
-                unsafe {
-                    nv_rs_test_kernel_write_status(write_status);
-                    nv_rs_test_on_unmap_wait(Some(note), core::ptr::addr_of_mut!(at).cast());
-                }
                 ga10x::with_test_control_gpu(gpu, gsp, || {
                     let g = ga10x::get(gpu).unwrap();
                     g.test_report_engine(1);
                     g.objs.test_add_backed_chan(0, 0xc1d0_0001, 7);
                     write_rc_notifiers(g, gpu, &node.classes);
                 });
-                // SAFETY: as above.
-                unsafe {
-                    nv_rs_test_kernel_write_status(0);
-                    nv_rs_test_on_unmap_wait(None, core::ptr::null_mut());
-                }
-                at.written.iter_mut().for_each(|written| *written -= before);
-                (gsp.test_cmdq_writes() - before, at.written)
+                gsp.test_cmdq_writes() - before
             };
             // no RC before them: sent without an event pass
             let before = gsp.test_cmdq_writes();
@@ -22852,11 +22820,8 @@ mod tests {
             let before = gsp.test_cmdq_writes();
             gsp.flush_async();
             assert_eq!(gsp.test_cmdq_writes(), before);
-            // the channel's notifier memory is busy for a while: the write waits for it, with the request before its
-            // record acked, and in the end every request is
-            let (acks, at_wait) = pass(gsp, ST_BUSY_RETRY);
-            assert_eq!(acks, 3);
-            assert!(!at_wait.is_empty() && at_wait.iter().all(|&acks| acks == 1), "{at_wait:?}");
+            // the pass handles both records, so every request is acked
+            assert_eq!(pass(gsp), 3);
             assert!(!gsp.has_rc_notify() && !gsp.ecc_ack_owed());
 
             // a new channel takes the ChID: its records go, the acks wait for the ones before them or are owed

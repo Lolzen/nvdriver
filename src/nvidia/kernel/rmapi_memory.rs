@@ -199,38 +199,22 @@ unsafe extern "C" {
     fn nv_rs_rmapi_os_pages_wc(pages: *mut c_void, count: u64) -> bool;
     fn nv_rs_rmapi_os_pages_wb(pages: *mut c_void, count: u64) -> bool;
     fn nv_rs_rmapi_file_post(owner: u64);
-    fn nv_rs_rmapi_os_wait_pending_unmap(token: OsToken, offset: u64, length: u64) -> bool;
+    fn nv_rs_rmapi_os_sleep_us(microseconds: u32);
 }
 
-/// Makes `access`, a kernel write to `len` bytes at `offset` of `pages` that answers `BUSY_RETRY` before it touched any
-/// byte while an overlapping DMA unmap copies data back into them, and makes it again after each such unmap has ended
-/// (`nv_rs_rmapi_os_wait_pending_unmap`): stock's CPU-RM accesses memory it has mapped and never finds it busy.
-/// `BUSY_RETRY`: an unmap that hangs, waited for up to `NV_RS_UNMAP_COPY_WAIT` (rmapi_node.c) from its start; nothing
-/// is written, since that unmap would undo it. Process context; the wait needs none of the caller's locks to end.
-pub(crate) fn wait_out_unmaps(pages: OsToken, offset: u64, len: usize, mut access: impl FnMut() -> u32) -> u32 {
-    loop {
-        let st = access();
-        // SAFETY: takes the allocation lock and sleeps on a wait queue; the callers are in process context, without
-        // that lock.
-        if st != status::BUSY_RETRY.0 || !unsafe { nv_rs_rmapi_os_wait_pending_unmap(pages, offset, len as u64) } {
-            return st;
-        }
-    }
-}
+const CMPXCHG_BUSY_MAX_RETRIES: u32 = 20;
 
-/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) sysmem write; an overlapping DMA unmap is waited out
-/// ([`wait_out_unmaps`]). Safe to call without `nv_rs_rmapi_lock` (e.g. lock-decoupled `0x00da` fast path).
+/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) sysmem write. It is made at once, and again after a DMA unmap in
+/// flight that copies the device's data over it (`nv_rs_rmapi_os_kernel_write`). Safe to call without
+/// `nv_rs_rmapi_lock` (e.g. lock-decoupled `0x00da` fast path).
 pub(crate) fn alloc_locked_kernel_write(
     gpu: u32,
     pages: OsToken,
     offset: u64,
     bytes: &[u8],
 ) -> NvStatus {
-    // SAFETY: `nv_rs_rmapi_os_kernel_write` synchronizes via `nv_rs_rmapi_alloc_lock` and returns `BUSY_RETRY` only
-    // before writing any bytes, so making it again is idempotent; `bytes` outlives each call.
-    NvStatus(wait_out_unmaps(pages, offset, bytes.len(), || unsafe {
-        nv_rs_rmapi_os_kernel_write(gpu, pages, offset, bytes.as_ptr(), bytes.len())
-    }))
+    // SAFETY: `nv_rs_rmapi_os_kernel_write` synchronizes via `nv_rs_rmapi_alloc_lock`, and `bytes` outlives the call.
+    NvStatus(unsafe { nv_rs_rmapi_os_kernel_write(gpu, pages, offset, bytes.as_ptr(), bytes.len()) })
 }
 
 /// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) sysmem read; does not require `nv_rs_rmapi_lock`.
@@ -245,8 +229,8 @@ pub(crate) fn alloc_locked_kernel_read(
     })
 }
 
-/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) 64-bit atomic compare-and-swap; an overlapping DMA unmap is
-/// waited out ([`wait_out_unmaps`]). Safe to call without `nv_rs_rmapi_lock`.
+/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) 64-bit atomic compare-and-swap with
+/// bounded `BUSY_RETRY` backoff. Safe to call without `nv_rs_rmapi_lock`.
 pub(crate) fn alloc_locked_cmpxchg_u64(
     gpu: u32,
     pages: OsToken,
@@ -254,17 +238,26 @@ pub(crate) fn alloc_locked_cmpxchg_u64(
     expected: u64,
     desired: u64,
 ) -> Result<u64, NvStatus> {
-    let mut prev = 0u64;
-    // SAFETY: `prev` is a live local; C bridge synchronizes via `nv_rs_rmapi_alloc_lock`, and a busy answer comes
-    // before the exchange.
-    let st = NvStatus(wait_out_unmaps(pages, offset, 8, || unsafe {
-        nv_rs_rmapi_os_kernel_cmpxchg_u64(gpu, pages, offset, expected, desired, &mut prev)
-    }));
-    if st == status::OK { Ok(prev) } else { Err(st) }
+    let mut attempt = 0u32;
+    loop {
+        let mut prev = 0u64;
+        // SAFETY: `prev` is a live local; C bridge synchronizes via `nv_rs_rmapi_alloc_lock`.
+        let st = NvStatus(unsafe {
+            nv_rs_rmapi_os_kernel_cmpxchg_u64(gpu, pages, offset, expected, desired, &mut prev)
+        });
+        if st == status::OK {
+            return Ok(prev);
+        }
+        if st != status::BUSY_RETRY || attempt >= CMPXCHG_BUSY_MAX_RETRIES {
+            return Err(st);
+        }
+        attempt += 1;
+        unsafe { nv_rs_rmapi_os_sleep_us(50) };
+    }
 }
 
-/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) 32-bit atomic compare-and-swap; an overlapping DMA unmap is
-/// waited out ([`wait_out_unmaps`]). Safe to call without `nv_rs_rmapi_lock`.
+/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) 32-bit atomic compare-and-swap with
+/// bounded `BUSY_RETRY` backoff. Safe to call without `nv_rs_rmapi_lock`.
 pub(crate) fn alloc_locked_cmpxchg_u32(
     gpu: u32,
     pages: OsToken,
@@ -272,13 +265,22 @@ pub(crate) fn alloc_locked_cmpxchg_u32(
     expected: u32,
     desired: u32,
 ) -> Result<u32, NvStatus> {
-    let mut prev = 0u32;
-    // SAFETY: `prev` is a live local; C bridge synchronizes via `nv_rs_rmapi_alloc_lock`, and a busy answer comes
-    // before the exchange.
-    let st = NvStatus(wait_out_unmaps(pages, offset, 4, || unsafe {
-        nv_rs_rmapi_os_kernel_cmpxchg_u32(gpu, pages, offset, expected, desired, &mut prev)
-    }));
-    if st == status::OK { Ok(prev) } else { Err(st) }
+    let mut attempt = 0u32;
+    loop {
+        let mut prev = 0u32;
+        // SAFETY: `prev` is a live local; C bridge synchronizes via `nv_rs_rmapi_alloc_lock`.
+        let st = NvStatus(unsafe {
+            nv_rs_rmapi_os_kernel_cmpxchg_u32(gpu, pages, offset, expected, desired, &mut prev)
+        });
+        if st == status::OK {
+            return Ok(prev);
+        }
+        if st != status::BUSY_RETRY || attempt >= CMPXCHG_BUSY_MAX_RETRIES {
+            return Err(st);
+        }
+        attempt += 1;
+        unsafe { nv_rs_rmapi_os_sleep_us(50) };
+    }
 }
 
 /// Releases one atomic-CAS pin acquired via `KernelOs::pin_atomic_backing`.
@@ -970,9 +972,6 @@ impl OsMemory for KernelOs {
         }
     }
     fn unmap_register(&mut self, _: u32, _: u64) {}
-    fn kernel_write_retries_busy(&self) -> bool {
-        true
-    }
     fn kernel_write(&mut self, gpu: u32, pages: OsToken, offset: u64, bytes: &[u8]) -> NvStatus {
         alloc_locked_kernel_write(gpu, pages, offset, bytes)
     }

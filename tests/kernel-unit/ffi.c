@@ -397,7 +397,6 @@ u32 nv_rs_test_last_xid_line(uint8_t *out, u32 len)
 }
 /* An error-notifier write answers what the test set. */
 static u32 kernel_write_status;
-static bool kernel_write_unmap_ended;
 void nv_rs_test_kernel_write_status(u32 status) { kernel_write_status = status; }
 /* While the log is on, the writes into the memory of client allocations: `token << 32 | offset` and the bytes. */
 static bool kernel_write_log_on;
@@ -461,38 +460,7 @@ u32 nv_rs_rmapi_os_kernel_write(u32, u64 token, u64 offset, const uint8_t *bytes
         kernel_write_at[kernel_write_count] = token << 32 | offset;
         memcpy(kernel_write_bytes[kernel_write_count++], bytes, length);
     }
-    if (kernel_write_unmap_ended) {
-        kernel_write_unmap_ended = false;
-        return 0;
-    }
     return kernel_write_status;
-}
-/* A wait for an overlapping DMA unmap (a write answered BUSY_RETRY), counted: the unmap ends, so the write made again
- * goes through, and the next one finds its memory busy again; or it hangs, and the write is given up. */
-static u32 kernel_write_waits;
-u32 nv_rs_test_kernel_write_waits(void)
-{
-    u32 waits = kernel_write_waits;
-
-    kernel_write_waits = 0;
-    return waits;
-}
-static void (*kernel_write_on_wait)(void *);
-static void *kernel_write_on_wait_arg;
-void nv_rs_test_on_unmap_wait(void (*call)(void *), void *arg)
-{
-    kernel_write_on_wait = call;
-    kernel_write_on_wait_arg = arg;
-}
-static bool kernel_write_unmap_hangs;
-void nv_rs_test_unmap_hangs(bool hangs) { kernel_write_unmap_hangs = hangs; }
-bool nv_rs_rmapi_os_wait_pending_unmap(u64, u64, u64)
-{
-    kernel_write_waits++;
-    if (kernel_write_on_wait)
-        kernel_write_on_wait(kernel_write_on_wait_arg);
-    kernel_write_unmap_ended = !kernel_write_unmap_hangs;
-    return kernel_write_unmap_ended;
 }
 static _Thread_local u32 test_pci_gpu_id = UINT32_MAX;
 void nv_rs_test_pci_gpu_id_set(u32 gpu_id) { test_pci_gpu_id = gpu_id; }
@@ -929,6 +897,7 @@ void nv_rs_rmapi_os_put_pid(u64 handle)
 }
 u32 nv_rs_rmapi_os_pid_ns_nr(u64 handle) { return (u32)handle; }
 long nv_rs_test_pid_refs(void) { return test_pid_refs; }
+void nv_rs_rmapi_os_sleep_us(u32) {}
 bool nv_rs_rmapi_userd_block_available(u32, u32, u64) { return false; }
 void nv_rs_uvm_fault_poll_start(void) {}
 void nv_rs_uvm_fault_poll_r620(bool on) { (void)on; }
