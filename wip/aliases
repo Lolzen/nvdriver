@@ -120,6 +120,7 @@ alias nvd18='sudo bash "$NVDIAG" 18 "$DISPLAY" "${XAUTHORITY:-$HOME/.Xauthority}
 # nvdriver (nur mit Replayable Faults geladen) oder Stock; unter Stock der Vergleichslauf -> nvrs-diag24-stock.tar.gz
 alias nvd24='sudo bash "$NVDIAG" 24'
 alias nvd26='sudo bash "$NVDIAG" 26'            # HMM H4 auf dem geladenen Modul; unter Stock der Vergleichslauf
+alias nvd26m='sudo bash "$NVDIAG" 26m'          # wie nvd26, nur unter Stock: MIT Migration (lädt nvidia-uvm kurz neu) -> nvrs-diag26-stock-mig
 alias nvd27='sudo bash "$NVDIAG" 27'            # HMM Schritt 3 auf dem geladenen Modul; unter Stock der Vergleichslauf
 alias nvd28='sudo bash "$NVDIAG" 28'            # v3-7a auf dem geladenen Modul (mit uvm_kchan/r620); unter Stock der Vergleichslauf
 alias nvd25='sudo bash "$NVDIAG" 25'            # nvdriver oder Stock: Heap-Lücke (615-2), Sekunden

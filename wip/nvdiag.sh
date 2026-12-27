@@ -797,6 +797,8 @@ case "$1" in
         MIG=$(cat /sys/module/nvidia_rs/parameters/uvm_hmm_migration 2>/dev/null || echo fehlt)
         [ "$MIG" = fehlt ] && { echo "nvidia_rs ohne Parameter uvm_hmm_migration: Build ohne HMM H4"; exit 1; }
         [ "$MIG" = Y ] || NV_SFX=-nomig
+    elif [ "$(cat /sys/module/nvidia_uvm/parameters/uvm_disable_sam_migration 2>/dev/null)" = N ]; then
+        NV_SFX=-stock-mig   # loaded by case 26m
     fi
     D=/home/gee/nvrs-diag26$NV_SFX; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
     nv_env "$D"
@@ -834,7 +836,30 @@ case "$1" in
     nv_pack "26$NV_SFX"
     cat "$D/rc.txt"; grep -E "^(OK|FAIL|INFO|RESULT)|^leave" "$D/hmm_migrate_check.txt"
     grep -E "^RESULT" "$D/hmm_check.txt"; cat "$D/summary.txt" | head -8
+    awk -F'[][]' '/nvdiag26 start/ {a=$2} /nvdiag26 hmm_check/ {printf "Dauer Migrationstest: %.2f s\n", $2 - a}' "$D/dmesg.txt"
     echo "fertig: /home/gee/nvrs-diag26$NV_SFX.tar.gz"
+    ;;
+
+26m)
+    # Case 26 under the stock driver with migration (alias nvd26m), the counterpart of nvt26. Stock keeps pageable memory
+    # in system memory by default (uvm_disable_sam_migration, uvm_va_space.c:50, read-only once loaded), so only
+    # nvidia-uvm is loaded again with it off, and with its default afterwards. No restart, the desktop stays: it does not
+    # use nvidia-uvm. A running CUDA program does; then nothing is changed. Archive nvrs-diag26-stock-mig.
+    nv_preflight any
+    [ "$NV_DRV" = stock ] || { echo "nur unter dem Stock-Treiber (geladen: $NV_DRV); unter nvdriver: nvt26"; exit 1; }
+    uvm_reload() { # uvm_reload [PARAMETER...]
+        if [ -d /sys/module/nvidia_uvm ] && ! timeout 30 rmmod nvidia_uvm; then
+            echo "nvidia-uvm ist in Benutzung oder lässt sich nicht entladen: CUDA-Programme beenden, dann nochmal"
+            return 1
+        fi
+        timeout 30 modprobe nvidia_uvm "$@" && timeout 30 nvidia-modprobe -u -c 0
+    }
+    trap 'uvm_reload' EXIT
+    uvm_reload uvm_disable_sam_migration=0 || { trap - EXIT; [ -d /sys/module/nvidia_uvm ] || modprobe nvidia_uvm; exit 1; }
+    if [ "$(cat /sys/module/nvidia_uvm/parameters/uvm_disable_sam_migration 2>/dev/null)" != N ]; then
+        echo "uvm_disable_sam_migration ist nicht aus"; exit 1
+    fi
+    bash "$0" 26
     ;;
 
 27)
