@@ -5640,7 +5640,7 @@ struct nv_rs_kms_device_slot {{
     bool in_use; bool has_ownership; bool conns_valid;
     u32 handle; u32 rm_device_id; u32 gpu_id; u32 mig_device;
     u32 num_disps; u32 num_heads; u32 num_conns;
-    bool handle_returned; u32 early_dpy_mask;
+    bool handle_returned; bool early_change; u32 early_dpy_mask;
     struct nv_rs_kms_device *kms_dev;
     struct nv_rs_kms_connector_info conns[NV_RS_KMS_MAX_CONNECTORS];
 }};
@@ -5828,6 +5828,8 @@ static void race_free_and_alloc(void) {{
     race_rc = nv_rs_modeset_alloc_device(race_file, &p);
     fail_copy_to_user = outer;
 }}
+/* An unplug, whose mask is empty, while an ALLOC_DEVICE copies its reply. */
+static void unplug_during_reply(void) {{ nv_rs_modeset_broadcast_hotplug_event(0x10U, 0U); }}
 /* Two hotplugs on the device's GPU while an ALLOC_DEVICE copies its reply. */
 static void hotplug_during_reply(void) {{
     nv_rs_modeset_broadcast_hotplug_event(0x10U, 4U);
@@ -6001,19 +6003,20 @@ int main(void) {{
         }}
 
         /* A hotplug before the reply has reached the client is queued with the reply, and not at all when the
-         * reply fails: no event names a handle that the client never got. */
-        for (r = 0; r < 2U; r++) {{
+         * reply fails: no event names a handle that the client never got. An unplug, whose mask is
+         * empty, is queued as well. */
+        for (r = 0; r < 3U; r++) {{
             memset(&f, 0, sizeof(f));
             f.next_handle = 1U;
             f.event_interest_mask = 1U;
             memset(buf, 0, sizeof(buf));
             strcpy(req->version_string, "620.73.04");
-            during_copy_to_user = hotplug_during_reply;
-            fail_copy_to_user = r != 0U;
-            assert(nv_rs_modeset_alloc_device(&f, &p) == (r ? -EFAULT : 0));
+            during_copy_to_user = r == 2U ? unplug_during_reply : hotplug_during_reply;
+            fail_copy_to_user = r == 1U;
+            assert(nv_rs_modeset_alloc_device(&f, &p) == (r == 1U ? -EFAULT : 0));
             fail_copy_to_user = 0;
-            assert(f.ev_tail == (r ? 0U : 1U));
-            assert(r || (f.events[0].device_handle == 1U && f.events[0].dpy_id == 12U));
+            assert(f.ev_tail == (r == 1U ? 0U : 1U));
+            assert(r == 1U || (f.events[0].device_handle == 1U && f.events[0].dpy_id == (r ? 0U : 12U)));
         }}
     }}
 
