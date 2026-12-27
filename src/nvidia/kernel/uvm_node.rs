@@ -5294,9 +5294,10 @@ impl KernelUvmBackend {
 /// The PTE kind word of an external mapping of `backing` on the GPU `tree_gpu`, as `map_external` writes it, or the
 /// status that refuses the mapping; [`Backend::external_alloc_access`] runs the same checks before a replacement
 /// removes the mapping already there.
-/// - a peer maps with UVM's default PITCH kind, whatever the object recorded (stock divergence SD-52), and refuses
-///   memory its owner keeps compressed in raw mode (`ga10x_raw_compr`, stock divergence SD-109): the owner's PITCH
-///   BAR1 window or a peer aperture would not see it compressed;
+/// - a peer maps with UVM's default PITCH kind, whatever the object recorded (stock divergence SD-52), after the
+///   `EnabledNoPlc` check stock makes on every mapping (an uncompressed kind is refused with `INVALID_ARGUMENT`), and
+///   refuses memory its owner keeps compressed in raw mode (`ga10x_raw_compr`, stock divergence SD-109): the owner's
+///   PITCH BAR1 window or a peer aperture would not see it compressed;
 /// - otherwise the recorded kind (or `GENERIC_16BX2` for `format_type` 1), turned into the PLC-disabled compressible
 ///   kind for `EnabledNoPlc` (`nvGpuOpsGetPteKind`, which CUDA asks for on compressible memory), and with
 ///   comptagline 1 in raw mode (`nvGpuOpsGetExternalAllocPtes`) at a `base` on a compression page, which it must be.
@@ -5309,6 +5310,8 @@ fn external_kind(
     let is_video = backing.is_video;
     let is_peer_vram = is_video && tree_gpu != 0 && backing.gpu != tree_gpu;
     if is_peer_vram {
+        // `nvGpuOpsGetPteKind` runs on a peer's mapping too, on the kind the memory has for the mapping GPU
+        mmu_v2::external_compression_kind(u64::from(backing.pte_kind_on(tree_gpu)), attributes.compression_type)?;
         #[cfg(not(nv_rs_edu_guest))]
         if crate::gsp_route::raw_compr_kind(backing.gpu, backing.pte_kind_on(backing.gpu)) {
             return Err(status::NOT_SUPPORTED);
@@ -10218,7 +10221,7 @@ mod tests {
 
     /// `external_kind`, which the replacement preflight (`external_alloc_access`) and `map_external` share: on a GPU
     /// without raw-mode compression, `EnabledNoPlc` turns a compressible kind into 0x09 and refuses an uncompressed
-    /// one before any mapping is removed; a peer takes PITCH. With raw mode on the owner, its own mappings carry
+    /// one before any mapping is removed, also for a peer, which otherwise takes PITCH. With raw mode on the owner, its own mappings carry
     /// comptagline 1 and a peer is refused whatever kind the peer would have used.
     #[test]
     fn external_kind_is_checked_before_a_replacement_and_refuses_a_raw_compressed_peer() {
@@ -10239,6 +10242,9 @@ mod tests {
         assert_eq!(external_kind(&plain, 7, 0x20_0000, &attrs(1)), Err(status::INVALID_ARGUMENT));
         assert_eq!(external_kind(&plain, 7, 0x20_0000, &attrs(0)), Ok(0x06));
         assert_eq!(external_kind(&compressible, 8, 0x20_0000, &attrs(1)), Ok(mmu_v2::PTE_KIND_PITCH));
+        // a peer gets the same EnabledNoPlc check: stock's nvGpuOpsGetPteKind refuses an uncompressed kind
+        assert_eq!(external_kind(&plain, 8, 0x20_0000, &attrs(1)), Err(status::INVALID_ARGUMENT));
+        assert_eq!(external_kind(&plain, 8, 0x20_0000, &attrs(0)), Ok(mmu_v2::PTE_KIND_PITCH));
         crate::ga10x_gsp::with_test_enodev_transport(false, |gsp| {
             crate::ga10x::with_test_control_gpu(1, gsp, || {
                 let g = crate::ga10x::get(1).unwrap();
@@ -10254,6 +10260,7 @@ mod tests {
                 let raw_plain = rmapi_node::ExternalMemory::test_video(1, 0x06);
                 assert_eq!(external_kind(&raw_plain, 1, 0x20_1000, &attrs(0)), Ok(0x06));
                 assert_eq!(external_kind(&raw_plain, 2, 0x20_0000, &attrs(0)), Ok(mmu_v2::PTE_KIND_PITCH));
+                assert_eq!(external_kind(&raw_plain, 2, 0x20_0000, &attrs(1)), Err(status::INVALID_ARGUMENT));
                 g.raw_compr.usable = false;
             });
         });
