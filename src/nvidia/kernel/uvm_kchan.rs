@@ -250,6 +250,19 @@ pub(crate) fn ready_gpu(gpu_id: u32) -> bool {
     port_of(gpu_id).is_some_and(|p| p.ready.load(Ordering::Acquire))
 }
 
+/// Before a system sleep: the channel of `gpu_id` takes no push from here on, once one under way has ended. Returns
+/// whether it took any. Until [`wake`] a copy out of video memory fails instead of reading what the sleep left there.
+pub(crate) fn sleep(gpu_id: u32) -> bool {
+    Producer::lock_gpu(gpu_id).is_some_and(|p| p.port.ready.swap(false, Ordering::AcqRel))
+}
+
+/// The channel of `gpu_id` that [`sleep`] stopped takes pushes again.
+pub(crate) fn wake(gpu_id: u32) {
+    if let Some(p) = Producer::lock_gpu(gpu_id) {
+        p.port.ready.store(true, Ordering::Release);
+    }
+}
+
 /// Whether the channel of `gpu_id` has its USERD in video memory: its GP_PUT goes through the GPU's BAR0 window, so
 /// each push needs the GPU's memory and with it the RM API node lock ([`push_on`]). False without a port.
 pub(crate) fn userd_in_video(gpu_id: u32) -> bool {
@@ -480,7 +493,12 @@ mod tests {
         let again = claim_port(gpu_id).expect("the same port");
         assert!(ptr::eq(port, again.port));
         drop(again);
-        assert!(port_of(gpu_id).is_some_and(|p| p.ready.load(Ordering::Acquire)));
+        assert!(ready_gpu(gpu_id));
+        assert!(sleep(gpu_id));
+        assert!(!ready_gpu(gpu_id));
+        assert!(!sleep(gpu_id), "a channel that takes no push is not woken");
+        wake(gpu_id);
+        assert!(ready_gpu(gpu_id));
         retire_port(gpu_id);
         assert!(port_of(gpu_id).is_none());
         assert!(Producer::lock_gpu(gpu_id).is_none());

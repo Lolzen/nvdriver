@@ -2146,7 +2146,8 @@ bool nv_rs_uvm_hmm_range_taken(u32 gpu_id, u64 va_space, u64 start, u64 end)
 
 /* GA10x end (ga10x.rs), right after the GPU's record left its slot: an HMM invalidation that got the record before
  * holds nv_rs_hmm_lock until it is done with it, so taking the lock once waits for it before the record is freed;
- * later ones find no GPU (their TLB invalidate fails, and their pages are held). */
+ * later ones find no GPU (their TLB invalidate fails, and their pages are held). The same before a system sleep saves
+ * the GPU, whose record nobody finds until it is back. */
 void nv_rs_uvm_gpu_unpublished(u32 gpu_id)
 {
     (void)gpu_id;
