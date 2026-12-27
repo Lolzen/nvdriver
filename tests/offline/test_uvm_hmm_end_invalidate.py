@@ -91,7 +91,17 @@ struct nv_rs_hmm_block {
     /* fixture: the range retired by the last pass, the passes (or unmaps) and the releases after a confirmation */
     u64 first, last;
     unsigned passes, released;
+    unsigned long cpu_resident[NV_RS_HMM_BLOCK_PAGES / 64];
 };
+/* the range whose CPU residency an invalidation dropped (HMM H4f-3b) */
+static const unsigned long *forgot_map;
+static u64 forgot_first, forgot_pages;
+static void bitmap_clear(unsigned long *map, unsigned int start, unsigned int len)
+{
+    forgot_map = map;
+    forgot_first = start;
+    forgot_pages = len;
+}
 struct nv_rs_uvm_handle {
     struct list_head link;
     struct list_head hmm_blocks;
@@ -205,6 +215,8 @@ static void invalidate(struct nv_rs_hmm_block *b, u64 start, u64 end)
     nv_rs_hmm_lock();
     nv_rs_uvm_hmm_invalidate((u64)(uintptr_t)b, start, end);
     nv_rs_hmm_unlock();
+    /* the pages it retired, and no others, are no longer known resident on the CPU */
+    assert(forgot_map == b->cpu_resident && forgot_first == b->first && forgot_pages == b->last - b->first + 1);
 }
 
 static struct nv_rs_hmm_block block_at(u32 gpu_id)
