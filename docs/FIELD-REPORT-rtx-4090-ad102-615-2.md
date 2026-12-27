@@ -7,8 +7,8 @@ points: CUDA in the desktop configuration, a monitor that goes away and comes ba
 - **Compute:** the parity suite passes with the installed 615.71.09 userspace, and all 28 digests equal stock.
 - **Desktop:** Stage 1 passes the 25 checks of the test suite: three monitors, OpenGL, Vulkan, video, DPMS, monitor
   power-off, CUDA beside the desktop, and the login screen.
-- **Channel fault:** a CUDA process that writes to an illegal address and the processes after it get the same answer
-  to each of 1162 ioctls as under stock, in the same order.
+- **Channel fault:** a CUDA process that writes to an illegal address, and the processes after it, make the same 1162
+  ioctls as under stock, with the same order, return codes and RM statuses. The other reply bytes were not compared.
 - **GSP-RM sleep:** GSP-RM saves itself, is unloaded and resumes with its objects (self-test, not a system suspend).
 - **HMM:** GPU faults on `malloc()` memory, migration to video memory and back, prefetch and advise all pass with
   correct data. They are slower than stock (below).
@@ -93,7 +93,9 @@ ga10x: sleep copy self-test: PASSED if 0 (wrong words after, words wrong before,
 ```
 
 Values are hexadecimal: 200 ms to unload, 280 ms to resume. The CUDA steps after it passed, again with every digest
-equal to stock. The GPU kept its power throughout, so this does not show a system suspend.
+equal to stock. The GPU kept its power throughout, so this does not show a system suspend. The result that counts is
+the second value: GSP-RM freed an object that was made before the save, so it had restored its objects. With 615 the
+static info (the first value) comes from the driver's own copy both times.
 
 ### 3. Stage 1 desktop
 
@@ -198,7 +200,7 @@ There is no stock run of this test.
 | `nvidia-smi -q`, Addressing Mode | HMM | None (HMM off by default) |
 | Gap between serviced HMM fault batches | driven by the interrupt | 2.0 ms (median) |
 
-None of them caused a visible failure.
+No workload failed because of them. Only the `FB_STATS_GET` probe itself reports a failure (`rc 2`, section 1).
 
 ## Not tested
 
