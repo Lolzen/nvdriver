@@ -97,18 +97,19 @@ struct Entry {
     /// [`State::Failed`]: a fault the failure covers found it unconfirmed (or it was just recorded): the driver is to
     /// confirm it ([`DeferredPages::next_denied`]).
     wanted: bool,
-    /// The page was resolved again once because a confirmation found its mapping allowing the access its failure was
-    /// resolved under, unchanged: a further failure under such a mapping is confirmed, so a page `hmm_range_fault` or
-    /// its DMA mapping keeps failing on is not resolved again for ever. A new entry starts without it, and so does the
-    /// first resolution under a mapping the process changed since ([`Entry::by_mapping`], [`Entry::unmapped`]) and an
-    /// entry that outlives a released channel ([`DeferredPages::channel_released`]).
+    /// The page was resolved again once because a confirmation found the process able to access it, as when its failure
+    /// was resolved: a further failure of such a page is confirmed, so one its DMA mapping or its PTE keeps failing for
+    /// is not resolved again for ever. A new entry starts without it, and so does the first resolution under a mapping
+    /// the process changed since ([`Entry::by_mapping`], [`Entry::unmapped`]) and an entry that outlives a released
+    /// channel ([`DeferredPages::channel_released`]).
     retried: bool,
-    /// [`State::Failed`]: the failure was resolved under a mapping that did not allow the access, or without the block
-    /// that reports the mapping's unmap ([`DeferredPages::failed_by_mapping`]). A confirmation that finds the access
-    /// allowed sees a mapping the process changed since, and the page is resolved again under it whatever
-    /// [`Entry::retried`] says: a retry spent under one mapping does not cancel a fault the current one allows. Such
-    /// rounds are bounded by the process's own mapping changes and by the block made once, each followed by a new
-    /// resolution; one that fails under a mapping allowing the access is bounded by `retried`.
+    /// [`State::Failed`]: the process could not access the page when it was resolved: its mapping did not allow the
+    /// access, `hmm_range_fault` failed (a page past the end of its file, say), or the block that reports the mapping's
+    /// unmap was missing ([`DeferredPages::failed_by_mapping`]). A confirmation makes the same checks again; when it
+    /// finds the page accessible, that changed since, with or without an unmap, and the page is resolved again whatever
+    /// [`Entry::retried`] says: a retry spent earlier does not cancel a fault that can be served now. Such rounds are
+    /// bounded by the process's own changes (to the mapping or the file) and by the block made once, each followed by a
+    /// new resolution; the failure of a page the process can access is bounded by `retried`.
     by_mapping: bool,
     /// The process unmapped the page's address since the driver took the page ([`DeferredPages::mapping_gone`]): a
     /// mapping a confirmation finds there now is not the one the last resolution looked at, even when both allow the
@@ -318,20 +319,20 @@ impl DeferredPages {
         Some((e.key, e.write))
     }
 
-    /// The driver's outcome for a page it took: mapped (`true`) or failed under a mapping that allowed the access
-    /// (`hmm_range_fault`, the DMA mapping or the PTE failed; [`Self::failed_by_mapping`] for a failure the mapping
-    /// caused). A page that went meanwhile ([`Self::forget_va_space`]) is not recorded again. A write fault that
-    /// arrived while a read was resolving queues the page again instead of marking it mapped (`write` is what was
-    /// resolved).
+    /// The driver's outcome for a page it took: mapped (`true`) or failed although the process could access it (the DMA
+    /// mapping or the PTE failed; [`Self::failed_by_mapping`] for a page the process could not access). A page that
+    /// went meanwhile ([`Self::forget_va_space`]) is not recorded again. A write fault that arrived while a read was
+    /// resolving queues the page again instead of marking it mapped (`write` is what was resolved).
     pub fn resolved(&mut self, key: PageKey, write: bool, mapped: bool) {
         self.record(key, write, mapped, false);
     }
 
-    /// [`Self::resolved`] for a page that failed because its mapping did not allow the access when the driver resolved
-    /// it: no VMA there, or one that does not allow it, or a VA range or no pageable access for the address
-    /// ([`Entry::by_mapping`]). Also for one whose block could not be made: nothing would report the mapping's unmap
-    /// ([`Self::mapping_gone`]), so the failure is not held against the mapping a confirmation finds. The confirmation
-    /// makes the block first: the page is then resolved again, or is confirmed for want of it.
+    /// [`Self::resolved`] for a page that failed because the process could not access it when the driver resolved it:
+    /// no VMA there, or one that does not allow the access, or `hmm_range_fault` failed (a page past the end of its
+    /// file), or a VA range or no pageable access for the address ([`Entry::by_mapping`]). Also for one whose block
+    /// could not be made: nothing would report the mapping's unmap ([`Self::mapping_gone`]), so the failure is not held
+    /// against the mapping a confirmation finds. The confirmation makes the block first: the page is then resolved
+    /// again, or is confirmed for want of it.
     pub fn failed_by_mapping(&mut self, key: PageKey, write: bool) {
         self.record(key, write, false, true);
     }
@@ -402,11 +403,11 @@ impl DeferredPages {
     }
 
     /// The driver checked the failed page `key` again under the locks its failure depends on, which it holds until
-    /// [`Self::disarm`]: `serviceable` when its mapping now allows the access it failed for. Such a page is queued and
-    /// resolved again: always when that mapping is not the one its failure was resolved under, which did not allow the
-    /// access ([`Entry::by_mapping`]) or was unmapped since ([`Entry::unmapped`]); once ([`Entry::retried`]) when it is
-    /// the same one. Any other is confirmed, and its faults are answered failed while the locks are held. Returns
-    /// whether the failure is confirmed.
+    /// [`Self::disarm`]: `serviceable` when the process can access it now as it failed to (the checks of the
+    /// resolution, `hmm_range_fault` included). Such a page is queued and resolved again: always when it could not when
+    /// the failure was resolved ([`Entry::by_mapping`]) or the mapping was unmapped since ([`Entry::unmapped`]); once
+    /// ([`Entry::retried`]) when nothing changed. Any other is confirmed, and its faults are answered failed while the
+    /// locks are held. Returns whether the failure is confirmed.
     pub fn recheck(&mut self, key: PageKey, serviceable: bool) -> bool {
         let Some(i) = self.find(&key) else {
             return false;
