@@ -96,6 +96,8 @@ static int m_registers, m_core_refusals;
 static bool m_slow_register;
 /* a whole CPU invalidation of the block runs during each copy */
 static bool m_invalidated;
+/* the invalidations under way ended since the last page was isolated */
+static bool m_settled;
 static pthread_mutex_t m_notifier_mutex = PTHREAD_MUTEX_INITIALIZER;
 /* the locks this thread holds: what another thread holds must not fail a check here */
 static __thread int m_rm_held, m_uvm_held, m_mmap_held;
@@ -223,7 +225,12 @@ static void nv_rs_uvm_hmm_prealloc(struct nv_rs_uvm_deferred *d)
 static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { (void)m; }
 static void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset) { (void)devmem; (void)offset; }
 static struct nv_rs_hmm_block m_block;
-static void nv_rs_hmm_notifier_settle(struct nv_rs_hmm_notifier *notifier) { (void)notifier; }
+static void nv_rs_hmm_notifier_settle(struct nv_rs_hmm_notifier *notifier)
+{
+    (void)notifier;
+    CHECK(!m_rm_held && !m_uvm_held, "waits for an invalidation under a lock");
+    m_settled = true;
+}
 static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, struct mm_struct *mm, u32 gpu_id,
                                                    u64 va_space, u64 addr, u64 vm_start, u64 vm_end)
 {
@@ -239,6 +246,8 @@ static int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, const struct n
                                    struct mm_struct *mm, u64 addr, const void *block)
 {
     (void)m; (void)devmem; (void)mm; (void)addr; (void)block;
+    CHECK(m_settled, "a page is isolated while an earlier invalidation is under way");
+    m_settled = false;
     return NV_RS_HMM_MIGRATE_COPY;
 }
 static u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem)
@@ -352,7 +361,7 @@ static void reset(const char *name)
     m_registers = m_core_refusals = 0;
     m_map_res = NV_RS_HMM_MAPPED;
     m_gone_at_stop = m_withdrawn_at_stop = m_refused_at_stop = 0;
-    m_slow_register = m_invalidated = false;
+    m_slow_register = m_invalidated = m_settled = false;
     m_live_gen = 7;
     m_rm_tries = m_copies = m_commits = m_maps = m_resident = m_released = m_kept = m_sleeps = m_stop_checks = 0;
     m_rm_held = m_uvm_held = m_mmap_held = 0;
