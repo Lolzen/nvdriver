@@ -472,9 +472,11 @@ Existing entries keep their original numbers.
   cache-coherent), which would undo the write; any other unmap leaves the memory as it is, and the write is made at
   once. The wait (`wait_out_unmaps`) ends with that call, or 100 ms after its start (`NV_RS_UNMAP_COPY_WAIT`) for all
   writes together, so an unmap that hangs does not hold up the other GPUs. Then the write is not made, since the unmap
-  would undo it whenever it ends: the kernel log says so, the notifier keeps its old value, and the record is handled to
-  its end all the same (the other channels of a TSG, the listeners, the subdevices). Every record is handled in one go,
-  in order, as in stock; the Xid lines follow the writes without a hold, and the work-submit token and
+  would undo it whenever it ends: the kernel log says so, and the record is handled to its end all the same (the other
+  channels of a TSG, the listeners, the subdevices). The value stays with its channel (`Chan::late_err`). The end of the
+  unmap schedules the event pass, which writes it and wakes the channel's listeners again (`write_late_errors`); a newer
+  error of the channel takes its place, and it goes with a channel that is freed first. Every record is handled in one
+  go, in order, as in stock; the Xid lines follow the writes without a hold, and the work-submit token and
   `SET_ERROR_NOTIFIER` writes, which share the writer, answer `BUSY_RETRY` only for an unmap that hangs. The other
   kernel writes and compare-and-swaps into client memory (`alloc_locked_kernel_write`,
   `alloc_locked_cmpxchg_u64`/`_u32`, used by the `0x00da` fast path and the GSP-RM semaphore and notifier releases) wait

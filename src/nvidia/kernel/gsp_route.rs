@@ -146,25 +146,26 @@ fn post_os_file_data(
 /// in one go, as stock handles it when it arrives: notifier memory busy with an overlapping DMA unmap is waited for
 /// (`memory_os::wait_out_unmaps`), and a stop is traced (the record names no channel nvidia_rs holds, or a
 /// notifier could not be written). Records stay in order: a later RC of the same channel must not be overwritten by an
-/// earlier one. An `ECC_NOTIFIER_WRITE_ACK` GSP-RM asked for between records is sent as soon as the ones before the
-/// request are handled, before the next record, whose notifier may have to wait for an unmap. The caller prints the
-/// GPU's Xid lines after this, as stock writes the notifier before the Xid is reported.
+/// earlier one. What an unmap that hung kept from being written goes first ([`objs::write_late_errors`]). An
+/// `ECC_NOTIFIER_WRITE_ACK` GSP-RM asked for between records is sent as soon as the ones before the request are
+/// handled, before the next record, whose notifier may have to wait for an unmap. The caller prints the GPU's Xid lines
+/// after this, as stock writes the notifier before the Xid is reported.
 fn write_rc_notifiers<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc>(
     g: &mut Ga10xGpu,
     gpu: u32,
     classes: &nv_rs_core::rmapi::gpu::GpuClasses<N, A>,
 ) {
+    let wake_ctxdma = |g: &Ga10xGpu, client: u32, err_ctxdma: u32, err_ctxdma_id: u64| {
+        notify_error_notifier_listeners(g, gpu, classes, client, err_ctxdma, err_ctxdma_id)
+    };
+    let wake_channel =
+        |g: &Ga10xGpu, client: u32, channel: u32| notify_channel_error_events(g, gpu, classes, client, channel);
+    g.flush_new_ecc_acks();
+    objs::write_late_errors(g, wake_ctxdma, wake_channel);
     while let Some(mut rc) = g.peek_rc_notify() {
         // what the records before this one completed (a failed send is not tried again in this pass)
         g.flush_new_ecc_acks();
-        let outcome = objs::rc_triggered(
-            g,
-            &mut rc,
-            |g, client, err_ctxdma, err_ctxdma_id| {
-                notify_error_notifier_listeners(g, gpu, classes, client, err_ctxdma, err_ctxdma_id)
-            },
-            |g, client, channel| notify_channel_error_events(g, gpu, classes, client, channel),
-        );
+        let outcome = objs::rc_triggered(g, &mut rc, wake_ctxdma, wake_channel);
         g.pop_rc_notify();
         match outcome {
             objs::RcOutcome::NotifySubdevices => {
