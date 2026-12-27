@@ -12959,6 +12959,22 @@ static long nv_rs_modeset_query_connector_dynamic_data(struct nv_rs_modeset_file
 	return 0;
 }
 
+/* nvGetDpyEvoFromDispEvo takes the first entry that intersects the
+ * supplied ID. Use that entry's own ID for the EDID. Hold f->lock. */
+static int nv_rs_modeset_dpy_index_locked(const struct nv_rs_kms_device_slot *dev,
+					 u32 disp_handle, u32 dpy_id)
+{
+	u32 i;
+
+	if (!dev || disp_handle < 1u || disp_handle > dev->num_disps)
+		return -EINVAL;
+	for (i = 0; i < dev->num_conns; i++) {
+		if (dev->conns[i].dpy_id & dpy_id)
+			return (int)i;
+	}
+	return -EINVAL;
+}
+
 static long nv_rs_modeset_query_dpy_static_data(struct nv_rs_modeset_file *f,
 						const struct nv_rs_kms_ioctl_params *p)
 {
@@ -12978,8 +12994,7 @@ static long nv_rs_modeset_query_dpy_static_data(struct nv_rs_modeset_file *f,
 	} reply = { 0 };
 	const bool since_615 = nv_rs_kms_client_since_615(f);
 	const u32 reply_len = since_615 ? 84u : 80u;
-	u32 i;
-	int rc;
+	int index, rc;
 
 	static_assert(sizeof(reply) == 84);
 	if (!p->address || p->size != 12u + reply_len)
@@ -12994,19 +13009,15 @@ static long nv_rs_modeset_query_dpy_static_data(struct nv_rs_modeset_file *f,
 
 	mutex_lock(&f->lock);
 	dev = nv_rs_modeset_find_device_locked(f, req[0]);
-	if (dev && req[1] >= 1u && req[1] <= dev->num_disps) {
-		for (i = 0; i < dev->num_conns; i++) {
-			const struct nv_rs_kms_connector_info *ci = &dev->conns[i];
+	index = nv_rs_modeset_dpy_index_locked(dev, req[1], req[2]);
+	if (index >= 0) {
+		const struct nv_rs_kms_connector_info *ci = &dev->conns[index];
 
-			if (ci->dpy_id == req[2]) {
-				reply.connector_handle = i + 1u;
-				reply.type = ci->display_type;
-				reply.mobile_internal = ci->internal;
-				reply.is_dp_mst = ci->is_dp_mst;
-				reply.head_mask = ci->possible_heads;
-				break;
-			}
-		}
+		reply.connector_handle = (u32)index + 1u;
+		reply.type = ci->display_type;
+		reply.mobile_internal = ci->internal;
+		reply.is_dp_mst = ci->is_dp_mst;
+		reply.head_mask = ci->possible_heads;
 	}
 	mutex_unlock(&f->lock);
 	if (!reply.connector_handle)
@@ -13015,22 +13026,6 @@ static long nv_rs_modeset_query_dpy_static_data(struct nv_rs_modeset_file *f,
 	if (copy_to_user((u8 __user *)(uintptr_t)p->address + 12u, &reply, reply_len))
 		return -EFAULT;
 	return 0;
-}
-
-/* nvGetDpyEvoFromDispEvo takes the first entry that intersects the
- * supplied ID. Use that entry's own ID for the EDID. Hold f->lock. */
-static int nv_rs_modeset_dpy_index_locked(const struct nv_rs_kms_device_slot *dev,
-					 u32 disp_handle, u32 dpy_id)
-{
-	u32 i;
-
-	if (!dev || disp_handle < 1u || disp_handle > dev->num_disps)
-		return -EINVAL;
-	for (i = 0; i < dev->num_conns; i++) {
-		if (dev->conns[i].dpy_id & dpy_id)
-			return (int)i;
-	}
-	return -EINVAL;
 }
 
 static long nv_rs_modeset_query_dpy_dynamic_data(struct nv_rs_modeset_file *f,

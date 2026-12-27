@@ -52,6 +52,12 @@ int main(void) {
     assert(!args.reply.internal && args.reply.mst && args.reply.heads == 2);
     args.dpy = 8;
     assert(nv_rs_modeset_query_dpy_static_data(&file, &params) == -EINVAL);
+    /* an ID of several displays: the first of them, as in stock's nvGetDpyEvoFromDispEvo */
+    args.dpy = 0xc;
+    assert(nv_rs_modeset_query_dpy_static_data(&file, &params) == 0 && args.reply.connector == 2);
+    file.device.conns[0].dpy_id = 8; file.device.conns[0].possible_heads = 1;
+    assert(nv_rs_modeset_query_dpy_static_data(&file, &params) == 0);
+    assert(args.reply.connector == 1 && args.reply.heads == 1);
 
     /* 615 appended isHDRCapable to the reply; 620 also finds the display without its dispHandle. */
     args.dpy = 4;
@@ -79,6 +85,7 @@ class StaticRoutingTests(unittest.TestCase):
         releases = '\n'.join(line for line in code.splitlines() if line.startswith('#define NV_RS_KMS_CLIENT_'))
         handlers = []
         for signature in ('static bool nv_rs_kms_client_since_615(', 'static u32 nv_rs_kms_client_disp(',
+                          'static int nv_rs_modeset_dpy_index_locked(',
                           'static long nv_rs_modeset_query_dpy_static_data('):
             start = code.index(signature)
             handlers.append(code[start:code.index('\n}', start) + 2])

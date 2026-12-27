@@ -922,7 +922,8 @@ fn cta_data_blocks(block: &[u8; 128]) -> impl Iterator<Item = CtaDataBlock<'_>> 
 }
 
 /// Whether the display's first HDMI vendor block says that it takes 30 bits per pixel (`DC_30bit`; 615.71.09
-/// `GetHDMISupportCap`, `nvkms-hdmi.c`).
+/// `GetHDMISupportCap`, `nvkms-hdmi.c`). Stock's parser drops a block that says it is longer than the collection by
+/// more than one byte (`parseCta861DataBlockInfo`, `nvt_edidext_861.c`).
 fn hdmi_deep_color_30(edid: &[u8]) -> bool {
     let (blocks, _) = edid.as_chunks::<128>();
     let Some((base, extensions)) = blocks.split_first() else {
@@ -934,7 +935,10 @@ fn hdmi_deep_color_30(edid: &[u8]) -> bool {
         .filter(|blk| blk[0] == 0x02 && edid_block_intact(blk))
         .flat_map(cta_data_blocks)
         .find(|block| block.tag == 3 && matches!(block.data, [0x03, 0x0c, 0x00, ..]))
-        .is_some_and(|block| block.data.get(5).is_some_and(|caps| caps & 0x10 != 0))
+        .is_some_and(|block| {
+            block.len <= block.data.len() + 1
+                && block.data.get(5).is_some_and(|caps| caps & 0x10 != 0)
+        })
 }
 
 /// The most bits per component of an RGB output that the display takes, of the depths 6, 8 and 10 (`rgb444.maxBpc` of
@@ -2669,6 +2673,12 @@ mod tests {
     #[test]
     fn the_display_limits_the_depth_as_in_stock() {
         let (plain, deep) = (hdmi_block(0), hdmi_block(0x10));
+        // the same block, said to be one byte and two bytes longer than the collection holds
+        let longer = |by: u8| {
+            let mut block = deep;
+            block[0] += by;
+            block
+        };
         for (dp, input, data, max) in [
             // DisplayPort: the depth in the EDID's input byte
             (true, 0x95, &[][..], 6),
@@ -2685,6 +2695,8 @@ mod tests {
             (false, 0xb2, &[], 8),
             (false, 0xb2, &plain, 8),
             (false, 0xa2, &deep, 10),
+            (false, 0xa2, &longer(1), 10),
+            (false, 0xa2, &longer(2), 8),
         ] {
             let edid = edid_with_input(input, data);
             assert_eq!(
