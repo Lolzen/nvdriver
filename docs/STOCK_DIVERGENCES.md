@@ -2359,9 +2359,10 @@ Existing entries keep their original numbers.
 - **Suspect it when**: a suspend fails or takes long with little free system memory, or a program computes wrong results
   after a sleep. A kernel of about 5 ms that the pause does interrupt never ends, with stock 580.196.07 neither.
 - **Code**: `kernel-open/nvidia/pci_driver.c` (`nv_rs_pm_saved`), `src/nvidia/kernel/ga10x_scrub/sleep_copy.rs`.
-- **Seen on hardware**: AD102 with the 615.71.09 GSP-RM, 2026-12-27, suspend to RAM for 20 s: a CUDA program with 8.9 GiB
-  of video memory, the same with `uvm_r620_faults=3` and `uvm_hmm_migration=1`, and (`2`) an X server with a GL program
-  beside it all went on with their data intact. The save takes 0.6 s and the restore 0.9 s. Hibernation was not run there.
+- **Seen on hardware**: AD102 with the 615.71.09 GSP-RM, 2026-12-27, suspend to RAM for 20 s: a CUDA program with
+  8.9 GiB of video memory, the same with `uvm_r620_faults=3` and `uvm_hmm_migration=1`, and (`2`) an X server with a GL
+  program beside it all went on with their data intact. The save takes 0.6 s and the restore 0.9 s. Hibernation was not
+  run there.
 - **Status**: Open.
 
 ### SD-311: Before FSP, GSP-RM that did not suspend is not saved
