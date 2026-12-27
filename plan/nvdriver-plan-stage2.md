@@ -377,11 +377,11 @@ Auf der Karte gemessen sind 1a9a3a41 (alles) und bd9125cc (Tempo der HMM-Faults)
 | 5 | noch keiner | `pr/uvm-hmm-preferred-unmap` | f5229f12 | H4f-3c-1 |
 | 5 | noch keiner | `pr/uvm-hmm-accessed-map` | f81ed672 | H4f-3c-2 (enthält 3a bis 3c-1) |
 | 6 | noch keiner (nach #2978) | `review/uvm-service-lost` | c7db633e | #2978 LL2 (SD-92) und #2994 |
-| 8 | noch keiner, kann geöffnet werden | `pr/gsp-sleep-615` (neu auf master, 3f38ecdd); in `staging` als `review/gsp-sleep-gmc` | 74cc91b5 | GSP-RM 615 sichert sich auf GA10x und AD10x (Selbsttest) |
+| 8 | #3594 (offen) | `pr/gsp-sleep-615` (neu auf master, 3f38ecdd); in `staging` als `review/gsp-sleep-gmc` | 74cc91b5 | GSP-RM 615 sichert sich auf GA10x und AD10x (Selbsttest) |
 | 9 | #3536 | `pr/nvkms-client-615` | 537e500a | Stage 2: 615- und 621-Clients, Display-Events für jedes Release |
 | 10 | noch keiner (nach #3536) | `pr/desktop-stage2-profiles` | a75fd5eb | Stage 2 in Installer und Reload für jedes Treiberprofil |
 | 11 | #3537 | `pr/drm-prime-after-removal` | 762af302 | #2020-10: PRIME-Export von Systemspeicher nach dem GPU-Removal |
-| 12 | noch keiner (nach 8) | `pr/s3-ad10x-615` (neu auf master, 5774c794), ohne den HMM-Teil; in `staging` als `s3-ad10x` | 4e6c6cc2 | S3 für AD10x mit 615 (`sleep_save_vram` 1 und 2), nur belegter Speicher |
+| 12 | noch keiner (nach #3594) | `pr/s3-ad10x-615` (neu auf master, 5774c794), ohne den HMM-Teil; in `staging` als `s3-ad10x` | 4e6c6cc2 | S3 für AD10x mit 615 (`sleep_save_vram` 1 und 2), nur belegter Speicher |
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase; wird getrennt geholt), `general/plan` (dieser Plan) und
 `pr/rc-busy-head-divergence` (durch #3151 überholt). Alle anderen `pr/*`-Branches sind schon in master.
