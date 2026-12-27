@@ -80,11 +80,11 @@ flowchart TD
 
 | PR | Inhalt | Stand |
 |---|---|---|
-| #2975 | #2071-2c: Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock`, aus HMMs Deferred-Tabelle unter eigenem Leaf-Mutex (`Lock::HmmDeferred`); Schreib-Cancel nur für Writes/Atomics (SD-175) | Head 18fb3844, Gate grün. CodeRabbit hat alle Threads geschlossen, sein neues Urteil steht aus (letztes: Änderungswunsch 6519120747). Offen: Änderungswunsch von JoshyDo (6514536578) |
-| #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | CodeRabbit APPROVED (6517847206) auf 8d387b39. Vier Befunde aus dem Cross-Family-Review vom 27.12. (6519145567), Fix d6df769e im Gate, Kernel-Unit-Tests grün. Offen: Änderungswünsche von JoshyDo (6514531051) und randomchaos7800-hub (6519145567). Auf RTX 3090 getestet: mit `uvm_hmm_migration=1` laufen die Kernel danach mit 0,05 ms statt 12 ms |
+| #2975 | #2071-2c: Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock`, aus HMMs Deferred-Tabelle unter eigenem Leaf-Mutex (`Lock::HmmDeferred`); Schreib-Cancel nur für Writes/Atomics (SD-175) | Head 18fb3844, Gate grün. CodeRabbit APPROVED (6519231361), keine offenen Threads. Offen: Änderungswunsch von JoshyDo (6514536578) |
+| #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | CodeRabbit APPROVED (6517847206) auf 8d387b39. Vier Befunde aus dem Cross-Family-Review vom 27.12. (6519145567) sind in d6df769e behoben (PR-Branch vorgespult, alle Prüfungen grün). Offen: Änderungswünsche von JoshyDo (6514531051) und randomchaos7800-hub (6519145567). Auf RTX 3090 getestet: mit `uvm_hmm_migration=1` laufen die Kernel danach mit 0,05 ms statt 12 ms |
 | #3150 | `pr/uvm-fault-take-owed`: #2714 BB2–BB4, beim Take durch Stock bleibt nichts geschuldet | CodeRabbit APPROVED (6518022870). Hardware-Hold von JoshyDo (Beleg E14) |
 | #3151 | `pr/rc-notifier-wait`: SD-32 geschlossen, RC-Notifier und Kernel-Zugriffe auf Client-Speicher warten ein überlappendes DMA-Unmap ab | CodeRabbit APPROVED (6516621013). Hardware-Hold von JoshyDo |
-| (PR nach #2975) | `pr/uvm-hmm-deferred-fairness`: Follow-up mit den Punkten aus 2.3 | fertig, mit den Fixes aus #2975 gemergt, Gate grün (b103a583); Kernel-Unit-Tests und QEMU grün auf 55f919fd |
+| (PR nach #2975) | `pr/uvm-hmm-deferred-fairness`: Follow-up mit den Punkten aus 2.3 | fertig, mit den Fixes aus #2975 gemergt, Gate grün (b103a583); dazu 062ea506, nur Doku (Hinweis aus CodeRabbits Review 6519230908 zu #2975) |
 | (PR nach #2978) | `pr/uvm-hmm-policy`: H4f-3a, Policy-Ioctls auf pageable Speicher (Abschnitt 3) | fertig, Gate grün (bf28a2db) |
 | (PR danach) | `pr/uvm-hmm-residency`: H4f-3b, Residenz eines GPU-Faults nach der Policy | baut auf 3a auf, Gate grün (c4c9f4dc) |
 | (PR danach) | `pr/uvm-hmm-preferred-unmap`: H4f-3c-1, eine bevorzugte GPU verliert beim Setzen ihre Systemspeicher-Mappings | baut auf 3b auf, Gate grün (f5229f12) |
@@ -202,7 +202,7 @@ flowchart LR
   - **Heap-Abstand:** Ob `total_mem` jetzt Stock entspricht, zeigt erst der nvsuite-FB-Probe. Zuletzt waren es
     414 MiB weniger als Stock, nach den Fixes erwartet: +0x30000.
   - **`FB_STATS_GET`** (`0x2080132f`): nur, wenn eine Anwendung es braucht.
-  - **Nie im 615-Modus geprüft:** Display-Instmem, GPU-Nice, MemoryMapper `0xfe`.
+  - Display-Instmem, GPU-Nice und MemoryMapper `0xfe` sind gegen die 615-Quellen geprüft (Abschnitt 9.4).
 
 ---
 
@@ -253,6 +253,7 @@ Alle Läufe auf einem **reinen master-Build**, jeweils mit Stock 615 als Verglei
 | E9 | Ende Phase 2 | **Spur A2**: Spiele-Benchmarks (Vulkan/Proton) | 615-5 | `ada_gaming_bench.py` |
 | E10 | Phase 3 | Stage 2: Desktop, Video, Entladen | Stage 2 | `nvt29`, nvsuite Stage 2 |
 | E15 | vor dem Merge von H4f-3b (3b ist nur offline aus OGKM abgeleitet) | Stock 615: `cudaMemAdvise` (`SetPreferredLocation`, `SetAccessedBy`, `SetReadMostly`) auf `malloc`-Speicher, mit und ohne folgendes Prefetch: UVM-Ioctl-Folge und Status ([O], nur Userspace-Capture) | H4f-3 | `tools/ioctl_capture/capture_stock.sh` |
+| E16 | wenn `review/gsp-sleep-gmc` in `staging` ist | 615 auf der 4090: `nvidia_rs` mit `gsp_sleep_selftest=1` laden, danach nvidia-smi und ein kurzer CUDA-Test | S3 (Abschnitt 9.4) | dmesg: `sleep self-test: PASSED if 1, 0` mit 1 und 0 |
 | E11 | zurückgestellt | cuda-gdb mit ioctl-Capture | Debugger-Recht | braucht CUDA-Toolkit |
 | E12 | **jetzt** (#2536, #2593, #2699 gemergt) | Live-Reload Stage 1 (Paar-Prüfung, Abbruch zwischen den Kopien, Rollback) | #2020-1/-3/-5/-6/-9 | `tools/reload_stage1.sh` |
 | E13 | **jetzt** (#2708, #2713, #2974 gemergt); nach #2975 nochmal mit `uvm_r620_faults=3` | R620-Faults unter Last: CUDA mit Managed Memory und HMM, dazu Desktop; danach GPU entladen. Im Log: kein `push timed out` (SD-173), kein `REGISTER … not answered` (SD-174). Mit 2c: pageable Faults auch während UVM-Ioctls bedient | Fault-Service ohne RM-API-Lock | nvdiag 12, `gsp_route_trace=1` |
@@ -351,23 +352,27 @@ die Arbeit weiter, bis #2975, #2978, #3150 und #3151 gemergt sind. Der Branch is
 
 ### 9.1 Inhalt
 
-Basis: upstream/master 3e9e9bd0 (27.12.2026). `staging` steht auf c9589fd2; Build-Gate, Kernel-Unit-Tests und
+Basis: upstream/master 3e9e9bd0 (27.12.2026). `staging` steht auf c7db633e; Build-Gate, Kernel-Unit-Tests und
 QEMU-Gäste waren dafür grün. Alle Branches unten liegen auf `origin`.
 
-Als Nächstes kommt `review/uvm-service-lost` (c7db633e) hinein, sobald seine Prüfungen grün sind: LL2, #2994 und die
-Review-Runde vom 27.12. zu #2978 (d6df769e).
+Als Nächstes kommt `review/gsp-sleep-gmc` (74cc91b5) hinein, sobald seine Prüfungen grün sind: der S3-Selbsttest für
+615, der Fix für `internalFlags` (`review/tsg-internal-flags-615`), der Doku-Nachtrag im Follow-up und der aktuelle master
+(31f3d745).
 
 | Reihenfolge | PR | Branch | Stand in `staging` | Inhalt |
 |---|---|---|---|---|
 | 1 | #2975 | `pr/uvm-r620-mode3-lock` | 18fb3844 | Mode 3 ohne `nv_rs_uvm_lock` |
-| 1 | noch keiner (nach #2975) | `pr/uvm-hmm-deferred-fairness` | b103a583 | Follow-up zu #2975 und #3047 |
+| 1 | noch keiner (nach #2975) | `pr/uvm-hmm-deferred-fairness` | b103a583 (062ea506 folgt) | Follow-up zu #2975 und #3047 |
 | 2 | #3150 | `pr/uvm-fault-take-owed` | fca099b2 | Take durch Stock, nichts geschuldet |
 | 3 | #3151 | `pr/rc-notifier-wait` | 985be474 | RC-Notifier wartet DMA-Unmap ab (SD-32) |
-| 4 | #2978 | `pr/uvm-hmm-migrate-gpu` | 8d387b39 | H4f-2 |
+| 4 | #2978 | `pr/uvm-hmm-migrate-gpu` | d6df769e | H4f-2 |
 | 5 | noch keiner (nach #2978) | `pr/uvm-hmm-policy` | bf28a2db | H4f-3a |
 | 5 | noch keiner | `pr/uvm-hmm-residency` | c4c9f4dc | H4f-3b |
 | 5 | noch keiner | `pr/uvm-hmm-preferred-unmap` | f5229f12 | H4f-3c-1 |
 | 5 | noch keiner | `pr/uvm-hmm-accessed-map` | f81ed672 | H4f-3c-2 (enthält 3a bis 3c-1) |
+| 6 | noch keiner (nach #2978) | `review/uvm-service-lost` | c7db633e | #2978 LL2 (SD-92) und #2994 |
+| folgt | noch keiner (eigener PR auf master möglich) | `review/tsg-internal-flags-615` | noch nicht | `internalFlags` der Kanalgruppe auch unter 615 löschen |
+| folgt | noch keiner | `review/gsp-sleep-gmc` | noch nicht | GSP-RM 615 sichert sich auf GA10x und AD10x (Selbsttest) |
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase; wird getrennt geholt), `general/plan` (dieser Plan) und
 `pr/rc-busy-head-divergence` (durch #3151 überholt). Alle anderen `pr/*`-Branches sind schon in master.
@@ -403,18 +408,27 @@ Dieselben Konflikte kommen beim Merge der PRs in master wieder; `staging` ist da
 
 | # | Punkt | Stand |
 |---|---|---|
-| 1 | #2978 LL2: nach einem Copy-Timeout allen Nutzern der GPU melden, dass ihr pageable Fault-Service Recovery braucht | fertig, in Prüfung auf `review/uvm-service-lost` (SD-92) |
+| 1 | #2978 LL2: nach einem Copy-Timeout allen Nutzern der GPU melden, dass ihr pageable Fault-Service Recovery braucht | fertig, in `staging` (SD-92) |
 | 2 | #2975 RR4 und RR6 gegen den heutigen Code prüfen | erledigt: RR4 verhält sich wie Stock, RR6 deckt der Anteil je VA-Space im Follow-up ab (SD-175) |
-| 3 | #2994: dieselbe Fehler-Identität nicht zweimal an RC geben | fertig, in Prüfung auf `review/uvm-service-lost` |
-| 4 | Suspend/S3: abgleichen, was die fremde Sleep-Serie (#2263, #2647, #2663, #2735, #2747, #2766, #2822) schon löst; den Rest per REA/OGKM | Abgleich fertig, Umsetzung offen (siehe unten) |
-| 5 | Compute 615-2: Display-Instmem, GPU-Nice und MemoryMapper `0xfe` im 615-Modus offline prüfen; `FB_STATS_GET` nur bei Bedarf | offen |
+| 3 | #2994: dieselbe Fehler-Identität nicht zweimal an RC geben | fertig, in `staging` |
+| 4 | Suspend/S3: abgleichen, was die fremde Sleep-Serie (#2263, #2647, #2663, #2735, #2747, #2766, #2822) schon löst; den Rest per REA/OGKM | Selbsttest für AD10x mit 615 fertig, in Prüfung auf `review/gsp-sleep-gmc`; der Rest braucht die Karte (siehe unten) |
+| 5 | Compute 615-2: Display-Instmem, GPU-Nice und MemoryMapper `0xfe` im 615-Modus offline prüfen; `FB_STATS_GET` nur bei Bedarf | erledigt, ein Fehler gefunden und behoben (siehe unten) |
 
 Zu 4: Die Sleep-Serie ist ganz in master. Sie sichert nur GB20x mit der 580-GSP-RM; Turing gibt es nur als
 Selbsttest (`gsp_sleep_selftest=1`), AD10x und die 615-GSP-RM sind ausgenommen. Stock 615 nutzt auf AD10x dieselben
 HALs wie Turing (`kgspBootstrap_TU102`, `kgspTeardown_TU102`, `kgspPrepareSuspendResumeData_TU102`), dazu
 `kgspExecuteScrubberIfNeeded_AD102` beim Aufwachen. `GspFwSRMeta` ist in 580 und 615 gleich, `GSP_ARGUMENTS_CACHED`
-nicht. Erster Schritt: den Selbsttest auf AD10x mit 615 erweitern. Offen bleibt danach der Verlust der Client-Objekte
-von nvidia-modeset und Xorg bei S3 mit laufendem Desktop (nvdiag 21 und 22).
+nicht. Der Selbsttest läuft jetzt auch auf GA10x und AD10x mit 615: GMCAPI `GSP_SUSPEND`, Booter Unload und Load mit
+`GspFwSRMeta`, dann `GSP_RESUME_DONE`. **Kartenlauf dazu:** `nvidia_rs` mit `gsp_sleep_selftest=1` laden; im Log muss
+`sleep self-test: PASSED if 1, 0` mit den Werten 1 und 0 stehen. Erst danach lohnt es sich, AD10x für echtes S3
+freizuschalten (`sleep_supported`). Davon hängt auch ab, ob die Client-Objekte von nvidia-modeset und Xorg S3 mit
+laufendem Desktop überstehen (nvdiag 21 und 22).
+
+Zu 5: MemoryMapper (`cl00fe.h`, `ctrl00fe.h`, `mem_mapper.c`) und Display-Instmem (`disp_inst_mem_0300.c`, `0x20800a49`)
+verhalten sich in 580 und 615 gleich. Die GPU-Nice-Kommandos (`ctrla06c.h`) sind identisch; `PREEMPT` geht in 615 nicht
+mehr über das Routing-Flag, sondern über einen eigenen Handler, der dasselbe Kommando an GSP-RM schickt. Dabei fiel auf:
+`NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS` hat in 615 28 Byte mit `internalFlags` an +24. nvdriver löschte das Feld nur
+in der 32-Byte-Form von 620, ein 615-Client konnte GSP-RM also eine Gruppen-ID vorgeben. Fix: 00e46ac7.
 
 Vor dem PR für H4f-3: Der REA-Abschnitt 15 in `reports/hmm-rea/README.md` muss aus den Branches heraus. AGENTS.md §3
 verbietet Handänderungen unter `reports/`, und das Review zu #2978 hat genau das beanstandet.
@@ -426,8 +440,26 @@ Abschnitt 5.
 
 | # | Punkt | Stand |
 |---|---|---|
-| 6 | OGKM-Vergleich 580 gegen 615: `nvkms-api.h`, `nvkms-kapi.h`, `nv-modeset-interface.h`; was von #1966 (620-Clients) wiederverwendbar ist | offen |
-| 7 | nvkms-ABI 615 als Profildaten (deckt Q4 ab) | offen |
+| 6 | OGKM-Vergleich 580 gegen 615: `nvkms-api.h`, `nvkms-kapi.h`, `nv-modeset-interface.h`; was von #1966 (620-Clients) wiederverwendbar ist | erledigt (siehe unten) |
+| 7 | nvkms-ABI 615 als Profildaten (deckt Q4 ab) | als Nächstes |
 | 8 | `nvidia_rs_modeset` und `nvidia_rs_drm` in der 615-Form | offen |
 | 9 | GPU-Removal bei nativem DRM neu aufsetzen (6 eigene Commits aus `pr/drm-removal`), mit #2020-2 und #2020-10 | offen |
 | 10 | Stage-2-Eintrag für Profile in `install_desktop_boot` und beim Reload | offen |
+
+Zu 6, Ergebnis des Vergleichs (580.178.04, 615.71.09, 620.70.06):
+
+- **Kommandonummern:** 615 und 620 sind identisch. Gegenüber 580 fehlen `CHECK_LUT_NOTIFIER` (13),
+  `EXPORT_VRR_SEMAPHORE_SURFACE` (56) und `VRR_SIGNAL_SEMAPHORE` (64); neu sind 63 und 64
+  (`(UN)REGISTER_VBLANK_INTR_CALLBACK`). Die Abbildung aus #1966 (`CMD_620_TO_580`) gilt also auch für 615.
+- **Lücke heute:** `nvidia_rs_modeset` erkennt nur `620.` als neue Form. Ein 615-Client wird wie 580 bedient, ab
+  Kommando 13 landet er beim falschen Handler (sein `FLIP` 14 ist bei 580 `IDLE_BASE_CHANNEL`).
+- **Eigene Strukturen von 615** (weder 580 noch 620): `ALLOC_DEVICE`-Antwort, alle Events (615 hat `dispHandle` noch,
+  620 nicht mehr, dazu die zwei Content-Protection-Events), Antwort auf `QUERY_DPY_DYNAMIC_DATA` (ohne `allmCapable`),
+  `VALIDATE_MODE(_INDEX)`, `SET_MODE` und `FLIP`. Größen und Offsets müssen aus dem 615-Header kompiliert werden.
+- **`nvkms-kapi.h`** spielt nur eine Rolle, wenn Stock-Module gemischt werden. `nvidia_rs_modeset` und `nvidia_rs_drm`
+  sprechen untereinander `nv_rs_kms_abi.h`.
+- **`nv-modeset-interface.h`:** `open_gpu` und `close_gpu` haben in 615 (und 620) einen dritten Parameter
+  `reset_aware`. Die Bridge für das Stock-nvidia-modeset kann das schon.
+- **Reihenfolge für 7 und 8:** erst die Version als Profil führen (580, 615, 620) statt als `abi_620`, dann die
+  Größen je Release aus den Headern erzeugen, dann `ALLOC_DEVICE`, `QUERY_DPY_DYNAMIC_DATA`, `VALIDATE_MODE_INDEX`
+  für 615, zuletzt Events, `SET_MODE` und `FLIP` (die fehlen auch für 620).
