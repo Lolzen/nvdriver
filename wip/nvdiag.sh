@@ -1539,6 +1539,68 @@ rest|tempo)
     echo "fertig: /home/gee/nvrs-diag40$NV_SFX.tar.gz"
     [ "$BAD" = 0 ]
     ;;
+41)
+    # Suspend to RAM with a CUDA program that goes on afterwards (sleep_survive_check.py): sleep_save_vram=1 on AD10x with
+    # GSP-RM 615. Without a desktop (nvts3 stops it). First the kernel's own rehearsal, if it has one
+    # (/sys/power/pm_test = devices): every device suspends and resumes, but the machine stays on. Only when the program
+    # survived that, 20 s of real suspend to RAM, where the GPU loses its power. After each a new CUDA program.
+    # Needs about 24 GiB of free system memory. Screen dark for 3 minutes: the resume hung, restart with the reset button.
+    nv_preflight
+    PARAM=/sys/module/nvidia_rs/parameters/sleep_save_vram
+    [ -w "$PARAM" ] || { echo "nvidia_rs ohne sleep_save_vram"; exit 1; }
+    command -v rtcwake >/dev/null || { echo "rtcwake fehlt (util-linux)"; exit 1; }
+    D=/home/gee/nvrs-diag41; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    nv_health before > "$D/health.txt"
+    dmesg -w > "$D/dmesg.txt" 2>&1 & DPID=$!
+    CHECK=$(nv_helper sleep_survive_check.py); BAD=0
+    schlaf() { # schlaf NAME COMMAND...: the program starts, COMMAND sleeps, the program checks its data
+        local name="$1" stop="$D/stop-$1" pid; shift
+        echo "nvdiag41 $name start" > /dev/kmsg
+        sudo -u gee timeout 400 python3 -I "$CHECK" "$stop" > "$D/programm-$name.txt" 2>&1 & pid=$!
+        for _ in $(seq 1 60); do grep -q '^READY\|^RESULT' "$D/programm-$name.txt" && break; sleep 0.5; done
+        grep -q '^READY' "$D/programm-$name.txt" || { echo "$name: Programm nicht bereit" >> "$D/rc.txt"; return 1; }
+        sleep 2; free -m > "$D/speicher-$name.txt"
+        echo "nvdiag41 $name suspend" > /dev/kmsg; sync
+        "$@" >> "$D/schlaf-$name.txt" 2>&1; echo "$name: Schlaf rc=$?" >> "$D/rc.txt"
+        echo "nvdiag41 $name resumed" > /dev/kmsg; sync
+        sleep 5; nv_health "nach $name" >> "$D/health.txt"
+        touch "$stop"; wait "$pid"; echo "$name: Programm rc=$?" >> "$D/rc.txt"; sync
+        [ -z "$(nv_stuck)" ] || { echo "$name: Prozess im D-Zustand" >> "$D/rc.txt"; return 1; }
+        timeout 60 nvidia-smi > "$D/smi-$name.txt" 2>&1; echo "$name: nvidia-smi rc=$?" >> "$D/rc.txt"
+        sudo -u gee timeout 60 python3 -I "$CHECK" once > "$D/neu-$name.txt" 2>&1; echo "$name: neues Programm rc=$?" >> "$D/rc.txt"
+        sync
+        grep -q '^RESULT PASS' "$D/programm-$name.txt" && grep -q '^RESULT PASS' "$D/neu-$name.txt"
+    }
+    echo Y > "$PARAM"
+    if grep -qw devices /sys/power/pm_test 2>/dev/null; then
+        echo devices > /sys/power/pm_test
+        schlaf probe sh -c 'echo mem > /sys/power/state' || BAD=1
+        echo none > /sys/power/pm_test
+    else
+        echo "probe: Kernel ohne /sys/power/pm_test, ausgelassen" >> "$D/rc.txt"
+    fi
+    if [ "$BAD" = 0 ]; then
+        schlaf s3 rtcwake -m mem -s 20 || BAD=1
+    else
+        echo "s3: ausgelassen, die Probe ist gescheitert" >> "$D/rc.txt"
+    fi
+    echo N > "$PARAM"
+    echo "nvdiag41 end" > /dev/kmsg; sleep 1; kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null
+    nv_health end >> "$D/health.txt"
+    {
+        cat "$D/rc.txt"
+        grep -HE '^(INFO|RESULT)' "$D"/programm-*.txt "$D"/neu-*.txt | sed 's#.*/##'
+        grep -E 'sleep:|GFW boot|ad10x scrubber|video memory not saved|did not get idle' "$D/dmesg.txt" | cut -c1-200
+        echo "WARN/BUG/Oops: $(sed -n '/nvdiag41/,$p' "$D/dmesg.txt" | grep -cE 'WARNING|BUG|Oops')"
+        echo "taint: $(cat /proc/sys/kernel/tainted)"
+        echo "Ergebnis: $([ "$BAD" = 0 ] && echo "RESULT PASS" || echo "RESULT FAIL")"
+    } > "$D/summary.txt" 2>&1
+    nv_pack 41
+    cat "$D/summary.txt"
+    echo "fertig: /home/gee/nvrs-diag41.tar.gz"
+    [ "$BAD" = 0 ]
+    ;;
 help)
     cat <<'EOF'
 nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
@@ -1564,6 +1626,8 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
   nvtoffen  die am 27.12. offen gebliebenen Läufe: HMM ohne und mit Migration,
          Advise-Captures (40), DRM-Removal (29); ein Neustart am Ende,
          alles in /home/gee/nvrs-rest.tar.gz                               nur nvdriver
+  nvts3  Suspend to RAM, ein CUDA-Programm rechnet danach weiter (sleep_save_vram);
+         braucht ~24 GiB freien RAM; Archiv /home/gee/nvrs-diag41.tar.gz   nur nvdriver
   nvttempo  nur HMM ohne und mit Migration (Tempo der Faults), ein Neustart;
          alles in /home/gee/nvrs-tempo.tar.gz                              nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
