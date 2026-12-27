@@ -128,11 +128,13 @@ int main(void) {
     struct nv_rs_gem_object one = { { &dev }, NV_RS_GEM_NVKMS, &nv, &shared }, two = one;
     struct iosys_map map = { 0 };
     struct nv_rs_gem_object user = { { &dev }, NV_RS_GEM_USERMEMORY, &nv, NULL, pages, 2 };
+    struct nv_rs_gem_object dmabuf = { { &dev }, NV_RS_GEM_DMABUF, &nv };
 
     check(&sysmem, 0, 0, 0);
     check(&unbacked, -EOPNOTSUPP, -EINVAL, -EINVAL);
     check(&vidmem, -EOPNOTSUPP, -EOPNOTSUPP, -EOPNOTSUPP);
     check(&user, 0, 0, -EINVAL);
+    check(&dmabuf, -EINVAL, -EINVAL, -EINVAL);
 
     /* The removal has cleared the device: before its walk reaches an object, the object still holds its memory. */
     nv.kms_dev = NULL;
@@ -146,7 +148,8 @@ int main(void) {
     check(&sysmem, 0, 0, 0);
     check(&unbacked, -ENODEV, -ENODEV, -ENODEV);
     check(&vidmem, -ENODEV, -ENODEV, -ENODEV);
-    check(&user, 0, 0, -EINVAL);
+    check(&user, 0, 0, -ENODEV);
+    check(&dmabuf, -EINVAL, -EINVAL, -ENODEV);
     assert(mapped == 1 && !unmapped); /* one mapping for all of sysmem's calls */
 
     /* Two objects of one import token share the memory and map it for the first time at once: both get the mapping

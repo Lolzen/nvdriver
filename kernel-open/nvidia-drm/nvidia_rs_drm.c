@@ -1044,17 +1044,22 @@ static int nv_rs_gem_vmap(struct drm_gem_object *obj, struct iosys_map *map)
 {
 	struct nv_rs_gem_object *nv_gem = to_nv_gem(obj);
 	int idx, ret = -ENODEV;
+	bool entered;
 
-	if (nv_gem->kind != NV_RS_GEM_NVKMS)
-		return -EINVAL;
-	if (nv_rs_gem_enter_memory(nv_gem, &idx))
+	/* the other kinds have no memory of their own to outlive the device: -EINVAL with it, -ENODEV without */
+	if (nv_gem->kind == NV_RS_GEM_NVKMS)
+		entered = nv_rs_gem_enter_memory(nv_gem, &idx) != NULL;
+	else
+		entered = nv_rs_kms_enter(nv_gem->nv_dev, &idx) != NULL;
+	if (entered)
 		ret = nv_rs_gem_vmap_locked(nv_gem, map);
 	nv_rs_kms_exit(idx);
 	return ret;
 }
 
-/* Inside a section that returned the object's memory. A system-memory mapping stays cached with the memory and goes
- * with it: at the object's final release, also when the GPU's removal disowned the memory (nv_rs_drm_detach_kms). */
+/* Inside a section that returned the object's memory, or the device for a kind without KMS memory. A system-memory
+ * mapping stays cached with the memory and goes with it: at the object's final release, also when the GPU's removal
+ * disowned the memory (nv_rs_drm_detach_kms). */
 static int nv_rs_gem_vmap_locked(struct nv_rs_gem_object *nv_gem, struct iosys_map *map)
 {
 	void *vaddr;
