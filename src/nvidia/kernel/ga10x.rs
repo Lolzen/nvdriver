@@ -4862,18 +4862,34 @@ impl Ga10xGpu {
         let gsp = unsafe { &mut *self.gsp };
         gsp.sleep_unload()?;
         gsp.sleep_resume()?;
-        let after = self.static_info()?;
-        let same = (after.client, after.device, after.subdevice, after.heap_base, after.heap_limit)
-            == (info.client, info.device, info.subdevice, info.heap_base, info.heap_limit);
+        // 615 sends its static info only in the answer to GSP_INIT, which a resume does not repeat: nothing to compare
+        let compares = !self.gmc();
+        let same = !compares || {
+            let after = self.static_info()?;
+            (after.client, after.device, after.subdevice, after.heap_base, after.heap_limit)
+                == (info.client, info.device, info.subdevice, info.heap_base, info.heap_limit)
+        };
         let freed = self.rm_free(info.client, info.subdevice, KEPT);
-        ga10x_gsp::note(
-            self.pci,
-            b"sleep self-test: PASSED if 1, 0 (same static info, free of the object made before it)\0",
-            u64::from(same),
-            freed.map_or_else(|e| e as u64, u64::from),
-            0,
-            0,
-        );
+        let code = freed.map_or_else(|e| e as u64, u64::from);
+        if compares {
+            ga10x_gsp::note(
+                self.pci,
+                b"sleep self-test: PASSED if 1, 0 (same static info, free of the object made before it)\0",
+                u64::from(same),
+                code,
+                0,
+                0,
+            );
+        } else {
+            ga10x_gsp::note(
+                self.pci,
+                b"sleep self-test: PASSED if 0 (free of the object made before it)\0",
+                code,
+                0,
+                0,
+                0,
+            );
+        }
         if same && freed == Ok(0) {
             self.sleep_release_gsp(); // as stock at the end of a resume (`gpuPowerManagementResume`)
             Ok(())
