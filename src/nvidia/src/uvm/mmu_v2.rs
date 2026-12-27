@@ -227,7 +227,10 @@ pub const fn sysmem_pte_from_template(template: u64, dma: u64, v3: bool) -> u64 
     }
 }
 
-/// Exact `make_pte_pascal` (`uvm_pascal_mmu.c:244`) with explicit `NV_MMU_PTE_KIND_*`.
+/// Exact `make_pte_pascal` (`uvm_pascal_mmu.c:244`) with explicit `NV_MMU_PTE_KIND_*`. `kind` is the kind in bits 7:0;
+/// for video memory its bits 55:36 are `NV_MMU_VER2_PTE_COMPTAGLINE` and pass through
+/// (`nv_rs_core::gpu::raw_compr::pte_comptagline`, as `nvGpuOpsGetExternalAllocPtes` writes it for a compressible
+/// kind, `nv_gpu_ops.c:4423-4470`).
 #[inline]
 pub const fn make_pte_4k_kind(
     phys: u64,
@@ -256,7 +259,19 @@ pub const fn make_pte_4k_kind(
         // NV_MMU_VER2_PTE_ADDRESS_SYS 53:8 (46 bits, dev_mmu.h:628)
         ((phys >> 12) & 0x0000_3fff_ffff_ffff) << 8
     };
-    PTE_VALID_TRUE | aperture | vol | ro | atomic_disable | addr_bits | ((kind & 0xff) << 56)
+    let comptagline = if is_video {
+        kind & crate::gpu::raw_compr::PTE_V2_COMPTAGLINE_MASK
+    } else {
+        0
+    };
+    PTE_VALID_TRUE
+        | aperture
+        | vol
+        | ro
+        | atomic_disable
+        | addr_bits
+        | comptagline
+        | ((kind & 0xff) << 56)
 }
 
 /// PTE for one 4K page of a UVM_REGISTER_CHANNEL context buffer (resource `id` is the
@@ -416,6 +431,20 @@ mod tests {
     extern crate std;
     use super::*;
     use std::{vec, vec::Vec};
+
+    /// Raw-mode compression (`ga10x_raw_compr`): comptagline bits in `kind` reach a video PTE, not a system one.
+    #[test]
+    fn a_video_pte_carries_the_comptagline_of_its_kind_word() {
+        use crate::gpu::raw_compr::{PTE_V2_COMPTAGLINE_MASK, RAW_COMPTAGLINE};
+        let rw = Protection::ReadWrite;
+        let plain = make_pte_4k_kind(0x2000_0000, true, rw, true, 0x08);
+        let raw = make_pte_4k_kind(0x2000_0000, true, rw, true, 0x08 | RAW_COMPTAGLINE);
+        assert_eq!(raw, plain | RAW_COMPTAGLINE);
+        assert_eq!(raw >> 56, 0x08);
+        assert_eq!(plain & PTE_V2_COMPTAGLINE_MASK, 0);
+        let sys = make_pte_4k_kind(0x2000_0000, false, rw, true, 0x06 | RAW_COMPTAGLINE);
+        assert_eq!(sys, make_pte_4k_kind(0x2000_0000, false, rw, true, 0x06));
+    }
 
     #[test]
     fn live_external_readers_use_backing_mapping_permissions() {

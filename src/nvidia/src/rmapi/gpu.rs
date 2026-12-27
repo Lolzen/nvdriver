@@ -3306,6 +3306,10 @@ pub struct GpuFacts {
     /// ZERO_FB SoC, with the SDM display present (true) or iGPU alone (false).
     /// None until confirmed by GSP, and for discrete GPUs.
     pub zero_fb_display: Option<bool>,
+    /// `ga10x_raw_compr=1` took effect on this GSP-RM GPU: GSP-RM runs raw-mode comptags, and video memory may keep a
+    /// compressible kind (`crate::gpu::raw_compr`, stock divergence SD-109). Such memory has no CPU, BAR1 or peer
+    /// view here.
+    pub raw_compr: bool,
 }
 
 /// What is known of the copy-engine class update of KernelCE StateLoad.
@@ -3548,6 +3552,7 @@ impl GpuFacts {
             primary_device: false,
             mobile: false,
             zero_fb_display: None,
+            raw_compr: false,
             boot0,
             pci_device_id: device_id,
             pci_subsystem_id: subsystem_id,
@@ -7354,17 +7359,18 @@ pub const P2P_OBJECTS: usize = 8;
 pub const P2P_LINKS: usize = 32;
 
 /// What a clean scrub grant does with a compressible PTE kind.
-/// Physical CE memset does not clear the compression bit cache. Until a virtual `0x09`
-/// scrub exists, `COMPR_REQUIRED` fails closed and `COMPR_ANY` downgrades without a VRAM write.
-/// Stock divergence SD-109.
+/// With `raw_ok` (`ga10x_raw_compr=1` on a GPU whose GSP-RM runs raw-mode comptags, and the CE scrubber that zeroed
+/// the frames has never fallen back to CPU writes) the kind stays, as stock's physical scrub keeps it in raw mode
+/// (`crate::gpu::raw_compr`). Otherwise `COMPR_REQUIRED` fails closed and `COMPR_ANY` downgrades without a VRAM
+/// write. Stock divergence SD-109.
 enum ComprPolicy {
     Reject,
     Downgrade,
     Keep,
 }
 
-fn clean_grant_compr(pte_kind: u8, compr_req: u32) -> ComprPolicy {
-    if !matches!(pte_kind, 0x08..=0x0e) {
+fn clean_grant_compr(pte_kind: u8, compr_req: u32, raw_ok: bool) -> ComprPolicy {
+    if !matches!(pte_kind, 0x08..=0x0e) || raw_ok {
         return ComprPolicy::Keep;
     }
     if compr_req == 1 {
@@ -7394,20 +7400,55 @@ mod compr_policy {
 
     #[test]
     fn required_compressible_kind_fails_closed() {
-        assert!(matches!(clean_grant_compr(0x08, 1), ComprPolicy::Reject));
-        assert!(matches!(clean_grant_compr(0x0e, 1), ComprPolicy::Reject));
+        assert!(matches!(
+            clean_grant_compr(0x08, 1, false),
+            ComprPolicy::Reject
+        ));
+        assert!(matches!(
+            clean_grant_compr(0x0e, 1, false),
+            ComprPolicy::Reject
+        ));
     }
 
     #[test]
     fn optional_compressible_kind_downgrades() {
-        assert!(matches!(clean_grant_compr(0x09, 0), ComprPolicy::Downgrade));
-        assert!(matches!(clean_grant_compr(0x09, 2), ComprPolicy::Downgrade));
+        assert!(matches!(
+            clean_grant_compr(0x09, 0, false),
+            ComprPolicy::Downgrade
+        ));
+        assert!(matches!(
+            clean_grant_compr(0x09, 2, false),
+            ComprPolicy::Downgrade
+        ));
     }
 
     #[test]
     fn uncompressed_kind_is_left_alone() {
-        assert!(matches!(clean_grant_compr(0x06, 1), ComprPolicy::Keep));
-        assert!(matches!(clean_grant_compr(0x00, 0), ComprPolicy::Keep));
+        assert!(matches!(
+            clean_grant_compr(0x06, 1, false),
+            ComprPolicy::Keep
+        ));
+        assert!(matches!(
+            clean_grant_compr(0x00, 0, false),
+            ComprPolicy::Keep
+        ));
+        assert!(matches!(
+            clean_grant_compr(0x06, 2, true),
+            ComprPolicy::Keep
+        ));
+    }
+
+    /// `ga10x_raw_compr=1` on a raw-mode GPU: stock's grant (`kmemsysAllocComprResources_KERNEL`), REQUIRED and ANY.
+    #[test]
+    fn a_raw_mode_grant_keeps_the_compressible_kind() {
+        for kind in 0x08..=0x0e {
+            for req in [1, 2, 3] {
+                assert!(matches!(
+                    clean_grant_compr(kind, req, true),
+                    ComprPolicy::Keep
+                ));
+            }
+        }
     }
 }
 
@@ -12681,13 +12722,14 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         let Some(device) = self.device_above(object) else {
             return status::INVALID_OBJECT_PARENT;
         };
-        let (region, turing_plus, geom) = match self.gpus.facts_mut(device.gpu_id) {
+        let (region, turing_plus, geom, raw_compr) = match self.gpus.facts_mut(device.gpu_id) {
             Some(facts) if facts.boot0 != 0 => (
                 facts.video,
                 !facts.is_gv100() && facts.arch()[0] >= 0x160,
                 facts.page_geometry(),
+                facts.raw_compr,
             ),
-            _ => (None, false, memory::PageGeometry::V2_DEFAULT),
+            _ => (None, false, memory::PageGeometry::V2_DEFAULT, false),
         };
         let Some(region) = region else {
             // No memory manager heap for this GPU (the first open has not built one).
@@ -12769,9 +12811,12 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         let mut pte_kind = granted.pte_kind;
         let scrub_res = if skip_vram_scrub {
             // Clean grant: the frames finished scrubbing before they were handed out.
-            // Spec 5.2 lines 697-698. Do not write VRAM. A compressible kind still cannot
-            // be handed out: physical CE memset does not clear the compression bit cache.
-            match clean_grant_compr(pte_kind, compr_req) {
+            // Spec 5.2 lines 697-698. Do not write VRAM. A compressible kind is handed out only in raw mode, where
+            // the physical CE memset that zeroed the frames also cleared their compression state (SD-109).
+            let raw_ok = raw_compr
+                && crate::gpu::raw_compr::compressible(pte_kind)
+                && self.engine.raw_compr_grant_ok(gpu_id);
+            match clean_grant_compr(pte_kind, compr_req, raw_ok) {
                 ComprPolicy::Reject => Err(status::NOT_SUPPORTED),
                 ComprPolicy::Downgrade => {
                     pte_kind = downgrade_compressible(&mut reply);
@@ -12792,7 +12837,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             // `COMPR_REQUIRED` (`compr_req == 1`) continues to fail closed.
             if scrub_res == Err(status::NOT_SUPPORTED)
                 && matches!(
-                    clean_grant_compr(pte_kind, compr_req),
+                    clean_grant_compr(pte_kind, compr_req, false),
                     ComprPolicy::Downgrade
                 )
             {
@@ -12846,6 +12891,11 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 .memory
                 .track_video(object.client, object.handle, params, turing_plus);
             copy_block(&mut params[..memory::PARAMS], &reply);
+            // A ZBC surface for `memmgrSetZbcReferenced` (`mem_mgr_gm107.c:448-468`); released in
+            // `channel::release_video_final`.
+            if raw_compr && crate::gpu::raw_compr::compressible(pte_kind) {
+                self.engine.raw_compr_surface(gpu_id, true);
+            }
         } else {
             self.classes.memory.free_scatter_id(granted.scatter_id);
         }

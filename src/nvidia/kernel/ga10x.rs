@@ -91,6 +91,8 @@ unsafe extern "C" {
     /// Retires the UVM page tables in the GPU's kernel-side video memory (uvm_node.c); before `mem.fini`.
     fn nv_rs_uvm_vid_area_ending(gpu_id: u32);
     fn nv_rs_gsp_sleep_selftest() -> bool;
+    /// `ga10x_raw_compr` (ga10x_adapter.c).
+    fn nv_rs_ga10x_raw_compr_enabled() -> bool;
     fn nv_rs_rmapi_pause_user_mappings(gpu_id: u32, pause: bool);
     /// `uvm_node.c`: waits for an HMM invalidation still using the GPU's record, after it left its slot.
     fn nv_rs_uvm_gpu_unpublished(gpu_id: u32);
@@ -1224,9 +1226,35 @@ pub(crate) struct Ga10xGpu {
     mig_partitionable_start: u64,
     mig_partitionable_end: u64,
     mig_mem_sizes: nv_rs_core::gpu::mig_partitions::MigPartitionMemSizes,
+    /// Raw-mode compression (`ga10x_raw_compr`, stock divergence SD-109). All-zero: off.
+    pub raw_compr: RawCompr,
     /// Test-only slot for `ga10x_kchan` unit tests (no runtime consumers bound yet on this branch).
     #[cfg(test)]
     pub(crate) test_kchan: crate::ga10x_kchan::KernelCeChannel,
+}
+
+/// Raw-mode compression on this GPU (`nv_rs_core::gpu::raw_compr`, stock divergence SD-109).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RawCompr {
+    /// `ga10x_raw_compr=1` and GSP-RM's static config is the raw mode [`MemsysCompr::raw_mode_usable`] takes.
+    ///
+    /// [`MemsysCompr::raw_mode_usable`]: nv_rs_core::gpu::raw_compr::MemsysCompr::raw_mode_usable
+    pub usable: bool,
+    /// `comprPageSize`: a compressible mapping starts on a multiple of it.
+    pub page_size: u32,
+    /// Live compressible surfaces (`zbcSurfaces`).
+    pub surfaces: u32,
+    /// A frame of this GPU was zeroed by the CPU instead of the copy engine (`ga10x_scrub::cpu_zero`): a clean grant
+    /// no longer keeps a compressible kind, for as long as the GPU lives.
+    pub cpu_zeroed: bool,
+}
+
+impl RawCompr {
+    /// Whether a clean grant (frames the copy engine scrubbed) keeps a compressible kind: raw mode is usable, the
+    /// scrubber is up (`scrub_active`) and no frame was ever zeroed another way.
+    pub(crate) fn grant_ok(&self, scrub_active: bool) -> bool {
+        self.usable && scrub_active && !self.cpu_zeroed
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1424,6 +1452,75 @@ impl Ga10xGpu {
         match nv_rs_core::rmapi::server::control_info(cmd) {
             Some(m) => m.param_size as usize == bytes,
             None => self.gmc(),
+        }
+    }
+
+    /// `ga10x_raw_compr=1`: asks GSP-RM's memory-system static config (`kmemsysInitStaticConfig`) whether it runs
+    /// raw-mode comptags, before the facts are published. Not on MMU version 3 (Hopper and later have another
+    /// comptag format) or a GPU without video memory.
+    #[inline(never)]
+    pub(crate) fn probe_raw_compr(&mut self) {
+        use nv_rs_core::gpu::raw_compr::{CMD_MEMSYS_GET_STATIC_CONFIG, MemsysCompr, STATIC_CONFIG_BYTES};
+        // A reopen keeps the count of surfaces that are still live, and the CPU-zero mark.
+        (self.raw_compr.usable, self.raw_compr.page_size) = (false, 0);
+        // SAFETY: reads a module parameter.
+        if !unsafe { nv_rs_ga10x_raw_compr_enabled() } || self.mem.v3 || self.mem.zero_fb {
+            return;
+        }
+        let (c, s) = (self.mem.info.client, self.mem.info.subdevice);
+        let r = self.rm_control_in_scratch(c, s, CMD_MEMSYS_GET_STATIC_CONFIG, STATIC_CONFIG_BYTES, |_| Ok(()));
+        let (st, compr) = match r {
+            Ok((st, reply)) => (st, reply.and_then(MemsysCompr::decode)),
+            Err((e, _)) => (e as u32, None),
+        };
+        let compr = compr.unwrap_or_default();
+        if compr.raw_mode_usable() {
+            self.raw_compr.usable = true;
+            self.raw_compr.page_size = compr.page_size;
+        }
+        let flags = u64::from(compr.one_to_one)
+            | u64::from(compr.raw_mode) << 1
+            | u64::from(compr.disable_compbit_backing) << 2;
+        ga10x_gsp::note(
+            self.pci,
+            b"raw compression: (on, status, 1:1|raw<<1|no backing<<2, compression page)\0",
+            u64::from(self.raw_compr.usable),
+            u64::from(st),
+            flags,
+            u64::from(compr.page_size),
+        );
+    }
+
+    /// A raw-mode compressible surface came (`live`) or went: on the first and the last, tells GSP-RM through
+    /// `NV0080_CTRL_CMD_INTERNAL_MEMSYS_SET_ZBC_REFERENCED`, as `memmgrSetZbcReferenced` does
+    /// (`mem_mgr_gm107.c:172-226`). Stock sends it on the allocating client's device and fails the allocation when it
+    /// fails; this is the kernel's own device, and a failure is only logged (stock divergence SD-109).
+    #[inline(never)]
+    pub(crate) fn raw_compr_surface(&mut self, live: bool) {
+        use nv_rs_core::gpu::raw_compr::{CMD_SET_ZBC_REFERENCED, zbc_referenced_params, zbc_transition};
+        if !self.raw_compr.usable && self.raw_compr.surfaces == 0 {
+            return;
+        }
+        let Some(exist) = zbc_transition(&mut self.raw_compr.surfaces, live) else {
+            return;
+        };
+        let bytes = nv_rs_core::rmapi::server::control_info(CMD_SET_ZBC_REFERENCED)
+            .map_or(0, |m| m.param_size as usize);
+        let Some(params) = zbc_referenced_params(bytes, exist) else {
+            return;
+        };
+        let (c, d) = (self.mem.info.client, self.mem.info.device);
+        let r = self.rm_control_in_scratch(c, d, CMD_SET_ZBC_REFERENCED, bytes, |p| {
+            nv_rs_core::le::idx::copy(p, &params[..p.len()]);
+            Ok(())
+        });
+        let st = match r {
+            Ok((st, _)) => u64::from(st),
+            Err((e, _)) => e as u64,
+        };
+        if st != 0 {
+            let msg = b"raw compression: ZBC referenced not set (exist, status)\0";
+            ga10x_gsp::error(self.pci, msg, u64::from(exist), st, 0, 0);
         }
     }
 
@@ -7579,6 +7676,9 @@ fn publish_heap_locked(
                 bar1_mappable_end,
             )
         };
+        g.probe_raw_compr();
+        // SAFETY: `publish_heap_locked` runs with the RM API node's lock held, which `ga10x_raw_compr` needs.
+        unsafe { crate::rmapi_node::ga10x_raw_compr(gpu_id, g.raw_compr.usable) };
         start_client_heap_scrub(gpu_id, g, base, last);
         Some(bar1_state)
     } else {

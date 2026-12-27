@@ -248,6 +248,7 @@ pub mod pmu_vfe;
 pub mod pmu_volt;
 pub mod pmu_wait;
 pub mod pstate40_table;
+pub mod raw_compr;
 pub mod rc_recovery;
 pub mod rc_watchdog;
 pub mod registry_options;

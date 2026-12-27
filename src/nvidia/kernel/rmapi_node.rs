@@ -696,6 +696,21 @@ pub(crate) unsafe fn ga10x_facts(
     }
 }
 
+/// Whether video memory of this GA10x GPU may keep a compressible kind (`ga10x_raw_compr`, stock divergence SD-109).
+/// The caller holds the RM API node's lock.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn ga10x_raw_compr(gpu_id: u32, on: bool) {
+    // SAFETY: the caller holds the RM API node's lock, which guards `RMAPI_NODE_PTR` and the node it points to.
+    let node_ptr = unsafe { RMAPI_NODE_PTR };
+    if node_ptr.is_null() {
+        return;
+    }
+    // SAFETY: non-null, and the node lock keeps the node alive and unaliased for this store.
+    if let Some(facts) = unsafe { (*node_ptr).gpus.facts_mut(gpu_id) } {
+        facts.raw_compr = on;
+    }
+}
+
 /// ACPI NVPCF notify `0xc0` (`rm_acpi_nvpcf_notify`). The caller holds the RM API node's lock.
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn ga10x_nvpcf_event() {
@@ -18794,11 +18809,16 @@ pub unsafe extern "C" fn nv_rs_rmapi_resolve_dmabuf_object(
             offset: vram_offset,
             bytes,
             scatter_id,
+            pte_kind,
             ..
         } = obj.backing
         else {
             return status::NOT_SUPPORTED.0;
         };
+        // An importer reads the pieces through BAR1: stock divergence SD-109.
+        if nv_rs_core::rmapi::memory::raw_compr_no_cpu_view((&*node).gpus.facts(obj.gpu), pte_kind) {
+            return status::NOT_SUPPORTED.0;
+        }
         let Some(end_in_obj) = offset.checked_add(size) else {
             return status::INVALID_ARGUMENT.0;
         };

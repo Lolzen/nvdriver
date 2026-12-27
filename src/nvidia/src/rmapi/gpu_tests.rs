@@ -22300,6 +22300,12 @@ mod pr10_tests {
         last_touched_ptes: bool,
         clear_unconfirmed_on_unmap: bool,
         reject_compressible_scrub: bool,
+        /// `Engine::raw_compr_grant_ok`.
+        raw_compr_ok: bool,
+        /// `Engine::raw_compr_surface` calls.
+        raw_compr_surfaces: Vec<(u32, bool)>,
+        /// `Engine::video_scrub_active`.
+        video_scrub_up: bool,
         fail_all_scrub: bool,
         space_active: bool,
         allow_channel_alloc: bool,
@@ -22380,6 +22386,15 @@ mod pr10_tests {
     impl Engine for TestEngine {
         fn video_scrub_sample(&mut self, _: u32) -> Option<u32> {
             self.scrub_done
+        }
+        fn raw_compr_grant_ok(&mut self, _: u32) -> bool {
+            self.raw_compr_ok
+        }
+        fn video_scrub_active(&mut self, _: u32) -> bool {
+            self.video_scrub_up
+        }
+        fn raw_compr_surface(&mut self, gpu: u32, live: bool) {
+            self.raw_compr_surfaces.push((gpu, live));
         }
         fn eviction_engine(
             &mut self,
@@ -26485,6 +26500,126 @@ mod pr10_tests {
             alloc_va >= first_dyn_va + 0x1_0000,
             "GPU 1 dynamic VA {alloc_va:#x} must not overlap GPU 1 default-space alias reservation"
         );
+    }
+
+    /// `ga10x_raw_compr` (stock divergence SD-109): a clean grant on a raw-mode GPU keeps the compressible kind with
+    /// stock's reply (CUDA `CU_MEM_ALLOCATION_COMP_GENERIC`: attr 0x38002008 in, attr 0x31801008 / attr2 0x100006 /
+    /// format 0x08 out), counts the surface for GSP-RM, refuses a CPU mapping, and counts it out at the free. Without
+    /// the GPU's raw mode, or without the engine's clean CE scrub, it downgrades as before.
+    #[test]
+    fn a_raw_mode_clean_grant_keeps_the_compressible_kind() {
+        let request = |handle: u32| {
+            let mut p = [0u8; memory::PARAMS];
+            p[0..4].copy_from_slice(&0x474c_0000u32.to_le_bytes());
+            p[24..28].copy_from_slice(&0x3800_2008u32.to_le_bytes());
+            p[64..72].copy_from_slice(&0x20_0000u64.to_le_bytes());
+            (handle, p)
+        };
+        let field = |p: &[u8; memory::PARAMS], at: usize| {
+            u32::from_le_bytes(p[at..at + 4].try_into().unwrap())
+        };
+        for (raw_gpu, engine_ok, kept) in [
+            (true, true, true),
+            (false, true, false),
+            (true, false, false),
+        ] {
+            let mut node = Box::new(Node::new());
+            let gpu_id = 0x1083u32;
+            node.gpus.add(ga106(0, gpu_id)).unwrap();
+            node.gpu_open(0).unwrap();
+            node.gpus.facts_mut(gpu_id).unwrap().raw_compr = raw_gpu;
+            assert!(node.classes.memory.arm_scrub(gpu_id));
+            assert!(node.classes.memory.note_heap_zeroed(gpu_id));
+            let who = caller(83, false, 1);
+            let mut os = TestOs::default();
+            let mut eng = TestEngine::active();
+            eng.scrub_done = Some(0);
+            eng.video_scrub_up = true;
+            eng.raw_compr_ok = engine_ok;
+            let cl = root(&mut node, &who);
+            let (st, dev) = alloc(&mut node, &who, cl, CLASS_DEVICE, &device_block(cl));
+            assert_eq!(st, 0);
+            let (handle, mut p) = request(0x4020);
+            let st = alloc_with(
+                &mut node,
+                &mut os,
+                &mut eng,
+                who,
+                cl,
+                dev,
+                handle,
+                memory::CLASS_VIDEO,
+                &mut p,
+            );
+            assert_eq!(st, 0, "{raw_gpu} {engine_ok}");
+            assert!(
+                eng.scrub_kinds.is_empty(),
+                "a clean grant writes no video memory"
+            );
+            let Backing::Video { pte_kind, .. } =
+                node.classes.memory.find(cl, handle).unwrap().backing
+            else {
+                panic!("video memory")
+            };
+            if kept {
+                assert_eq!(
+                    (field(&p, 24), field(&p, 28), field(&p, 32)),
+                    (0x3180_1008, 0x10_0006, 0x08)
+                );
+                assert_eq!(pte_kind, 0x08);
+                assert_eq!(eng.raw_compr_surfaces, [(gpu_id, true)]);
+                assert!(memory::raw_compr_no_cpu_view(
+                    node.gpus.facts(gpu_id),
+                    pte_kind
+                ));
+            } else {
+                assert_eq!((field(&p, 24) >> 12 & 3, field(&p, 32)), (0, 0x06));
+                assert_eq!(pte_kind, 0x06);
+                assert!(eng.raw_compr_surfaces.is_empty());
+                assert!(!memory::raw_compr_no_cpu_view(
+                    node.gpus.facts(gpu_id),
+                    pte_kind
+                ));
+            }
+            // a CPU (BAR1) mapping: none of a raw-mode compressible surface
+            let mut map = [0u8; 56];
+            map[0..4].copy_from_slice(&cl.to_le_bytes());
+            map[4..8].copy_from_slice(&dev.to_le_bytes());
+            map[8..12].copy_from_slice(&handle.to_le_bytes());
+            map[24..32].copy_from_slice(&0x1_0000u64.to_le_bytes());
+            let st = run_escape(
+                &mut node,
+                &mut os,
+                &mut eng,
+                who,
+                escape::RM_MAP_MEMORY,
+                &mut map,
+                &mut [],
+            );
+            assert_eq!(st == status::NOT_SUPPORTED.0, kept, "map status {st:#x}");
+            let mut free = [0u8; 16];
+            free[0..4].copy_from_slice(&cl.to_le_bytes());
+            free[4..8].copy_from_slice(&dev.to_le_bytes());
+            free[8..12].copy_from_slice(&handle.to_le_bytes());
+            assert_eq!(
+                run_escape(
+                    &mut node,
+                    &mut os,
+                    &mut eng,
+                    who,
+                    escape::RM_FREE,
+                    &mut free,
+                    &mut []
+                ),
+                0
+            );
+            let expect: &[(u32, bool)] = if kept {
+                &[(gpu_id, true), (gpu_id, false)]
+            } else {
+                &[]
+            };
+            assert_eq!(eng.raw_compr_surfaces, expect);
+        }
     }
 
     #[test]

@@ -5586,6 +5586,18 @@ impl Backend for KernelUvmBackend {
         } else {
             u64::from(backing.pte_kind_on(tree.gpu_id))
         };
+        // Raw-mode compression (`ga10x_raw_compr`, stock divergence SD-109): the owner's own PTEs carry comptagline 1
+        // (`nvGpuOpsGetExternalAllocPtes`); a peer reaches the memory through the owner's PITCH BAR1 window or a peer
+        // aperture without its compression, so it is refused.
+        #[cfg(not(nv_rs_edu_guest))]
+        let kind = if is_video && crate::gsp_route::raw_compr_kind(mem_gpu_id, kind as u8) {
+            if is_peer_vram {
+                return Ok(status::NOT_SUPPORTED);
+            }
+            kind | nv_rs_core::gpu::raw_compr::RAW_COMPTAGLINE
+        } else {
+            kind
+        };
         if is_video {
             if (base & (PAGE_4K - 1)) != 0
                 || (offset & (PAGE_4K - 1)) != 0
