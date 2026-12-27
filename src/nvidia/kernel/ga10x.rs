@@ -6915,8 +6915,8 @@ pub extern "C" fn nv_rs_ga10x_sleep_outgrown(gpu_id: u32) -> bool {
 }
 
 /// Transitions `gpu_id`'s slot `ACTIVE -> SLEEPING` with `SeqCst` and drains all in-flight
-/// lockless `with_active_events_irq` readers before sleep save touches interrupts or powers
-/// down the GPU. Caller holds the RM API node lock.
+/// lockless `with_active_events_irq` readers, and every HMM invalidation that got the GPU before,
+/// before sleep save touches interrupts or powers down the GPU. Caller holds the RM API node lock.
 fn begin_sleep_save(gpu_id: u32) -> Option<(&'static Slot, &'static mut Ga10xGpu)> {
     for s in SLOTS.iter() {
         if s.gpu_id.load(Ordering::Acquire) != gpu_id {
@@ -6927,6 +6927,8 @@ fn begin_sleep_save(gpu_id: u32) -> Option<(&'static Slot, &'static mut Ga10xGpu
             .is_ok()
         {
             s.drain_irq_readers();
+            // SAFETY: waits for a mutex that ranks below the caller's lock.
+            unsafe { nv_rs_uvm_gpu_unpublished(gpu_id) };
             let p = s.gpu.load(Ordering::Relaxed);
             if p.is_null() {
                 s.state.store(ACTIVE, Ordering::SeqCst);
@@ -7037,15 +7039,13 @@ pub extern "C" fn nv_rs_ga10x_asleep(gpu_id: u32) -> bool {
         .any(|s| s.state.load(Ordering::Acquire) == SLEEPING && s.gpu_id.load(Ordering::Relaxed) == gpu_id)
 }
 
-/// Whether GSP-RM can save its state on `gpu_id`, and nothing uses the GPU without the RM API node's lock, as the
-/// replayable fault service does (`uvm_r620_faults`, off by default).
+/// Whether GSP-RM can save its state on `gpu_id`.
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
 pub extern "C" fn nv_rs_ga10x_sleep_supported(gpu_id: u32) -> bool {
     let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
     // SAFETY: `gsp` is live while the slot is published, which the lock keeps so.
     get(gpu_id).is_some_and(|g| !g.gsp.is_null() && unsafe { (*g.gsp).sleep_supported() })
-        && !crate::uvm_r620::published(gpu_id)
 }
 
 /// Whether the GSP-RM that the driver booted on `gpu_id` still runs. A GPU that lost its power or was reset meanwhile
