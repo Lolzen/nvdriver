@@ -22,7 +22,8 @@
 //!   decides under `nv_rs_uvm_lock` which of them are pageable ([`crate::uvm_node::r620_hmm_fault`]). No RPC is made
 //!   under the mutex: the buffer is registered before it is published and unregistered
 //!   after it is withdrawn, both under the RM API node lock (stock divergence SD-175). Faults are polled, not taken
-//!   from the replayable-fault interrupt.
+//!   from the replayable-fault interrupt: at once again while the passes answer faults, after some 20 us for a while
+//!   after that, and every jiffy else ([`pace`], [`nv_rs_core::uvm::r620_poll`]).
 //! - The instance table holds every channel UVM registered on a GPU with a registered buffer
 //!   ([`channel_retained`]); a fault of one is cancelled in its VA space (`cancel_fault_precise_va`), any other
 //!   globally by its instance block, as stock does for a fault of a channel it does not know
@@ -54,6 +55,7 @@ use nv_rs_core::uvm::r620_faults::{
     self as rf, FaultHw, GmmuStaticInfo, ENTRY_BYTES, VF_FAULT_BUFFER_GET, VF_FAULT_BUFFER_PUT,
     VF_PAGE_FAULT_CTRL,
 };
+use nv_rs_core::uvm::r620_poll::{NextPoll, PollStats};
 use nv_rs_core::uvm::r620_service::{
     self as rs, BufferIo, CancelVaMode, Event, InstanceTable, Lock, Phys, PhysAperture,
     RegisterFail, Replay, ServiceIo, ServiceLock, ServiceState, Unregistered, Work,
@@ -168,6 +170,26 @@ const EMPTY_SLOT: Slot = Slot {
 };
 
 static SLOTS: [Slot; MAX_GPUS] = [EMPTY_SLOT; MAX_GPUS];
+
+/// A pass answered faults ([`rs::Pass::progress`]) since [`pace`] last asked.
+static PROGRESS: AtomicBool = AtomicBool::new(false);
+
+/// The fault poll worker's pace while any buffer is published, noted and reset when [`unlink`] withdraws the last one.
+/// Reached only under the fault service mutex ([`poll_stats`]).
+struct Pace(UnsafeCell<PollStats>);
+
+// SAFETY: plain counts, reached only under the fault service mutex (`poll_stats`).
+unsafe impl Sync for Pace {}
+
+static PACE: Pace = Pace(UnsafeCell::new(PollStats::EMPTY));
+
+/// [`PACE`], for as long as the caller holds the fault service mutex (one borrow at a time).
+#[allow(clippy::mut_from_ref)]
+fn poll_stats(_l: &FaultService) -> &mut PollStats {
+    // SAFETY: reached only here, under the fault service mutex, which `_l` proves held for the borrow; the callers take
+    // one borrow at a time.
+    unsafe { &mut *PACE.0.get() }
+}
 
 /// The slot of `gpu_id`, if its buffer is published.
 fn slot_of(gpu_id: u32) -> Option<&'static Slot> {
@@ -729,6 +751,9 @@ fn poll(vram: bool, only: Option<u32>) -> u32 {
             svc.table.entries(),
         );
         fetched = fetched.saturating_add(pass.fetched);
+        if pass.progress() {
+            PROGRESS.store(true, Ordering::Relaxed);
+        }
         // a pass that ended early may not have cancelled another engine's fault on a page whose cancel completed:
         // that page's failed answer stays for the next pass
         crate::uvm_node::r620_hmm_pass_ended(gpu_id, pass.result.is_ok());
@@ -741,6 +766,29 @@ fn poll(vram: bool, only: Option<u32>) -> u32 {
         }
     }
     fetched
+}
+
+/// When the fault poll worker runs again after a round of [`poll_under_rm_lock`], [`poll_without_rm_lock`] and the HMM
+/// pass that began at `start_ns`: at once when a pass answered faults or the HMM pass mapped a deferred page, whose
+/// fault the replay already sent back; else after a short sleep while faults were answered a moment ago, or after a
+/// jiffy ([`PollStats::after_pass`]). A round that only deferred faults, its HMM pass kept off by a busy lock, is no
+/// reason to pass again at once: it would fetch, replay and defer them again for as long as the lock is held. Takes
+/// the deferred-pages mutex, then the fault service mutex, one after the other.
+#[inline(never)]
+pub(crate) fn pace(start_ns: u64) -> NextPoll {
+    let mapped = crate::uvm_node::r620_hmm_take_progress();
+    let answered = PROGRESS.swap(false, Ordering::Relaxed);
+    let lock = FaultService::lock();
+    if !any_published() {
+        // only the legacy rings want the worker: polled every jiffy, as before
+        return NextPoll::Jiffy;
+    }
+    poll_stats(&lock).after_pass(start_ns, ga10x_gsp::now_ns(), answered || mapped)
+}
+
+/// Whether any GPU's buffer is published.
+fn any_published() -> bool {
+    SLOTS.iter().any(|s| s.used.load(Ordering::Acquire))
 }
 
 /// Whether [`poll`] with `vram` passes the GPU of `st`: a servicer, not yet closed for teardown, and USERD where
@@ -793,9 +841,9 @@ pub(crate) fn poll_gpu(gpu_id: u32, vram: bool) -> u32 {
 pub(crate) fn unlink(g: &mut Ga10xGpu) {
     // withdrawn under the fault service mutex first: a pass in progress ends before, and none starts after; the
     // UNREGISTER's RPC comes after the mutex is dropped
-    let svc = {
+    let (svc, polled) = {
         let lock = FaultService::lock();
-        match slot_of(g.gpu_id) {
+        let svc = match slot_of(g.gpu_id) {
             Some(slot) => {
                 let st = state(&lock, slot);
                 if !st.svc.is_null() {
@@ -811,8 +859,28 @@ pub(crate) fn unlink(g: &mut Ga10xGpu) {
                 retire(&lock, slot)
             }
             None => ptr::null_mut(),
-        }
+        };
+        // the last buffer: the worker's counts are complete, and the next one starts new ones
+        let polled = if !svc.is_null() && !any_published() {
+            let stats = poll_stats(&lock);
+            let summary = stats.summary();
+            *stats = PollStats::EMPTY;
+            Some(summary)
+        } else {
+            None
+        };
+        (svc, polled)
     };
+    if let Some([empty, sleeps, found, waits]) = polled {
+        ga10x_gsp::note(
+            g.pci,
+            b"uvm r620: fault poll (idle rounds, short|jiffy sleeps, found after short|jiffy, wait us max|short)\0",
+            empty,
+            sleeps,
+            found,
+            waits,
+        );
+    }
     if g.uvm_r620.gsp_holds {
         match rs::unregister(&mut Buffer { g }) {
             Unregistered::Freed => g.uvm_r620.gsp_holds = false,

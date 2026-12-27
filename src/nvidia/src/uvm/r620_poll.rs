@@ -1,5 +1,5 @@
-//! When the R620 replayable fault poller runs its next pass (`nv_rs_uvm_r620_fault_work`, kernel-open/nvidia/uvm_node.c),
-//! and the per-registration counts of its sleeps, as pure code.
+//! When the R620 replayable fault poller runs its next pass (`nv_rs_uvm_fault_work_fn`, kernel-open/nvidia/uvm_node.c,
+//! asks `uvm_r620::pace`), and the counts of its sleeps while a buffer is registered, as pure code.
 //!
 //! Stock has no poller: the replayable-fault interrupt's top half schedules the bottom half within microseconds while
 //! faults are pending (`schedule_replayable_faults_handler`, kernel-open/nvidia-uvm/uvm_gpu_isr.c:86-120, 620.73.04),
@@ -11,21 +11,27 @@
 //! fault front, while the GPU waited for its faults (hardware run 057: 97% of `managed_gpu_touch`).
 //!
 //! Deviation from stock, bounded and documented here: [`next_poll`] approximates the interrupt's latency with an
-//! adaptive interval. After a pass that fetched entries the poller runs again at once (as before); after an empty pass
-//! within [`ACTIVE_WINDOW_NS`] of the last pass that fetched any, it sleeps [`SHORT_POLL_US`] (a `usleep_range` in the
-//! work item, the service mutex dropped) and runs again; after the window it falls back to the one-jiffy delay, so an
+//! adaptive interval. After a pass that made progress the poller runs again at once; after one that made none within
+//! [`ACTIVE_WINDOW_NS`] of the last that did, it sleeps [`SHORT_POLL_US`] (a `usleep_range` in the work item, no lock
+//! held) and runs again; after the window it falls back to the one-jiffy delay, so an
 //! idle registration costs what it did. [`PollStats`] additionally ends a run of short re-polls after
 //! [`MAX_SHORT_STREAK`] of them even if the clock says the window is still open, so a short sleep can never repeat
 //! without bound.
+//!
+//! Progress is an answered fault, not a fetched one: a pass that fetched entries and deferred none
+//! ([`super::r620_service::Pass::progress`]), or a deferred page the HMM pass mapped, whose fault the replay already
+//! sent back ([`super::hmm_faults::DeferredPages::take_progress`]). While a lock keeps the HMM pass from the deferred
+//! pages, every pass fetches, defers and replays the same faults: passes at once would do nothing but that.
 #![forbid(unsafe_code)]
 
-/// How long after the last pass that fetched entries an empty pass is followed by a short re-poll instead of a jiffy
+/// How long after the last pass that made progress one that made none is followed by a short re-poll instead of a jiffy
 /// sleep: about two jiffies at HZ=1000, the gap the jiffy delay left between two passes of a fault front.
 pub const ACTIVE_WINDOW_NS: u64 = 2_000_000;
 /// The short re-poll's sleep in microseconds (the work item sleeps `usleep_range(SHORT_POLL_US, SHORT_POLL_US +
 /// SHORT_POLL_SLACK_US)`).
 pub const SHORT_POLL_US: u32 = 20;
-/// The slack the work item gives `usleep_range` above [`SHORT_POLL_US`] (the sleep stays within 10-30 us).
+/// The slack the work item (`NV_RS_UVM_POLL_SLACK_US`) gives `usleep_range` above [`SHORT_POLL_US`]
+/// (the sleep stays within 10-30 us).
 pub const SHORT_POLL_SLACK_US: u32 = 10;
 /// The most consecutive short re-polls before a jiffy sleep, whatever the clock says: [`ACTIVE_WINDOW_NS`] /
 /// [`SHORT_POLL_US`] is 100, plus room for passes shorter than their sleep's slack.
@@ -37,13 +43,13 @@ const _: () = assert!(SHORT_POLL_US >= 10 && SHORT_POLL_US + SHORT_POLL_SLACK_US
 const _: () = assert!(MAX_SHORT_STREAK as u64 * SHORT_POLL_US as u64 * 1000 >= ACTIVE_WINDOW_NS);
 
 /// The flag of a short re-poll in [`NextPoll::encode`]; its low bits are the sleep in microseconds. uvm_node.c's
-/// `NV_RS_R620_POLL_SHORT` has the same value.
+/// `NV_RS_UVM_POLL_SHORT` has the same value.
 pub const POLL_SHORT_FLAG: u32 = 1 << 31;
 
 /// When the poller runs its next pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NextPoll {
-    /// At once: the pass fetched entries (requeued with no delay).
+    /// At once: the pass made progress (requeued with no delay).
     Now,
     /// After a sleep of this many microseconds in the work item, with the service mutex dropped.
     Short(u32),
@@ -52,8 +58,8 @@ pub enum NextPoll {
 }
 
 impl NextPoll {
-    /// The value `nv_rs_uvm_r620_fault_service` answers the work item: 0 a jiffy, 1 at once, [`POLL_SHORT_FLAG`] |
-    /// microseconds a short re-poll. 0 and 1 are the answers of the poller before the short re-poll (idle, fetched).
+    /// The value `nv_rs_uvm_fault_pace` answers the work item: 0 a jiffy, 1 at once, [`POLL_SHORT_FLAG`] |
+    /// microseconds a short re-poll.
     pub const fn encode(self) -> u32 {
         match self {
             Self::Jiffy => 0,
@@ -74,11 +80,11 @@ impl NextPoll {
     }
 }
 
-/// The interval after a pass that ended at `now_ns`: at once when it `fetched` entries; else a short re-poll when the
-/// last pass that fetched any ended at `last_active_ns` less than [`ACTIVE_WINDOW_NS`] ago (a clock that went back
+/// The interval after a pass that ended at `now_ns`: at once when it made `progress`; else a short re-poll when the
+/// last pass that made any ended at `last_active_ns` less than [`ACTIVE_WINDOW_NS`] ago (a clock that went back
 /// counts as no time passed); else one jiffy.
-pub const fn next_poll(last_active_ns: Option<u64>, now_ns: u64, fetched: bool) -> NextPoll {
-    if fetched {
+pub const fn next_poll(last_active_ns: Option<u64>, now_ns: u64, progress: bool) -> NextPoll {
+    if progress {
         return NextPoll::Now;
     }
     match last_active_ns {
@@ -87,27 +93,27 @@ pub const fn next_poll(last_active_ns: Option<u64>, now_ns: u64, fetched: bool) 
     }
 }
 
-/// The poller's interval state and counts for the life of one registration (reset when the buffer is registered,
-/// reported once when it is unregistered; never capped, unlike the per-event notes).
+/// The poller's interval state and counts while any buffer is registered (reported once and reset when the last one is
+/// unregistered; never capped, unlike the per-event notes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PollStats {
-    /// When the last pass that fetched entries ended.
+    /// When the last pass that made progress ended.
     pub last_active_ns: Option<u64>,
     /// When the previous pass ended, if it chose a sleep (a short re-poll or a jiffy), and which (true: a short one).
     pub slept_from: Option<(u64, bool)>,
     /// Consecutive short re-polls so far.
     pub short_streak: u32,
-    /// Passes that fetched nothing (each is followed by a short re-poll or a jiffy sleep).
+    /// Passes that made no progress (each is followed by a short re-poll or a jiffy sleep).
     pub empty_passes: u64,
     /// Short re-polls chosen.
     pub short_polls: u64,
     /// Jiffy sleeps chosen.
     pub jiffy_sleeps: u64,
-    /// Passes that fetched entries right after a short re-poll, and right after a jiffy sleep.
+    /// Passes that made progress right after a short re-poll, and right after a jiffy sleep.
     pub found_after_short: u64,
     pub found_after_jiffy: u64,
     /// The longest time from the end of the pass that chose a sleep (either kind) to the start of the pass that then
-    /// fetched entries (an upper bound of how long those entries waited for the poller), and the total of those times
+    /// made progress (an upper bound of how long those entries waited for the poller), and the total of those times
     /// after short re-polls only (divided by `found_after_short`: the mean latency the short re-poll gives).
     pub max_wait_ns: u64,
     pub short_wait_ns: u64,
@@ -127,10 +133,10 @@ impl PollStats {
         short_wait_ns: 0,
     };
 
-    /// One pass that ran from `start_ns` to `end_ns` and `fetched` entries (or not): counted, and the next interval
+    /// One pass that ran from `start_ns` to `end_ns` and made `progress` (or not): counted, and the next interval
     /// chosen ([`next_poll`], ended after [`MAX_SHORT_STREAK`] short re-polls in a row).
-    pub fn after_pass(&mut self, start_ns: u64, end_ns: u64, fetched: bool) -> NextPoll {
-        if fetched {
+    pub fn after_pass(&mut self, start_ns: u64, end_ns: u64, progress: bool) -> NextPoll {
+        if progress {
             if let Some((slept_at, short)) = self.slept_from {
                 let wait = start_ns.saturating_sub(slept_at);
                 if short {
@@ -147,7 +153,7 @@ impl PollStats {
         } else {
             self.empty_passes = self.empty_passes.saturating_add(1);
         }
-        let mut next = next_poll(self.last_active_ns, end_ns, fetched);
+        let mut next = next_poll(self.last_active_ns, end_ns, progress);
         if matches!(next, NextPoll::Short(_)) && self.short_streak >= MAX_SHORT_STREAK {
             next = NextPoll::Jiffy;
         }
@@ -170,8 +176,8 @@ impl PollStats {
         next
     }
 
-    /// The four values of the registration's summary note: empty passes; short re-polls | jiffy sleeps << 32; passes
-    /// that fetched entries after a short re-poll | after a jiffy sleep << 32; the longest of those waits in us | the
+    /// The four values of the summary note: passes without progress; short re-polls | jiffy sleeps << 32; passes that
+    /// made progress after a short re-poll | after a jiffy sleep << 32; the longest of those waits in us | the
     /// total of the waits after short re-polls in us << 32. Every 32-bit field saturates at `u32::MAX`.
     pub fn summary(&self) -> [u64; 4] {
         [

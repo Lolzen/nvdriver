@@ -1,12 +1,30 @@
 //! Tests of `hmm_faults` (HMM H3b): the deferred pageable pages and the answers to the GPU's faults on them.
 use super::hmm_faults::*;
 use super::r620_service::Serviced;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 const K: PageKey = PageKey {
     gpu: 0xd00,
     va_space: 0x1_2345_6000,
     page: 0x5500_0000_1000,
 };
+
+/// The passes of [`pass_ended`] and [`pass_failed`] that span [`FAILED_AGE_NS`].
+const AGED_PASSES: u32 = 2;
+
+/// The end of the next pass: one [`FAILED_AGE_NS`] after the last one's, whichever test made it.
+fn next_pass_ns() -> u64 {
+    static CLOCK: AtomicU64 = AtomicU64::new(0);
+    CLOCK.fetch_add(FAILED_AGE_NS, Ordering::Relaxed)
+}
+
+fn pass_ended(d: &mut DeferredPages, gpu: u32) {
+    d.pass_ended(gpu, next_pass_ns());
+}
+
+fn pass_failed(d: &mut DeferredPages, gpu: u32) {
+    d.pass_failed(gpu, next_pass_ns());
+}
 
 /// Page `i` of a full table, spread over as many VA spaces of K's GPU as their share of the table needs.
 fn spread(i: u64) -> PageKey {
@@ -57,7 +75,7 @@ fn a_failed_page_stays_failed_until_the_pass_of_its_cancel_ended() {
     // the precise cancel refetches the fault: it finds the same answer
     assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
     // a pass whose cancel failed (no cancel completed) keeps the answer for the next attempt
-    d.pass_ended(K.gpu);
+    pass_ended(&mut d, K.gpu);
     assert_eq!(d.state(&K), Some(State::Failed));
     // a cancel of another page, or of a page not failed, changes nothing
     d.cancelled(PageKey {
@@ -66,25 +84,25 @@ fn a_failed_page_stays_failed_until_the_pass_of_its_cancel_ended() {
     });
     // (its fault is looked up again in that pass, so it does not age out)
     assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
-    d.pass_ended(K.gpu);
+    pass_ended(&mut d, K.gpu);
     assert_eq!(d.state(&K), Some(State::Failed));
     d.cancelled(K);
     // another engine's write on the page in the same pass is cancelled too
     assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
     // another GPU's pass ending leaves it
-    d.pass_ended(K.gpu + 1);
+    pass_ended(&mut d, K.gpu + 1);
     assert_eq!(d.state(&K), Some(State::Failed));
-    d.pass_ended(K.gpu);
+    pass_ended(&mut d, K.gpu);
     assert_eq!(d.state(&K), None);
     // a later fault there is a new attempt
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
     d.cancelled(K);
-    d.pass_ended(K.gpu);
+    pass_ended(&mut d, K.gpu);
     assert_eq!(d.state(&K), Some(State::Queued));
     // and a cancel left from an earlier failure does not end a new one
     assert_eq!(d.next_queued(), Some((K, true)));
     d.resolved(K, true, false);
-    d.pass_ended(K.gpu);
+    pass_ended(&mut d, K.gpu);
     assert_eq!(d.state(&K), Some(State::Failed));
 }
 
@@ -211,19 +229,19 @@ fn failures_of_a_gpu_whose_passes_keep_failing_give_way() {
     };
     assert!(!queued(&mut d));
     // passes of another GPU, and failed ones with a good one between them, do not count
-    for _ in 0..FAILED_STUCK_PASSES {
-        d.pass_failed(other_gpu.gpu);
+    for _ in 0..AGED_PASSES {
+        pass_failed(&mut d, other_gpu.gpu);
     }
-    for _ in 1..FAILED_STUCK_PASSES {
-        d.pass_failed(K.gpu);
-    }
-    assert!(!queued(&mut d));
-    d.pass_ended(K.gpu);
-    for _ in 1..FAILED_STUCK_PASSES {
-        d.pass_failed(K.gpu);
+    for _ in 1..AGED_PASSES {
+        pass_failed(&mut d, K.gpu);
     }
     assert!(!queued(&mut d));
-    d.pass_failed(K.gpu);
+    pass_ended(&mut d, K.gpu);
+    for _ in 1..AGED_PASSES {
+        pass_failed(&mut d, K.gpu);
+    }
+    assert!(!queued(&mut d));
+    pass_failed(&mut d, K.gpu);
     assert!(queued(&mut d));
     let failed = (0..DEFERRED_PAGES as u64)
         .filter(|&i| d.state(&spread(i)) == Some(State::Failed))
@@ -305,7 +323,7 @@ fn a_va_space_at_its_share_replaces_its_own_mapped_pages() {
     assert_eq!(failed(&d), DEFERRED_PAGES_PER_VA_SPACE - 1);
     // once a cancel's pass released a failed page, the table has room again
     d.cancelled(page(1));
-    d.pass_ended(K.gpu);
+    pass_ended(&mut d, K.gpu);
     assert_eq!(d.on_fault(page(101), false), Serviced::Deferred);
     assert_eq!(d.state(&page(101)), Some(State::Queued));
     assert_eq!(d.state(&other), Some(State::Mapped));
@@ -327,7 +345,7 @@ fn a_failed_write_does_not_cancel_a_read_of_the_page() {
     assert_eq!(d.state(&K), Some(State::Failed));
     // the write's cancel released the entry: the read is resolved on its own
     d.cancelled(K);
-    d.pass_ended(K.gpu);
+    pass_ended(&mut d, K.gpu);
     assert_eq!(d.on_fault(K, false), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, false)));
     d.resolved(K, false, true);
@@ -341,7 +359,7 @@ fn a_failed_write_does_not_cancel_a_read_of_the_page() {
 }
 
 /// A failed answer no fault looks up (its faults were cancelled instance-wide, or a refetch found none) goes after
-/// [`FAILED_IDLE_PASSES`] error-free passes of its GPU, so it does not keep its slot from the table for good; one that
+/// error-free passes of its GPU over [`FAILED_AGE_NS`], so it does not keep its slot from the table for good; one that
 /// a fault looks up stays for its cancel.
 #[test]
 fn a_failed_page_no_fault_looks_up_goes_after_idle_passes() {
@@ -351,22 +369,22 @@ fn a_failed_page_no_fault_looks_up_goes_after_idle_passes() {
     d.resolved(K, true, false);
     assert!(d.recheck(K, false));
     // another GPU's passes do not age it
-    for _ in 0..FAILED_IDLE_PASSES {
-        d.pass_ended(K.gpu + 1);
+    for _ in 0..AGED_PASSES {
+        pass_ended(&mut d, K.gpu + 1);
     }
     assert_eq!(d.state(&K), Some(State::Failed));
     // a pass whose fault looked it up keeps it
-    for _ in 0..FAILED_IDLE_PASSES {
+    for _ in 0..AGED_PASSES {
         assert_eq!(d.on_fault(K, true), Serviced::WritesDenied);
-        d.pass_ended(K.gpu);
+        pass_ended(&mut d, K.gpu);
     }
     assert_eq!(d.state(&K), Some(State::Failed));
-    for _ in 1..FAILED_IDLE_PASSES {
-        d.pass_ended(K.gpu);
+    for _ in 1..AGED_PASSES {
+        pass_ended(&mut d, K.gpu);
     }
     assert_eq!(d.state(&K), Some(State::Failed));
-    d.pass_ended(K.gpu);
-    assert_eq!(d.state(&K), None, "idle for FAILED_IDLE_PASSES passes");
+    pass_ended(&mut d, K.gpu);
+    assert_eq!(d.state(&K), None, "idle for FAILED_AGE_NS");
     // a later fault there is a new attempt
     assert_eq!(d.on_fault(K, true), Serviced::Deferred);
 }
@@ -515,9 +533,9 @@ fn an_unconfirmed_failure_is_deferred_and_wanted_for_confirmation() {
     assert_eq!(d.next_denied(), Some((K, false)));
     assert_eq!(d.next_denied(), None);
     // a looked-up unconfirmed answer does not age out under the faults that want it
-    for _ in 0..FAILED_IDLE_PASSES {
+    for _ in 0..AGED_PASSES {
         assert_eq!(d.on_fault(K, false), Serviced::Deferred);
-        d.pass_ended(K.gpu);
+        pass_ended(&mut d, K.gpu);
     }
     assert_eq!(d.state(&K), Some(State::Failed));
 }
@@ -591,7 +609,7 @@ fn a_page_failing_again_after_its_retry_is_confirmed() {
     assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
     // the page's entry goes with its cancel; a later fault there starts over, with a retry of its own
     d.cancelled(K);
-    d.pass_ended(K.gpu);
+    pass_ended(&mut d, K.gpu);
     assert_eq!(d.state(&K), None);
     assert_eq!(d.on_fault(K, false), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, false)));
@@ -800,4 +818,78 @@ fn a_released_channel_leaves_the_work_of_its_va_spaces_other_channels() {
     assert_eq!(d.on_fault(K, false), Serviced::Deferred);
     assert!(!d.recheck(K, true), "resolved again for the channel left");
     assert_eq!(d.state(&K), Some(State::Queued));
+}
+
+/// The fault worker passes again at once or after some 20 us while faults come in: a failed answer keeps its slot
+/// through any number of such passes until [`FAILED_AGE_NS`] went by, idle or failing, so the GPU's fault finds it.
+#[test]
+fn a_failed_page_ages_by_time_not_by_passes() {
+    let fail = |d: &mut DeferredPages| {
+        assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+        assert_eq!(d.next_queued(), Some((K, true)));
+        d.resolved(K, true, false);
+    };
+    let t = 7 * FAILED_AGE_NS;
+    let step = FAILED_AGE_NS / 100;
+    let mut d = DeferredPages::EMPTY;
+    fail(&mut d);
+    for i in 0..100 {
+        d.pass_ended(K.gpu, t + i * step);
+        assert_eq!(d.state(&K), Some(State::Failed), "pass {i}");
+    }
+    // the fault came back: the time starts over with the next idle pass
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+    d.pass_ended(K.gpu, t + FAILED_AGE_NS);
+    d.pass_ended(K.gpu, t + FAILED_AGE_NS + step);
+    // a clock that went back counts as no time passed
+    d.pass_ended(K.gpu, t);
+    d.pass_ended(K.gpu, t + 2 * FAILED_AGE_NS);
+    assert_eq!(d.state(&K), Some(State::Failed));
+    d.pass_ended(K.gpu, t + 2 * FAILED_AGE_NS + step);
+    assert_eq!(d.state(&K), None);
+
+    // failing passes: the slot of a full table goes to a new page only once they span the same time
+    let mut d = DeferredPages::EMPTY;
+    for i in 0..DEFERRED_PAGES as u64 {
+        assert_eq!(d.on_fault(spread(i), false), Serviced::Deferred);
+    }
+    while let Some((k, _)) = d.next_queued() {
+        d.resolved(k, false, false);
+    }
+    let new = PageKey {
+        gpu: K.gpu + 1,
+        ..K
+    };
+    for i in 0..100 {
+        d.pass_failed(K.gpu, t + i * step);
+        assert_eq!(d.on_fault(new, false), Serviced::Deferred);
+        assert_eq!(d.state(&new), None, "pass {i}");
+    }
+    d.pass_failed(K.gpu, t + FAILED_AGE_NS);
+    assert_eq!(d.on_fault(new, false), Serviced::Deferred);
+    assert_eq!(d.state(&new), Some(State::Queued));
+}
+
+/// Only a page mapped for its fault lets the fault worker pass again at once: not one deferred, queued again because
+/// its locks were busy, or failed.
+#[test]
+fn only_a_mapped_page_is_progress() {
+    let mut d = DeferredPages::EMPTY;
+    assert!(!d.take_progress());
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.requeue(K);
+    assert!(!d.take_progress());
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.resolved(K, false, true);
+    assert!(d.take_progress());
+    assert!(!d.take_progress(), "taken once");
+    assert_eq!(d.on_fault(K, true), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, true)));
+    d.resolved(K, true, false);
+    assert!(!d.take_progress());
+    // an answer for a page that went meanwhile is not recorded
+    d.forget_gpu(K.gpu);
+    d.resolved(K, true, true);
+    assert!(!d.take_progress());
 }

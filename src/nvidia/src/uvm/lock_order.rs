@@ -215,7 +215,7 @@ pub const PATHS: &[Path] = &[
         ],
     },
     Path {
-        name: "replayable pass, mode 3 (nv_rs_uvm_r620_fault_work -> uvm_r620::poll -> service_fault)",
+        name: "replayable pass, mode 3 (nv_rs_uvm_fault_work_fn -> uvm_r620::poll -> service_fault)",
         servicer: true,
         steps: &[
             Take(FaultService),
@@ -656,6 +656,17 @@ pub const PATHS: &[Path] = &[
                uvm_r620::poll_without_rm_lock under the fault service mutex, #2071 step 2c)",
         servicer: false,
         steps: &[Take(FaultService), Push, Push, Drop(FaultService)],
+    },
+    Path {
+        name: "fault poll worker, the time of its next round (nv_rs_uvm_fault_pace -> uvm_r620::pace; the short sleep \
+               and the requeue after it hold no lock)",
+        servicer: false,
+        steps: &[
+            Take(HmmDeferred),
+            Drop(HmmDeferred),
+            Take(FaultService),
+            Drop(FaultService),
+        ],
     },
     // ---- managed plan S7: hardware fault-buffer interrupt delivery (`uvm_r620_fault_irq=1`) ----
     Path {
