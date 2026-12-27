@@ -2283,18 +2283,8 @@ pub extern "C" fn nv_rs_nvkms_validate_idle_base_channel(
 pub extern "C" fn nv_rs_nvkms_validate_declare_dynamic_dpy_interest(
     address: u64,
     size: u32,
-    device_handle: u32,
-    disp_handle: u32,
-    dpy_id: u32,
 ) -> i32 {
-    nv_rs_core::nvkms::validate_declare_dynamic_dpy_interest(
-        address,
-        size,
-        device_handle,
-        disp_handle,
-        dpy_id,
-    )
-    .map_or_else(|e| e, |()| 0)
+    nv_rs_core::nvkms::validate_declare_dynamic_dpy_interest(address, size).map_or_else(|e| e, |()| 0)
 }
 
 #[unsafe(no_mangle)]
@@ -3484,26 +3474,25 @@ pub unsafe extern "C" fn nv_rs_nvkms_surface_exists(
     }
 }
 
+/// The size of one entry of `pFlipHead`, or a negative errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn nv_rs_nvkms_validate_flip(
     address: u64,
     size: u32,
-    since_615: bool,
+    abi: u32,
     device_handle: u32,
     p_flip_head: u64,
     num_flip_heads: u32,
 ) -> i32 {
-    match nv_rs_core::nvkms::validate_flip(
+    nv_rs_core::nvkms::validate_flip(
         address,
         size,
-        since_615,
+        nv_rs_core::nvkms::ClientRelease::from_abi(abi),
         device_handle,
         p_flip_head,
         num_flip_heads,
-    ) {
-        Ok(()) => 0,
-        Err(e) => e,
-    }
+    )
+    .map_or_else(|e| e, |entry_size| entry_size as i32)
 }
 
 #[unsafe(no_mangle)]

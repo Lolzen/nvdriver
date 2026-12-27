@@ -2663,8 +2663,22 @@ Existing entries keep their original numbers.
 - **Stock's likely reason:** not applicable, this is a missing port.
 - **Suspect it when:** a 620 client does not notice a monitor being plugged in or removed; dmesg shows "620 NVKMS cmd 15" or "cmd 32 ... not ported".
 - **Code:** `src/nvidia/src/nvkms/mod.rs` (`CMD_615_TO_580`), `kernel-open/nvidia-modeset/nvidia_rs_modeset.c` (`nv_rs_modeset_broadcast_hotplug_event`).
-- **Status:** closed: every release queues events, and `nv_rs_modeset_get_next_event` returns them in the layout of the
-  client's release.
+- **Status:** **Closed** by commit 884f1b0417ce (#3536): every release queues events, and
+  `nv_rs_modeset_get_next_event` returns them in the layout of the client's release.
+
+### SD-3536: mode validation ignores the output color that a client asks for
+
+- **Stock:** since 615, `VALIDATE_MODE` and `VALIDATE_MODE_INDEX` take a `dpyOutputColor` (color format and bits per
+  component). A mode is invalid when the display cannot show it with that color (615.71.09 `nvkms-modepool.c`:
+  `GetDpyOutputColor`, `ValidateDpyOutputColor`).
+- **nvdriver:** ignores it and answers from the timings and the other limits of the mode, as for a 580 client.
+- **Why:** the choice of the color format and depth for a mode is not ported.
+- **Stock's likely reason:** guess: a client can look for a mode that works with HDR or 10 bits before it sets it.
+- **Suspect it when:** a 615 or later client offers a mode with a color format or depth that the monitor or the link
+  cannot do.
+- **Code:** `kernel-open/nvidia-modeset/nvidia_rs_modeset.c` (`nv_rs_modeset_validate_mode`,
+  `nv_rs_modeset_validate_mode_index`), comment `stock divergence SD-3536`.
+- **Status:** open.
 
 ### SD-99: the surface of a vblank semaphore control is imported when the control is enabled
 - **Stock:** `REGISTER_SURFACE` with `useFd` imports the RM object at registration (580.178.04 `nvkms-surface.c:506-526`); enabling a control only maps that surface for the CPU (`nvkms-vblank-sem-control.c:266-277`).
