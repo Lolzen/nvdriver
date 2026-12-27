@@ -491,9 +491,16 @@ static struct nv_rs_uvm_handle file = { .mm = &mm, .mm_notifier = true };
 static struct list_head nv_rs_uvm_handles = { &file.link, &file.link };
 
 struct mutex { bool locked; };
-static struct mutex nv_rs_uvm_lock;
-static bool node_locked;
-static bool mutex_trylock(struct mutex *m) { assert(!m->locked); m->locked = true; return true; }
+static struct mutex nv_rs_uvm_lock, nv_rs_uvm_hmm_block_mutex;
+static bool node_locked, block_mutex_busy;
+static bool mutex_trylock(struct mutex *m)
+{
+    assert(!m->locked);
+    if (m == &nv_rs_uvm_hmm_block_mutex && block_mutex_busy)
+        return false;
+    m->locked = true;
+    return true;
+}
 static void mutex_unlock(struct mutex *m) { assert(m->locked); m->locked = false; }
 static bool nv_rs_rmapi_node_trylock(void)
 {
@@ -528,6 +535,7 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
                                                    u64 va_space, u64 addr, u64 vm_start, u64 vm_end)
 {
     assert(va == &file && m->locked && !node_locked && !nv_rs_uvm_lock.locked && vm_start && vm_end);
+    assert(nv_rs_uvm_hmm_block_mutex.locked);
     blocks_tried++;
     if (!made && !no_memory)
         made = &the_block;
@@ -594,7 +602,7 @@ static void deny(bool write)
     denied = true;
     write_failed = write;
     nv_rs_uvm_hmm_deny();
-    assert(!node_locked && !mm.locked && !nv_rs_uvm_lock.locked);
+    assert(!node_locked && !mm.locked && !nv_rs_uvm_lock.locked && !nv_rs_uvm_hmm_block_mutex.locked);
 }
 
 int main(void)
@@ -638,6 +646,11 @@ int main(void)
     remap = no_memory = false;
     deny(false);
     assert(blocks_tried == 1 && rechecks == 1 && told_ok && !cancels);
+    /* a UVM_MIGRATE adding a block: neither confirmed nor resolved again */
+    block_mutex_busy = true;
+    deny(false);
+    assert(!blocks_tried && !rechecks && !cancels);
+    block_mutex_busy = false;
     /* the mmap_lock busy: the same */
     mm.busy = true;
     deny(false);
