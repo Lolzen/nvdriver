@@ -3770,7 +3770,9 @@ static int nv_rs_nvkms_dpy_attr_get(u32 r, u32 dpy, u32 attr, s64 *val) {{
 }}
 static int nv_rs_nvkms_dpy_attr_set(u32 r, u32 dpy, u32 attr, s64 val) {{
     (void)r;(void)dpy; assert(attr == 29U);
-    if (mock_attrs_full) return -ENOSPC;
+    /* As DisplayControlState::set_dpy_attr: 0, the default, needs no entry; another value takes one, if the display
+     * has none yet. */
+    if (mock_attrs_full && val != 0 && mock_dpms == 0) return -ENOSPC;
     mock_dpms = val;
     return 0;
 }}
@@ -4132,7 +4134,14 @@ int main(void) {{
 
             /* No room for the readable value: refused, with the monitor's power unchanged. */
             mock_attrs_full = true;
+            dpms_req.val = 1; /* DPMS OFF */
             assert(nv_rs_modeset_set_dpy_attribute(&mf, &ip) == -ENOSPC && pwr_set_calls == 2U);
+            assert(mock_dpms == 0);
+            /* DPMS ON is the default, so it needs no room. */
+            dpms_req.val = 0;
+            assert(nv_rs_modeset_set_dpy_attribute(&mf, &ip) == 0);
+            assert(mock_dpms == 0);
+            assert(pwr_set_calls == 3U && pwr_set_last_dpy == 0x0800U && pwr_set_last_on);
             mock_attrs_full = false;
             assert(live30->dsc_teardown_sink_mask == 0x0800U);
             assert(live30->heads[0].hw_pending_cleanup_dpy_mask == 0x0800U); /* DSC still pending! */
@@ -4142,7 +4151,7 @@ int main(void) {{
             live30->dsc_teardown_fec_ready_mask = 0U;
             live30->heads[0].hw_pending_cleanup_dpy_mask = 0x0800U;
             assert(nv_rs_modeset_set_dpy_attribute(&mf, &ip) == 0);
-            assert(pwr_set_calls == 3U && pwr_set_last_dpy == 0x0800U && pwr_set_last_on);
+            assert(pwr_set_calls == 4U && pwr_set_last_dpy == 0x0800U && pwr_set_last_on);
 
             /* Explicit DPMS on a DP sink is unsupported. */
             live30->dp_dpy_mask = 0x0800U;
@@ -5829,7 +5838,10 @@ static void race_free_and_alloc(void) {{
     fail_copy_to_user = outer;
 }}
 /* An unplug, whose mask is empty, while an ALLOC_DEVICE copies its reply. */
-static void unplug_during_reply(void) {{ nv_rs_modeset_broadcast_hotplug_event(0x10U, 0U); }}
+static void unplug_during_reply(void) {{
+    nv_rs_modeset_broadcast_hotplug_event(0x10U, 0U);
+    assert(race_file->ev_head == race_file->ev_tail);
+}}
 /* Two hotplugs on the device's GPU while an ALLOC_DEVICE copies its reply. */
 static void hotplug_during_reply(void) {{
     nv_rs_modeset_broadcast_hotplug_event(0x10U, 4U);
@@ -6005,18 +6017,20 @@ int main(void) {{
         /* A hotplug before the reply has reached the client is queued with the reply, and not at all when the
          * reply fails: no event names a handle that the client never got. An unplug, whose mask is
          * empty, is queued as well. */
-        for (r = 0; r < 3U; r++) {{
+        for (r = 0; r < 4U; r++) {{
+            bool unplug = r & 2U, fails = r & 1U;
+
             memset(&f, 0, sizeof(f));
             f.next_handle = 1U;
             f.event_interest_mask = 1U;
             memset(buf, 0, sizeof(buf));
             strcpy(req->version_string, "620.73.04");
-            during_copy_to_user = r == 2U ? unplug_during_reply : hotplug_during_reply;
-            fail_copy_to_user = r == 1U;
-            assert(nv_rs_modeset_alloc_device(&f, &p) == (r == 1U ? -EFAULT : 0));
+            during_copy_to_user = unplug ? unplug_during_reply : hotplug_during_reply;
+            fail_copy_to_user = fails;
+            assert(nv_rs_modeset_alloc_device(&f, &p) == (fails ? -EFAULT : 0));
             fail_copy_to_user = 0;
-            assert(f.ev_tail == (r == 1U ? 0U : 1U));
-            assert(r == 1U || (f.events[0].device_handle == 1U && f.events[0].dpy_id == (r ? 0U : 12U)));
+            assert(f.ev_tail == (fails ? 0U : 1U));
+            assert(fails || (f.events[0].device_handle == 1U && f.events[0].dpy_id == (unplug ? 0U : 12U)));
         }}
     }}
 
