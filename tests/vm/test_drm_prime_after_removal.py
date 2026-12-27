@@ -1,4 +1,4 @@
-"""A PRIME importer or kernel vmap of system memory still gets the object's pages after the GPU's removal."""
+"""PRIME export and kernel vmap of a GEM object's memory: after the GPU's removal, and shared by two objects."""
 
 import subprocess
 import tempfile
@@ -21,16 +21,34 @@ MOCK = r'''
 #include <stddef.h>
 #include <stdint.h>
 typedef uint32_t u32;
+typedef uint64_t u64;
+typedef unsigned int pgprot_t;
+#define __iomem
+#define VM_MAP 4UL
+#define PAGE_KERNEL 0U
+#define pgprot_writecombine(prot) (prot)
+#define pgprot_noncached(prot) (prot)
+#define READ_ONCE(x) (*(volatile __typeof__(x) *)&(x))
+#define cmpxchg(p, old, new) __sync_val_compare_and_swap((p), (old), (new))
 #define ERR_PTR(error) ((void *)(intptr_t)(error))
 enum { NV_RS_GEM_NVKMS, NV_RS_GEM_DMABUF, NV_RS_GEM_USERMEMORY };
 struct page { int unused; };
 struct sg_table { struct page **pages; unsigned int count; };
 struct iosys_map { void *vaddr; };
+static void iosys_map_set_vaddr(struct iosys_map *map, void *vaddr) { map->vaddr = vaddr; }
+static void iosys_map_set_vaddr_iomem(struct iosys_map *map, void __iomem *io) { map->vaddr = io; }
 struct mutex { int held; };
 static void mutex_lock(struct mutex *lock) { assert(!lock->held); lock->held = 1; }
 static void mutex_unlock(struct mutex *lock) { assert(lock->held); lock->held = 0; }
 struct nv_rs_kms_device { int unused; };
-struct nv_rs_kms_memory { bool is_vidmem; struct page **pages; u32 page_count; };
+struct nv_rs_kms_memory {
+    bool is_vidmem, bar1_revoked;
+    u64 bar1_phys, size;
+    struct mutex bar1_lock;
+    struct page **pages;
+    u32 page_count, cpu_cache;
+    void *kmap_addr;
+};
 struct nv_rs_drm_device { struct nv_rs_kms_device *kms_dev; struct mutex gem_lock; };
 struct drm_device { int unused; };
 struct drm_gem_object { struct drm_device *dev; };
@@ -41,6 +59,10 @@ struct nv_rs_gem_object {
     struct nv_rs_kms_memory *kms_mem;
     struct page **user_pages;
     unsigned long user_pages_count;
+    bool is_fbdev_client, fbdev_vmap_revoked;
+    struct mutex fbdev_vmap_lock;
+    void __iomem *fbdev_bar1_io;
+    int fbdev_vmap_active;
 };
 #define to_nv_gem(obj) ((struct nv_rs_gem_object *)(obj))
 static int sections;
@@ -56,13 +78,24 @@ static struct sg_table *drm_prime_pages_to_sg(struct drm_device *dev, struct pag
     table = (struct sg_table) { pages, count };
     return &table;
 }
-/* the mapping itself: tests/vm/test_drm_wayland_syncobj.py runs the driver's function */
-static int nv_rs_gem_vmap_locked(struct nv_rs_gem_object *nv_gem, struct iosys_map *map) {
-    assert(sections == 1 && nv_gem->kms_mem);
-    if (!nv_gem->kms_mem->pages) return -EOPNOTSUPP;
-    map->vaddr = nv_gem->kms_mem->pages;
-    return 0;
+/* no object here is an fbdev client's, whose video memory alone is mapped through BAR1 */
+static void __iomem *ioremap_wc(u64 phys, u64 size) { (void)phys; (void)size; assert(0); return NULL; }
+/* While `meanwhile` is set, another caller maps that object between this one's look at the cached mapping and its
+ * own mapping. */
+static struct nv_rs_gem_object *meanwhile;
+static struct iosys_map meanwhile_map;
+static int nv_rs_gem_vmap(struct drm_gem_object *obj, struct iosys_map *map);
+static char mappings[4];
+static int mapped, unmapped;
+static void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_t prot) {
+    struct nv_rs_gem_object *other = meanwhile;
+    (void)prot;
+    assert(sections && pages && count && flags == VM_MAP && mapped < 4);
+    meanwhile = NULL;
+    if (other) assert(!nv_rs_gem_vmap(&other->base, &meanwhile_map));
+    return &mappings[mapped++];
 }
+static void vunmap(void *addr) { assert(addr); unmapped++; }
 '''
 CASES = r'''
 static void check(struct nv_rs_gem_object *gem, int pin, int table_error, int vmap) {
@@ -86,14 +119,17 @@ int main(void) {
     struct nv_rs_kms_device kms = { 0 };
     struct nv_rs_drm_device nv = { .kms_dev = &kms };
     struct drm_device dev = { 0 };
-    struct nv_rs_kms_memory sys = { .pages = pages, .page_count = 2 }, bare = { 0 }, vid = { .is_vidmem = true };
+    struct nv_rs_kms_memory sys = { .pages = pages, .page_count = 2 }, shared = sys, bare = { 0 };
+    struct nv_rs_kms_memory vid = { .is_vidmem = true, .bar1_phys = 0x1000 };
     struct nv_rs_gem_object sysmem = { { &dev }, NV_RS_GEM_NVKMS, &nv, &sys };
     struct nv_rs_gem_object unbacked = { { &dev }, NV_RS_GEM_NVKMS, &nv, &bare };
     struct nv_rs_gem_object vidmem = { { &dev }, NV_RS_GEM_NVKMS, &nv, &vid };
+    struct nv_rs_gem_object one = { { &dev }, NV_RS_GEM_NVKMS, &nv, &shared }, two = one;
+    struct iosys_map map = { 0 };
     struct nv_rs_gem_object user = { { &dev }, NV_RS_GEM_USERMEMORY, &nv, NULL, pages, 2 };
 
     check(&sysmem, 0, 0, 0);
-    check(&unbacked, -EOPNOTSUPP, -EINVAL, -EOPNOTSUPP);
+    check(&unbacked, -EOPNOTSUPP, -EINVAL, -EINVAL);
     check(&vidmem, -EOPNOTSUPP, -EOPNOTSUPP, -EOPNOTSUPP);
     check(&user, 0, 0, -EINVAL);
 
@@ -110,17 +146,28 @@ int main(void) {
     check(&unbacked, -ENODEV, -ENODEV, -ENODEV);
     check(&vidmem, -ENODEV, -ENODEV, -ENODEV);
     check(&user, 0, 0, -EINVAL);
+    assert(mapped == 1 && !unmapped); /* one mapping for all of sysmem's calls */
+
+    /* Two objects of one import token share the memory and map it for the first time at once: both get the mapping
+     * that stays with the memory, and the other is unmapped. */
+    meanwhile = &two;
+    assert(!nv_rs_gem_vmap(&one.base, &map));
+    assert(map.vaddr == shared.kmap_addr && meanwhile_map.vaddr == shared.kmap_addr);
+    assert(mapped == 3 && unmapped == 1);
 }
 '''
 
 
 class PrimeAfterRemovalTests(unittest.TestCase):
-    def test_system_memory_outlives_the_device(self):
+    def test_system_memory_outlives_the_device_and_is_mapped_once(self):
         source = DRIVER.read_text()
         functions = [extract_function(source, signature) for signature in (
+            "static pgprot_t nv_rs_kms_pages_prot(",
+            "static void *nv_rs_kms_pages_vmap(",
             "static struct nv_rs_kms_memory *nv_rs_gem_enter_memory(",
             "static int nv_rs_gem_pin(",
             "static struct sg_table *nv_rs_gem_get_sg_table(",
+            "static int nv_rs_gem_vmap_locked(",
             "static int nv_rs_gem_vmap(",
         )]
         with tempfile.TemporaryDirectory() as directory:

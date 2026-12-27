@@ -947,6 +947,27 @@ static pgprot_t nv_rs_kms_pages_prot(const struct nv_rs_kms_memory *mem, pgprot_
 	}
 }
 
+/* The kernel mapping of the memory's system pages, made on first use and kept until the memory's final free, or NULL.
+ * GEM objects of one import token share the memory (kms_import_memory) but no lock, so two first mappings may meet:
+ * the one published first stays and the other goes. */
+static void *nv_rs_kms_pages_vmap(struct nv_rs_kms_memory *mem)
+{
+	void *vaddr = READ_ONCE(mem->kmap_addr);
+	void *first;
+
+	if (vaddr)
+		return vaddr;
+	vaddr = vmap(mem->pages, mem->page_count, VM_MAP, nv_rs_kms_pages_prot(mem, PAGE_KERNEL));
+	if (!vaddr)
+		return NULL;
+	first = cmpxchg(&mem->kmap_addr, NULL, vaddr);
+	if (first) {
+		vunmap(vaddr);
+		return first;
+	}
+	return vaddr;
+}
+
 /* An NVKMS object's memory while the section lasts, or NULL; nv_rs_kms_exit() ends the section in either case. After
  * the GPU's removal only system memory is left: the removal disowns it and its pages stay with the object until its
  * final release (nv_rs_drm_detach_kms), which the caller's reference holds off, so it needs no device. An importer of
@@ -1077,15 +1098,10 @@ static int nv_rs_gem_vmap_locked(struct nv_rs_gem_object *nv_gem, struct iosys_m
 			return 0;
 		}
 		if (mem->pages) {
-			if (!mem->kmap_addr) {
-				vaddr = vmap(mem->pages,
-					     mem->page_count,
-					     VM_MAP, nv_rs_kms_pages_prot(mem, PAGE_KERNEL));
-				if (!vaddr)
-					return -ENOMEM;
-				mem->kmap_addr = vaddr;
-			}
-			iosys_map_set_vaddr(map, mem->kmap_addr);
+			vaddr = nv_rs_kms_pages_vmap(mem);
+			if (!vaddr)
+				return -ENOMEM;
+			iosys_map_set_vaddr(map, vaddr);
 			return 0;
 		}
 	}
@@ -3144,16 +3160,10 @@ static int nv_rs_ioctl_prime_fence_ctx_create(struct drm_device *dev, void *data
 		nv_gem->prime_bar1_io = io;
 		mutex_unlock(&mem->bar1_lock);
 	} else if (mem->pages) {
-		if (!mem->kmap_addr) {
-			void *vaddr = vmap(mem->pages, mem->page_count,
-					   VM_MAP, nv_rs_kms_pages_prot(mem, PAGE_KERNEL));
-
-			if (!vaddr) {
-				kfree(nv_gem);
-				ret = -ENOMEM;
-				goto err_free_mem;
-			}
-			mem->kmap_addr = vaddr;
+		if (!nv_rs_kms_pages_vmap(mem)) {
+			kfree(nv_gem);
+			ret = -ENOMEM;
+			goto err_free_mem;
 		}
 	} else {
 		kfree(nv_gem);
