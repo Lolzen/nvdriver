@@ -8034,16 +8034,24 @@ pub(crate) fn r620_hmm_cancelled(gpu_id: u32, va_space: u64, address: u64) {
 /// The R620 service pass of `gpu_id` ended (`uvm_r620::poll`, under the fault service mutex). `ok`, without an error:
 /// the failed pages whose precise cancel completed since the last such pass are decided again on their next fault.
 /// Otherwise they stay for the next pass, but not for ever against the other GPUs' new pages
-/// ([`nv_rs_core::uvm::hmm_faults::FAILED_STUCK_PASSES`]).
+/// ([`nv_rs_core::uvm::hmm_faults::FAILED_AGE_NS`]).
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) fn r620_hmm_pass_ended(gpu_id: u32, ok: bool) {
+    let now = crate::ga10x_gsp::now_ns();
     with_hmm_deferred(|deferred| {
         if ok {
-            deferred.pass_ended(gpu_id);
+            deferred.pass_ended(gpu_id, now);
         } else {
-            deferred.pass_failed(gpu_id);
+            deferred.pass_failed(gpu_id, now);
         }
     });
+}
+
+/// Whether a deferred page was mapped for its fault since the last call
+/// ([`nv_rs_core::uvm::hmm_faults::DeferredPages::take_progress`]), for the fault poll worker's pace.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) fn r620_hmm_take_progress() -> bool {
+    with_hmm_deferred(|deferred| deferred.take_progress())
 }
 
 /// The R620 pass skips `gpu_id` for good (its UVM kernel channel cannot push, `uvm_r620::poll` under the fault service
@@ -8992,6 +9000,24 @@ pub unsafe extern "C" fn nv_rs_uvm_service_r620() -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_service_r620() -> u32 {
     0
+}
+
+/// When the fault poll worker (`uvm_node.c`) runs again after the round it began at `start_ns` (`ktime_get_ns`):
+/// [`nv_rs_core::uvm::r620_poll::NextPoll::encode`] of [`crate::uvm_r620::pace`]. Always the jiffy in the EDU guest,
+/// which has no R620 buffer.
+///
+/// # Safety
+/// As [`nv_rs_uvm_service_r620`].
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_fault_pace(start_ns: u64) -> u32 {
+    crate::uvm_r620::pace(start_ns).encode()
+}
+
+#[cfg(nv_rs_edu_guest)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_fault_pace(_start_ns: u64) -> u32 {
+    nv_rs_core::uvm::r620_poll::NextPoll::Jiffy.encode()
 }
 
 /// `uvm_r620`'s instance table: a channel UVM retained (in the GPU VA space named `va_space`), released, and a GPU VA

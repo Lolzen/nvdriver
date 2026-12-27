@@ -1127,7 +1127,7 @@ pub struct Pass {
     /// Faults were pending when the pass began (`uvm_parent_gpu_replayable_faults_pending`).
     pub pending: bool,
     pub batches: u32,
-    /// Entries fetched in this pass: the poller runs again at once while this is not 0.
+    /// Entries fetched in this pass.
     pub fetched: u32,
     /// Replay STARTs the pass pushed, whichever path pushed them (an owed release flush, a precise cancel, a batch's
     /// flush, the closing replay), also when the pass ended with an error: as many as `Stats::replays` gained for them.
@@ -1136,6 +1136,16 @@ pub struct Pass {
     /// so that the driver resolves them before the GPU's next faults on them are fetched.
     pub deferred: bool,
     pub result: Result<(), ServiceError>,
+}
+
+impl Pass {
+    /// Whether the pass answered faults, so that the poller runs again at once ([`super::r620_poll`]). Not one that
+    /// deferred any: those come back right after the replay, and until the driver mapped one of them
+    /// (`hmm_faults::DeferredPages::take_progress`) a pass at once would only fetch and replay them again. Nor one that
+    /// ended with an error.
+    pub fn progress(&self) -> bool {
+        self.fetched != 0 && !self.deferred && self.result.is_ok()
+    }
 }
 
 /// The instance pointer of `f` for a global cancel; `None` for an aperture no method can name.

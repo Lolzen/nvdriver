@@ -11,6 +11,7 @@
 #include <linux/fs.h>
 #include <linux/fs_struct.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/log2.h>
 #include <linux/memcontrol.h>
 #include <linux/miscdevice.h>
@@ -128,6 +129,9 @@ extern bool nv_rs_uvm_drain_deferred_frees(void);
 /* the R620 replayable buffers whose pushes need no BAR0 window, without the RM API node lock or nv_rs_uvm_lock
  * (uvm_r620.rs) */
 extern u32 nv_rs_uvm_service_r620(void);
+/* when the fault worker runs again after the round it began at start_ns: 0 after a jiffy, NV_RS_UVM_POLL_SHORT | us
+ * after a sleep of that many us, anything else at once (r620_poll.rs NextPoll::encode) */
+extern u32 nv_rs_uvm_fault_pace(u64 start_ns);
 extern u32 nv_rs_uvm_service_replayable_faults(bool legacy, u32 *pages_mapped_out,
                                                u32 *replays_out,
                                                u32 *cancelled_gpu_id_out,
@@ -411,10 +415,15 @@ static void nv_rs_uvm_hmm_pass(void);
 static void nv_rs_uvm_hmm_deny(void);
 static void nv_rs_uvm_fault_poll_settle_legacy(void);
 
+/* r620_poll.rs POLL_SHORT_FLAG and SHORT_POLL_SLACK_US */
+#define NV_RS_UVM_POLL_SHORT (1u << 31)
+#define NV_RS_UVM_POLL_SLACK_US 10u
+
 static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
 {
     int active = atomic_read(&nv_rs_uvm_fault_poll_active);
-    u32 pass;
+    u64 start_ns = ktime_get_ns();
+    u32 pass, next;
     (void)work;
     if (!active)
         return;
@@ -465,8 +474,8 @@ static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
             mutex_unlock(&nv_rs_uvm_fault_legacy_mutex);
             nv_rs_rmapi_node_unlock();
             if (raw > 0) {
-                pr_info("nvidia_rs: UVM replayable fault batch serviced: raw=%u mapped=%u replays=%u\n",
-                        raw, mapped, replays);
+                pr_info_ratelimited("nvidia_rs: UVM replayable fault batch serviced: raw=%u mapped=%u replays=%u\n",
+                                    raw, mapped, replays);
             }
             if (retry)
                 break;
@@ -496,14 +505,23 @@ static void nv_rs_uvm_fault_work_fn(struct work_struct *work)
         u32 raw = nv_rs_uvm_service_r620();
 
         if (raw > 0)
-            pr_info("nvidia_rs: UVM replayable fault batch serviced: raw=%u mapped=0 replays=0\n", raw);
+            pr_info_ratelimited("nvidia_rs: UVM replayable fault batch serviced: raw=%u mapped=0 replays=0\n", raw);
     }
     if (atomic_read(&nv_rs_uvm_fault_poll_active)) {
         nv_rs_uvm_hmm_pass();
         nv_rs_uvm_hmm_deny();
     }
+    /* The next round: at once while faults are answered, after a short sleep for a while after that, else after a
+     * jiffy (stock's interrupt starts its bottom half within microseconds, stock divergence SD-175). No lock is held
+     * here, so a stop that waits for this worker waits for the sleep at most. */
+    next = nv_rs_uvm_fault_pace(start_ns);
+    if ((next & NV_RS_UVM_POLL_SHORT) && atomic_read(&nv_rs_uvm_fault_poll_active)) {
+        u32 us = next & ~NV_RS_UVM_POLL_SHORT;
+
+        usleep_range(us, us + NV_RS_UVM_POLL_SLACK_US);
+    }
     if (atomic_read(&nv_rs_uvm_fault_poll_active))
-        queue_delayed_work(NV_RS_SYSTEM_DFL_WQ, &nv_rs_uvm_fault_work, 1);
+        queue_delayed_work(NV_RS_SYSTEM_DFL_WQ, &nv_rs_uvm_fault_work, next ? 0 : 1);
 }
 
 /* Caller holds `nv_rs_uvm_fault_poll_mutex`. The worker is queued while a reason is set and cancelled (waiting for

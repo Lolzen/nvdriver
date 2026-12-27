@@ -1667,24 +1667,30 @@ Existing entries keep their original numbers.
   `mmap_lock` from that try to the end of the cancel, so the mapping it tried is the one it answers for. UVM ioctls wait
   for that pass. A pass that deferred a fault ends after the replay of that batch, however many of the 64 pages are
   free: the fault comes back at once while the worker has not resolved it, so a further batch would only fetch it
-  again, and later batches of that GPU wait for the next poll. A batch that also holds a fatal fault is the exception:
+  again, and later batches of that GPU wait for the next poll. The worker polls at once again after a round that
+  answered faults (a pass that fetched some and deferred none, or a deferred page the HMM pass mapped), every 20-30 us
+  for up to 2 ms after the last such round, and else every jiffy (`uvm_r620::pace`, `uvm/r620_poll.rs`); stock's
+  interrupt starts its bottom half within microseconds and the bottom half goes on while faults are pending. A round
+  that only deferred faults because a lock kept the HMM pass from them is not followed at once: it would fetch and
+  replay the same faults for as long as the lock is held. A batch that also holds a fatal fault is the exception:
   as in stock its precise cancel, which flushes the buffer and replays itself, takes the place of that replay, and the
   pass goes on with the next batch. The failed answer stays until the end of the first pass without an error in or
   after which a precise cancel of one of its faults completed, so the fault the cancel fetches again, and another
   engine's fault on the page (a cancel names one engine), find it too; then a later fault there is decided again. It
   covers the access it was resolved for: a failed read every access, a failed write (a read-only mapping, say) only
   writes and atomics, while a read of the page waits for the write's cancel or the answer's expiry and is then decided
-  on its own: until then each of its faults is deferred and replayed, for up to two error-free service passes when no
-  write fault comes back, so a timed read first touch behind a denied write takes that round trip. It also goes when
+  on its own: until then each of its faults is deferred and replayed, for some 2 ms (`FAILED_AGE_NS`) when no write
+  fault comes back, so a timed read first touch behind a denied write takes that round trip. It also goes when
   the last channel of its VA space is released, together with the VA space's pages still queued or being resolved (no
   fault comes for them any more); while the VA space has another channel they stay, since an entry does not say whose
   fault it was for, and a failed answer is confirmed again, its page with a new retry, before it cancels a fault of
   that channel. It goes with its VA space, with its GPU's pass once the GPU's UVM kernel channel can no longer push,
-  or after two service passes of its GPU without an error in which no fault it covers looked it up (a read waiting on
-  a failed write is deferred, not answered, and does not count; `FAILED_IDLE_PASSES`: its faults were cancelled
+  or once service passes of its GPU without an error in which no fault it covers looked it up span 2 ms (a read waiting
+  on a failed write is deferred, not answered, and does not count; `FAILED_AGE_NS`, a time because the worker's passes
+  can follow each other faster than a fault comes back: its faults were cancelled
   otherwise or did not come back, and a later one is resolved again). A new page takes its slot only in a full table
   and only while the failure is not confirmed (no cancel is under way then), from a VA space above its share (below)
-  or, whatever its share, once two passes of its GPU in a row ended with an error (`FAILED_STUCK_PASSES`: no cancel
+  or, whatever its share, once passes of its GPU in a row that ended with an error span the same time (no cancel
   completes and no answer ages out there, and the other GPUs need the slots). The precise cancel of a write that
   failed for a write names writes and atomics only (`UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC`, as stock picks for a
   write fault without an unserviced read). One GPU VA space may hold all of the 64 deferred pages while no other needs
@@ -1706,13 +1712,14 @@ Existing entries keep their original numbers.
   another VA space's page) one HMM round later; a VA space with many faulting pages has them served a quarter of the
   table at a time while others fill the rest; RM API calls stall behind the fault worker on a GPU whose USERD is in
   video memory, or while it cancels a confirmed HMM failure (then also that process's `mmap_lock` writers), or such a
-  GPU's faults, mode 3 too, wait while UVM ioctls keep `nv_rs_uvm_lock` busy.
-- **Code:** `src/nvidia/kernel/uvm_r620.rs` (module doc, comment `stock divergence SD-175`; `poll`);
+  GPU's faults, mode 3 too, wait while UVM ioctls keep `nv_rs_uvm_lock` busy; a first fault after an idle time waits up
+  to a jiffy or two for the poll (klog, when the last buffer goes: "uvm r620: fault poll (...)").
+- **Code:** `src/nvidia/kernel/uvm_r620.rs` (module doc, comment `stock divergence SD-175`; `poll`, `pace`);
   `src/nvidia/kernel/uvm_node.rs` (`r620_hmm_fault`, `r620_hmm_cancelled`, `r620_hmm_pass_ended`,
   `r620_hmm_channel_released`, `forget_hmm_pages_of`, `nv_rs_uvm_hmm_next`, `nv_rs_uvm_hmm_unmapped`,
   `nv_rs_uvm_hmm_recheck`, `nv_rs_uvm_hmm_cancel_denied`);
   `src/nvidia/src/uvm/hmm_faults.rs` (`DeferredPages`, `recheck`, `failed_by_mapping`,
-  `mapping_gone`);
+  `mapping_gone`, `take_progress`); `src/nvidia/src/uvm/r620_poll.rs`;
   `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_fault_work_fn`, `nv_rs_uvm_r620_fault_mutex`,
   `nv_rs_uvm_hmm_deferred_mutex`, `nv_rs_uvm_hmm_deny`).
 - **Status:** open.
