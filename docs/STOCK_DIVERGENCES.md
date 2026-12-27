@@ -706,6 +706,61 @@ Existing entries keep their original numbers.
 - **Status:** open. Measured on an RTX 4090, 6 driver loads per build: beside a program that allocates and frees 4 GiB in
   a loop, `GPU_GET_ID` waits 0.08 ms at most (96 ms before, stock 131 ms).
 
+### SD-279: pageable memory's policy acts after its locks, maps no other GPU after a fault, has room for 64 spans
+- **Stock:** for a range that no VA range covers (`UVM_API_RANGE_TYPE_CDMM`, `uvm_policy.c:60-104`,
+  open-gpu-kernel-modules 615.71.09), `UVM_SET_PREFERRED_LOCATION` and `UVM_SET_ACCESSED_BY` split the HMM blocks'
+  policy at the range's ends (`uvm_hmm_set_preferred_location`, `uvm_hmm.c:1122-1198`; `uvm_hmm_set_accessed_by`,
+  `:1287-1347`) and act on it at once: pages resident elsewhere are unmapped from the GPUs
+  (`preferred_location_unmap_remote_pages`), an accessed-by GPU is mapped to them, and later faults pick residency from
+  it (`block_select_processor_residency`, `uvm_va_block.c:11283-11433`). Their unset forms undo that. Read duplication
+  on HMM does nothing and returns `NV_OK` (`uvm_hmm.h:212-220`). An unmap or clear invalidation drops the policy of its
+  range (`uvm_hmm.c:502-503`). The policy nodes are allocated as needed; the call fails with `NV_ERR_NO_MEMORY` only
+  when the kernel has no memory.
+- **nvdriver:** the six ioctls make stock's checks in stock's order: the VA space's half under the ioctl's locks, the
+  VMA half, then the processor checks' answer, then the caller's mm for a preferred location, after them in
+  `nv_rs_uvm_hmm_policy_api`, as `UVM_MIGRATE` (SD-172). The policy goes into a per-file table of 64 spans of equal
+  policy (`HmmPolicies`); a set that would need more fails with `NV_ERR_NO_MEMORY` and changes nothing. A policy
+  notifier over the hull of every span set so far drops the policy where an unmap or a clear invalidation goes; with
+  no span free to split one, the part of that span past the invalidated range goes too. A GPU fault picks residency
+  from it (H4f-3b, `select_residency`). A set preferred GPU's mappings of system pages go where the set changed it
+  (H4f-3c-1, `nv_rs_uvm_hmm_unmap_remote`). Accessed-by GPUs are mapped to pages in system memory (H4f-3c-2,
+  `nv_rs_uvm_hmm_map_accessed`): a GPU set accessed-by to the span's pages the VA space knows there and the span's
+  first page in each block, an old preferred GPU in its own accessed-by where the preferred location changes, and the
+  span's accessed-by GPUs other than a preferred GPU after a `UVM_MIGRATE` to the CPU. These differences remain:
+  1. The set-time and migration effects run after the policy is set (or the pages moved) and the mmap_lock is
+     dropped, a block at a time, where stock does both under the VA space lock: a fault of the preferred GPU already
+     past its residency choice can still map a system page after its unmap, which then stays mapped until its next
+     invalidation. An accessed-by mapping is made only if no invalidation ran since its snapshot.
+  2. An accessed-by mapping that cannot be made is left to the GPU's next fault and the call still succeeds, where
+     stock's fails: the GPU has no page tree in the VA space, a block cannot be created, an invalidation keeps changing
+     the block, the PTE table is missing, or the TLB invalidate is not confirmed. A page the GPU maps already is not
+     mapped again, so a read-only mapping is not raised to read-write (nvidia_rs keeps no permission per PTE).
+  3. After a GPU fault, only the faulting GPU is mapped: stock's fault service maps the other accessed-by processors
+     too (`uvm_va_block_add_mappings_after_migration`). After a `UVM_MIGRATE` to a GPU, no other GPU is mapped
+     (nvidia_rs has no peer mappings).
+  4. The residency choice has no thrashing pin (nvidia_rs detects no thrashing) and learns a page's CPU residency
+     only on the fault path and at an accessed-by mapping: stock's `update_residency_info` from access counters and
+     tools also learns it, and a `UVM_MIGRATE` to the CPU makes every page of the span known, where here only those an
+     accessed-by GPU maps. A page known nowhere here counts as resident nowhere, and an accessed-by GPU's fault
+     migrates it where stock maps it in system memory. The residency is per GPU block, read across the file's blocks.
+  5. More than 64 spans with different policies in one VA space give `NV_ERR_NO_MEMORY` where stock has room.
+- **Why:** the ioctls answer as stock's from the first step, so CUDA's `cudaMemAdvise` on `malloc` memory sees the
+  statuses it expects while the effects are built. A fixed table needs no allocation under the policy lock, which the
+  notifier's invalidate takes and where nothing may sleep.
+- **Stock's likely reason:** n/a: stock keeps the policy in its HMM blocks, which nvidia_rs's blocks do not yet carry.
+- **Suspect it when:** a GPU accessed-by pageable memory still faults on a page the CPU wrote, an accessed-by GPU's
+  first fault migrates a page the CPU wrote, a second accessed-by GPU faults on a page the first one just faulted in,
+  a preferred GPU keeps reading a page from system memory, or a program that advises many disjoint ranges gets
+  `cudaErrorMemoryAllocation`.
+- **Code:** `src/nvidia/src/uvm/hmm_policy.rs` (`HmmPolicies`), `src/nvidia/src/uvm/va_space.rs` (`pageable_span`,
+  `defer_policy`), `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_hmm_policy_api`, comment `stock divergence SD-279`),
+  `kernel-open/nvidia/hmm_adapter.c` (`nv_rs_hmm_policy_invalidate`); the residency in `hmm_policy.rs`
+  (`select_residency`) and `uvm_node.c` (`nv_rs_uvm_hmm_policy_keeps_cpu`, `cpu_resident`); the remote unmap in
+  `hmm_policy.rs` (`preferred_changes`) and `uvm_node.c` (`nv_rs_uvm_hmm_unmap_remote`); the accessed-by mappings in
+  `hmm_policy.rs` (`preferred_accessed_by`, `accessed_by_gpus`), `uvm_node.c` (`nv_rs_uvm_hmm_map_accessed`,
+  `nv_rs_uvm_hmm_migrated_accessed`) and `hmm_adapter.c` (`nv_rs_hmm_range_snapshot`).
+- **Status:** open; offline only.
+
 ### SD-79: a DMA segment that is not made of whole pages below 2^64 is refused
 - **Stock:** `nv_load_dma_map_scatterlist` (580.178.04 `nv-dma.c:298-324`) reads one address per page from every DMA
   segment and checks neither its alignment nor its end.

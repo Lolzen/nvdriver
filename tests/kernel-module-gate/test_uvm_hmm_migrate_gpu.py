@@ -301,10 +301,24 @@ static u32 nv_rs_uvm_hmm_resolved(u32 gpu_id, u64 va_space, u64 address, bool wr
     CHECK(0, "a UVM_MIGRATE page was answered as a fault");
     return NV_RS_HMM_NOT_MAPPED;
 }
+/* HMM H4f-3: the policy keeps no page of a UVM_MIGRATE in system memory, and the scenarios set no accessed-by GPU */
+static bool nv_rs_uvm_hmm_policy_keeps_cpu(const struct nv_rs_uvm_deferred *d)
+{
+    (void)d;
+    CHECK(0, "a UVM_MIGRATE page was held to the residency policy of a fault");
+    return true;
+}
+static void nv_rs_uvm_hmm_cpu_forget(struct nv_rs_uvm_handle *va, u64 addr) { (void)va; (void)addr; }
+static int nv_rs_uvm_hmm_migrated_accessed(struct nv_rs_uvm_handle *va, struct mm_struct *mm, u64 base, u64 length)
+{
+    (void)va; (void)mm; (void)base; (void)length;
+    return 0;
+}
 static u32 nv_rs_uvm_hmm_migrated_map(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address, u64 vid,
-                                      bool writable, struct nv_rs_hmm_pte_slot *slot)
+                                      bool video, bool writable, struct nv_rs_hmm_pte_slot *slot)
 {
     (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address; (void)vid; (void)slot;
+    CHECK(video, "a moved page was mapped as a system page");
     m_maps++;
     CHECK(writable, "a writable VMA was mapped read-only");
     return m_map_res;
