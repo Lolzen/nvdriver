@@ -5615,6 +5615,7 @@ typedef uint64_t u64;
 #define NV_RS_KMS_MAX_DEVICES_PER_FILE 8U
 {alloc_abi}
 #define WRITE_ONCE(x, v) ((x) = (v))
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 
 static void *kcalloc(size_t n, size_t sz, int gfp) {{ (void)gfp; return calloc(n, sz); }}
 static void *kzalloc(size_t sz, int gfp) {{ (void)gfp; return calloc(1, sz); }}
@@ -5649,7 +5650,7 @@ struct nv_rs_kms_device_slot {{
     bool in_use; bool has_ownership; bool conns_valid;
     u32 handle; u32 rm_device_id; u32 gpu_id; u32 mig_device;
     u32 num_disps; u32 num_heads; u32 num_conns;
-    bool handle_returned; bool early_change; u32 early_dpy_mask;
+    bool handle_returned; u32 num_early; u32 early_dpy_mask[7];
     struct nv_rs_kms_device *kms_dev;
     struct nv_rs_kms_connector_info conns[NV_RS_KMS_MAX_CONNECTORS];
 }};
@@ -5837,15 +5838,13 @@ static void race_free_and_alloc(void) {{
     race_rc = nv_rs_modeset_alloc_device(race_file, &p);
     fail_copy_to_user = outer;
 }}
-/* An unplug, whose mask is empty, while an ALLOC_DEVICE copies its reply. */
-static void unplug_during_reply(void) {{
-    nv_rs_modeset_broadcast_hotplug_event(0x10U, 0U);
-    assert(race_file->ev_head == race_file->ev_tail);
-}}
-/* Two hotplugs on the device's GPU while an ALLOC_DEVICE copies its reply. */
-static void hotplug_during_reply(void) {{
-    nv_rs_modeset_broadcast_hotplug_event(0x10U, 4U);
-    nv_rs_modeset_broadcast_hotplug_event(0x10U, 8U);
+/* What happens to the displays of the device's GPU while an ALLOC_DEVICE copies its reply: a plug of display 4, the
+ * unplug of it, whose mask is empty, and a plug of display 8. */
+static const u32 early_masks[] = {{ 4U, 0U, 8U }};
+static u32 num_changes;
+static void changes_during_reply(void) {{
+    for (u32 i = 0; i < num_changes; i++)
+        nv_rs_modeset_broadcast_hotplug_event(0x10U, early_masks[i % 3U]);
     assert(race_file->ev_head == race_file->ev_tail);
 }}
 /* A failed 620 call, then a 580 one, while the first 620 reply is still being copied. */
@@ -6014,23 +6013,28 @@ int main(void) {{
             assert(nv_rs_modeset_get_next_event(&f, &e) == 0 && ev[8] == 0U);
         }}
 
-        /* A hotplug before the reply has reached the client is queued with the reply, and not at all when the
-         * reply fails: no event names a handle that the client never got. An unplug, whose mask is
-         * empty, is queued as well. */
-        for (r = 0; r < 4U; r++) {{
-            bool unplug = r & 2U, fails = r & 1U;
+        /* Every change before the reply has reached the client is queued with the reply, in order, and none when the
+         * reply fails: no event names a handle that the client never got. Past the queue's end they are dropped, as
+         * later ones are. */
+        for (r = 0; r < 8U; r++) {{
+            static const u32 changes[] = {{ 1U, 2U, 3U, 9U }};
+            bool fails = r & 1U;
+            u32 queued, i;
 
             memset(&f, 0, sizeof(f));
             f.next_handle = 1U;
             f.event_interest_mask = 1U;
             memset(buf, 0, sizeof(buf));
             strcpy(req->version_string, "620.73.04");
-            during_copy_to_user = unplug ? unplug_during_reply : hotplug_during_reply;
+            num_changes = changes[r / 2U];
+            queued = fails ? 0U : num_changes < 7U ? num_changes : 7U;
+            during_copy_to_user = changes_during_reply;
             fail_copy_to_user = fails;
             assert(nv_rs_modeset_alloc_device(&f, &p) == (fails ? -EFAULT : 0));
             fail_copy_to_user = 0;
-            assert(f.ev_tail == (fails ? 0U : 1U));
-            assert(fails || (f.events[0].device_handle == 1U && f.events[0].dpy_id == (unplug ? 0U : 12U)));
+            assert(f.ev_tail == queued);
+            for (i = 0; i < queued; i++)
+                assert(f.events[i].device_handle == 1U && f.events[i].dpy_id == early_masks[i % 3U]);
         }}
     }}
 

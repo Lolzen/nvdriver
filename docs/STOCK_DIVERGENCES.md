@@ -2588,18 +2588,21 @@ Existing entries keep their original numbers.
 - **Status:** **Closed** by commit 884f1b0417ce (#3536): every release queues events, and
   `nv_rs_modeset_get_next_event` returns them in the layout of the client's release.
 
-### SD-3536: mode validation ignores the output color that a client asks for
+### SD-3536: a mode is valid only with RGB output at 8 or 10 bits
 
 - **Stock:** since 615, `VALIDATE_MODE` and `VALIDATE_MODE_INDEX` take a `dpyOutputColor` (color format and bits per
-  component). A mode is invalid when the display cannot show it with that color (615.71.09 `nvkms-modepool.c`:
-  `GetDpyOutputColor`, `ValidateDpyOutputColor`).
-- **nvdriver:** ignores it and answers from the timings and the other limits of the mode, as for a 580 client.
-- **Why:** the choice of the color format and depth for a mode is not ported.
-- **Stock's likely reason:** guess: a client can look for a mode that works with HDR or 10 bits before it sets it.
-- **Suspect it when:** a 615 or later client offers a mode with a color format or depth that the monitor or the link
-  cannot do.
-- **Code:** `kernel-open/nvidia-modeset/nvidia_rs_modeset.c` (`nv_rs_modeset_validate_mode`,
-  `nv_rs_modeset_validate_mode_index`), comment `stock divergence SD-3536`.
+  component). A mode is invalid when the output cannot have that color (615.71.09 `nvkms-modepool.c`:
+  `GetDpyOutputColor`, `ValidateDpyOutputColor`). Stock's outputs can be RGB with 6 to 12 bits, YCbCr 4:2:2 and
+  YCbCr 4:4:4.
+- **nvdriver:** checks a request the same way against the outputs it has: RGB with 8 or 10 bits, as far as the EDID
+  says that the display takes the depth and a DisplayPort link carries the mode with it. YCbCr, 6 and 12 bits are
+  never valid. The depth comes from the EDID's base block and its HDMI vendor block, not from a DisplayID 2.0 block.
+  Whether an HDMI link carries a mode at 10 bits is not looked at, as without a color.
+- **Why:** a client that is told a mode is valid with YCbCr would get RGB.
+- **Stock's likely reason:** not applicable, the other outputs are a missing port.
+- **Suspect it when:** a 615 or later client offers no mode with YCbCr, or none with 10 bits on a monitor that has them.
+- **Code:** `src/nvidia/src/nvkms/modes.rs` (`requested_output_bpc`), `kernel-open/nvidia-modeset/nvidia_rs_modeset.c`
+  (`nv_rs_modeset_output_color_valid`), comment `stock divergence SD-3536`.
 - **Status:** open.
 
 ### SD-99: the surface of a vblank semaphore control is imported when the control is enabled

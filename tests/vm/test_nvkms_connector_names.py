@@ -45,6 +45,7 @@ static u32 edid_dpy;
 #define nv_rs_nvkms_validate_mode_index(...) 0
 #define nv_rs_nvkms_mode_from_edid(buf,len,...) ((void)(len), -EINVAL)
 #define nv_rs_modeset_check_mode_validation(...) false
+#define nv_rs_modeset_output_color_valid(...) true
 #define nv_rs_modeset_encode_nv_mode_timings(...) ((void)0)
 #define scnprintf snprintf
 #define strscpy(d,s,n) snprintf(d,n,"%s",s)
@@ -200,12 +201,14 @@ class ConnectorNamesTests(unittest.TestCase):
         since_615 = code.index("static bool nv_rs_kms_client_since_615(")
         client_disp = code.index("static u32 nv_rs_kms_client_disp(")
         modes = code.index("struct nv_rs_nvkms_mode_timing {")
+        get_dpy = code.index("static struct nv_rs_kms_device *nv_rs_modeset_get_dpy(")
         index_query = code.index("static long nv_rs_modeset_validate_mode_index(")
         parts = [MOCK, abi[start:end], releases, FIXTURE, code[helper:static_query],
                  code[since_615:code.index("\n}", since_615) + 2],
                  code[client_disp:code.index("\n}", client_disp) + 2],
                  code[lookup:code.index("\n}", lookup) + 2],
                  code[modes:code.index("\n};", modes) + 3],
+                 code[get_dpy:code.index("\n}", get_dpy) + 2],
                  code[index_query:code.index("\n}", index_query) + 2],
                  code[static_query:code.index("\n}", static_query) + 2],
                  code[dynamic_query:code.index("\n}", dynamic_query) + 2], CASES]
