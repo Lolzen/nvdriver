@@ -95,7 +95,8 @@ static int m_registers, m_core_refusals;
 /* the notifier's registration while other callers want it: it lasts, and one that only tries comes meanwhile */
 static bool m_slow_register;
 static pthread_mutex_t m_notifier_mutex = PTHREAD_MUTEX_INITIALIZER;
-static int m_rm_held, m_uvm_held, m_mmap_held;
+/* the locks this thread holds: what another thread holds must not fail a check here */
+static __thread int m_rm_held, m_uvm_held, m_mmap_held;
 
 static struct mutex nv_rs_uvm_lock, nv_rs_uvm_hmm_block_mutex;
 static bool nv_rs_uvm_hmm_migration = true;

@@ -1450,7 +1450,10 @@ Existing entries keep their original numbers.
      maps the destination `UVM_PROT_READ_WRITE_ATOMIC` for an unmapped page, `uvm_migrate.c:93-100`). A page that
      does not move is made resident on the CPU (`nv_rs_hmm_make_resident_cpu` for that page), as stock's
      `hmm_make_resident_cpu` fallbacks (`uvm_hmm.c:3343-3351`, `:3401-3411`), but without a GPU mapping: the GPU maps
-     it at its first fault there. A page that moved but whose GPU PTE could not be written (its table missing) ends
+     it at its first fault there. A page in another GPU's memory is not moved directly but comes back to the CPU this
+     way too, and that copy runs on the channel of the GPU that holds it, as for a CPU access to the page: if it
+     times out, that GPU loses its pageable fault service (below), also when the destination's channel is healthy.
+     A page that moved but whose GPU PTE could not be written (its table missing) ends
      the call with `NV_ERR_NO_MEMORY`, the page in video memory, as stock's `block_migrate_add_mappings` failure
      (`uvm_migrate.c:152-197`); one whose PTE was written but whose TLB invalidate was not confirmed ends it with
      `NV_ERR_RC_ERROR`, as stock's when its mapping's push fails, the PTE retired once an invalidate is confirmed, as
