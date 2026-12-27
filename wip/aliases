@@ -86,6 +86,7 @@ alias nvthmm='sudo bash "$NVDIAG" tty "24 26 27" hmm'       # HMM komplett ohne 
 alias nvthmmmig='sudo bash "$NVDIAG" tty "24 26 27" hmmmig'  # HMM komplett mit uvm_hmm_migration=1 -> nvrs-tty24-26-27-mig.tar.gz
 alias nvtoffen='sync; sudo bash "$NVDIAG" rest'   # alles am 27.12. offen Gebliebene in einem Zug -> nvrs-rest.tar.gz
 alias nvts3='sync; sudo bash "$NVDIAG" s3'       # S3, alle Fälle nacheinander; nach Absturz/Fehler nochmal, macht mit dem Rest weiter -> nvrs-s3.tar.gz
+alias nvts3stand='sudo bash "$NVDIAG" s3 stand'   # was vom S3-Test bestanden ist (nach dem Neustart)
 alias nvttempo='sync; sudo bash "$NVDIAG" tempo' # nur HMM ohne und mit Migration, ein Neustart am Ende (Tempo der Faults) -> nvrs-tempo.tar.gz
 alias nvtall='sudo bash "$NVDIAG" tty "12 24" hmm' # 12 und 24, ein Laden, ein Neustart -> nvrs-tty12-24.tar.gz
 alias nvtrest='sudo bash "$NVDIAG" tty "11 14 10"' # mpv-Vulkan, VDPAU, Stress; ein Neustart -> nvrs-tty11-14-10.tar.gz

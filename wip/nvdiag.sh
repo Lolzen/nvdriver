@@ -1674,7 +1674,27 @@ s3)
     # has oopsed. /home/gee/nvrs-s3/stand keeps, per build, which cases passed: the same command after a restart goes on
     # with the others, one during which the machine went down last. One restart at the end.
     # /home/gee/nvrs-s3.tar.gz has the results of every run; it is written again after every case. "s3 neu": from the start.
+    # At the end the screen goes back to the console the command was given on, with the result, for 30 s.
+    # "s3 stand": only the result so far.
     S=/home/gee/nvrs-s3; mkdir -p "$S"
+    BUILD=$(modinfo -F srcversion "$NVR/kernel-open/nvidia_rs.ko" 2>/dev/null)
+    [ -n "$BUILD" ] || { echo "kein $NVR/kernel-open/nvidia_rs.ko: erst nvbuild"; exit 1; }
+    zustand() { awk -v b="$BUILD" -v f="$1" '$1 == b && $2 == f {r = $3} END {print r}' "$S/stand" 2>/dev/null; }
+    ergebnis() {
+        local f r
+        echo "################ S3-Test, Build $BUILD ################"
+        for f in 41 41-hmm 42; do
+            case "$(zustand $f)" in
+            PASS) r="BESTANDEN" ;; FAIL) r="FEHLER" ;; LAEUFT) r="ABGEBROCHEN (die Maschine ging dabei aus)" ;; *) r="noch nicht gelaufen" ;;
+            esac
+            case "$f" in 41) f="CUDA-Programm" ;; 41-hmm) f="CUDA mit malloc()-Speicher" ;; 42) f="Login-Bildschirm und CUDA" ;; esac
+            printf '  %-28s %s\n' "$f" "$r"
+        done
+        echo "  hochladen: $S.tar.gz"
+    }
+    if [ "${2:-}" = stand ]; then ergebnis; exit 0; fi
+    [ -n "${NVDIAG_DETACHED:-}" ] || NVS3_CONSOLE=$(nv_console)
+    export NVS3_CONSOLE
     L=$S/konsole-$(date +%m%d-%H%M%S).log
     [ -n "${NVDIAG_DETACHED:-}" ] && L=$NVS3_LOG
     export NVS3_LOG=$L
@@ -1682,11 +1702,8 @@ s3)
     exec > >(tee "$L") 2>&1
     [ "${2:-}" = neu ] && rm -f "$S/stand"
     touch "$S/stand"
-    BUILD=$(modinfo -F srcversion "$NVR/kernel-open/nvidia_rs.ko" 2>/dev/null)
-    [ -n "$BUILD" ] || { echo "kein $NVR/kernel-open/nvidia_rs.ko: erst nvbuild"; exit 1; }
     echo "== S3-Reihe $(date), Build $BUILD"; git -C "$NVR" log -1 --format='repo HEAD %h %s'
     packen() { nv_mask "$S"; tar czf "$S.tar.gz" -C /home/gee nvrs-s3; chown -R gee: "$S" "$S.tar.gz"; sync; }
-    zustand() { awk -v b="$BUILD" -v f="$1" '$1 == b && $2 == f {r = $3} END {print r}' "$S/stand"; }
     [ "$(awk '/^MemAvailable/ {print int($2 / 1048576)}' /proc/meminfo)" -ge 12 ] ||
         { echo "weniger als 12 GiB freier Arbeitsspeicher: erst Programme beenden"; exit 1; }
     REIHE=""; ZULETZT=""
@@ -1717,9 +1734,10 @@ s3)
             echo "Prozess im D-Zustand oder Kernel-Oops, Ende der Reihe"; break
         fi
     done
-    echo "=== Stand:"; for F in 41 41-hmm 42; do echo "  $F: $(zustand $F)"; done
-    echo "=== Archiv: $S.tar.gz"; packen
-    nv_reboot
+    packen
+    if [ -n "$NVS3_CONSOLE" ] && [ -z "$(nv_stuck)" ]; then timeout 10 chvt "$NVS3_CONSOLE"; sleep 2; fi
+    echo; ergebnis; echo "################ FERTIG ################"
+    nv_reboot 30
     ;;
 help)
     cat <<'EOF'
