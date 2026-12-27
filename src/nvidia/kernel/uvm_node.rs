@@ -589,7 +589,10 @@ struct SysmemPageTree {
     /// managed range), or PTEs were removed from it for a range that stays held: the drain
     /// flushes the trees that owe one, not every tree ([`Self::owes_tlb_flush`]).
     tlb_flush_needed: bool,
-    /// Fault poll passes until [`Self::recover_for_take`] tries again.
+    /// [`map_managed_for_take`] left managed pages of this tree out, and its retry still has to map them.
+    take_left_out: bool,
+    /// Fault poll passes until that retry tries this tree again after a failure; 0 again once an invalidate of the
+    /// tree is confirmed ([`Self::note_tlb_invalidated`], [`managed_tlb_flushed`]).
     take_recovery_wait: u16,
 }
 
@@ -635,6 +638,7 @@ impl SysmemPageTree {
             flush_failure_known: false,
             managed_unmap_skipped: false,
             tlb_flush_needed: false,
+            take_left_out: false,
             take_recovery_wait: 0,
         }
     }
@@ -1156,6 +1160,7 @@ impl SysmemPageTree {
         self.pdb_detached = false;
         self.quarantine_unset_pending = false;
         self.clear_refused = false;
+        self.take_left_out = false;
         self.take_recovery_wait = 0;
         if !dev.is_null() {
             // SAFETY: the reference `init` took, given back once: the pointer is cleared next.
@@ -3218,6 +3223,7 @@ impl SysmemPageTree {
         self.tlb_rollback_pending = false;
         self.channel_tlb_dirty = false;
         self.tlb_flush_needed = false;
+        self.take_recovery_wait = 0;
     }
 
     /// Completes one checked GPU TLB invalidate while `nv_rs_rmapi_lock` is held, shared by both
@@ -3321,20 +3327,6 @@ impl SysmemPageTree {
         self.flush_tlb_checked()
     }
 
-    /// A pass of [`map_managed_for_take`]'s retry tries [`Self::ensure_tlb_clean`] when it is due. False when that
-    /// failed.
-    fn recover_for_take(&mut self) -> bool {
-        if self.take_recovery_wait > 0 {
-            self.take_recovery_wait -= 1;
-            return true;
-        }
-        let recovered = self.ensure_tlb_clean().is_ok();
-        if !recovered {
-            self.take_recovery_wait = TAKE_RECOVERY_PASSES;
-        }
-        recovered
-    }
-
     fn ensure_ready(&mut self) -> Result<(), NvStatus> {
         self.ensure_tlb_clean()?;
         if self.refuses_maps() {
@@ -3344,7 +3336,12 @@ impl SysmemPageTree {
     }
 
     fn refuses_maps(&self) -> bool {
-        self.pdb_detached || self.quarantine_unset_pending || self.clear_refused || self.move_uncertain
+        self.pdb_detached || self.quarantine_unset_pending || self.never_maps_again()
+    }
+
+    /// Whether the tree takes no mapping any more until it is torn down: nothing else ends these two.
+    fn never_maps_again(&self) -> bool {
+        self.clear_refused || self.move_uncertain
     }
 }
 
@@ -3674,9 +3671,8 @@ static mut PENDING_TREE_RETRY_CURSOR: usize = 0;
 /// Pages per `nv_rs_uvm_alloc_insert_pages` call (`NV_RS_UVM_INSERT_BATCH` in uvm_node.c).
 const MANAGED_INSERT_BATCH: usize = 64;
 const PENDING_TREE_RETRY_BATCH: usize = 8;
-/// Fault poll passes ([`map_managed_for_take`]) between two tries to recover a tree that failed one: a GPU that does
-/// not complete an invalidate costs a whole wait under the RM API node lock each time. At a pass per tick, 1 s at
-/// 250 Hz.
+/// Fault poll passes ([`map_managed_for_take`]) between two tries for a tree that failed one: a GPU that does not
+/// complete an invalidate costs a whole wait under the RM API node lock each time. At a pass per tick, 1 s at 250 Hz.
 const TAKE_RECOVERY_PASSES: u16 = 250;
 
 /// Owner of a kept page tree or semaphore pool once its file is gone (`nv_rs_uvm_file_release`): no file has this
@@ -3757,12 +3753,12 @@ impl EagerGpus {
 /// What [`map_managed_for_take`] mapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TakeBackfill {
-    /// Every managed page of the GPU's trees is mapped.
+    /// Every managed page of the GPU's trees is mapped, but for trees that map nothing more until they are torn down.
     Complete,
     /// Pages of a quarantined tree, or pages a deferred unmap still owes, are left out: the fault poll worker tries
-    /// again once they can be mapped (`LiveEnginePool::retry_take_backfills`).
+    /// again once they can be mapped (`LiveEnginePool::retry_take_backfills`). A retry that fails answers this too.
     Partial,
-    /// A page could not be mapped or a tree's TLB invalidate was not confirmed.
+    /// A page could not be mapped for the take, or a tree's TLB invalidate was not confirmed.
     Failed,
 }
 
@@ -3774,52 +3770,61 @@ pub(crate) enum TakeBackfill {
 /// quarantined tree and the pages a deferred unmap still owes are left out, as the fault service leaves them, and the
 /// answer is [`TakeBackfill::Partial`]: stock refuses a GPU whose take fails for good
 /// (`uvm_gpu_replayable_faults.c:188-193` of 580.178.04), so the take goes ahead and the fault poll worker calls again
-/// with `retry`, which maps nothing until nothing is left out any more. A retry also makes up what a quarantined tree
-/// owes, as a request of its VA space would: a program that only runs kernels makes none. [`TakeBackfill::Failed`]
-/// refuses the take; the pages mapped stay mapped (the range's free unmaps every tree). Caller holds the RM API node
-/// lock and `nv_rs_uvm_lock`.
+/// with `retry`. That maps only the trees that were left out, each as soon as all of its pages can be mapped, whatever
+/// holds up another one, and it first makes up what a quarantined tree owes, as a request of its VA space would: a
+/// program that only runs kernels makes none. A tree that fails there pauses for [`TAKE_RECOVERY_PASSES`]. One that
+/// maps nothing more until it is torn down ([`SysmemPageTree::never_maps_again`]) is not waited for.
+/// [`TakeBackfill::Failed`] refuses the take; the pages mapped stay mapped (the range's free unmaps every tree).
+/// Caller holds the RM API node lock and `nv_rs_uvm_lock`.
 pub(crate) fn map_managed_for_take(gpu_id: u32, retry: bool) -> TakeBackfill {
     // SAFETY: caller holds `nv_rs_uvm_lock`, which serializes both tables; `PAGE_TREES` and `MANAGED_RANGES` are
     // disjoint.
     let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
     let table = unsafe { &*ptr::addr_of!(MANAGED_RANGES) };
-    if retry {
-        // the first that fails ends the round: the GPU's other invalidates would each wait as long
-        let _ = trees
-            .iter_mut()
-            .filter(|tree| {
-                tree.gpu_id == gpu_id
-                    && tree.rollback_pending()
-                    && table.iter().any(|range| range.active && takes_owner_mappings(tree, range.owner))
-            })
-            .all(SysmemPageTree::recover_for_take);
-    }
-    let left_out = trees.iter().enumerate().any(|(tree_idx, tree)| {
-        tree.gpu_id == gpu_id
-            && table.iter().any(|range| {
-                range.active
-                    && !range.cpu_pages.is_null()
-                    && takes_owner_mappings(tree, range.owner)
-                    && (tree.is_quarantined()
-                        || has_pending_unmap_overlap_in_tree(
-                            tree_idx,
-                            tree,
-                            range.base,
-                            u64::from(range.pages) * PAGE_4K,
-                        ))
-            })
-    });
-    if retry && left_out {
-        return TakeBackfill::Partial;
-    }
-    let mut ok = true;
+    let maps = |tree: &SysmemPageTree, range: &ManagedRange| {
+        range.active && !range.cpu_pages.is_null() && takes_owner_mappings(tree, range.owner)
+    };
+    let mut answer = TakeBackfill::Complete;
     for (tree_idx, tree) in trees.iter_mut().enumerate() {
-        if tree.gpu_id != gpu_id || tree.is_quarantined() {
+        if tree.gpu_id != gpu_id || (retry && !tree.take_left_out) {
             continue;
         }
+        tree.take_left_out = false;
+        if tree.never_maps_again() || !table.iter().any(|range| maps(tree, range)) {
+            continue;
+        }
+        if retry {
+            if tree.take_recovery_wait > 0 {
+                tree.take_recovery_wait -= 1;
+                tree.take_left_out = true;
+                answer = TakeBackfill::Partial;
+                continue;
+            }
+            if tree.ensure_tlb_clean().is_err() {
+                return take_retry_failed(tree);
+            }
+        }
+        let quarantined = tree.is_quarantined();
+        tree.take_left_out = quarantined
+            || table.iter().any(|range| {
+                maps(tree, range)
+                    && has_pending_unmap_overlap_in_tree(
+                        tree_idx,
+                        tree,
+                        range.base,
+                        u64::from(range.pages) * PAGE_4K,
+                    )
+            });
+        if tree.take_left_out {
+            answer = TakeBackfill::Partial;
+            if quarantined || retry {
+                continue;
+            }
+        }
+        let mut ok = true;
         let mut mapped = false;
         for range in table.iter() {
-            if !range.active || range.cpu_pages.is_null() || !takes_owner_mappings(tree, range.owner) {
+            if !maps(tree, range) {
                 continue;
             }
             let mut i = 0usize;
@@ -3858,14 +3863,19 @@ pub(crate) fn map_managed_for_take(gpu_id: u32, retry: bool) -> TakeBackfill {
         if mapped && !managed_tlb_flushed(tree, true) {
             ok = false;
         }
+        if !ok {
+            return if retry { take_retry_failed(tree) } else { TakeBackfill::Failed };
+        }
     }
-    if !ok {
-        TakeBackfill::Failed
-    } else if left_out {
-        TakeBackfill::Partial
-    } else {
-        TakeBackfill::Complete
-    }
+    answer
+}
+
+/// A retry of [`map_managed_for_take`] failed for `tree`, which pauses. It ends the round: the GPU's other invalidates
+/// would each wait as long.
+fn take_retry_failed(tree: &mut SysmemPageTree) -> TakeBackfill {
+    tree.take_left_out = true;
+    tree.take_recovery_wait = TAKE_RECOVERY_PASSES;
+    TakeBackfill::Partial
 }
 
 /// Whether every tree that takes an eager managed mapping of `owner` accepts one. A quarantined tree gets the retry that
@@ -7124,6 +7134,9 @@ fn managed_tlb_flushed(tree: &mut SysmemPageTree, rmapi_lock_held: bool) -> bool
         }
     };
     tree.tlb_flush_needed = !flushed;
+    if flushed {
+        tree.take_recovery_wait = 0;
+    }
     flushed
 }
 
@@ -17329,9 +17342,10 @@ mod tests {
 
     /// A managed range mapped while nvidia_rs services the GPU's replayable faults is left to that service; before
     /// stock nvidia-uvm.ko takes the interrupt, every page of it is mapped into that GPU's trees of the owner, and
-    /// only those (#2714 BB2). A quarantined tree is left out and mapped by a retry once it can be, and a retry maps
-    /// nothing while it cannot. The retry itself makes up the invalidate that the tree owes, after a pause when the GPU
-    /// did not complete it. Its unmap removes the pages again.
+    /// only those (#2714 BB2). A quarantined tree is left out and mapped by a retry once it can be, whatever holds up
+    /// another tree of the GPU. The retry itself makes up the invalidate that the tree owes. It pauses when the GPU did
+    /// not complete that one or the one after the mapping, until another path has one confirmed. Its unmap removes the
+    /// pages again.
     #[test]
     fn a_take_maps_the_managed_pages_left_to_the_fault_service() {
         let page_trees = PageTreesTestGuard::lock();
@@ -17340,7 +17354,7 @@ mod tests {
         const OTHER_GPU: u32 = 0x0000_2909;
         const PAGES: u64 = 3;
         let base = 0x0000_7fd5_8a00_0000u64;
-        for (token, gpu) in [(0x121, GPU), (0x122, OTHER_GPU)] {
+        for (token, gpu) in [(0x121, GPU), (0x122, OTHER_GPU), (0x123, GPU)] {
             let mut tree = SysmemPageTree::new();
             tree.active = true;
             tree.token = token;
@@ -17378,12 +17392,15 @@ mod tests {
         );
         for i in 0..PAGES {
             assert_eq!(pte(0, base + i * PAGE_4K), 0, "left to the fault service, page {i}");
+            assert_eq!(pte(2, base + i * PAGE_4K), 0, "left to the fault service, page {i}");
         }
 
-        // SAFETY: serialized under `PageTreesTestGuard`.
-        unsafe { (*ptr::addr_of_mut!(PAGE_TREES)).as_mut_slice()[0].tlb_rollback_pending = true };
+        // SAFETY: serialized under `PageTreesTestGuard`; no use of the reference spans a call that takes its own.
+        let tree = |i: usize| unsafe { &mut (*ptr::addr_of_mut!(PAGE_TREES)).as_mut_slice()[i] };
+        tree(0).tlb_rollback_pending = true;
+        tree(2).quarantine_unset_pending = true;
         assert_eq!(map_managed_for_take(GPU, false), TakeBackfill::Partial);
-        assert_eq!(pte(0, base), 0, "a quarantined tree is left out");
+        assert_eq!((pte(0, base), pte(2, base)), (0, 0), "a quarantined tree is left out");
         {
             let _tlb = TlbInvalidateGuard::fails();
             assert_eq!(map_managed_for_take(GPU, true), TakeBackfill::Partial);
@@ -17393,15 +17410,42 @@ mod tests {
             assert_eq!(map_managed_for_take(GPU, true), TakeBackfill::Partial, "pass {pass} of the pause");
         }
         assert_eq!(pte(0, base), 0);
-        // no other request of the VA space came
-        assert_eq!(map_managed_for_take(GPU, true), TakeBackfill::Complete);
+        // no other request of the VA space came; the GPU's other tree still refuses mappings
+        assert_eq!(map_managed_for_take(GPU, true), TakeBackfill::Partial);
         for i in 0..PAGES {
             assert_ne!(pte(0, base + i * PAGE_4K) & mmu_v2::PTE_VALID_TRUE, 0, "page {i}");
             assert_eq!(pte(1, base + i * PAGE_4K), 0, "another GPU's tree, page {i}");
+            assert_eq!(pte(2, base + i * PAGE_4K), 0, "a tree that refuses mappings, page {i}");
         }
+        assert!(!tree(0).take_left_out && tree(2).take_left_out);
+
+        // the invalidate after the mapping fails: no other try in the pause
+        let flushes = || TLB_FLUSHES.with(|flushes| flushes.borrow().len());
+        tree(2).quarantine_unset_pending = false;
+        TLB_FLUSH_OK.with(|ok| ok.set(false));
+        let before = flushes();
+        for wait in [TAKE_RECOVERY_PASSES, TAKE_RECOVERY_PASSES - 1] {
+            assert_eq!(map_managed_for_take(GPU, true), TakeBackfill::Partial);
+            assert_eq!((tree(2).take_recovery_wait, flushes()), (wait, before + 1));
+        }
+        // each confirmed invalidate of the tree ends the pause
+        TLB_FLUSH_OK.with(|ok| ok.set(true));
+        assert!(managed_tlb_flushed(tree(2), true));
+        assert_eq!(tree(2).take_recovery_wait, 0);
+        tree(2).take_recovery_wait = 1;
+        assert_eq!(tree(2).flush_tlb_checked(), Ok(()));
+        assert_eq!(map_managed_for_take(GPU, true), TakeBackfill::Complete);
+        for i in 0..PAGES {
+            assert_ne!(pte(2, base + i * PAGE_4K) & mmu_v2::PTE_VALID_TRUE, 0, "page {i}");
+        }
+        assert!(!tree(2).take_left_out);
+        // a tree that maps nothing more until it is torn down is not waited for
+        tree(2).clear_refused = true;
+        assert_eq!(map_managed_for_take(GPU, false), TakeBackfill::Complete);
+        tree(2).clear_refused = false;
 
         assert_eq!(backend.managed_unmap(base), Ok(()));
-        assert_eq!(pte(0, base), 0);
+        assert_eq!((pte(0, base), pte(2, base)), (0, 0));
         unsafe {
             *ptr::addr_of_mut!(CURRENT_UVM_FILE) = prev_file;
             *ptr::addr_of_mut!(CURRENT_MMAP_VMA) = prev_vma;
