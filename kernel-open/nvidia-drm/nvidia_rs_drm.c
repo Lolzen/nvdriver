@@ -947,20 +947,42 @@ static pgprot_t nv_rs_kms_pages_prot(const struct nv_rs_kms_memory *mem, pgprot_
 	}
 }
 
+/* An NVKMS object's memory while the section lasts, or NULL; nv_rs_kms_exit() ends the section in either case. After
+ * the GPU's removal only system memory is left: the removal disowns it and its pages stay with the object until its
+ * final release (nv_rs_drm_detach_kms), which the caller's reference holds off, so it needs no device. An importer of
+ * the exported DMA-BUF can still map it then, as stock builds the table from the pages the object keeps (615.71.09
+ * nvidia-drm-gem-nvkms-memory.c:371-392). gem_lock keeps the removal from freeing video memory while its kind is
+ * read. */
+static struct nv_rs_kms_memory *nv_rs_gem_enter_memory(struct nv_rs_gem_object *nv_gem, int *idx)
+{
+	struct nv_rs_kms_memory *mem;
+
+	if (nv_rs_kms_enter(nv_gem->nv_dev, idx))
+		return nv_gem->kms_mem;
+	mutex_lock(&nv_gem->nv_dev->gem_lock);
+	mem = nv_gem->kms_mem;
+	if (mem && (mem->is_vidmem || !mem->pages))
+		mem = NULL;
+	mutex_unlock(&nv_gem->nv_dev->gem_lock);
+	return mem;
+}
+
 /* Runs when another device attaches to the exported DMA-BUF. Memory without system pages is refused here, where the
  * importer's import fails: refused later, in nv_rs_gem_get_sg_table(), it fails the GPU work of a compositor that had
  * accepted the buffer. An import by this device does not attach and is not affected (stock divergence SD-95). */
 static int nv_rs_gem_pin(struct drm_gem_object *obj)
 {
 	struct nv_rs_gem_object *nv_gem = to_nv_gem(obj);
+	struct nv_rs_kms_memory *mem;
 	int idx, ret = -ENODEV;
 
 	if (nv_gem->kind == NV_RS_GEM_USERMEMORY)
 		return nv_gem->user_pages ? 0 : -EINVAL;
 	if (nv_gem->kind != NV_RS_GEM_NVKMS)
 		return -EINVAL;
-	if (nv_rs_kms_enter(nv_gem->nv_dev, &idx) && nv_gem->kms_mem)
-		ret = nv_gem->kms_mem->pages ? 0 : -EOPNOTSUPP;
+	mem = nv_rs_gem_enter_memory(nv_gem, &idx);
+	if (mem)
+		ret = mem->pages ? 0 : -EOPNOTSUPP;
 	nv_rs_kms_exit(idx);
 	return ret;
 }
@@ -971,14 +993,14 @@ static struct sg_table *nv_rs_gem_get_sg_table(struct drm_gem_object *obj)
 
 	if (nv_gem->kind == NV_RS_GEM_NVKMS) {
 		struct sg_table *sgt = ERR_PTR(-ENODEV);
+		struct nv_rs_kms_memory *mem;
 		int idx;
 
-		if (nv_rs_kms_enter(nv_gem->nv_dev, &idx) && nv_gem->kms_mem) {
-			if (nv_gem->kms_mem->pages)
-				sgt = drm_prime_pages_to_sg(obj->dev,
-							    nv_gem->kms_mem->pages,
-							    nv_gem->kms_mem->page_count);
-			else if (nv_gem->kms_mem->is_vidmem)
+		mem = nv_rs_gem_enter_memory(nv_gem, &idx);
+		if (mem) {
+			if (mem->pages)
+				sgt = drm_prime_pages_to_sg(obj->dev, mem->pages, mem->page_count);
+			else if (mem->is_vidmem)
 				sgt = ERR_PTR(-EOPNOTSUPP);
 			else
 				sgt = ERR_PTR(-EINVAL);
@@ -1002,14 +1024,16 @@ static int nv_rs_gem_vmap(struct drm_gem_object *obj, struct iosys_map *map)
 	struct nv_rs_gem_object *nv_gem = to_nv_gem(obj);
 	int idx, ret = -ENODEV;
 
-	if (nv_rs_kms_enter(nv_gem->nv_dev, &idx))
+	if (nv_gem->kind != NV_RS_GEM_NVKMS)
+		return -EINVAL;
+	if (nv_rs_gem_enter_memory(nv_gem, &idx))
 		ret = nv_rs_gem_vmap_locked(nv_gem, map);
 	nv_rs_kms_exit(idx);
 	return ret;
 }
 
-/* Inside a section that returned a device. A system-memory mapping stays cached with the memory and goes with it:
- * at the object's final release, also when the GPU's removal disowned the memory (nv_rs_drm_detach_kms). */
+/* Inside a section that returned the object's memory. A system-memory mapping stays cached with the memory and goes
+ * with it: at the object's final release, also when the GPU's removal disowned the memory (nv_rs_drm_detach_kms). */
 static int nv_rs_gem_vmap_locked(struct nv_rs_gem_object *nv_gem, struct iosys_map *map)
 {
 	void *vaddr;
