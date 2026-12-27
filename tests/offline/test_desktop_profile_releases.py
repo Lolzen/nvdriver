@@ -236,6 +236,28 @@ class DesktopProfileReleaseTests(unittest.TestCase):
             r = _bash(f'NV_RS_BOOT_HOOK="{hook}"\nnv_rs_hook_differs 620 620.85.02')
             self.assertEqual(r.returncode, 1, r.stderr)
 
+    def test_a_running_core_differs_by_the_profile_it_was_loaded_with(self):
+        # A running Stage 2 is only restored on a core of the same form; its own modules are the same for every one.
+        with tempfile.TemporaryDirectory() as tmp:
+            param = Path(tmp) / "ga10x_gsp_rm"
+            for loaded, form, release, rc in (
+                (None, "580", "580.178.04", 1),
+                (None, "615", "615.71.09", 0),
+                ("580", "580", "580.196.07", 1),
+                ("580", "615", "615.71.09", 0),
+                ("615.71.09", "615", "615.71.09", 1),
+                ("615.71.09", "615", "615.71.10", 0),
+                ("615.71.09", "620", "620.85.02", 0),
+                ("615.71.09", "580", "580.178.04", 0),
+                ("auto", "615", "615.71.09", 0),
+            ):
+                with self.subTest(loaded=loaded, release=release):
+                    param.unlink(missing_ok=True)
+                    if loaded is not None:
+                        param.write_text(loaded + "\n")
+                    r = _bash(f'nv_rs_running_core_differs {form} {release}', env={"NV_RS_MODULE_PARAMS_DIR": tmp})
+                    self.assertEqual(r.returncode, rc, r.stderr)
+
     def test_only_a_profile_form_needs_the_release_firmware(self):
         stub = "fw_file_exists() { return 1; }\n"
         r = _bash(stub + "nv_rs_release_fw_missing test-kernel 580 580.178.04")
