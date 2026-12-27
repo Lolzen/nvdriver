@@ -81,6 +81,7 @@ static void nv_rs_ga10x_sleep_discard(u32 id) { (void)id; assert(asleep); kept =
 static bool unsupported; static bool nv_rs_ga10x_sleep_supported(u32 id) { (void)id; return !unsupported; }
 static bool exported; static bool nv_rs_dmabuf_any_live(void) { return exported; }
 static bool nv_rs_ga10x_asleep(u32 id) { (void)id; return asleep; }
+static bool compressed; static bool nv_rs_ga10x_raw_compr_live(u32 id) { assert(id == 0x100); return compressed; }
 static int nv_rs_ga10x_sleep_restore(u32 id, bool powered)
 {
     int error = !powered ? -EIO : kept ? restore_error : -EBUSY;
@@ -227,6 +228,14 @@ int main(void) {
     exported = true;
     TORN_DOWN((sleep_save_vram = true, supplied = 0));
     exported = false;
+    /* neither the save nor the teardown keeps raw-mode compressed surfaces; a GPU that stays on does */
+    compressed = true;
+    for (int save = 0; save < 2; ++save) {
+        reset(); sleep_save_vram = save; supplied = 0;
+        assert(nv_rs_pmops_suspend(&pdev.dev) == -EBUSY && !asleep && teardowns == 0 && !gate_closed);
+    }
+    STAYS_ON((void)0);
+    compressed = false;
     /* a GPU whose GSP-RM cannot save itself is not prepared either */
     reset(); sleep_save_vram = unsupported = true; quiesces = 0;
     assert(nv_rs_pm_quiesce(&pdev.dev, &pdev) == 0 && quiesces == 0);
