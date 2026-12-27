@@ -660,9 +660,16 @@ static struct nv_rs_uvm_handle file = { .mm = &mm, .mm_notifier = true };
 static struct list_head nv_rs_uvm_handles = { &file.link, &file.link };
 
 struct mutex { bool locked; };
-static struct mutex nv_rs_uvm_lock;
+static struct mutex nv_rs_uvm_lock, nv_rs_uvm_hmm_block_mutex;
+/* a UVM_MIGRATE adds a block */
+static bool blocks_busy;
 static bool node_locked;
-static bool mutex_trylock(struct mutex *m) { assert(!m->locked); m->locked = true; return true; }
+static bool mutex_trylock(struct mutex *m)
+{
+    assert(!m->locked);
+    m->locked = m != &nv_rs_uvm_hmm_block_mutex || !blocks_busy;
+    return m->locked;
+}
 static void mutex_unlock(struct mutex *m) { assert(m->locked); m->locked = false; }
 static bool nv_rs_rmapi_node_trylock(void)
 {
@@ -693,6 +700,7 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
                                                    u64 va_space, u64 addr, u64 vm_start, u64 vm_end)
 {
     assert(va == &file && m->locked && !node_locked && !nv_rs_uvm_lock.locked && vm_start && vm_end);
+    assert(nv_rs_uvm_hmm_block_mutex.locked);
     blocks_tried++;
     if (!made && !no_memory)
         made = &the_block;
@@ -710,8 +718,11 @@ static bool nv_rs_uvm_hmm_block_live(struct nv_rs_hmm_block *block, u64 losses)
 }
 
 static bool nv_rs_uvm_hmm_migration;
-static int nv_rs_hmm_register_mm_try(struct mm_struct *m) { assert(false); return -EBUSY; }
-static void nv_rs_uvm_refuse_pageable(struct nv_rs_uvm_handle *va) { assert(false); }
+static int nv_rs_uvm_mm_notifier_ensure(struct nv_rs_uvm_handle *va, struct mm_struct *m, bool try)
+{
+    assert(va->mm_notifier && try);
+    return 0;
+}
 static bool nv_rs_hmm_must_use_sysmem(struct mm_struct *m, u64 addr) { return true; }
 static void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 vid) { assert(false); }
 static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { }
@@ -769,7 +780,7 @@ static void deny(bool write)
     denied = true;
     write_failed = write;
     nv_rs_uvm_hmm_deny();
-    assert(!node_locked && !mm.locked && !nv_rs_uvm_lock.locked);
+    assert(!node_locked && !mm.locked && !nv_rs_uvm_lock.locked && !nv_rs_uvm_hmm_block_mutex.locked);
 }
 
 int main(void)
@@ -816,6 +827,13 @@ int main(void)
     deny(false);
     assert(blocks_tried == 1 && !rechecks && !cancels);
     tree_goes = false;
+    /* a UVM_MIGRATE adding a block: the same, and a fault waits for the next pass */
+    blocks_busy = true;
+    deny(false);
+    assert(!blocks_tried && !rechecks && !cancels);
+    d = fault(false);
+    assert(d.err == -EBUSY && !d.vma_ok && !blocks_tried);
+    blocks_busy = false;
     /* the mmap_lock busy: the same */
     mm.busy = true;
     deny(false);
