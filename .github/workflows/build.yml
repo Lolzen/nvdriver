@@ -41,7 +41,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {pr: 'fu', sha: 55f919fd6008ab906a483719281f30398e4fb6ea}
+          - {pr: 'nk', sha: 099777f229634b1352fabebee6a756bdf049a228}
+          - {pr: 'take', sha: 516444b5a7ebc6374fcd776bba118d8fbade0299}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
