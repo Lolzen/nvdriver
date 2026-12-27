@@ -27814,6 +27814,38 @@ mod pr10_tests {
                     pte_kind
                 ));
             }
+            // `GET_SURFACE_INFO` ATTRS and COMPR_COVERAGE (64 KiB units), `GET_SURFACE_PHYS_ATTR` comprOffset, comprFormat
+            let mut ask = |cmd: u32, params: &mut [u8], nested: &mut [u8]| {
+                let mut top = [0u8; 32];
+                top[0..4].copy_from_slice(&cl.to_le_bytes());
+                top[4..8].copy_from_slice(&handle.to_le_bytes());
+                top[8..12].copy_from_slice(&cmd.to_le_bytes());
+                top[16..24].copy_from_slice(&0x7ffe_3000u64.to_le_bytes());
+                top[24..28].copy_from_slice(&(params.len() as u32).to_le_bytes());
+                let call = Call {
+                    caller: caller(83, true, 1),
+                    escape: escape::RM_CONTROL,
+                    control_node: true,
+                };
+                let writes = &mut UserWrites::default();
+                let error =
+                    node.execute_full(&mut os, &mut eng, &call, &mut top, params, nested, writes);
+                assert_eq!((error, word(&top, 28)), (0, 0), "{cmd:#x}");
+            };
+            let mut info = [0u8; 16];
+            info[0..4].copy_from_slice(&2u32.to_le_bytes());
+            info[8..16].copy_from_slice(&0x7ffe_4000u64.to_le_bytes());
+            let mut list = [0u8; 16];
+            list[0] = 1;
+            list[8] = 5;
+            ask(memory::CMD_MEM_SURFACE_INFO, &mut info, &mut list);
+            let expect = if kept { (2, 0x20) } else { (0, 0) };
+            assert_eq!((word(&list, 4), word(&list, 12)), expect);
+            let mut attr = [0u8; 48];
+            crate::rmapi::abi::set_thread_override(Some(crate::rmapi::abi::Abi::Gmc));
+            ask(memory::CMD_MEM_SURFACE_PHYS_ATTR, &mut attr, &mut []);
+            crate::rmapi::abi::set_thread_override(None);
+            assert_eq!((word(&attr, 12), word(&attr, 16)), (0, u32::from(kept)));
             // a CPU (BAR1) mapping: none of a raw-mode compressible surface
             let mut map = [0u8; 56];
             map[0..4].copy_from_slice(&cl.to_le_bytes());

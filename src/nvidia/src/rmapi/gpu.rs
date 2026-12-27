@@ -13766,10 +13766,11 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
 
     /// `memCtrlCmdGetSurfacePhysAttrLvm_IMPL` -> `memdescFillMemdescForPhysAttr` (620.85.02 `mem_ctrl.c:278`,
     /// `mem_desc.c`): `memOffset` (+0) in, the GPU's (`AT_GPU`) address of that byte out: a video memory offset, or
-    /// the DMA address the GPU uses for system memory. Then the PTE kind (+8), compression offset and format (+12,
-    /// +16; no comptags here: 0), aperture (+20), GPU and P2P cache attributes (+24, +28) and the bytes contiguous
-    /// from `memOffset` (+40), which stock caps at the end of the 4 KiB page for a discontiguous descriptor.
-    /// `mmuContext` (+32) is not read, as in stock.
+    /// the DMA address the GPU uses for system memory. Then the PTE kind (+8), compression offset (+12: 0, also
+    /// for a compressible kind, whose comptags follow the physical address: `memmgrGetKindComprForGpu_KERNEL`) and
+    /// format (+16: 1 for a compressible kind, `_memmgrGetSurfaceComprInfo`), aperture (+20), GPU and P2P cache
+    /// attributes (+24, +28) and the bytes contiguous from `memOffset` (+40), which stock caps at the end of the 4 KiB
+    /// page for a discontiguous descriptor. `mmuContext` (+32) is not read, as in stock.
     fn surface_phys_attr(&mut self, object: &ObjectRef, params: &mut [u8]) -> NvStatus {
         let Some(mem) = self.classes.memory.find(object.client, object.handle) else {
             return status::NOT_SUPPORTED;
@@ -13839,13 +13840,20 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         crate::le::idx::put_u64(params, 0, address);
         put(params, 8, kind);
         put(params, 12, 0);
-        put(params, 16, 0);
+        put(params, 16, u32::from(self.compressed_video(&mem)));
         put(params, 20, aperture);
         put(params, 24, cache);
         // `_gpuP2PCacheAttrib` stays NV_MEMORY_UNCACHED from `memdescCreate`
         put(params, 28, 2);
         crate::le::idx::put_u64(params, 40, segment);
         status::OK
+    }
+
+    /// Whether `mem` is video memory that kept a compressible kind on Turing or later, where its comptags follow the
+    /// physical address (`kmemsysAllocComprResources_KERNEL`).
+    fn compressed_video(&self, mem: &memory::Object) -> bool {
+        matches!(mem.backing, Backing::Video { pte_kind, .. } if memory::is_turing_compressible_kind(pte_kind))
+            && (self.gpus.facts(mem.gpu)).is_some_and(|f| !f.is_gv100() && f.arch()[0] >= 0x160)
     }
 
     /// The GPU's DMA addresses of byte 0 and of byte `offset` of system memory `pages`.
@@ -16303,14 +16311,21 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             let Some(mem) = self.classes.memory.find(object.client, object.handle) else {
                 return status::OBJECT_NOT_FOUND;
             };
+            // `memCtrlCmdGetSurfaceInfoLvm_IMPL`: both follow the granted `COMPR_REQUIRED`
+            let compressed = self.compressed_video(&mem);
+            let coverage = match mem.backing {
+                // 64 KiB units of the contiguous segment, which is one 4 KiB page of discontiguous memory
+                Backing::Video { scatter_id: 0, .. } if compressed => (mem.size >> 16) as u32,
+                _ => 0,
+            };
             let mut i = 0;
             while i < count {
                 let idx = get(self.nested, i * 8);
                 let val = match idx {
-                    1 => 0, // ATTRS (uncompressed, non-tiled)
+                    1 => u32::from(compressed) << 1, // ATTRS: `ATTRS_COMPR`, never `ATTRS_ZCULL`
                     2 => mem.size as u32,
                     3 => (mem.size >> 32) as u32,
-                    5 => 0, // COMPR_COVERAGE
+                    5 => coverage, // COMPR_COVERAGE
                     7 => {
                         let pages = mem.size >> 12;
                         if pages > u32::MAX as u64 {
