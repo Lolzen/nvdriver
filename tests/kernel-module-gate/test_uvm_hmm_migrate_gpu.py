@@ -94,6 +94,8 @@ static int m_rm_tries, m_copies, m_commits, m_maps, m_resident, m_released, m_ke
 static int m_registers, m_core_refusals;
 /* the notifier's registration while other callers want it: it lasts, and one that only tries comes meanwhile */
 static bool m_slow_register;
+/* a whole CPU invalidation of the block runs during each copy */
+static bool m_invalidated;
 static pthread_mutex_t m_notifier_mutex = PTHREAD_MUTEX_INITIALIZER;
 /* the locks this thread holds: what another thread holds must not fail a check here */
 static __thread int m_rm_held, m_uvm_held, m_mmap_held;
@@ -221,6 +223,7 @@ static void nv_rs_uvm_hmm_prealloc(struct nv_rs_uvm_deferred *d)
 static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { (void)m; }
 static void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset) { (void)devmem; (void)offset; }
 static struct nv_rs_hmm_block m_block;
+static void nv_rs_hmm_notifier_settle(struct nv_rs_hmm_notifier *notifier) { (void)notifier; }
 static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, struct mm_struct *mm, u32 gpu_id,
                                                    u64 va_space, u64 addr, u64 vm_start, u64 vm_end)
 {
@@ -274,6 +277,8 @@ static int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool
     m_copies++;
     CHECK(m_rm_held == 1 && m_uvm_held == 1, "the copy ran without the RM API node lock and nv_rs_uvm_lock");
     CHECK(dst_video && !src_video, "the copy does not go from system memory to video memory");
+    if (m_invalidated)
+        m_block.invalidations++;
     return m_copy_err;
 }
 static bool nv_rs_uvm_hmm_retire_others(const struct nv_rs_hmm_block *block, u64 addr)
@@ -361,7 +366,7 @@ static void reset(const char *name)
     m_registers = m_core_refusals = 0;
     m_map_res = NV_RS_HMM_MAPPED;
     m_gone_at_stop = m_withdrawn_at_stop = m_refused_at_stop = 0;
-    m_slow_register = false;
+    m_slow_register = m_invalidated = false;
     m_live_gen = 7;
     m_rm_tries = m_copies = m_commits = m_maps = m_resident = m_released = m_kept = m_sleeps = m_stop_checks = 0;
     m_rm_held = m_uvm_held = m_mmap_held = 0;
@@ -444,6 +449,11 @@ int main(void)
     m_copy_err = -ETIMEDOUT;
     CHECK(migrate(2, 7) == 0x65u, "the status is not NV_ERR_TIMEOUT");
     CHECK(m_kept == 1 && !m_commits && !m_released, "the pages were not kept, or a page moved");
+
+    reset("a page a CPU invalidation retired during its copy is not mapped: its video page may be free afterwards");
+    m_invalidated = true;
+    CHECK(migrate(2, 7) == 0x00u, "the status is not NV_OK");
+    CHECK(m_commits == 2 && !m_maps && !test_bit(0, m_block.mapped), "the page was mapped, or did not move");
 
     reset("a tree of another generation stops the span before its first page with NV_OK");
     CHECK(migrate(3, 6) == 0x00u, "the status is not NV_OK");

@@ -609,10 +609,10 @@ impl<S: Sink> Push<S> {
     }
 
     /// The page copies `first..count` of `page_size` bytes, `page(i)` the destination and source of copy `i`, as many
-    /// as the push has room for: `block_copy_push` (uvm_va_block.c:3755-3795 [OGKM 615]) for each run of pages contiguous
-    /// at both ends, the first one not pipelined and the others pipelined, all without a membar, which the push's end
-    /// makes up for ([`Self::end_semaphore_release`]). Returns the first copy not pushed; [`PushError::Full`] when not
-    /// even one fits.
+    /// as the push has room for: `block_copy_push` (uvm_va_block.c:3755-3795 [OGKM 615]) for each run of pages
+    /// contiguous at both ends, the first one not pipelined and the others pipelined, all without a membar, which the
+    /// push's end makes up for ([`Self::end_semaphore_release`]). Returns the first copy not pushed;
+    /// [`PushError::Full`] when not even one fits.
     pub fn copy_pages(
         &mut self,
         first: usize,
