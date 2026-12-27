@@ -1441,7 +1441,7 @@ Existing entries keep their original numbers.
   whether its address is pageable (stock's `service_fault_batch_dispatch` choice), and one that is not fails there and
   is cancelled precisely at the GPU's next fault on it, one replay later than stock cancels it. A failure is decided
   under locks the worker drops before that fault comes back, so the fault is cancelled only once the worker has checked
-  the page again under the RM API node lock, the VA space's `mmap_lock` and `nv_rs_uvm_lock` (all only tried; while one
+  the page again under the VA space's `mmap_lock`, the RM API node lock and `nv_rs_uvm_lock` (all only tried; while one
   is busy the fault is replayed and asks again) and still holds them: the GPU's pass that cancels it runs under the same
   locks, as stock flushes, refetches and cancels under the `mmap_lock` and the VA space lock it decided under
   (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04). A page that is serviceable by
@@ -1457,28 +1457,31 @@ Existing entries keep their original numbers.
   own, so a retry used under one mapping does not cancel a fault the current one allows; such rounds follow the
   process's own mapping changes. A page whose block could not be made (no memory) has no notifier, so its failure is not
   held against the mapping a check finds: the check first tries to make the block (`nv_rs_uvm_hmm_denial_block`),
-  resolves the page again when it can, and confirms the failure only when there is still no memory for it. UVM ioctls
-  wait for that pass. The failed answer stays until the end of the first pass without an error in or after which a
-  precise cancel of one of its faults completed, so the fault the cancel fetches again, and another engine's fault on
-  the page (a cancel names one engine), find it too; then a later fault there is decided again. It covers the access it
-  was resolved for: a failed read every access, a failed write (a read-only mapping, say) only writes and atomics, while
-  a read of the page waits for the write's cancel or the answer's expiry and is then decided on its own: until then each
-  of its faults is deferred and replayed, for up to two error-free service passes when no write fault comes back, so a
-  timed read first touch behind a denied write takes that round trip. It also goes when a channel of its VA space is
-  released, together with the VA space's pages still queued or being resolved (so no answer outlives the faults it was
-  for or cancels another channel's fault after the page became pageable), with its VA space, with its GPU's pass once
-  the GPU's UVM kernel channel can no longer push, or after two service passes of its GPU without an error in which no
-  fault it covers looked it up (a read waiting on a failed write is deferred, not answered, and does not count;
-  `FAILED_IDLE_PASSES`: its faults were cancelled otherwise or did not come back, and a later one is resolved again); no
-  new page takes its slot, since the cancels of its faults depend on it. The precise cancel of a write that failed for a
-  write names writes and atomics only (`UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC`, as stock picks for a write fault
-  without an unserviced read). One GPU VA space holds at most a quarter of the 64 deferred pages
-  (`DEFERRED_PAGES_PER_VA_SPACE`): faults are admitted before the HMM pass checks them, and one fault source must not
-  take every slot from other VA spaces and GPUs. A VA space at that share makes room from its own mapped pages, a full
-  table from any mapped page; while all of the VA space's pages, or the whole table's, are queued, being resolved or
-  failed, a new page is not queued and its fault is replayed until an entry frees. A PTE retirement withdraws a page's
-  mapped answer, and the shutdown of a VA space's mm every answer of its trees, so the pass reads neither the page tree
-  nor the mm.
+  resolves the page again when it can, and confirms the failure only when there is still no memory for it; it holds the
+  `mmap_lock` from that try to the end of the cancel, so the mapping it tried is the one it answers for. UVM ioctls wait
+  for that pass. A pass that deferred a fault ends after the replay of that batch, however many of the 64 pages are
+  free: the fault comes back at once while the worker has not resolved it, so a further batch would only fetch it again,
+  and later batches of that GPU wait for the next poll. The failed answer stays until the end of the first pass without
+  an error in or after which a precise cancel of one of its faults completed, so the fault the cancel fetches again, and
+  another engine's fault on the page (a cancel names one engine), find it too; then a later fault there is decided
+  again. It covers the access it was resolved for: a failed read every access, a failed write (a read-only mapping, say)
+  only writes and atomics, while a read of the page waits for the write's cancel or the answer's expiry and is then
+  decided on its own: until then each of its faults is deferred and replayed, for up to two error-free service passes
+  when no write fault comes back, so a timed read first touch behind a denied write takes that round trip. It also goes
+  when a channel of its VA space is released, together with the VA space's pages still queued or being resolved (so no
+  answer outlives the faults it was for or cancels another channel's fault after the page became pageable), with its VA
+  space, with its GPU's pass once the GPU's UVM kernel channel can no longer push, or after two service passes of its
+  GPU without an error in which no fault it covers looked it up (a read waiting on a failed write is deferred, not
+  answered, and does not count; `FAILED_IDLE_PASSES`: its faults were cancelled otherwise or did not come back, and a
+  later one is resolved again); no new page takes its slot, since the cancels of its faults depend on it. The precise
+  cancel of a write that failed for a write names writes and atomics only (`UVM_FAULT_CANCEL_VA_MODE_WRITE_AND_ATOMIC`,
+  as stock picks for a write fault without an unserviced read). One GPU VA space holds at most a quarter of the 64
+  deferred pages (`DEFERRED_PAGES_PER_VA_SPACE`): faults are admitted before the HMM pass checks them, and one fault
+  source must not take every slot from other VA spaces and GPUs. A VA space at that share makes room from its own mapped
+  pages, a full table from any mapped page; while all of the VA space's pages, or the whole table's, are queued, being
+  resolved or failed, a new page is not queued and its fault is replayed until an entry frees. A PTE retirement
+  withdraws a page's mapped answer, and the shutdown of a VA space's mm every answer of its trees, so the pass reads
+  neither the page tree nor the mm.
 - **Why:** the BAR0 window is the RM API node's; `nv_rs_uvm_lock` covers every UVM ioctl and ranks above the fault
   service mutex (stock takes its VA space lock after the ISR lock, uvm_gpu_replayable_faults.c:2069-2071), so the
   pass cannot wait for it and leaves the VA-space lookup to the HMM pass; one mutex keeps the instance table and the
