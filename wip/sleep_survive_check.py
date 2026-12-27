@@ -4,12 +4,16 @@
 Started before the sleep it fills two 256 MiB buffers with 8 GiB between them, prints READY and then runs a small kernel
 every 50 ms on a third buffer. When the file STOP exists it checks every word of the first two buffers and the sum of
 all launches in the third, prints RESULT and ends. "once" as STOP: fill and check at once, as a new program after the
-sleep.
+sleep. "hmm" as second argument (nvidia_rs with uvm_r620_faults=3, uvm_hmm_migration=1): the same with memory of mmap()
+as well: one buffer only the GPU has written before the sleep, one that the GPU and the CPU have used, and one that the
+GPU touches for the first time after the sleep, so that new faults are needed.
 """
 
 import array
 import ctypes as C
+import mmap
 import os
+import struct
 import sys
 import time
 
@@ -55,6 +59,8 @@ BYTES = 256 << 20
 SPACER = 8 << 30
 SMALL = 1 << 20
 CHUNK = 16 << 20
+PAGEABLE = 128 << 20
+KEEP = []
 
 cuda = C.CDLL("libcuda.so.1")
 
@@ -94,8 +100,43 @@ def counting(seed):
     return lambda first, words: array.array("I", range(seed + first, seed + first + words))
 
 
+def pageable(size):
+    """The address of fresh private memory. The mapping is never unmapped."""
+    memory = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE)
+    KEEP.append((memory, (C.c_char * size).from_buffer(memory)))
+    return C.addressof(KEEP[-1][1])
+
+
+def wrong_pageable(address, size, expected):
+    """wrong_chunks() for memory of pageable(), read by the CPU."""
+    wrong = 0
+    for at in range(0, size, CHUNK):
+        length = min(CHUNK, size - at)
+        if C.string_at(address + at, length) != expected(at // 4, length // 4).tobytes():
+            wrong += 1
+    return wrong
+
+
+def in_video(address, size):
+    """Pages of [address, address + size) in video memory: swap-type entries of /proc/self/pagemap (no swap is used)."""
+    with open("/proc/self/pagemap", "rb") as pagemap:
+        pagemap.seek((address >> 12) * 8)
+        data = pagemap.read((size >> 12) * 8)
+    return sum(entry >> 62 & 1 for (entry,) in struct.iter_unpack("<Q", data))
+
+
+def fresh_nonzero(size):
+    """Parts of new video memory that are not zero, for the log: the driver gives it out zeroed."""
+    address, zero = allocate(size), bytes(CHUNK)
+    host, wrong = (C.c_char * CHUNK)(), 0
+    for at in range(0, size, CHUNK):
+        cu("cuMemcpyDtoH_v2", host, C.c_uint64(address + at), C.c_size_t(CHUNK))
+        wrong += host.raw != zero
+    return wrong
+
+
 def main():
-    stop = sys.argv[1]
+    stop, hmm = sys.argv[1], sys.argv[2:] == ["hmm"]
     cu("cuInit", 0)
     device, context, module = C.c_int(), C.c_void_p(), C.c_void_p()
     cu("cuDeviceGet", C.byref(device), 0)
@@ -104,6 +145,8 @@ def main():
     store, add_one = C.c_void_p(), C.c_void_p()
     cu("cuModuleGetFunction", C.byref(store), module, b"store")
     cu("cuModuleGetFunction", C.byref(add_one), module, b"add_one")
+    if stop == "once":
+        print(f"INFO parts of 1 GiB of new video memory that are not zero: {fresh_nonzero(1 << 30)} of 64", flush=True)
     first = allocate(BYTES)
     if stop != "once":
         allocate(SPACER)
@@ -112,10 +155,18 @@ def main():
     launch(store, second, 0x7000_0000, BYTES)
     cu("cuMemsetD32_v2", C.c_uint64(small), 0, C.c_size_t(SMALL // 4))
     cu("cuCtxSynchronize")
+    if hmm:
+        gpu_only, both, late = pageable(PAGEABLE), pageable(SMALL), pageable(PAGEABLE)
+        C.memset(both, 0, SMALL)
+        launch(store, gpu_only, 0x2000_0000, PAGEABLE)
+        cu("cuCtxSynchronize")
+        print(f"INFO pages in video memory before: {in_video(gpu_only, PAGEABLE)} of {PAGEABLE >> 12}", flush=True)
     print("READY", flush=True)
     launches, longest, last = 0, 0.0, time.clock_gettime(time.CLOCK_BOOTTIME)
     while stop != "once" and not os.path.exists(stop):
         launch(add_one, small, 0, SMALL)
+        if hmm:
+            launch(add_one, both, 0, SMALL)
         cu("cuCtxSynchronize")
         launches += 1
         now = time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -126,8 +177,20 @@ def main():
         wrong_chunks(second, BYTES, counting(0x7000_0000)),
         wrong_chunks(small, SMALL, lambda _, words: array.array("I", [launches]) * words),
     ]
+    names = "first buffer, second buffer, counter"
+    if hmm:
+        print(f"INFO pages in video memory after: {in_video(gpu_only, PAGEABLE)} of {PAGEABLE >> 12}", flush=True)
+        launch(add_one, gpu_only, 0, PAGEABLE)  # through the page tables that came back
+        launch(store, late, 0x3000_0000, PAGEABLE)
+        cu("cuCtxSynchronize")
+        bad += [
+            wrong_pageable(gpu_only, PAGEABLE, counting(0x2000_0001)),
+            wrong_pageable(both, SMALL, lambda _, words: array.array("I", [launches]) * words),
+            wrong_pageable(late, PAGEABLE, counting(0x3000_0000)),
+        ]
+        names += "; mmap(): GPU only, both, new after the sleep"
     print(f"INFO launches {launches}, longest gap between two {longest:.1f} s", flush=True)
-    print(f"INFO wrong parts (first buffer, second buffer, counter): {bad}", flush=True)
+    print(f"INFO wrong parts ({names}): {bad}", flush=True)
     print("RESULT PASS" if not any(bad) else "RESULT FAIL wrong data", flush=True)
     return 1 if any(bad) else 0
 

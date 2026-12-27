@@ -1,5 +1,5 @@
 #!/bin/bash
-# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|rest|tempo|help   (Fälle 1-40, Kommentare je Fall)
+# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|rest|tempo|s3|help   (Fälle 1-42, Kommentare je Fall)
 # Gepflegt auf dem Branch wip-tools (nur wip/), nach wip-stuff2 gemergt; der Nutzer macht nur git pull. Nie in einen
 # Upstream-PR. Aliase: wip/aliases; Übersicht: nvhelp. Hilfsskripte (*.py) liegen in wip/, sonst unter /home/gee.
 
@@ -1086,8 +1086,8 @@ tty|reload)
     fi
     TAG=$(echo $LIST | tr ' ' '-')
     [ "$MODE" = hmmmig ] && TAG="$TAG-mig"   # keeps the run without migration of the same cases beside it
-    # the name a case gives its results: 26 and 27 without migration write nvrs-diagNN-nomig
-    arc() { case "$MODE:$1" in hmm:26|hmm:27) echo "$1-nomig" ;; *) echo "$1" ;; esac; }
+    # the name a case gives its results: 26 and 27 without migration write nvrs-diagNN-nomig, 41 with it 41-hmm
+    arc() { case "$MODE:$1" in hmm:26|hmm:27) echo "$1-nomig" ;; hmm*:41) echo "$1-hmm" ;; *) echo "$1" ;; esac; }
     L=/home/gee/nvrs-tty$TAG.log
     nv_detach "$L" "$@"
     exec > >(tee "$L") 2>&1
@@ -1556,67 +1556,170 @@ rest|tempo)
     echo "fertig: /home/gee/nvrs-diag40$NV_SFX.tar.gz"
     [ "$BAD" = 0 ]
     ;;
-41)
-    # Suspend to RAM with a CUDA program that goes on afterwards (sleep_survive_check.py): sleep_save_vram=1 on AD10x with
-    # GSP-RM 615. Without a desktop (nvts3 stops it). First the kernel's own rehearsal, if it has one
-    # (/sys/power/pm_test = devices): every device suspends and resumes, but the machine stays on. Only when the program
-    # survived that, 20 s of real suspend to RAM, where the GPU loses its power. After each a new CUDA program.
-    # Needs about 24 GiB of free system memory. Screen dark for 3 minutes: the resume hung, restart with the reset button.
+41|42)
+    # Suspend to RAM with a CUDA program that goes on afterwards (sleep_survive_check.py), on AD10x with GSP-RM 615.
+    # 41: without a desktop, sleep_save_vram=1. Loaded with hmmmig the program also uses memory of mmap() on the GPU
+    # (results nvrs-diag41-hmm). 42: with the X server of the login screen, which it starts, and glxgears beside the CUDA
+    # program, sleep_save_vram=2. First the kernel's own rehearsal, if it has one (/sys/power/pm_test = devices): every
+    # device suspends and resumes, but the machine stays on. Only when everything survived that, 20 s of real suspend to
+    # RAM, where the GPU loses its power. After each a new CUDA program. Needs about 12 GiB of free system memory.
+    # Screen dark for 3 minutes: the resume hung, restart with the reset button. All of them in order: "s3".
+    FALL=$1
     nv_preflight
     PARAM=/sys/module/nvidia_rs/parameters/sleep_save_vram
     [ -w "$PARAM" ] || { echo "nvidia_rs ohne sleep_save_vram"; exit 1; }
     command -v rtcwake >/dev/null || { echo "rtcwake fehlt (util-linux)"; exit 1; }
-    D=/home/gee/nvrs-diag41; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    N=$FALL; WERT=1; ART=()
+    if [ "$FALL" = 42 ]; then WERT=2; elif nv_hmm_on; then N=41-hmm; ART=(hmm); fi
+    D=/home/gee/nvrs-diag$N; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
     nv_env "$D"
     nv_health before > "$D/health.txt"
     dmesg -w > "$D/dmesg.txt" 2>&1 & DPID=$!
+    # what a crash leaves on the disk: the kernel log up to a second before
+    while sleep 1; do sync "$D/dmesg.txt" "$D"/*.txt 2>/dev/null; done & SPID=$!
     CHECK=$(nv_helper sleep_survive_check.py); BAD=0
+    XPID=""; XD=(); GPID=""
+    x_start() { # sddm, its X server's display and authority file, glxgears
+        local a s
+        sv start sddm >> "$D/rc.txt" 2>&1
+        for _ in $(seq 1 30); do
+            sleep 2
+            XPID=$(pgrep -o Xorg) || continue
+            a=$(tr '\0' '\n' < "/proc/$XPID/cmdline" | grep -A1 -x -- -auth | tail -n 1)
+            for s in /tmp/.X11-unix/X*; do
+                XD=(env "DISPLAY=:${s##*/X}" "XAUTHORITY=$a")
+                timeout 20 "${XD[@]}" glxinfo -B > "$D/glxinfo-vorher.txt" 2>&1 && break 2
+            done
+            XPID=""
+        done
+        [ -n "$XPID" ] || { echo "kein X-Server von sddm nach 60 s" >> "$D/rc.txt"; return 1; }
+        sleep 8   # the login screen draws
+        "${XD[@]}" glxgears > "$D/glxgears.txt" 2>&1 & GPID=$!
+        sleep 6
+        "${XD[@]}" bash -c "$(declare -f nv_xrandr); nv_xrandr" > "$D/xrandr-vorher.txt" 2>&1
+        echo "Xorg $XPID, glxgears $GPID" >> "$D/rc.txt"
+    }
+    x_check() { # x_check NAME: the same X server and glxgears live, and a new GL program works
+        local rc=0 vor
+        kill -0 "$XPID" 2>/dev/null || { echo "$1: Xorg ist weg" >> "$D/rc.txt"; rc=1; }
+        vor=$(grep -c FPS "$D/glxgears.txt"); sleep 12
+        { kill -0 "$GPID" 2>/dev/null && [ "$(grep -c FPS "$D/glxgears.txt")" -gt "$vor" ]; } ||
+            { echo "$1: glxgears zeichnet nicht mehr" >> "$D/rc.txt"; rc=1; }
+        timeout 30 "${XD[@]}" glxinfo -B > "$D/glxinfo-$1.txt" 2>&1 || { echo "$1: glxinfo gescheitert" >> "$D/rc.txt"; rc=1; }
+        timeout 40 "${XD[@]}" bash -c "$(declare -f nv_xrandr); nv_xrandr" > "$D/xrandr-$1.txt" 2>&1
+        cp /var/log/Xorg.0.log "$D/xorg-$1.log" 2>/dev/null
+        [ "$rc" = 0 ] && echo "$1: Xorg, glxgears und glxinfo in Ordnung" >> "$D/rc.txt"
+        return "$rc"
+    }
     schlaf() { # schlaf NAME COMMAND...: the program starts, COMMAND sleeps, the program checks its data
-        local name="$1" stop="$D/stop-$1" pid; shift
-        echo "nvdiag41 $name start" > /dev/kmsg
-        sudo -u gee timeout 400 python3 -I "$CHECK" "$stop" > "$D/programm-$name.txt" 2>&1 & pid=$!
-        for _ in $(seq 1 60); do grep -q '^READY\|^RESULT' "$D/programm-$name.txt" && break; sleep 0.5; done
+        local name="$1" stop="$D/stop-$1" pid rc=0; shift
+        echo "nvdiag$N $name start" > /dev/kmsg
+        sudo -u gee timeout 400 python3 -I "$CHECK" "$stop" "${ART[@]}" > "$D/programm-$name.txt" 2>&1 & pid=$!
+        for _ in $(seq 1 120); do grep -q '^READY\|^RESULT' "$D/programm-$name.txt" && break; sleep 0.5; done
         grep -q '^READY' "$D/programm-$name.txt" || { echo "$name: Programm nicht bereit" >> "$D/rc.txt"; return 1; }
         sleep 2; free -m > "$D/speicher-$name.txt"
-        echo "nvdiag41 $name suspend" > /dev/kmsg; sync
+        echo "nvdiag$N $name suspend" > /dev/kmsg; sync
         "$@" >> "$D/schlaf-$name.txt" 2>&1; echo "$name: Schlaf rc=$?" >> "$D/rc.txt"
-        echo "nvdiag41 $name resumed" > /dev/kmsg; sync
+        echo "nvdiag$N $name resumed" > /dev/kmsg; sync
         sleep 5; nv_health "nach $name" >> "$D/health.txt"
         touch "$stop"; wait "$pid"; echo "$name: Programm rc=$?" >> "$D/rc.txt"; sync
         [ -z "$(nv_stuck)" ] || { echo "$name: Prozess im D-Zustand" >> "$D/rc.txt"; return 1; }
         timeout 60 nvidia-smi > "$D/smi-$name.txt" 2>&1; echo "$name: nvidia-smi rc=$?" >> "$D/rc.txt"
-        sudo -u gee timeout 60 python3 -I "$CHECK" once > "$D/neu-$name.txt" 2>&1; echo "$name: neues Programm rc=$?" >> "$D/rc.txt"
+        sudo -u gee timeout 120 python3 -I "$CHECK" once "${ART[@]}" > "$D/neu-$name.txt" 2>&1; echo "$name: neues Programm rc=$?" >> "$D/rc.txt"
+        if [ "$FALL" = 42 ]; then x_check "$name" || rc=1; fi
+        # a GPU that was torn down instead of saved is a failure, also when everything works again
+        if tac "$D/dmesg.txt" | sed "/nvdiag$N $name suspend/q" |
+            grep -qE 'video memory not saved|this GPU is not saved|saved GPU state did not return'; then
+            echo "$name: die GPU wurde nicht gesichert oder kam nicht zurück" >> "$D/rc.txt"; rc=1
+        fi
         sync
-        grep -q '^RESULT PASS' "$D/programm-$name.txt" && grep -q '^RESULT PASS' "$D/neu-$name.txt"
+        [ "$rc" = 0 ] && grep -q '^RESULT PASS' "$D/programm-$name.txt" && grep -q '^RESULT PASS' "$D/neu-$name.txt"
     }
-    echo 1 > "$PARAM"
-    if grep -qw devices /sys/power/pm_test 2>/dev/null; then
+    if [ "$FALL" = 42 ]; then x_start || BAD=1; fi
+    echo "$WERT" > "$PARAM" || BAD=1
+    if [ "$BAD" != 0 ]; then
+        echo "probe und s3: ausgelassen, die Vorbereitung ist gescheitert" >> "$D/rc.txt"
+    elif grep -qw devices /sys/power/pm_test 2>/dev/null; then
         echo devices > /sys/power/pm_test
         schlaf probe sh -c 'echo mem > /sys/power/state' || BAD=1
         echo none > /sys/power/pm_test
+        [ "$BAD" = 0 ] || echo "s3: ausgelassen, die Probe ist gescheitert" >> "$D/rc.txt"
     else
         echo "probe: Kernel ohne /sys/power/pm_test, ausgelassen" >> "$D/rc.txt"
     fi
-    if [ "$BAD" = 0 ]; then
-        schlaf s3 rtcwake -m mem -s 20 || BAD=1
-    else
-        echo "s3: ausgelassen, die Probe ist gescheitert" >> "$D/rc.txt"
-    fi
+    if [ "$BAD" = 0 ]; then schlaf s3 rtcwake -m mem -s 20 || BAD=1; fi
     echo 0 > "$PARAM"
-    echo "nvdiag41 end" > /dev/kmsg; sleep 1; kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null
+    if [ -n "$GPID" ]; then kill "$GPID" 2>/dev/null; wait "$GPID" 2>/dev/null; fi
+    if [ "$FALL" = 42 ] && [ -z "$(nv_stuck)" ]; then sv stop sddm >> "$D/rc.txt" 2>&1; sleep 3; fi
+    echo "nvdiag$N end" > /dev/kmsg; sleep 1
+    kill "$DPID" "$SPID" 2>/dev/null; wait "$DPID" "$SPID" 2>/dev/null
     nv_health end >> "$D/health.txt"
     {
         cat "$D/rc.txt"
         grep -HE '^(INFO|RESULT)' "$D"/programm-*.txt "$D"/neu-*.txt | sed 's#.*/##'
-        grep -E 'sleep:|GFW boot|ad10x scrubber|video memory not saved|did not get idle' "$D/dmesg.txt" | cut -c1-200
-        echo "WARN/BUG/Oops: $(sed -n '/nvdiag41/,$p' "$D/dmesg.txt" | grep -cE 'WARNING|BUG|Oops')"
+        grep -E 'sleep:|sleep_save_vram|GFW boot|ad10x scrubber|uvm r620:|video memory not saved|did not (get idle|return)' "$D/dmesg.txt" | cut -c1-200
+        echo "WARN/BUG/Oops: $(tac "$D/dmesg.txt" | sed "/nvdiag$N .* start/q" | grep -cE 'WARNING|BUG|Oops')"
         echo "taint: $(cat /proc/sys/kernel/tainted)"
         echo "Ergebnis: $([ "$BAD" = 0 ] && echo "RESULT PASS" || echo "RESULT FAIL")"
     } > "$D/summary.txt" 2>&1
-    nv_pack 41
+    nv_pack "$N"
     cat "$D/summary.txt"
-    echo "fertig: /home/gee/nvrs-diag41.tar.gz"
+    echo "fertig: /home/gee/nvrs-diag$N.tar.gz"
     [ "$BAD" = 0 ]
+    ;;
+s3)
+    # Every suspend-to-RAM case in one go, from the console: a CUDA program (41), the same with memory of mmap() on the
+    # GPU (41 loaded with hmmmig), the login screen's X server with glxgears and a CUDA program (42). Each case loads the
+    # module anew, so a failed one does not spoil the next. The series ends when a task hangs in the driver or the kernel
+    # has oopsed. /home/gee/nvrs-s3/stand keeps, per build, which cases passed: the same command after a restart goes on
+    # with the others, one during which the machine went down last. One restart at the end.
+    # /home/gee/nvrs-s3.tar.gz has the results of every run; it is written again after every case. "s3 neu": from the start.
+    S=/home/gee/nvrs-s3; mkdir -p "$S"
+    L=$S/konsole-$(date +%m%d-%H%M%S).log
+    [ -n "${NVDIAG_DETACHED:-}" ] && L=$NVS3_LOG
+    export NVS3_LOG=$L
+    nv_detach "$L" "$@"
+    exec > >(tee "$L") 2>&1
+    [ "${2:-}" = neu ] && rm -f "$S/stand"
+    touch "$S/stand"
+    BUILD=$(modinfo -F srcversion "$NVR/kernel-open/nvidia_rs.ko" 2>/dev/null)
+    [ -n "$BUILD" ] || { echo "kein $NVR/kernel-open/nvidia_rs.ko: erst nvbuild"; exit 1; }
+    echo "== S3-Reihe $(date), Build $BUILD"; git -C "$NVR" log -1 --format='repo HEAD %h %s'
+    packen() { nv_mask "$S"; tar czf "$S.tar.gz" -C /home/gee nvrs-s3; chown -R gee: "$S" "$S.tar.gz"; sync; }
+    zustand() { awk -v b="$BUILD" -v f="$1" '$1 == b && $2 == f {r = $3} END {print r}' "$S/stand"; }
+    [ "$(awk '/^MemAvailable/ {print int($2 / 1048576)}' /proc/meminfo)" -ge 12 ] ||
+        { echo "weniger als 12 GiB freier Arbeitsspeicher: erst Programme beenden"; exit 1; }
+    REIHE=""; ZULETZT=""
+    for F in 41 41-hmm 42; do
+        case "$(zustand $F)" in
+        PASS) echo "== $F: mit diesem Build schon bestanden, ausgelassen" ;;
+        LAEUFT)
+            echo "== $F: beim letzten Mal ging die Maschine dabei aus; kommt jetzt zuletzt"
+            Z=$S/$F-absturz-$(date +%m%d-%H%M%S)   # what that run had written
+            cp -r "/home/gee/nvrs-diag$F" "$Z" 2>/dev/null
+            mkdir -p "$Z/pstore"; cp -r /sys/fs/pstore/. "$Z/pstore/" 2>/dev/null
+            ZULETZT="$ZULETZT $F" ;;
+        *) REIHE="$REIHE $F" ;;
+        esac
+    done
+    if [ -z "$REIHE$ZULETZT" ]; then
+        echo "alles bestanden, Archiv: $S.tar.gz; noch einmal von vorn: nvts3 neu"; packen; exit 0
+    fi
+    for F in $REIHE $ZULETZT; do
+        echo "=== Fall $F $(date +%T)"
+        echo "$BUILD $F LAEUFT" >> "$S/stand"; packen
+        case "$F" in 41-hmm) W=(41 hmmmig) ;; *) W=("$F") ;; esac
+        rm -rf "/home/gee/nvrs-diag$F"
+        if NVDIAG_KEEP=1 bash "$0" tty "${W[@]}"; then R=PASS; else R=FAIL; fi
+        echo "$BUILD $F $R" >> "$S/stand"; echo "=== Fall $F: $R"
+        cp -r "/home/gee/nvrs-diag$F" "$S/$F-$(date +%m%d-%H%M%S)" 2>/dev/null; packen
+        if [ -n "$(nv_stuck)" ] || [ $(($(cat /proc/sys/kernel/tainted) & 128)) -ne 0 ]; then
+            echo "Prozess im D-Zustand oder Kernel-Oops, Ende der Reihe"; break
+        fi
+    done
+    echo "=== Stand:"; for F in 41 41-hmm 42; do echo "  $F: $(zustand $F)"; done
+    echo "=== Archiv: $S.tar.gz"; packen
+    nv_reboot
     ;;
 help)
     cat <<'EOF'
@@ -1643,8 +1746,10 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
   nvtoffen  die am 27.12. offen gebliebenen Läufe: HMM ohne und mit Migration,
          Advise-Captures (40), DRM-Removal (29); ein Neustart am Ende,
          alles in /home/gee/nvrs-rest.tar.gz                               nur nvdriver
-  nvts3  Suspend to RAM, ein CUDA-Programm rechnet danach weiter (sleep_save_vram);
-         braucht ~24 GiB freien RAM; Archiv /home/gee/nvrs-diag41.tar.gz   nur nvdriver
+  nvts3  Suspend to RAM, alle Fälle: CUDA-Programm, dasselbe mit malloc()-Speicher
+         (HMM), Login-Bildschirm mit glxgears und CUDA; nach einem Absturz oder
+         Fehler derselbe Befehl noch einmal, er macht mit dem Rest weiter;
+         braucht 12 GiB freien RAM; Archiv /home/gee/nvrs-s3.tar.gz         nur nvdriver
   nvttempo  nur HMM ohne und mit Migration (Tempo der Faults), ein Neustart;
          alles in /home/gee/nvrs-tempo.tar.gz                              nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
@@ -1714,6 +1819,6 @@ Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|rest|tempo|help (Fälle 1-40)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|rest|tempo|s3|help (Fälle 1-42)"
     ;;
 esac
