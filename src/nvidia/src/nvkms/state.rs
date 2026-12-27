@@ -28,8 +28,11 @@ pub const MAX_DPY_ATTR_ID: u32 = 34; // 0x22 verified from `_nv002969kms`
 pub const MAX_DISP_ATTR_ID: u32 = 8;
 pub const MAX_EVENTS_PER_QUEUE: usize = 16;
 
-/// Valid NVKMS event interest bitmask (`bits 0..=5`, matching `enum NvKmsEventType`).
+/// Valid NVKMS event interest bitmask (`bits 0..=5`, matching `enum NvKmsEventType` of 580).
 pub const NVKMS_EVENT_INTEREST_VALID_MASK: u32 = 0x3f;
+/// Since 615 also bit 6, DPY_CONTENT_PROTECTION_CHANGED. Bit 7, DPY_CP_TOPOLOGY_CHANGED, is refused to
+/// user space (`NVKMS_USER_SPACE_DISALLOWED_EVENTS_MASK`, 615.71.09 `nvkms.c:79`). Neither is ever sent here.
+pub const NVKMS_EVENT_INTEREST_VALID_MASK_615: u32 = 0x7f;
 
 // =========================================================================
 // Permissions Registry (cmds 40, 41, 42 + DRM GRANT/REVOKE_PERMISSIONS)
@@ -2404,12 +2407,22 @@ impl DisplayControlState {
     }
 }
 
-/// Validates `NVKMS_IOCTL_DECLARE_EVENT_INTEREST` (`cmd = 33`) with full 580 event mask support.
-pub const fn validate_event_interest_mask(address: u64, size: u32, mask: u32) -> Result<(), i32> {
+/// Validates `NVKMS_IOCTL_DECLARE_EVENT_INTEREST` (`cmd = 33`) with the full event mask of the client's release.
+pub const fn validate_event_interest_mask(
+    address: u64,
+    size: u32,
+    since_615: bool,
+    mask: u32,
+) -> Result<(), i32> {
     if address == 0 || size != 8 {
         return Err(EINVAL);
     }
-    if (mask & !NVKMS_EVENT_INTEREST_VALID_MASK) != 0 {
+    let valid = if since_615 {
+        NVKMS_EVENT_INTEREST_VALID_MASK_615
+    } else {
+        NVKMS_EVENT_INTEREST_VALID_MASK
+    };
+    if (mask & !valid) != 0 {
         return Err(EINVAL);
     }
     Ok(())

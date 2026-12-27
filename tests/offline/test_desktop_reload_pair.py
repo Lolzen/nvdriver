@@ -362,6 +362,10 @@ class RestoreBridgeTests(unittest.TestCase):
         self.assertIn('insmod "${STAGE2_MODESET_KO}"', restore_fn)
         self.assertIn('insmod "${STAGE2_DRM_KO}"', restore_fn)
         self.assertNotIn("${MOD_DIR}", restore_fn)
+        # only on a core of the running form: the modules do not tell the releases apart
+        differs = source.index('if nv_rs_running_core_differs "${NV_RS_FORM}" "${DRIVER_VER}"; then')
+        self.assertGreater(differs, source.index("if [ -d /sys/module/nvidia_rs_modeset ]"))
+        self.assertLess(differs, source.index("nv_rs_finish_uninterrupted"))
 
     def test_the_new_core_gets_the_bridge_checked_against_it(self):
         self.assertEqual(self.restore(0), ["insmod /stage/bridge.ko", "rc=0"])
