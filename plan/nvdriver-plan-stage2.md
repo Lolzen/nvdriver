@@ -24,7 +24,7 @@ timeline
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 27.12.** Sieben PRs sind offen: #2975, #2978, #3150, #3151, #3536, #3537, #3538 (Abschnitt 2.2). Das Follow-up zu #2975 und
+> **Stand 27.12.** Acht PRs sind offen: #2975, #2978, #3150, #3151, #3536, #3537, #3538, #3574 (Abschnitt 2.2). Das Follow-up zu #2975 und
 > H4f-3 (3a bis 3c-2) sind fertig, aber noch ohne PR. Weil die Merges upstream dauern, geht die Arbeit auf dem Branch
 > **`staging`** weiter: aktueller master plus alles Fertige, samt gelöster Konflikte (**Abschnitt 9**). Der nächste
 > Hardware-Schritt bleibt **M4** auf der RTX 4090: die master-Form lief dort noch nie
@@ -81,13 +81,14 @@ flowchart TD
 | PR | Inhalt | Stand |
 |---|---|---|
 | #2975 | #2071-2c: Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock`, aus HMMs Deferred-Tabelle unter eigenem Leaf-Mutex (`Lock::HmmDeferred`); Schreib-Cancel nur für Writes/Atomics (SD-175) | Head 18fb3844, Gate grün. CodeRabbit APPROVED (6519231361), keine offenen Threads. Offen: Änderungswunsch von JoshyDo (6514536578) |
-| #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | Head 78f041fd, Gate grün. Der letzte Befund (6519434761, zwei Lesezugriffe auf den Service-Zustand) ist behoben und beantwortet; CodeRabbit hatte den Stand davor approved. Offen: neue Prüfung durch CodeRabbit und randomchaos7800-hub, Änderungswunsch von JoshyDo |
+| #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | Head 78f041fd, Gate grün. Approved von CodeRabbit (6519509441) und randomchaos7800-hub (6520006032). Offen: nur der Änderungswunsch von JoshyDo (6514531051); der Kartenbeleg ist gepostet |
 | #3150 | `pr/uvm-fault-take-owed`: #2714 BB2–BB4, beim Take durch Stock bleibt nichts geschuldet | CodeRabbit APPROVED (6518022870). Hardware-Hold von JoshyDo (Beleg E14) |
 | #3151 | `pr/rc-notifier-wait`: SD-32 geschlossen, RC-Notifier und Kernel-Zugriffe auf Client-Speicher warten ein überlappendes DMA-Unmap ab | CodeRabbit APPROVED (6516621013). Hardware-Hold von JoshyDo |
-| #3536 | `pr/nvkms-client-615`: 615- und 621-Clients in `nvidia_rs_modeset` | Head e2e1fb73. CodeRabbit CHANGES_REQUESTED (6519987047, ein kleiner Testbefund zur vollen DPMS-Tabelle); Fix 537e500a im Gate |
+| #3536 | `pr/nvkms-client-615`: 615- und 621-Clients in `nvidia_rs_modeset` | Head 537e500a, Gate grün, CodeRabbit APPROVED (6520049453). Es fehlt ein Review eines Menschen |
+| #3574 | `pr/field-report-4090-615-round2`: Field Report der Kartenläufe vom 27.12. (nur Doku) | Head 05e64655. CodeRabbits vier Doku-Befunde (6520043942) sind umgesetzt, das Re-Review fehlt |
 | #3537 | `pr/drm-prime-after-removal`: #2020-10, PRIME-Export von Systemspeicher nach dem GPU-Removal | Head 762af302, CodeRabbit APPROVED (6519984571). randomchaos7800-hub (6519869320) ist umgesetzt, das Re-Review fehlt. Removal-Test auf der 4090 bestanden (`nvt29`) |
 | #3538 | `pr/tsg-internal-flags-615`: `internalFlags` der Kanalgruppe auch unter 615 löschen | Head ef0911e9, CodeRabbit APPROVED (6519978183). randomchaos7800-hub (6519710571) ist umgesetzt, das Re-Review fehlt |
-| (PR nach #2975) | `pr/uvm-hmm-deferred-fairness`: Follow-up mit den Punkten aus 2.3 | fertig, mit den Fixes aus #2975 gemergt, Gate grün (b103a583); dazu 062ea506, nur Doku (Hinweis aus CodeRabbits Review 6519230908 zu #2975) |
+| (PR nach #2975) | `pr/uvm-hmm-deferred-fairness`: Follow-up mit den Punkten aus 2.3 | fertig, mit den Fixes aus #2975 gemergt, Gate grün (b103a583); dazu 062ea506, nur Doku (Hinweis aus CodeRabbits Review 6519230908 zu #2975), und 6336cc6c, der schnelle Fault-Takt (Abschnitt 9, Punkt 11) |
 | (PR nach #2978) | `pr/uvm-hmm-policy`: H4f-3a, Policy-Ioctls auf pageable Speicher (Abschnitt 3) | fertig, Gate grün (bf28a2db) |
 | (PR danach) | `pr/uvm-hmm-residency`: H4f-3b, Residenz eines GPU-Faults nach der Policy | baut auf 3a auf, Gate grün (c4c9f4dc) |
 | (PR danach) | `pr/uvm-hmm-preferred-unmap`: H4f-3c-1, eine bevorzugte GPU verliert beim Setzen ihre Systemspeicher-Mappings | baut auf 3b auf, Gate grün (f5229f12) |
@@ -360,14 +361,14 @@ die Arbeit weiter, bis die offenen PRs (Abschnitt 2.2) gemergt sind. Der Branch 
 
 ### 9.1 Inhalt
 
-Basis: upstream/master 99921f3e (27.12.2026). `staging` steht auf 92a255a2, alle drei Gates grün. Der Stand der Tabelle
-(e6f44619) liegt auf `review/staging` und wird nach den Gates vorgespult. Auf der Karte gemessen ist 1a9a3a41. Alle Branches unten liegen auf `origin`. Direkt auf `staging` liegt 0405482e: `reload_stage1.sh`
-nimmt `uvm_r620_faults=3` und `uvm_hmm_migration` an (gehört später zum HMM-Follow-up).
+Basis: upstream/master 99921f3e (27.12.2026). `staging` steht auf bd9125cc, alle drei Gates grün.
+Auf der Karte gemessen ist 1a9a3a41. Alle Branches unten liegen auf `origin`. Direkt auf `staging` liegt 0405482e:
+`reload_stage1.sh` nimmt `uvm_r620_faults=3` und `uvm_hmm_migration` an (gehört später zum HMM-Follow-up).
 
 | Reihenfolge | PR | Branch | Stand in `staging` | Inhalt |
 |---|---|---|---|---|
 | 1 | #2975 | `pr/uvm-r620-mode3-lock` | 18fb3844 | Mode 3 ohne `nv_rs_uvm_lock` |
-| 1 | noch keiner (nach #2975) | `pr/uvm-hmm-deferred-fairness` | 062ea506 | Follow-up zu #2975 und #3047 |
+| 1 | noch keiner (nach #2975) | `pr/uvm-hmm-deferred-fairness` | 6336cc6c | Follow-up zu #2975 und #3047, dazu der schnelle Fault-Takt |
 | 2 | #3150 | `pr/uvm-fault-take-owed` | fca099b2 | Take durch Stock, nichts geschuldet |
 | 3 | #3151 | `pr/rc-notifier-wait` | 985be474 | RC-Notifier wartet DMA-Unmap ab (SD-32) |
 | 4 | #2978 | `pr/uvm-hmm-migrate-gpu` | 78f041fd | H4f-2 |
@@ -457,7 +458,7 @@ Abschnitt 5.
 Damit ist an Stage 2 offline nichts mehr offen. Als Nächstes braucht es die Karte: Kartenlauf **E10** (Stage 2 mit dem
 615-Profil). E16 (Sleep-Selbsttest) ist bestanden.
 
-**Kartenläufe vom 27.12. (4090, 615.71.09, `staging` 1a9a3a41):** Field-Report auf `review/field-report-ad102-615-2`.
+**Kartenläufe vom 27.12. (4090, 615.71.09, `staging` 1a9a3a41):** Field Report ist #3574.
 
 - Bestanden: Compute-Trial, Sleep-Selbsttest (E16: 1 und 0), nvsuite 25/25, `nvd18`/`19`/`23`, Kanalfehler (1162 ioctls
   wie Stock), HMM ohne und mit Migration, Prefetch, Advise (590/582/600/592 ioctls wie Stock), DRM-Removal (`nvt29`).
@@ -468,7 +469,7 @@ Damit ist an Stage 2 offline nichts mehr offen. Als Nächstes braucht es die Kar
 
 | # | Punkt | Stand |
 |---|---|---|
-| 11 | HMM-Faults sind langsam: Der Worker (`nv_rs_uvm_fault_work_fn`) schläft nach jedem Durchgang einen Timer-Takt, gemessen 2,0 ms zwischen zwei Paketen. Der Migrationstest braucht 4,1 s, mit Migration 8,8 s, unter Stock 1,7 s. Das Intervall aus `uvm/r620_poll.rs` (schon in master, ungenutzt) ist dafür gedacht. Vorsicht: `FAILED_IDLE_PASSES` zählt Durchgänge; bei schnellen Durchgängen verfällt eine Ablehnung, bevor der Fault wiederkommt. Dabei auch die Log-Zeile je Paket drosseln (tausende Zeilen je Test) | offen, Follow-up nach #2975 |
+| 11 | HMM-Faults waren langsam: Der Worker schlief nach jedem Durchgang einen Timer-Takt, gemessen 2,0 ms zwischen zwei Paketen. Der Migrationstest brauchte 4,1 s, mit Migration 8,8 s, unter Stock 1,7 s | umgesetzt in 6336cc6c (Follow-up nach #2975), in `staging`. Der Worker läuft sofort weiter, solange Faults beantwortet werden, danach bis 2 ms lang alle 20–30 µs, sonst je Jiffy. Eine Ablehnung verfällt nach Zeit (2 ms) statt nach Durchgängen. Offen: Kartenlauf `nvttempo` |
 | 12 | S3 mit AD10x (`sleep_supported`) | offen, Vorbedingung E16 erfüllt |
 | 13 | `0x90e70113` (`BBX_GET_LAST_FLUSH_TIME`): nvidia_rs antwortet 0x55, Stock 615 auf AD102 0x56 | offen, erst REA |
 
