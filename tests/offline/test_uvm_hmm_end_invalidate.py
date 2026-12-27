@@ -652,8 +652,10 @@ struct nv_rs_uvm_handle { struct list_head link; void *state; struct mm_struct *
 static bool vma_there, vma_writable, vma_io, no_memory;
 static struct nv_rs_hmm_block the_block, *made;
 static unsigned blocks_tried;
-/* a VMA that comes between the denial's try for the block and its other locks */
-static bool vma_comes;
+/* another mapping of the process, and memory again, after the denial's try for the block: the mapping waits for the
+ * mmap_lock */
+static bool remap;
+static unsigned remapped;
 
 static struct mm_struct mm;
 static struct nv_rs_uvm_handle file = { .mm = &mm, .mm_notifier = true };
@@ -666,8 +668,12 @@ static bool mutex_trylock(struct mutex *m) { assert(!m->locked); m->locked = tru
 static void mutex_unlock(struct mutex *m) { assert(m->locked); m->locked = false; }
 static bool nv_rs_rmapi_node_trylock(void)
 {
-    assert(!node_locked && !mm.locked && !nv_rs_uvm_lock.locked);
-    vma_there |= vma_comes;
+    assert(!node_locked && !nv_rs_uvm_lock.locked);
+    if (remap && !mm.locked) {
+        remapped++;
+        vma_there = true;
+        no_memory = false;
+    }
     node_locked = true;
     return true;
 }
@@ -804,19 +810,21 @@ int main(void)
     vma_there = false;
     deny(false);
     assert(!blocks_tried && rechecks == 1 && !told_ok && cancels == 1);
-    /* one that allows it comes after the try for the block: nothing is confirmed, the next fault asks again */
-    vma_comes = true;
+    /* one that allows it, without memory for its block: no mapping replaces it between that try and the answer, which
+     * is the tried mapping's alone */
+    vma_there = no_memory = remap = true;
     deny(false);
-    assert(!blocks_tried && !rechecks && !cancels);
-    vma_comes = false;
+    assert(blocks_tried == 1 && !remapped && rechecks == 1 && !told_ok && cancels == 1);
+    /* one that comes later has a try of its own */
+    remap = no_memory = false;
     deny(false);
     assert(blocks_tried == 1 && rechecks == 1 && told_ok && !cancels);
-    /* a tree went since the page was taken: the same, though the block is there */
+    /* a tree went since the page was taken: nothing is confirmed, though the block is there */
     tree_goes = true;
     deny(false);
     assert(blocks_tried == 1 && !rechecks && !cancels);
     tree_goes = false;
-    /* the mmap_lock busy: the same */
+    /* the mmap_lock busy: the next fault asks again */
     mm.busy = true;
     deny(false);
     assert(!rechecks && !cancels);
