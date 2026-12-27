@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """HMM H3 check for nvidia_rs: a CUDA kernel on malloc()/mmap() memory (pageable memory access).
 
-Run as the desktop user while nvidia_rs is loaded with ga10x_replayable_faults=1. Prints one line per check
+Run as the desktop user while nvidia_rs is loaded with uvm_kchan=1 uvm_r620_faults=3. Prints one line per check
 and "RESULT PASS" or "RESULT FAIL (n)". The read-only check comes last: a cancelled write fault ends the CUDA
 context, as it does with the stock driver.
 """
@@ -91,7 +91,7 @@ pageable = C.c_int(-1)
 cu("cuDeviceGetAttribute", C.byref(pageable), CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS, device)
 check("pageableMemoryAccess", pageable.value, 1)
 if pageable.value != 1:
-    print("RESULT FAIL (pageable memory access is off: nvidia_rs needs ga10x_replayable_faults=1)", flush=True)
+    print("RESULT FAIL (pageable memory access is off: nvidia_rs needs uvm_kchan=1 uvm_r620_faults=3)", flush=True)
     sys.exit(1)
 
 context = C.c_void_p()

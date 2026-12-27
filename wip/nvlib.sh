@@ -9,6 +9,22 @@ NV_SFX=
 nv_helper() {
     if [ -f "$NVW/$1" ]; then echo "$NVW/$1"; else echo "/home/gee/$1"; fi
 }
+# The switches for faults on pageable memory (HMM): uvm_kchan=1 uvm_r620_faults=3; builds before that service took
+# ga10x_replayable_faults=1.
+# nv_hmm_args: the words for the module in the repository, which is the one a reload loads.
+nv_hmm_args() {
+    if modinfo -F parm "$NVR/kernel-open/nvidia_rs.ko" 2>/dev/null | grep -q '^ga10x_replayable_faults:'; then
+        echo "ga10x_replayable_faults=1"
+    else
+        echo "uvm_kchan=1 uvm_r620_faults=3"
+    fi
+}
+# nv_hmm_on: whether the loaded nvidia_rs services them.
+nv_hmm_on() {
+    local p=/sys/module/nvidia_rs/parameters
+    [ "$(cat $p/ga10x_replayable_faults 2>/dev/null)" = Y ] ||
+        { [ "$(cat $p/uvm_kchan 2>/dev/null)" = Y ] && [ "$(cat $p/uvm_r620_faults 2>/dev/null)" = 3 ]; }
+}
 # nv_trace 0|1: GSP route trace of nvidia_rs (no-op under the stock driver).
 nv_trace() {
     [ -w /sys/module/nvidia_rs/parameters/gsp_route_trace ] && echo "$1" > /sys/module/nvidia_rs/parameters/gsp_route_trace

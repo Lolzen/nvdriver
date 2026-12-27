@@ -2,7 +2,7 @@
 """HMM H4 check for nvidia_rs: pages of malloc()/mmap() memory move to video memory on a GPU fault and back to system
 memory on the next CPU access (uvm_hmm_migration=1).
 
-Run as the desktop user while nvidia_rs is loaded with ga10x_replayable_faults=1 and, for the migration itself,
+Run as the desktop user while nvidia_rs is loaded with uvm_kchan=1 uvm_r620_faults=3 and, for the migration itself,
 uvm_hmm_migration=1. Without it (or under the stock driver) the same checks are the comparison run: the values must
 be the same, only the INFO lines (video memory used, CPU read-back time) differ. Prints one line per check and
 "RESULT PASS" or "RESULT FAIL (n)". With the argument "leave" it only runs the GPU over fresh memory and exits with
@@ -190,7 +190,7 @@ pageable = C.c_int(-1)
 cu("cuDeviceGetAttribute", C.byref(pageable), CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS, device)
 check("pageableMemoryAccess", pageable.value, 1)
 if pageable.value != 1:
-    print("RESULT FAIL (pageable memory access is off: nvidia_rs needs ga10x_replayable_faults=1)", flush=True)
+    print("RESULT FAIL (pageable memory access is off: nvidia_rs needs uvm_kchan=1 uvm_r620_faults=3)", flush=True)
     sys.exit(1)
 
 # 1. the GPU writes first: untouched pages start as zero pages (on the GPU with migration), then the CPU reads them

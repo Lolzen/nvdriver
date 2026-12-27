@@ -741,14 +741,14 @@ case "$1" in
     ;;
 24)
     # HMM H3: a CUDA kernel on malloc()/mmap() memory (pageable memory access). Under nvidia_rs it must be loaded
-    # with ga10x_replayable_faults=1 (nvt24/nvr24 do that). Under the stock driver (alias nvd24 from a stock desktop)
+    # with nv_hmm_args (nvt24/nvr24 do that). Under the stock driver (alias nvd24 from a stock desktop)
     # it is the comparison run: same test, kernel log, archive nvrs-diag24-stock. No X needed. xid.txt sums up the
     # Xid lines (the read-only write at the end is a fatal fault).
     nv_preflight any
     if [ "$NV_DRV" = nvdriver ]; then
         [ -e /dev/nvidia-uvm ] || { echo "/dev/nvidia-uvm fehlt"; exit 1; }
-        if [ "$(cat /sys/module/nvidia_rs/parameters/ga10x_replayable_faults 2>/dev/null)" != "Y" ]; then
-            echo "nvidia_rs laeuft ohne ga10x_replayable_faults=1: nvt24 oder nvr24 nehmen"; exit 1
+        if ! nv_hmm_on; then
+            echo "nvidia_rs laeuft ohne $(nv_hmm_args): nvt24 oder nvr24 nehmen"; exit 1
         fi
     fi
     D=/home/gee/nvrs-diag24$NV_SFX; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
@@ -782,17 +782,17 @@ case "$1" in
 
 26)
     # HMM H4: pages of malloc()/mmap() memory move to video memory on a GPU fault and back on the next CPU access
-    # (hmm_migrate_check.py). Under nvidia_rs loaded with ga10x_replayable_faults=1 uvm_hmm_migration=1 (nvt26, nvr26)
+    # (hmm_migrate_check.py). Under nvidia_rs loaded with nv_hmm_args and uvm_hmm_migration=1 (nvt26, nvr26)
     # the migration runs and the kernel channel that copies the pages (hmm-ce) is built on the first one. Loaded with
-    # only ga10x_replayable_faults=1 (nvt26n) it is the comparison run without migration, archive nvrs-diag26-nomig;
+    # only nv_hmm_args (nvt26n) it is the comparison run without migration, archive nvrs-diag26-nomig;
     # under the stock driver (nvd26 from a stock desktop) the stock comparison, archive nvrs-diag26-stock. The values
     # must agree in all three; the INFO lines (video memory used, read-back time) show whether pages moved. No X needed.
     nv_preflight any
     MIG=-
     if [ "$NV_DRV" = nvdriver ]; then
         [ -e /dev/nvidia-uvm ] || { echo "/dev/nvidia-uvm fehlt"; exit 1; }
-        if [ "$(cat /sys/module/nvidia_rs/parameters/ga10x_replayable_faults 2>/dev/null)" != "Y" ]; then
-            echo "nvidia_rs laeuft ohne ga10x_replayable_faults=1: nvt26 oder nvr26 nehmen"; exit 1
+        if ! nv_hmm_on; then
+            echo "nvidia_rs laeuft ohne $(nv_hmm_args): nvt26 oder nvr26 nehmen"; exit 1
         fi
         MIG=$(cat /sys/module/nvidia_rs/parameters/uvm_hmm_migration 2>/dev/null || echo fehlt)
         [ "$MIG" = fehlt ] && { echo "nvidia_rs ohne Parameter uvm_hmm_migration: Build ohne HMM H4"; exit 1; }
@@ -840,14 +840,14 @@ case "$1" in
 27)
     # HMM step 3: cuMemPrefetchAsync (UVM_MIGRATE) on malloc()/mmap() memory to the GPU and back
     # (hmm_prefetch_check.py). Under the stock driver (nvd27) it shows what stock does on an explicit prefetch; under
-    # nvidia_rs loaded with ga10x_replayable_faults=1 (nvt27; nvt27m with uvm_hmm_migration=1 too) whether UVM_MIGRATE
+    # nvidia_rs loaded with nv_hmm_args (nvt27; nvt27m with uvm_hmm_migration=1 too) whether UVM_MIGRATE
     # takes HMM ranges. Archive nvrs-diag27[-stock|-nomig]. No X needed.
     nv_preflight any
     MIG=-
     if [ "$NV_DRV" = nvdriver ]; then
         [ -e /dev/nvidia-uvm ] || { echo "/dev/nvidia-uvm fehlt"; exit 1; }
-        if [ "$(cat /sys/module/nvidia_rs/parameters/ga10x_replayable_faults 2>/dev/null)" != "Y" ]; then
-            echo "nvidia_rs laeuft ohne ga10x_replayable_faults=1: nvt27 nehmen"; exit 1
+        if ! nv_hmm_on; then
+            echo "nvidia_rs laeuft ohne $(nv_hmm_args): nvt27 nehmen"; exit 1
         fi
         MIG=$(cat /sys/module/nvidia_rs/parameters/uvm_hmm_migration 2>/dev/null || echo fehlt)
         [ "$MIG" = Y ] || NV_SFX=-nomig
@@ -1026,7 +1026,7 @@ case "$1" in
     ;;
 
 tty|reload)
-    # tty CASE [hmm|hmmmig]: a console test (no desktop). Loads Stage 1 (with ga10x_replayable_faults=1 for "hmm", and
+    # tty CASE [hmm|hmmmig]: a console test (no desktop). Loads Stage 1 (with nv_hmm_args for "hmm", and
     # uvm_hmm_migration=1 as well for "hmmmig") and stops
     # sddm, checks the load, runs CASE, packs /home/gee/nvrs-diagCASE.tar.gz (on a failure with the kernel log), then
     # restarts the machine: after the archive is written, whether the test passed or failed.
@@ -1042,7 +1042,11 @@ tty|reload)
             case "$N" in 12|13|24|26|27|28) ;; *) echo "reload nur für die Fälle 12, 13, 24, 26, 27, 28"; exit 2 ;; esac
         done
     fi
-    TAG=$(echo $LIST | tr ' ' '-'); L=/home/gee/nvrs-tty$TAG.log
+    TAG=$(echo $LIST | tr ' ' '-')
+    [ "$MODE" = hmmmig ] && TAG="$TAG-mig"   # keeps the run without migration of the same cases beside it
+    # the name a case gives its results: 26 and 27 without migration write nvrs-diagNN-nomig
+    arc() { case "$MODE:$1" in hmm:26|hmm:27) echo "$1-nomig" ;; *) echo "$1" ;; esac; }
+    L=/home/gee/nvrs-tty$TAG.log
     exec > >(tee "$L") 2>&1
     FAILED=0
     fail() { echo "FEHLER: $*"; FAILED=1; }
@@ -1052,8 +1056,8 @@ tty|reload)
         fail "Prozess im D-Zustand schon vor dem Laden"; nv_stuck
     else
         extra=""
-        [ "$MODE" = hmm ] && extra="ga10x_replayable_faults=1"
-        [ "$MODE" = hmmmig ] && extra="ga10x_replayable_faults=1 uvm_hmm_migration=1"
+        [ "$MODE" = hmm ] && extra="$(nv_hmm_args)"
+        [ "$MODE" = hmmmig ] && extra="$(nv_hmm_args) uvm_hmm_migration=1"
         [ "$MODE" = r620 ] && extra="uvm_kchan=1 uvm_r620_faults=2"
         echo "== Stage 1 laden (NV_RS_EXTRA_ARGS='$extra')"
         if NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 NV_RS_EXTRA_ARGS="$extra" \
@@ -1066,8 +1070,8 @@ tty|reload)
     fi
     if [ "$FAILED" = 0 ]; then
         { [ -d /sys/module/nvidia_rs ] && [ -e /dev/nvidia-uvm ]; } || fail "nvidia_rs oder /dev/nvidia-uvm fehlt nach dem Laden"
-        if [ "${MODE#hmm}" != "$MODE" ] && [ "$(cat /sys/module/nvidia_rs/parameters/ga10x_replayable_faults 2>/dev/null)" != Y ]; then
-            fail "ga10x_replayable_faults ist nicht Y"
+        if [ "${MODE#hmm}" != "$MODE" ] && ! nv_hmm_on; then
+            fail "Fehlerdienst für malloc()-Speicher ist nicht an ($(nv_hmm_args))"
         fi
         if [ "$MODE" = hmmmig ] && [ "$(cat /sys/module/nvidia_rs/parameters/uvm_hmm_migration 2>/dev/null)" != Y ]; then
             fail "uvm_hmm_migration ist nicht Y (Build ohne HMM H4?)"
@@ -1081,7 +1085,7 @@ tty|reload)
     fi
     LOADFAIL=$FAILED
     for N in $LIST; do
-        D=/home/gee/nvrs-diag$N
+        D=/home/gee/nvrs-diag$(arc "$N")
         if [ "$LOADFAIL" = 0 ] && [ -z "$(nv_stuck)" ]; then
             echo "== Fall $N $(date +%T)"
             bash "$0" "$N"; rc=$?
@@ -1096,10 +1100,10 @@ tty|reload)
     done
     echo "== Ergebnis: $([ "$FAILED" = 0 ] && echo OK || echo FEHLER), Archiv /home/gee/nvrs-tty$TAG.tar.gz"
     for N in $LIST; do
-        cp "$L" "/home/gee/nvrs-diag$N/tty.log"
-        nv_pack "$N"
+        cp "$L" "/home/gee/nvrs-diag$(arc "$N")/tty.log"
+        nv_pack "$(arc "$N")"
     done
-    ( cd /home/gee && tar czf "nvrs-tty$TAG.tar.gz" $(for N in $LIST; do echo "nvrs-diag$N.tar.gz"; done) )
+    ( cd /home/gee && tar czf "nvrs-tty$TAG.tar.gz" $(for N in $LIST; do echo "nvrs-diag$(arc "$N").tar.gz"; done) )
     chown gee: "/home/gee/nvrs-tty$TAG.tar.gz" "$L"
     sync
     if [ "$KIND" = tty ]; then
@@ -1469,6 +1473,9 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
          hält die Karte, Unbind der GPU muss zurückkehren                  nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
          alles in /home/gee/nvrs-tty12-24.tar.gz                           nur nvdriver
+  nvthmm  24, 26, 27 ohne Migration (uvm_r620_faults=3), ein Laden, ein Neustart;
+         alles in /home/gee/nvrs-tty24-26-27.tar.gz                        nur nvdriver
+  nvthmmmig  dasselbe mit uvm_hmm_migration=1; nvrs-tty24-26-27-mig.tar.gz  nur nvdriver
   nvtrest 11, 14 und 10 nacheinander (mpv-Vulkan, VDPAU, Stress), ein Neustart;
          alles in /home/gee/nvrs-tty11-14-10.tar.gz                        nur nvdriver
 

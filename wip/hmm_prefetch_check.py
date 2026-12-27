@@ -133,7 +133,7 @@ pageable = C.c_int(-1)
 cu("cuDeviceGetAttribute", C.byref(pageable), CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS, device)
 check("pageableMemoryAccess", pageable.value, 1)
 if pageable.value != 1:
-    print("RESULT FAIL (pageable memory access is off: nvidia_rs needs ga10x_replayable_faults=1)", flush=True)
+    print("RESULT FAIL (pageable memory access is off: nvidia_rs needs uvm_kchan=1 uvm_r620_faults=3)", flush=True)
     sys.exit(1)
 context = C.c_void_p()
 cu("cuCtxCreate_v2", C.byref(context), 0, device)
