@@ -3756,7 +3756,7 @@ pub(crate) enum TakeBackfill {
     /// Every managed page of the GPU's trees is mapped, but for trees that map nothing more until they are torn down.
     Complete,
     /// Pages of a quarantined tree, or pages a deferred unmap still owes, are left out: the fault poll worker tries
-    /// again once they can be mapped (`LiveEnginePool::retry_take_backfills`). A retry that fails answers this too.
+    /// again once they can be mapped (`rmapi_node::retry_take_backfills`). A retry that fails answers this too.
     Partial,
     /// A page could not be mapped for the take, or a tree's TLB invalidate was not confirmed.
     Failed,
@@ -12201,6 +12201,7 @@ mod tests {
             let mut bound = Bound {
                 classes: &mut node.classes,
                 gpus: &mut node.gpus,
+                nice: &mut node.gpu_nice,
                 os: &mut NoOs,
                 engine: &mut NoEngine,
                 nested: &mut [],
@@ -18387,6 +18388,7 @@ mod tests {
         fn destruct(&mut self, _: &nv_rs_core::rmapi::server::ObjectRef) {}
         fn control(
             &mut self,
+            _: &nv_rs_core::rmapi::server::Caller,
             _: &nv_rs_core::rmapi::server::ObjectRef,
             _: &nv_rs_core::rmapi::control_table::ControlMethod,
             _: &mut [u8],
