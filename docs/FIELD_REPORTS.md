@@ -219,6 +219,15 @@ Stage 1 (`nvidia_rs` + modeset bridge + stock 615 `nvidia-modeset`/`nvidia-drm`)
 game under Proton for ~30 min) and `hwmon` from the RUSD buffer. Still open: `cuInit` 999 in the desktop
 configuration, VDPAU and one Vulkan client (`libplacebo`).
 
+## GeForce RTX 4090 (AD102, 24 GB), Void Linux, kernel 7.3.1, second round — [full report](FIELD-REPORT-rtx-4090-ad102-615-2.md)
+
+The same machine on 2026-12-27, on `master` plus open PRs (listed in the report), against stock 615.71.09. The CUDA
+parity suite passes with all 28 digests equal to stock. The Stage 1 desktop passes 25 of 25 checks, now with CUDA
+beside it, DPMS and a monitor switched off and on. A CUDA process with an illegal write, and the processes after it,
+get the same answer to each of 1162 ioctls as under stock. GSP-RM saves itself, is unloaded and resumes (self-test).
+HMM (faults on `malloc()` memory, migration, prefetch, advise) gives stock's results, but fault service is slower. A GPU
+removal under an open DRM client is clean with the native modules. Not tried: a Stage 2 desktop and system suspend.
+
 ## GeForce GTX 750 Ti (GM107), Debian kernel 6.12 — [full report](FIELD-REPORT-gm107-750ti-big-pages.md)
 
 A controlled A/B of two nvdriver builds that differ only in SAFry76's 128 KiB big-page commit (`44b9f43b`), on one
