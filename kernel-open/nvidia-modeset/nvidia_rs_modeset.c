@@ -13758,7 +13758,7 @@ static long nv_rs_modeset_set_dpy_attribute(struct nv_rs_modeset_file *f,
 		else
 			rc = nv_rs_nvkms_dpy_attr_get(rm_dev_id, req.dpy_id, 29u, &old_value);
 		/* Recorded first: with no room left for the value, the monitor's power must not change. Putting the
-		 * old value back cannot fail, its entry exists by then. */
+		 * old value back cannot fail: its entry exists by then, or it is the default and frees the new one. */
 		if (!rc)
 			rc = nv_rs_nvkms_dpy_attr_set(rm_dev_id, req.dpy_id, 29u, req.value);
 		if (!rc) {
