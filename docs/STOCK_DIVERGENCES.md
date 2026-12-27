@@ -2255,8 +2255,8 @@ Existing entries keep their original numbers.
   with the 615 one) the programs are paused, their video memory and all of the kernel side's area are copied to system
   memory, and GSP-RM saves itself. Free runs of 2 MiB or more are left out, as stock leaves out all free memory. The
   driver hands free memory out as zeroed, so it queues the zero of the free heap again after the sleep. The system
-  memory is reserved before the programs are frozen, with room for 256 MiB that they allocate until then; when they
-  allocate more, the save fails. If any step fails the GPU is torn down as before. A hibernation does the same, so its
+  memory is reserved before the programs are frozen, with room for 256 MiB that they allocate until then. When new
+  gaps under 2 MiB do not fit in it, all free memory is left out; when the programs allocate more, the save fails. If any step fails the GPU is torn down as before. A hibernation does the same, so its
   image has the saved memory in it: it needs that much more swap space and time. One GPU at a time is saved, the first
   that gets the memory for it before the programs are frozen.
   With `1`, a GPU without a CUDA program is torn down as before, also when a graphics program uses it; with `2` it is

@@ -1782,12 +1782,43 @@ const SLEEP_HEAP: VideoRegion = VideoRegion {
 
 /// Its used runs, as a system sleep saves them.
 fn used_runs(table: &mut memory::Table) -> Vec<(u64, u64)> {
+    used_runs_without(table, channel::SHORT_FREE_RUN)
+}
+
+/// Its used runs without the free runs of at least `shortest` bytes.
+fn used_runs_without(table: &mut memory::Table, shortest: u64) -> Vec<(u64, u64)> {
     let mut runs = Vec::new();
-    assert!(channel::used_video_runs(table, 7, SLEEP_HEAP, &mut |run| {
+    let mut take = |run: memory::Extent| {
         runs.push((run.base, run.last));
         true
-    }));
+    };
+    assert!(channel::used_video_runs(
+        table, 7, SLEEP_HEAP, shortest, &mut take
+    ));
     runs
+}
+
+/// `bytes` of `gpu`'s video memory at `offset` are in use.
+fn use_video(table: &mut memory::Table, handle: u32, gpu: u32, offset: u64, bytes: u64) {
+    let backing = memory::Backing::Video {
+        offset,
+        bytes,
+        page: PAGE_64K,
+        pte_kind: 0,
+        scatter_id: 0,
+    };
+    table
+        .insert(memory::Object {
+            client: handle,
+            handle,
+            gpu,
+            size: bytes,
+            backing,
+            p2p: 0,
+            device_read_only: false,
+            duped: false,
+        })
+        .unwrap();
 }
 
 /// A sleep saves what is in use: allocated memory, also of another process, and freed frames that a BAR1 translation
@@ -1797,27 +1828,7 @@ fn a_sleep_saves_the_used_runs_only() {
     let mut table = memory::Table::new();
     assert!(table.arm_scrub(7));
     assert!(used_runs(&mut table).is_empty());
-    let used = |table: &mut memory::Table, handle, gpu, offset, bytes| {
-        let backing = memory::Backing::Video {
-            offset,
-            bytes,
-            page: PAGE_64K,
-            pte_kind: 0,
-            scatter_id: 0,
-        };
-        table
-            .insert(memory::Object {
-                client: handle,
-                handle,
-                gpu,
-                size: bytes,
-                backing,
-                p2p: 0,
-                device_read_only: false,
-                duped: false,
-            })
-            .unwrap();
-    };
+    let used = use_video;
     // 3 MiB free, two frames 1 MiB apart, 3.75 MiB free
     used(&mut table, 1, 7, 0x40_0000, PAGE_64K);
     used(&mut table, 2, 7, 0x51_0000, PAGE_64K);
@@ -1844,12 +1855,37 @@ fn a_sleep_saves_the_used_runs_only() {
         &mut table,
         7,
         SLEEP_HEAP,
+        channel::SHORT_FREE_RUN,
         &mut |_| {
             calls += 1;
             false
         }
     ));
     assert_eq!(calls, 1, "a run that is not taken ends the list");
+}
+
+/// An allocation between the reservation and the save can turn a long free run into short ones. Without any free run
+/// the used memory grows only by what was allocated, so the reservation's allowance holds.
+#[test]
+fn a_split_free_run_does_not_outgrow_the_reservation() {
+    let bytes = |runs: Vec<(u64, u64)>| -> u64 { runs.iter().map(|r| r.1 - r.0 + 1).sum() };
+    let mut table = memory::Table::new();
+    use_video(&mut table, 1, 7, 0x10_0000, PAGE_64K);
+    use_video(&mut table, 2, 7, 0x50_0000, 0x40_0000);
+    let reserved = bytes(used_runs(&mut table));
+    assert_eq!(reserved, PAGE_64K + 0x40_0000);
+    // in the middle of the free run of almost 4 MiB
+    use_video(&mut table, 3, 7, 0x30_0000, PAGE_64K);
+    assert_eq!(used_runs(&mut table), [(0x10_0000, 0x8f_ffff)]);
+    assert_eq!(
+        used_runs_without(&mut table, 1),
+        [
+            (0x10_0000, 0x10_ffff),
+            (0x30_0000, 0x30_ffff),
+            (0x50_0000, 0x8f_ffff)
+        ]
+    );
+    assert_eq!(bytes(used_runs_without(&mut table, 1)), reserved + PAGE_64K);
 }
 
 /// After a sleep that restored only the used memory the free frames are zeroed again: none is granted Clean before the

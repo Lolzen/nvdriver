@@ -3,6 +3,7 @@
 #include <linux/pci.h>
 #include <linux/delay.h>
 #include <linux/jiffies.h>
+#include <linux/kernel.h>
 #include <linux/limits.h>
 #include <linux/list.h>
 #include <linux/pm.h>
@@ -93,7 +94,30 @@ module_param(s2idle_keep_gpu, int, 0644);
 MODULE_PARM_DESC(s2idle_keep_gpu, "Leave the GPU powered during suspend-to-idle, so the programs on it survive: 1 = on AC power if a CUDA program uses it, 2 = whatever uses it, and refuse S3 (default: 0)");
 /* stock divergence SD-190 */
 static int sleep_save_vram;
-module_param(sleep_save_vram, int, 0644);
+/* It was a bool, so the bare name and the spellings of a bool still work. */
+static int nv_rs_sleep_save_vram_set(const char *val, const struct kernel_param *kp)
+{
+    unsigned int mode = 1;
+
+    if (val && kstrtouint(val, 0, &mode)) {
+        bool on;
+        int error = kstrtobool(val, &on);
+
+        if (error)
+            return error;
+        mode = on;
+    }
+    if (mode > 2)
+        return -EINVAL;
+    WRITE_ONCE(*(int *)kp->arg, mode);
+    return 0;
+}
+static const struct kernel_param_ops nv_rs_sleep_save_vram_ops = {
+    .flags = KERNEL_PARAM_OPS_FL_NOARG,
+    .set = nv_rs_sleep_save_vram_set,
+    .get = param_get_int,
+};
+module_param_cb(sleep_save_vram, &nv_rs_sleep_save_vram_ops, &sleep_save_vram, 0644);
 MODULE_PARM_DESC(sleep_save_vram, "Save the video memory and the GSP-RM state of a GPU to system memory during suspend and hibernation, so the programs on it survive: 1 = if a CUDA program uses it, 2 = whatever uses it (GB20x with 580, AD10x with 615; experimental; default: 0)");
 
 static inline bool nv_rs_rtd3_active(void)

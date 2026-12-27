@@ -17,10 +17,13 @@ PRELUDE = r"""
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 typedef uint32_t u32;
 typedef int suspend_state_t;
 #define EIO 5
 #define EBUSY 16
+#define EINVAL 22
 #define NV_RS_GATE_DRAIN_MS 12000u
 #define ENOSYS 38
 #define CONFIG_SUSPEND 1
@@ -29,6 +32,26 @@ typedef int suspend_state_t;
 #define PM_SUSPEND_MEM 3
 #define NV_RS_PM_ACTION_STANDBY 1u
 #define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, v) ((x) = (v))
+struct kernel_param { void *arg; };
+/* as the kernel's: the whole string is the number, and the first letters are the bool */
+static int kstrtouint(const char *s, unsigned int base, unsigned int *out)
+{
+    char *end;
+    unsigned long value = strtoul(s, &end, (int)base);
+
+    if (*s < '0' || *s > '9' || (*end && strcmp(end, "\n"))) return -EINVAL;
+    if (value > UINT32_MAX) return -34; /* -ERANGE */
+    *out = (unsigned int)value;
+    return 0;
+}
+static int kstrtobool(const char *s, bool *out)
+{
+    if (strchr("yYtT1", *s) && *s) return *out = true, 0;
+    if (strchr("nNfF0", *s) && *s) return *out = false, 0;
+    if ((*s == 'o' || *s == 'O') && s[1] && strchr("nNfF", s[1])) return *out = s[1] == 'n' || s[1] == 'N', 0;
+    return -EINVAL;
+}
 #define dev_info(d, ...) ((void)(d), (void)snprintf(NULL, 0, __VA_ARGS__))
 #define dev_err dev_info
 #define dev_warn dev_info
@@ -137,6 +160,26 @@ static void reset(void) {
 #define TORN_DOWN(change) do { reset(); change; assert(nv_rs_pmops_suspend(&pdev.dev) == 0); \
     assert(teardowns == 1 && gate_closed && !slept); assert(nv_rs_pmops_resume(&pdev.dev) == 0 && !gate_closed); \
     assert(boost_calls == 0 && slept == 1); } while (0)
+/* the numbers, and what a bool parameter took before */
+static void test_parameter(void)
+{
+    static const struct { const char *text; int mode; } takes[] = {
+        { NULL, 1 }, { "0", 0 }, { "1", 1 }, { "2", 2 }, { "2\n", 2 }, { "Y", 1 }, { "y\n", 1 }, { "N", 0 },
+        { "on", 1 }, { "off", 0 }, { "true", 1 }, { "false", 0 },
+    };
+    static const char *const refuses[] = { "3", "-1", "", "x", "8" };
+    int mode;
+    const struct kernel_param kp = { .arg = &mode };
+
+    for (size_t i = 0; i < sizeof(takes) / sizeof(takes[0]); ++i) {
+        mode = 7;
+        assert(nv_rs_sleep_save_vram_set(takes[i].text, &kp) == 0 && mode == takes[i].mode);
+    }
+    for (size_t i = 0; i < sizeof(refuses) / sizeof(refuses[0]); ++i) {
+        mode = 7;
+        assert(nv_rs_sleep_save_vram_set(refuses[i], &kp) == -EINVAL && mode == 7);
+    }
+}
 /* the GPU stays on; its PCI state is saved only in the noirq phase, so an aborted sleep writes nothing back */
 #define STAYS_ON(change) do { reset(); change; assert(nv_rs_pmops_prepare(&pdev.dev) == 1); \
     assert(nv_rs_pmops_suspend(&pdev.dev) == 0 && teardowns == 0 && !pdev.state_saved && gate_closed); \
@@ -149,6 +192,7 @@ static void reset(void) {
     assert(nv_rs_pmops_prepare(&pdev.dev) == 1); } while (0)
 int main(void) {
     struct pci_dev pdev = { 0 };
+    test_parameter();
     STAYS_ON((void)0);
     STAYS_ON(s2idle_keep_gpu = 2; in_use = false; supplied = 0);
     /* S3 would end the session */
@@ -368,6 +412,7 @@ class S2idleKeepGpu(unittest.TestCase):
         functions = [
             re.search(rf"^static \w+ {name}\([^;{{]*\n{{.*?^}}\n", source, re.S | re.M).group(0)
             for name in (
+                "nv_rs_sleep_save_vram_set",
                 "nv_rs_pm_running", "nv_rs_pm_session_alive", "nv_rs_pm_save_state", "nv_rs_pm_target",
                 "nv_rs_pmops_prepare", "nv_rs_pm_stays_on", "nv_rs_pm_can_save", "nv_rs_pm_saved",
                 "nv_rs_pm_power_on_saved", "nv_rs_pm_restore_saved", "nv_rs_pm_resume_saved",
@@ -376,6 +421,8 @@ class S2idleKeepGpu(unittest.TestCase):
                 "nv_rs_pmops_freeze", "nv_rs_pmops_thaw", "nv_rs_pmops_restore", "nv_rs_pmops_suspend",
                 "nv_rs_pmops_suspend_noirq", "nv_rs_pmops_resume_noirq", "nv_rs_pmops_resume")
         ]
+        ops = re.search(r"kernel_param_ops nv_rs_sleep_save_vram_ops = \{.*?^\};", source, re.S | re.M).group(0)
+        self.assertIn(".flags = KERNEL_PARAM_OPS_FL_NOARG,", ops, "without it the bare name never reaches the setter")
         table = re.search(r"dev_pm_ops nv_rs_pm_ops = \{.*?^\};", source, re.S | re.M).group(0)
         for phase in ("prepare", "complete", "suspend", "suspend_noirq", "resume_noirq", "resume", "freeze", "thaw",
                       "restore"):

@@ -1441,17 +1441,19 @@ fn next_free_run<A: RmAlloc>(
     Ok(None)
 }
 
-/// A free run shorter than this counts as used in [`used_video_runs`], so that small holes do not make a long list.
+/// The `shortest` for [`used_video_runs`] with which small holes do not make a long list.
 pub const SHORT_FREE_RUN: u64 = 2 << 20;
 
 /// Passes every used run of `gpu`'s client heap to `visit`, in address order, as a system sleep has to save them
-/// (`memmgrSavePowerMgmtState_KERNEL` saves allocated memory only, too). What lies between them is free. False when
-/// `visit` returned false or the used memory is not known.
+/// (`memmgrSavePowerMgmtState_KERNEL` saves allocated memory only, too). What lies between them is free. A free run
+/// shorter than `shortest` bytes counts as used; with 1 none does. False when `visit` returned false or the used memory
+/// is not known.
 #[inline(never)]
 pub fn used_video_runs<A: RmAlloc>(
     memory: &mut memory::Table<A>,
     gpu: u32,
     heap: memory::VideoRegion,
+    shortest: u64,
     visit: &mut dyn FnMut(memory::Extent) -> bool,
 ) -> bool {
     let (mut used, mut from) = (heap.base, heap.base);
@@ -1462,7 +1464,7 @@ pub fn used_video_runs<A: RmAlloc>(
             Err(_) => return false,
         };
         let next = free.last.checked_add(1).filter(|_| free.last < heap.last);
-        if free.last - free.base >= SHORT_FREE_RUN - 1 {
+        if free.last - free.base + 1 >= shortest {
             if free.base > used
                 && !visit(memory::Extent {
                     base: used,

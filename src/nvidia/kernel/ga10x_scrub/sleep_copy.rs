@@ -2,7 +2,7 @@
 use super::*;
 use crate::kernel_vec::AutoKernelVec;
 use core::ffi::c_void;
-use nv_rs_core::rmapi::memory::Extent;
+use nv_rs_core::rmapi::{channel::SHORT_FREE_RUN, memory::Extent};
 
 unsafe extern "C" {
     fn nv_rs_sleep_buffer_alloc(pci: *mut c_void, bytes: u64, out: *mut *mut c_void) -> i32;
@@ -159,12 +159,14 @@ fn area_bytes(g: &Ga10xGpu) -> Option<u64> {
         .then_some(area)
 }
 
-/// The used runs of the programs' memory and their bytes. The caller holds the RM API node's lock.
-fn used_runs(g: &Ga10xGpu) -> Option<(AutoKernelVec<Extent>, u64)> {
+/// The used runs of the programs' memory and their bytes, free runs under `shortest` bytes included. The caller holds
+/// the RM API node's lock.
+fn used_runs(g: &Ga10xGpu, shortest: u64) -> Option<(AutoKernelVec<Extent>, u64)> {
     let (mut runs, mut bytes) = (AutoKernelVec::new(), 0u64);
     // SAFETY: the caller's lock; nothing here refers to the node.
     let listed = unsafe {
-        crate::rmapi_node::ga10x_used_video_runs(g.gpu_id, g.mem.client_base, g.mem.client_last, &mut |run| {
+        let (base, last) = (g.mem.client_base, g.mem.client_last);
+        crate::rmapi_node::ga10x_used_video_runs(g.gpu_id, base, last, shortest, &mut |run| {
             bytes += run.last - run.base + 1;
             runs.0.push(run).is_some()
         })
@@ -188,7 +190,8 @@ pub(crate) fn reserve(gpu_id: u32) {
         crate::ga10x::get(gpu_id).and_then(|g| {
             let sizes = area_bytes(g).and_then(|area| {
                 let heap = g.mem.client_last - g.mem.client_base + 1;
-                used_runs(g).map(|(_, used)| ((used + MORE_BYTES).min(heap).next_multiple_of(0x1000), area))
+                let (_, used) = used_runs(g, SHORT_FREE_RUN)?;
+                Some(((used + MORE_BYTES).min(heap).next_multiple_of(0x1000), area))
             });
             let Some(sizes) = sizes else {
                 ga10x_gsp::error(
@@ -260,7 +263,12 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
     }
     let reserved = take_reserved(g.gpu_id).filter(|s| s.area.bytes == area_bytes);
     let Saved { client, mut area, mut request, .. } = reserved.ok_or(ENOMEM)?;
-    let (runs, used) = used_runs(g).ok_or(ENOMEM)?;
+    let (mut runs, mut used) = used_runs(g, SHORT_FREE_RUN).ok_or(ENOMEM)?;
+    if used > client.bytes {
+        // An allocation in a long free run can leave short ones beside it, and the reservation has no room for them.
+        // Without any free run it holds what was in use then and `MORE_BYTES` of new allocations.
+        (runs, used) = used_runs(g, 1).ok_or(ENOMEM)?;
+    }
     ga10x_gsp::note(
         g.pci,
         b"sleep: used memory of the programs (bytes, runs, bytes reserved, bytes of the kernel side)\0",
