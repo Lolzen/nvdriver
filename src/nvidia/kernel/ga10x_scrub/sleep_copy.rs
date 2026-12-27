@@ -199,8 +199,6 @@ struct Saved {
     /// The runs of `used`, one after the other.
     client: SleepBuffer,
     used: UsedPages,
-    /// The UVM kernel channel took pushes before.
-    kchan: bool,
     /// The kernel side's area.
     area: SleepBuffer,
     /// Used up by the save.
@@ -272,9 +270,7 @@ pub(crate) fn reserve(gpu_id: u32) {
     if let (Ok(client), Ok(area)) = (SleepBuffer::new(pci, client), SleepBuffer::new(pci, area)) {
         let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
         // SAFETY: the lock is held.
-        unsafe {
-            *RESERVED.0.get() = Some((gpu_id, Saved { client, used, kchan: false, area, request, pte_clears: 0 }))
-        };
+        unsafe { *RESERVED.0.get() = Some((gpu_id, Saved { client, used, area, request, pte_clears: 0 })) };
     } else {
         ga10x_gsp::error(pci, b"sleep: too little free system memory for the save (bytes)\0", client, area, 0, 0);
     }
@@ -316,10 +312,8 @@ fn take_reserved(gpu_id: u32) -> Option<Saved> {
 
 /// Lets the programs of a GPU go on that was not saved. The teardown that follows can still copy pages out of its video
 /// memory.
-fn go_on(g: &mut Ga10xGpu, kchan: bool) {
-    if kchan {
-        crate::uvm_kchan::wake(g.gpu_id);
-    }
+fn go_on(g: &mut Ga10xGpu) {
+    crate::uvm_kchan::wake(g.gpu_id);
     crate::uvm_r620::wake(g);
     let _ = g.pause_user_channels(false);
 }
@@ -351,21 +345,21 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
     g.pause_user_channels(true)?;
     crate::uvm_r620::sleep(g);
     if let Err(e) = g.sleep_register_now(&mut request) {
-        go_on(g, false);
+        go_on(g);
         return Err(e);
     }
     let pte_clears = pte_clears(g.gpu_id);
     if pte_clears & 1 != 0 {
         // a PTE is being cleared right now: the copy could miss it, and the count would not change again
-        go_on(g, false);
+        go_on(g);
         return Err(ga10x_gsp::EBUSY);
     }
-    let kchan = crate::uvm_kchan::sleep(g.gpu_id);
+    crate::uvm_kchan::sleep(g.gpu_id);
     let saved = copy_runs(g, used.runs(), &client, true).and_then(|()| copy(g, floor, &area, true));
     if let Err(e) = saved {
         client.abandon(g.gpu_id);
         area.abandon(g.gpu_id);
-        go_on(g, kchan);
+        go_on(g);
         return Err(e);
     }
     let stopped = crate::ga10x_events::sleep(g, true)
@@ -382,11 +376,11 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
     if let Err(e) = stopped {
         let _ = g.sleep_kernel_channels(false);
         let _ = crate::ga10x_events::sleep(g, false);
-        go_on(g, kchan);
+        go_on(g);
         return Err(e);
     }
     g.sleep_gsp(true)?;
-    Ok(Saved { client, used, kchan, area, request, pte_clears })
+    Ok(Saved { client, used, area, request, pte_clears })
 }
 
 /// Puts the pages in use of the kernel side's area back. The BAR0 window takes 0.4 ms for a page, so only the top of the
@@ -447,9 +441,7 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
         saved.client.abandon(g.gpu_id);
         return Err(e);
     }
-    if saved.kchan {
-        crate::uvm_kchan::wake(g.gpu_id);
-    }
+    crate::uvm_kchan::wake(g.gpu_id);
     let t3 = ga10x_gsp::now_ns();
     ga10x_gsp::note(
         g.pci,

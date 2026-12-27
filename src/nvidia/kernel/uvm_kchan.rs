@@ -138,11 +138,13 @@ impl PortState {
 
 /// One GPU's push port. `used` and `gpu_id` name the GPU, `ready` says whether pushes may go (built, initialised, and
 /// no push failed to complete since); all three are set only under the port's producer mutex and may be read without
-/// it (`gpu_id` before `used`, so a port seen in use names its GPU). `st` is read and written only under it.
+/// it (`gpu_id` before `used`, so a port seen in use names its GPU). `asleep`: [`sleep`] took `ready` away, and [`wake`]
+/// gives it back. It and `st` are read and written only under the mutex.
 struct Port {
     used: AtomicBool,
     gpu_id: AtomicU32,
     ready: AtomicBool,
+    asleep: AtomicBool,
     st: UnsafeCell<PortState>,
 }
 
@@ -155,6 +157,7 @@ const EMPTY_PORT: Port = Port {
     used: AtomicBool::new(false),
     gpu_id: AtomicU32::new(0),
     ready: AtomicBool::new(false),
+    asleep: AtomicBool::new(false),
     st: UnsafeCell::new(PortState::NONE),
 };
 
@@ -195,6 +198,7 @@ fn claim_port(gpu_id: u32) -> Option<Producer> {
 fn retire_port(gpu_id: u32) {
     if let Some(mut p) = Producer::lock_gpu(gpu_id) {
         p.port.ready.store(false, Ordering::Release);
+        p.port.asleep.store(false, Ordering::Relaxed);
         *p.state_mut() = PortState::NONE;
         p.port.used.store(false, Ordering::Release);
     }
@@ -250,15 +254,21 @@ pub(crate) fn ready_gpu(gpu_id: u32) -> bool {
     port_of(gpu_id).is_some_and(|p| p.ready.load(Ordering::Acquire))
 }
 
-/// Before a system sleep: the channel of `gpu_id` takes no push from here on, once one under way has ended. Returns
-/// whether it took any. Until [`wake`] a copy out of video memory fails instead of reading what the sleep left there.
-pub(crate) fn sleep(gpu_id: u32) -> bool {
-    Producer::lock_gpu(gpu_id).is_some_and(|p| p.port.ready.swap(false, Ordering::AcqRel))
+/// Before a system sleep: the channel of `gpu_id` takes no push from here on, once one under way has ended. Until
+/// [`wake`] a copy out of video memory fails instead of reading what the sleep left there.
+pub(crate) fn sleep(gpu_id: u32) {
+    if let Some(p) = Producer::lock_gpu(gpu_id)
+        && p.port.ready.swap(false, Ordering::AcqRel)
+    {
+        p.port.asleep.store(true, Ordering::Relaxed);
+    }
 }
 
-/// The channel of `gpu_id` that [`sleep`] stopped takes pushes again.
+/// The channel of `gpu_id` takes pushes again if [`sleep`] stopped it.
 pub(crate) fn wake(gpu_id: u32) {
-    if let Some(p) = Producer::lock_gpu(gpu_id) {
+    if let Some(p) = Producer::lock_gpu(gpu_id)
+        && p.port.asleep.swap(false, Ordering::Relaxed)
+    {
         p.port.ready.store(true, Ordering::Release);
     }
 }
@@ -494,11 +504,16 @@ mod tests {
         assert!(ptr::eq(port, again.port));
         drop(again);
         assert!(ready_gpu(gpu_id));
-        assert!(sleep(gpu_id));
+        sleep(gpu_id);
         assert!(!ready_gpu(gpu_id));
-        assert!(!sleep(gpu_id), "a channel that takes no push is not woken");
         wake(gpu_id);
         assert!(ready_gpu(gpu_id));
+        port.ready.store(false, Ordering::Release);
+        sleep(gpu_id);
+        wake(gpu_id);
+        assert!(!ready_gpu(gpu_id), "a channel that took no push before the sleep takes none after it");
+        port.ready.store(true, Ordering::Release);
+        sleep(gpu_id);
         retire_port(gpu_id);
         assert!(port_of(gpu_id).is_none());
         assert!(Producer::lock_gpu(gpu_id).is_none());
