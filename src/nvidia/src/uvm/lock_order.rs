@@ -1,12 +1,11 @@
-//! The UVM node's 14-lock hierarchy model after the stage S4a lock split, as data: every lock of
-//! the node and the R620 fault service with its rank, and reference multi-lock paths modeled step by
-//! step in [`PATHS`]. The offline unit tests verify this modeled table: each reference path takes its
-//! locks in rank order (but for a marked try, [`Step::TryTakeBelow`]), respects leaf-lock nesting constraints, never lets servicer paths take the RM
-//! API node's lock, `mmap_lock`, `nv_rs_uvm_lock`, `ManagedWrite`, or the runtime worker, never makes
-//! an RPC under `managed_sem`, a block mutex, the page-tree lock, the fault service mutex, or the UVM
-//! channel's producer, and never waits for the poller to stop while holding a lock the poller (or a
-//! conflicting `ManagedWrite`) holds. Live kernel enforcement of these paths is separate from this
-//! pure core model.
+//! The UVM node's 14-lock hierarchy model after the stage S4a lock split, as data: every lock of the node and the R620
+//! fault service with its rank, and reference multi-lock paths modeled step by step in [`PATHS`]. The offline unit
+//! tests verify this modeled table: each reference path takes its locks in rank order (but for a marked try,
+//! [`Step::TryTakeBelow`]), respects leaf-lock nesting constraints, never lets servicer paths take the RM API node's
+//! lock, `mmap_lock`, `nv_rs_uvm_lock`, `ManagedWrite`, or the runtime worker, never makes an RPC under `managed_sem`,
+//! a block mutex, the page-tree lock, the fault service mutex, or the UVM channel's producer, and never waits for the
+//! poller to stop while holding a lock the poller (or a conflicting `ManagedWrite`) holds. Live kernel enforcement of
+//! these paths is separate from this pure core model.
 //!
 //! The order (plan: "RM API, mmap_lock, nv_rs_uvm_lock, managed_sem, block mutex, then pt_lock, the UvmCh ring mutex and
 //! the pool spinlock"), with the S3 fault service mutex where S3b put it (after `nv_rs_uvm_lock`), S5's leaf
