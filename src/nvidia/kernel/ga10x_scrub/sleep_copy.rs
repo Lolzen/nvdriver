@@ -152,9 +152,24 @@ pub(crate) fn reserve(gpu_id: u32) {
             return;
         }
         crate::ga10x::get(gpu_id).and_then(|g| {
-            let sizes = save_sizes(g)?;
-            let request = g.sleep_reserve_gsp().ok()?;
-            Some((g.pci, sizes, request))
+            let Some(sizes) = save_sizes(g) else {
+                ga10x_gsp::error(
+                    g.pci,
+                    b"sleep: this video memory cannot be saved (scrubber active, zero FB, memory lent by the heap)\0",
+                    u64::from(is_active(g)),
+                    u64::from(g.mem.zero_fb),
+                    u64::from(g.mem.any_lent()),
+                    0,
+                );
+                return None;
+            };
+            match g.sleep_reserve_gsp() {
+                Ok(request) => Some((g.pci, sizes, request)),
+                Err(e) => {
+                    ga10x_gsp::error(g.pci, b"sleep: GSP-RM's save area not prepared (errno)\0", e as u64, 0, 0, 0);
+                    None
+                }
+            }
         })
     };
     let Some((pci, (client, area), request)) = sizes else {
@@ -165,6 +180,8 @@ pub(crate) fn reserve(gpu_id: u32) {
         let _guard = crate::gsp_bringup::NodeLockGuard::acquire();
         // SAFETY: the lock is held.
         unsafe { *RESERVED.0.get() = Some((gpu_id, Saved { client, area, request, pte_clears: 0 })) };
+    } else {
+        ga10x_gsp::error(pci, b"sleep: too little free system memory for the save (bytes)\0", client, area, 0, 0);
     }
 }
 
