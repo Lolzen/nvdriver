@@ -126,10 +126,24 @@ nv_pack() {
     chown -R gee: "/home/gee/nvrs-diag$1" "/home/gee/nvrs-diag$1.tar.gz"
     sync
 }
+# nv_detach LOG ARGS...: runs this script again with ARGS in a session of its own and shows LOG until it ends. A load of
+# Stage 1 ends the desktop and with it a terminal in it, which took the runner along (2026-12-27: nvthmm, nvthmmmig and
+# nvt29 loaded the module and then ran nothing). Returns only in the detached run.
+nv_detach() {
+    [ -z "${NVDIAG_DETACHED:-}" ] || return 0
+    local log="$1" pid; shift
+    : > "$log"
+    NVDIAG_DETACHED=1 setsid bash "$0" "$@" < /dev/null > /dev/null 2>&1 &
+    pid=$!
+    echo "läuft abgekoppelt weiter, auch wenn dieses Terminal verschwindet; Log: $log"
+    tail --pid="$pid" -n +1 -f "$log"
+    exit 0
+}
 # nv_reboot: restart after a console test. Normal reboot when no task hangs in the driver; otherwise the kernel's
 # sysrq path (tools/emergency_reboot.sh), as a normal reboot can hang on a stuck driver task (AGENTS.md section 2).
 nv_reboot() {
     sync
+    [ -z "${NVDIAG_KEEP:-}" ] || return 0   # one of several runs (nvdiag rest): the last one restarts
     if [ -n "$(nv_stuck)" ]; then
         echo "Prozess im D-Zustand, Neustart über sysrq:"; nv_stuck
         sh "$NVR/tools/emergency_reboot.sh" --confirm

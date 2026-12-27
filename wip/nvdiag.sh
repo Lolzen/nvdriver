@@ -1,5 +1,5 @@
 #!/bin/bash
-# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|help   (Fälle 1-39, Kommentare je Fall)
+# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|rest|help   (Fälle 1-40, Kommentare je Fall)
 # Gepflegt auf dem Branch wip-tools (nur wip/), nach wip-stuff2 gemergt; der Nutzer macht nur git pull. Nie in einen
 # Upstream-PR. Aliase: wip/aliases; Übersicht: nvhelp. Hilfsskripte (*.py) liegen in wip/, sonst unter /home/gee.
 
@@ -1047,6 +1047,7 @@ tty|reload)
     # the name a case gives its results: 26 and 27 without migration write nvrs-diagNN-nomig
     arc() { case "$MODE:$1" in hmm:26|hmm:27) echo "$1-nomig" ;; *) echo "$1" ;; esac; }
     L=/home/gee/nvrs-tty$TAG.log
+    nv_detach "$L" "$@"
     exec > >(tee "$L") 2>&1
     FAILED=0
     fail() { echo "FEHLER: $*"; FAILED=1; }
@@ -1112,6 +1113,33 @@ tty|reload)
         echo "Prozess im D-Zustand: nicht weiterarbeiten, Neustart über sudo sh $NVR/tools/emergency_reboot.sh --confirm"
         nv_stuck
     fi
+    [ "$FAILED" = 0 ]
+    ;;
+rest)
+    # What the card runs of 2026-12-27 left open, in one go and with one restart at the end: HMM without migration, HMM
+    # with migration and the advise captures (40), then the DRM removal (29), whose own archive is written last. A run
+    # after which a task hangs in the driver ends the series. /home/gee/nvrs-rest.tar.gz has all of it; it is written
+    # again after every run, so a restart in between keeps what was done.
+    L=/home/gee/nvrs-rest.log
+    nv_detach "$L" "$@"
+    exec > >(tee "$L") 2>&1
+    A=/home/gee/nvrs-rest.tar.gz; rm -f "$A"
+    FILES=""
+    lauf() { # lauf TAG FÄLLE [MODUS]
+        local t="$1"; shift
+        echo "=== $* $(date +%T)"
+        rm -f "/home/gee/nvrs-tty$t.tar.gz"
+        NVDIAG_KEEP=1 bash "$0" tty "$@"; echo "=== $* rc=$?"
+        FILES="$FILES nvrs-tty$t.log"
+        [ -f "/home/gee/nvrs-tty$t.tar.gz" ] && FILES="$FILES nvrs-tty$t.tar.gz"
+        tar czf "$A" -C /home/gee $FILES nvrs-rest.log; chown gee: "$A" "$L"; sync
+        [ -z "$(nv_stuck)" ] || { echo "Prozess im D-Zustand, Ende der Reihe"; nv_reboot; exit 1; }
+    }
+    lauf 24-26-27 "24 26 27" hmm
+    lauf 24-26-27-40-mig "24 26 27 40" hmmmig
+    lauf 29 29
+    echo "=== fertig: $A"
+    nv_reboot
     ;;
 30)
     # Benchmark nvdriver vs. Stock (wip/nvrs-perf.py): N Läufe (Vorgabe 3) mit Taktaufzeichnung (1 s), nvidia-smi -q
@@ -1449,6 +1477,34 @@ tty|reload)
     echo "Archiv /home/gee/nvrs-diag39-$DRV.tar.gz"
     if [ -f "$D/vergleich.md" ]; then cat "$D/vergleich.md"; fi
     ;;
+40)
+    # E15: Advise und Prefetch auf malloc()- und managed Speicher, vier ioctl-Captures (Stock-Gegenstück: captures/e15-*).
+    # Der Test kommt aus wip-tools (--memory, --mode advise-only); ein scheiterndes Advise steht im Ergebnis, statt den
+    # Lauf zu beenden. nvrs-diag40[-stock].
+    nv_preflight any
+    D=/home/gee/nvrs-diag40$NV_SFX; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    nv_health before > "$D/health.txt"
+    git -C "$NVR" show origin/wip-tools:tools/uvm_prefetch_advise_test.c | cc -O2 -Wall -Wextra -I "$NVR/tools" -x c - -ldl \
+        -o "$D/advise-test" || { echo "advise-test baut nicht"; exit 1; }
+    echo "nvdiag40 start" > /dev/kmsg
+    BAD=0
+    for m in malloc managed; do
+        for k in full advise-only; do
+            [ -z "$(nv_stuck)" ] || { echo "Prozess im D-Zustand, Abbruch" >> "$D/rc.txt"; BAD=1; break 2; }
+            NV_CAPTURE_ROOT="$D/captures" sh "$NVR/tools/ioctl_capture/capture_stock.sh" run "rs-e15-$m-$k" -- \
+                "$D/advise-test" 0000:0d:00.0 --memory "$m" --mode "$k"
+            rc=$?; echo "$m $k rc=$rc" >> "$D/rc.txt"; [ "$rc" = 0 ] || BAD=1
+        done
+    done
+    echo "nvdiag40 end" > /dev/kmsg
+    nv_health after >> "$D/health.txt"
+    dmesg > "$D/dmesg.txt"; rm -f "$D/advise-test"
+    nv_pack "40$NV_SFX"
+    cat "$D/rc.txt" "$D"/captures/*.stdout
+    echo "fertig: /home/gee/nvrs-diag40$NV_SFX.tar.gz"
+    [ "$BAD" = 0 ]
+    ;;
 help)
     cat <<'EOF'
 nvdriver-Diagnose (wip/nvdiag.sh, Aliase in wip/aliases). Ergebnis jeweils /home/gee/nvrs-diagNN[-stock].tar.gz.
@@ -1471,6 +1527,9 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
          uvm_kchan=1 uvm_r620_faults=2                                     nur nvdriver
   nvt29  DRM-Removal: nativer Stack (nvidia_rs_modeset + nvidia_rs_drm), Client
          hält die Karte, Unbind der GPU muss zurückkehren                  nur nvdriver
+  nvtoffen  die am 27.12. offen gebliebenen Läufe: HMM ohne und mit Migration,
+         Advise-Captures (40), DRM-Removal (29); ein Neustart am Ende,
+         alles in /home/gee/nvrs-rest.tar.gz                               nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
          alles in /home/gee/nvrs-tty12-24.tar.gz                           nur nvdriver
   nvthmm  24, 26, 27 ohne Migration (uvm_r620_faults=3), ein Laden, ein Neustart;
@@ -1538,6 +1597,6 @@ Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|help (Fälle 1-39)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|rest|help (Fälle 1-40)"
     ;;
 esac
