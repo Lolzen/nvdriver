@@ -9,6 +9,7 @@ use super::channel::{
 };
 use super::gpu;
 use super::memory::{self, VideoRegion, PAGE_64K, PARAMS};
+use super::page_set;
 use super::status;
 use nv_rs_abi::NvStatus;
 
@@ -1781,13 +1782,25 @@ const SLEEP_HEAP: VideoRegion = VideoRegion {
 };
 
 /// Its used runs, as a system sleep saves them.
-fn used_runs(table: &mut memory::Table) -> Vec<(u64, u64)> {
-    let mut runs = Vec::new();
-    assert!(channel::used_video_runs(table, 7, SLEEP_HEAP, &mut |run| {
-        runs.push((run.base, run.last));
-        true
-    }));
-    runs
+fn used_runs(table: &memory::Table) -> Vec<(u64, u64)> {
+    let VideoRegion { base, last } = SLEEP_HEAP;
+    let mut set = std::vec![0u64; page_set::words(last - base + 1) as usize];
+    let page = |at: u64| (at - base) / page_set::PAGE;
+    assert!(table.visit_used_video(7, &mut |used| page_set::insert(
+        &mut set,
+        page(used.base),
+        page(used.last)
+    )));
+    let mut from = 0;
+    core::iter::from_fn(|| {
+        let (first, end) = page_set::next_run(&set, from)?;
+        from = end + 1;
+        Some((
+            base + first * page_set::PAGE,
+            base + from * page_set::PAGE - 1,
+        ))
+    })
+    .collect()
 }
 
 /// `bytes` of `gpu`'s video memory at `offset` are in use.
@@ -1819,7 +1832,7 @@ fn use_video(table: &mut memory::Table, handle: u32, gpu: u32, offset: u64, byte
 fn a_sleep_saves_the_used_runs_only() {
     let mut table = memory::Table::new();
     assert!(table.arm_scrub(7));
-    assert!(used_runs(&mut table).is_empty());
+    assert!(used_runs(&table).is_empty());
     let used = use_video;
     // 3 MiB free, two frames 1 MiB apart, 3.75 MiB free
     used(&mut table, 1, 7, 0x40_0000, PAGE_64K);
@@ -1827,32 +1840,24 @@ fn a_sleep_saves_the_used_runs_only() {
     // another GPU's
     used(&mut table, 3, 8, 0x20_0000, PAGE_64K);
     let two = [(0x40_0000, 0x40_ffff), (0x51_0000, 0x51_ffff)];
-    assert_eq!(used_runs(&mut table), two);
+    assert_eq!(used_runs(&table), two);
     // a pinned frame is saved, a frame that is being zeroed is not
     assert!(table.mark_pinned(7, 0x80_0000, PAGE_64K));
     assert!(table.mark_scrubbing(7, 0x10_0000, PAGE_64K, 1));
-    assert_eq!(
-        used_runs(&mut table),
-        [two[0], two[1], (0x80_0000, 0x80_ffff)]
-    );
+    assert_eq!(used_runs(&table), [two[0], two[1], (0x80_0000, 0x80_ffff)]);
     // at the start of the heap
     used(&mut table, 4, 7, 0x10_0000, PAGE_64K);
-    assert_eq!(used_runs(&mut table)[0], (0x10_0000, 0x10_ffff));
+    assert_eq!(used_runs(&table)[0], (0x10_0000, 0x10_ffff));
     // all of it
     let mut full = memory::Table::new();
     used(&mut full, 1, 7, 0x10_0000, 0x80_0000);
-    assert_eq!(used_runs(&mut full), [(0x10_0000, 0x8f_ffff)]);
+    assert_eq!(used_runs(&full), [(0x10_0000, 0x8f_ffff)]);
     let mut calls = 0;
-    assert!(!channel::used_video_runs(
-        &mut table,
-        7,
-        SLEEP_HEAP,
-        &mut |_| {
-            calls += 1;
-            false
-        }
-    ));
-    assert_eq!(calls, 1, "a run that is not taken ends the list");
+    assert!(!table.visit_used_video(7, &mut |_| {
+        calls += 1;
+        false
+    }));
+    assert_eq!(calls, 1, "memory that is not taken ends the walk");
 }
 
 /// From each place the next free gap is the one that a look at every frame finds.
@@ -1877,6 +1882,19 @@ fn the_next_free_gap_is_found_from_any_place() {
             (first * PAGE_64K, end * PAGE_64K - 1)
         });
         assert_eq!(gap.map(|g| (g.base, g.last)), want, "from frame {from:#x}");
+    }
+    // between the gaps lies what a sleep saves
+    let mut from = SLEEP_HEAP.base;
+    for (base, last) in used_runs(&table) {
+        let gap = table.free_video_gap(7, SLEEP_HEAP, from).unwrap();
+        if base > from {
+            assert_eq!(
+                gap.map(|g| (g.base, g.last)),
+                Some((from, base - 1)),
+                "{base:#x}"
+            );
+        }
+        from = last + 1;
     }
 }
 

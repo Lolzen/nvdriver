@@ -155,17 +155,20 @@ impl UsedPages {
         zeroed.then_some(Self { heap, pages })
     }
 
-    /// Adds the pages that are in use now and returns their bytes. The caller holds the RM API node's lock.
+    /// Finds the pages that are in use now, without an allocation, and returns their bytes. The caller holds the RM API
+    /// node's lock.
     fn fill(&mut self, gpu_id: u32) -> Option<u64> {
         let Extent { base, last } = self.heap;
         let set = self.pages.0.as_mut_slice();
+        page_set::clear(set);
         // SAFETY: the caller's lock; nothing here refers to the node.
-        let listed = unsafe {
-            crate::rmapi_node::ga10x_used_video_runs(gpu_id, base, last, &mut |run| {
-                page_set::insert(set, (run.base - base) / PAGE, (run.last - base) / PAGE)
+        let found = unsafe {
+            crate::rmapi_node::ga10x_visit_used_video(gpu_id, &mut |used| {
+                let (first, end) = (used.base.max(base), used.last.min(last));
+                first > end || page_set::insert(set, (first - base) / PAGE, (end - base) / PAGE)
             })
         };
-        listed.then(|| page_set::count(self.pages.0.as_slice()) * PAGE)
+        found.then(|| page_set::count(self.pages.0.as_slice()) * PAGE)
     }
 
     /// Their runs, in address order.
@@ -223,22 +226,16 @@ pub(crate) fn reserve(gpu_id: u32) {
         }
         crate::ga10x::get(gpu_id).and_then(|g| {
             let sizes = area_bytes(g).and_then(|area| {
-                let heap = Extent { base: g.mem.client_base, last: g.mem.client_last };
-                let mut used = 0u64;
-                // SAFETY: the lock is held; nothing here refers to the node.
-                let listed = unsafe {
-                    crate::rmapi_node::ga10x_used_video_runs(gpu_id, heap.base, heap.last, &mut |run| {
-                        used += run.last - run.base + 1;
-                        true
-                    })
-                };
-                let most = heap.last - heap.base + 1;
-                listed.then(|| (heap, (used + MORE_BYTES).min(most).next_multiple_of(PAGE), area))
+                // under the lock: it is small, and the size of the save follows from it
+                let mut used = UsedPages::new(Extent { base: g.mem.client_base, last: g.mem.client_last })?;
+                let most = used.heap.last - used.heap.base + 1;
+                let client = (used.fill(gpu_id)? + MORE_BYTES).min(most).next_multiple_of(PAGE);
+                Some((used, client, area))
             });
             let Some(sizes) = sizes else {
                 ga10x_gsp::error(
                     g.pci,
-                    b"sleep: this video memory cannot be saved (scrubber active, zero FB, memory lent by the heap)\0",
+                    b"sleep: video memory cannot be saved (scrubber active, zero FB, lent by the heap), or none left to list it\0",
                     u64::from(is_active(g)),
                     u64::from(g.mem.zero_fb),
                     u64::from(g.mem.any_lent()),
@@ -255,12 +252,11 @@ pub(crate) fn reserve(gpu_id: u32) {
             }
         })
     };
-    let Some((pci, (heap, client, area), request)) = sizes else {
+    let Some((pci, (used, client, area), request)) = sizes else {
         return;
     };
     // not under the lock, which the programs still need: the caller keeps the GPU bound
-    let used = UsedPages::new(heap);
-    if let (Some(used), Ok(client), Ok(area)) = (used, SleepBuffer::new(pci, client), SleepBuffer::new(pci, area)) {
+    if let (Ok(client), Ok(area)) = (SleepBuffer::new(pci, client), SleepBuffer::new(pci, area)) {
         let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
         // SAFETY: the lock is held.
         unsafe { *RESERVED.0.get() = Some((gpu_id, Saved { client, used, area, request, pte_clears: 0 })) };
@@ -303,7 +299,7 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
     }
     let reserved = take_reserved(g.gpu_id).filter(|s| s.area.bytes == area_bytes);
     let Saved { client, mut used, mut area, mut request, .. } = reserved.ok_or(ENOMEM)?;
-    // no memory is allocated for the list: the programs are frozen, and a failure here would end them
+    // this allocates nothing: the programs are frozen, and a failure here would end them
     let bytes = used.fill(g.gpu_id).ok_or(ENOMEM)?;
     ga10x_gsp::note(
         g.pci,

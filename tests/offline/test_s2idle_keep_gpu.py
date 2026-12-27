@@ -35,17 +35,7 @@ typedef int suspend_state_t;
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x, v) ((x) = (v))
 struct kernel_param { void *arg; };
-/* as the kernel's: the whole string is the number, and the first letters are the bool */
-static int kstrtouint(const char *s, unsigned int base, unsigned int *out)
-{
-    char *end;
-    unsigned long value = strtoul(s, &end, (int)base);
-
-    if (*s < '0' || *s > '9' || (*end && strcmp(end, "\n"))) return -EINVAL;
-    if (value > UINT32_MAX) return -34; /* -ERANGE */
-    *out = (unsigned int)value;
-    return 0;
-}
+/* as the kernel's: only the first letters count */
 static int kstrtobool(const char *s, bool *out)
 {
     if (strchr("yYtT1", *s) && *s) return *out = true, 0;
@@ -161,6 +151,16 @@ static void reset(void) {
 #define TORN_DOWN(change) do { reset(); change; assert(nv_rs_pmops_suspend(&pdev.dev) == 0); \
     assert(teardowns == 1 && gate_closed && !slept); assert(nv_rs_pmops_resume(&pdev.dev) == 0 && !gate_closed); \
     assert(boost_calls == 0 && slept == 1); } while (0)
+/* what the notifier does before a sleep: first the GPUs with a CUDA program */
+static int prepare_sleep_of(struct pci_dev *pdev)
+{
+    bool cuda = true, others = false;
+    int before = quiesces, error = nv_rs_pm_quiesce(&pdev->dev, &cuda);
+
+    assert(!sleep_save_vram || unsupported || quiesces == before + in_use);
+    return error ? error : nv_rs_pm_quiesce(&pdev->dev, &others);
+}
+#define prepare_sleep() prepare_sleep_of(&pdev)
 /* the numbers, and what a bool parameter took before */
 static void test_parameter(void)
 {
@@ -168,7 +168,9 @@ static void test_parameter(void)
         { NULL, 1 }, { "0", 0 }, { "1", 1 }, { "2", 2 }, { "2\n", 2 }, { "Y", 1 }, { "y\n", 1 }, { "N", 0 },
         { "on", 1 }, { "off", 0 }, { "true", 1 }, { "false", 0 },
     };
-    static const char *const refuses[] = { "3", "-1", "", "x", "10000000000", "1x", "1.5", "02x" };
+    static const char *const refuses[] = {
+        "3", "-1", "", "x", "10000000000", "1x", "1.5", "02", "00", "0x2", "2\n\n",
+    };
     int mode;
     const struct kernel_param kp = { .arg = &mode };
 
@@ -279,7 +281,7 @@ int main(void) {
     exported = false;
     /* a GPU whose GSP-RM cannot save itself is not prepared either */
     reset(); sleep_save_vram = 1; unsupported = true; quiesces = 0;
-    assert(nv_rs_pm_quiesce(&pdev.dev, &pdev) == 0 && quiesces == 0);
+    assert(prepare_sleep() == 0 && quiesces == 0);
     unsupported = false;
     /* its state does not return: it starts anew */
     reset(); sleep_save_vram = 1; supplied = 0;
@@ -327,13 +329,17 @@ int main(void) {
     assert(nv_rs_pmops_resume(&pdev.dev) == 0 && resumes == 1 && !gate_closed);
     /* before the freeze: only for a GPU that will be saved; after the suspend the programs have it back */
     reset(); quiesces = 0; gets_idle = true;
-    assert(nv_rs_pm_quiesce(&pdev.dev, &pdev) == 0 && quiesces == 0);
+    assert(prepare_sleep() == 0 && quiesces == 0);
     sleep_save_vram = 1;
-    assert(nv_rs_pm_quiesce(&pdev.dev, &pdev) == 0 && quiesces == 1 && mappings_away && reserved);
+    assert(prepare_sleep() == 0 && quiesces == 1 && mappings_away && reserved);
     assert(nv_rs_pm_quiesce(&pdev.dev, NULL) == 0 && quiesces == 1 && !mappings_away && !reserved);
     /* a GPU that does not get idle keeps its programs running and does not stop the suspend */
     gets_idle = false;
-    assert(nv_rs_pm_quiesce(&pdev.dev, &pdev) == 0 && quiesces == 2 && !mappings_away && !reserved);
+    assert(prepare_sleep() == 0 && quiesces == 2 && !mappings_away && !reserved);
+    /* a desktop's GPU has its turn after those with a CUDA program */
+    reset(); quiesces = 0; gets_idle = true; sleep_save_vram = 2; in_use = false;
+    assert(prepare_sleep() == 0 && quiesces == 1 && reserved);
+    assert(nv_rs_pm_quiesce(&pdev.dev, NULL) == 0 && !reserved);
     /* hibernation: the image has the saved state, and the GPU stays off while it is written, also after .complete */
     reset(); sleep_save_vram = 1;
     assert(nv_rs_pmops_freeze(&pdev.dev) == 0 && asleep && saved_for_hibernation && teardowns == 0);

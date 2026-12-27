@@ -95,21 +95,24 @@ module_param(s2idle_keep_gpu, int, 0644);
 MODULE_PARM_DESC(s2idle_keep_gpu, "Leave the GPU powered during suspend-to-idle, so the programs on it survive: 1 = on AC power if a CUDA program uses it, 2 = whatever uses it, and refuse S3 (default: 0)");
 /* stock divergence SD-190 */
 static int sleep_save_vram;
-/* It was a bool, so the bare name and the spellings of a bool still work. */
+/* It was a bool, so the bare name and the letters of a bool still work. A bool that began with a digit was read by that
+ * digit alone ("02" was off): only 0, 1 and 2 themselves are taken, or an old setting could turn on more than it did. */
 static int nv_rs_sleep_save_vram_set(const char *val, const struct kernel_param *kp)
 {
-    unsigned int mode = 1;
+    int mode = 1;
 
-    if (val && kstrtouint(val, 0, &mode)) {
-        bool on;
-
-        /* kstrtobool() looks at the first letters only: "1x" is no bool either */
-        if (isdigit(*val) || kstrtobool(val, &on))
+    if (val && isdigit(*val)) {
+        mode = *val - '0';
+        if (mode > 2 || (val[1] && strcmp(val + 1, "\n")))
             return -EINVAL;
+    } else if (val) {
+        bool on;
+        int error = kstrtobool(val, &on);
+
+        if (error)
+            return error;
         mode = on;
     }
-    if (mode > 2)
-        return -EINVAL;
     WRITE_ONCE(*(int *)kp->arg, mode);
     return 0;
 }
@@ -1199,8 +1202,9 @@ static void nv_rs_pm_restart_fn(struct work_struct *work)
  * the GPU work of the programs end. After it: gives the programs the GPU back in case the sleep stopped before the GPU's
  * turn. A hibernation that fails after its snapshot has not resumed a saved GPU either (nv_rs_pmops_thaw).
  * The kernel does not tell yet which suspend it will be, so this also runs before one that leaves the GPU powered
- * (s2idle_keep_gpu). */
-static int nv_rs_pm_quiesce(struct device *dev, void *prepare)
+ * (s2idle_keep_gpu). `cuda` is NULL after the sleep. Before it, it points to a bool: this pass is for the GPUs that a
+ * CUDA program uses, or for the others. */
+static int nv_rs_pm_quiesce(struct device *dev, void *cuda)
 {
     struct pci_dev *pdev = to_pci_dev(dev);
     u32 gpu_id = nv_rs_pdev_gpu_id(pdev);
@@ -1208,7 +1212,7 @@ static int nv_rs_pm_quiesce(struct device *dev, void *prepare)
 
     device_lock(dev);
     owner = pci_get_drvdata(pdev);
-    if (owner && !prepare) {
+    if (owner && !cuda) {
         if (nv_rs_ga10x_asleep(gpu_id)) {
             /* neither .restore nor .complete has tried it after an image was made: two tries here */
             if (!nv_rs_pm_image_made)
@@ -1222,6 +1226,8 @@ static int nv_rs_pm_quiesce(struct device *dev, void *prepare)
             dev_err(dev, "the GPU is not restarted yet: the programs that use it stay blocked meanwhile\n");
             nv_rs_pm_restart_later();
         }
+    } else if (owner && READ_ONCE(sleep_save_vram) && nv_rs_uvm_gpu_in_use(gpu_id) != *(const bool *)cuda) {
+        ; /* the other pass is for this GPU */
     } else if (owner && nv_rs_pm_can_save(pdev, owner)) {
         nv_rs_ga10x_sleep_reserve(gpu_id, true);
         if (!nv_rs_ga10x_sleep_quiesce(gpu_id)) {
@@ -1232,7 +1238,7 @@ static int nv_rs_pm_quiesce(struct device *dev, void *prepare)
         dev_info(dev, "sleep_save_vram: this GPU is not saved (dma-buf exports %d, CUDA program %d, can be saved %d)\n",
                  nv_rs_dmabuf_any_live(), nv_rs_uvm_gpu_in_use(gpu_id), nv_rs_ga10x_sleep_supported(gpu_id));
     }
-    if (!prepare)
+    if (!cuda)
         nv_rs_gate_open(dev);
     device_unlock(dev);
     return 0;
@@ -1241,6 +1247,8 @@ static int nv_rs_pm_quiesce(struct device *dev, void *prepare)
 static int nv_rs_pm_notify(struct notifier_block *block, unsigned long event, void *data)
 {
     bool prepare = event == PM_SUSPEND_PREPARE || event == PM_HIBERNATION_PREPARE;
+    /* one GPU is saved, the first that gets the memory: one with a CUDA program before a desktop's */
+    bool cuda = true, others = false;
     int error;
 
     (void)block;
@@ -1249,7 +1257,9 @@ static int nv_rs_pm_notify(struct notifier_block *block, unsigned long event, vo
         cancel_delayed_work_sync(&nv_rs_pm_restart_work);
     else if (event != PM_POST_SUSPEND && event != PM_POST_HIBERNATION)
         return NOTIFY_DONE;
-    error = driver_for_each_device(&nv_rs_driver.driver, NULL, prepare ? &nv_rs_driver : NULL, nv_rs_pm_quiesce);
+    error = driver_for_each_device(&nv_rs_driver.driver, NULL, prepare ? &cuda : NULL, nv_rs_pm_quiesce);
+    if (prepare && !error)
+        error = driver_for_each_device(&nv_rs_driver.driver, NULL, &others, nv_rs_pm_quiesce);
     nv_rs_pm_image_made = false;
     return notifier_from_errno(error);
 }

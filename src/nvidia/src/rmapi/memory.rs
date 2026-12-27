@@ -1330,11 +1330,46 @@ fn for_each_unique_pfn(lists: &[&[u32]], mut f: impl FnMut(u32)) {
     }
 }
 
+/// Passes the extents of a video allocation to `visit`. False when `visit` returned false.
+fn visit_backing_extents<A: RmAlloc>(
+    scatters: &Slab<ScatterSegment, 0, A>,
+    backing: Backing,
+    visit: &mut dyn FnMut(Extent) -> bool,
+) -> bool {
+    match backing {
+        Backing::Video { bytes: 0, .. } => true,
+        Backing::Video {
+            offset,
+            bytes,
+            scatter_id: 0,
+            ..
+        } => visit(Extent {
+            base: offset,
+            last: offset.saturating_add(bytes - 1),
+        }),
+        Backing::Video { scatter_id, .. } => visit_scatter_chain(scatters, scatter_id, visit),
+        _ => true,
+    }
+}
+
 fn push_scatter_chain_extents<A: RmAlloc>(
     scatters: &Slab<ScatterSegment, 0, A>,
     scatter_id: u32,
     out: &mut DynVec<Extent, A>,
 ) -> Result<(), NvStatus> {
+    if visit_scatter_chain(scatters, scatter_id, &mut |extent| out.try_push(extent)) {
+        Ok(())
+    } else {
+        Err(status::INSUFFICIENT_RESOURCES)
+    }
+}
+
+/// Passes the segments of a scatter chain to `visit`. False when `visit` returned false.
+fn visit_scatter_chain<A: RmAlloc>(
+    scatters: &Slab<ScatterSegment, 0, A>,
+    scatter_id: u32,
+    visit: &mut dyn FnMut(Extent) -> bool,
+) -> bool {
     let mut id = scatter_id;
     let mut guard = scatters.len();
     while id != 0 && guard > 0 {
@@ -1346,12 +1381,12 @@ fn push_scatter_chain_extents<A: RmAlloc>(
         else {
             break;
         };
-        if !out.try_push(seg.extent) {
-            return Err(status::INSUFFICIENT_RESOURCES);
+        if !visit(seg.extent) {
+            return false;
         }
         id = seg.next;
     }
-    Ok(())
+    true
 }
 
 /// Forward-only cursor over a `0x40` video allocation's physical backing (contiguous or scatter
@@ -4810,6 +4845,37 @@ impl<A: RmAlloc> Table<A> {
             }
         }
         Ok(shared_scatter)
+    }
+
+    /// Passes the used video memory of `gpu` to `visit`: what [`Self::collect_video_extents`] finds, and the pinned
+    /// spans, whose frames a BAR1 translation still reaches. In no order, and some of it more than once. It allocates
+    /// nothing and leaves the cache alone, for a system sleep that must not fail once the programs are frozen. False
+    /// when `visit` returned false.
+    #[inline(never)]
+    pub fn visit_used_video(&self, gpu: u32, visit: &mut dyn FnMut(Extent) -> bool) -> bool {
+        for &(rgpu, base) in self.retired_pages.as_slice() {
+            let last = base.saturating_add(0xfff);
+            if rgpu == gpu && !visit(Extent { base, last }) {
+                return false;
+            }
+        }
+        let objects = self.objects.iter().flatten().map(|o| (o.gpu, o.backing));
+        let exports = self.export_pins.iter().flatten().copied();
+        let maps = self.cpu_map_pins.iter().flatten();
+        for (_, backing) in objects
+            .chain(exports)
+            .chain(maps.map(|&(_, pin_gpu, backing)| (pin_gpu, backing)))
+            .filter(|&(owner, _)| owner == gpu)
+        {
+            if !visit_backing_extents(&self.scatter_segments, backing, visit) {
+                return false;
+            }
+        }
+        self.scrub_spans
+            .iter()
+            .flatten()
+            .filter(|span| span.gpu == gpu && span.pinned)
+            .all(|span| visit(span.extent()))
     }
 
     /// Ensures `self.video_cache[..self.video_cache_len]` holds the exact sorted, disjoint,

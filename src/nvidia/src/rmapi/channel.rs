@@ -1441,33 +1441,6 @@ fn next_free_run<A: RmAlloc>(
     Ok(None)
 }
 
-/// Passes every used run of `gpu`'s client heap to `visit`, in address order, as a system sleep has to save them
-/// (`memmgrSavePowerMgmtState_KERNEL` saves allocated memory only, too). What lies between them is free. False when
-/// `visit` returned false or the used memory is not known.
-#[inline(never)]
-pub fn used_video_runs<A: RmAlloc>(
-    memory: &mut memory::Table<A>,
-    gpu: u32,
-    heap: memory::VideoRegion,
-    visit: &mut dyn FnMut(memory::Extent) -> bool,
-) -> bool {
-    let mut base = heap.base;
-    loop {
-        let free = match next_free_run(memory, gpu, heap, base) {
-            Ok(free) => free,
-            Err(_) => return false,
-        };
-        let last = free.map_or(heap.last, |free| free.base.saturating_sub(1));
-        if free.is_none_or(|free| free.base > base) && !visit(memory::Extent { base, last }) {
-            return false;
-        }
-        match free {
-            Some(free) if free.last < heap.last => base = free.last + 1,
-            _ => return true,
-        }
-    }
-}
-
 /// What [`settle_scrub_fault`] did with a stopped scrubber.
 pub(crate) enum ScrubSettle {
     /// No fault. The caller keeps the current scrub state.

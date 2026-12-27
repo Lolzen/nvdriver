@@ -9,6 +9,14 @@ pub const fn words(bytes: u64) -> u64 {
     bytes.div_ceil(PAGE).div_ceil(64)
 }
 
+/// Takes all pages out.
+pub fn clear(set: &mut [u64]) {
+    for word in set {
+        // opaque, as in `insert`
+        *word = core::hint::black_box(0);
+    }
+}
+
 /// Adds the pages `first..=last`. False when they are not all in the range.
 #[must_use]
 pub fn insert(set: &mut [u64], first: u64, last: u64) -> bool {
@@ -92,5 +100,7 @@ mod tests {
         assert_eq!(next_run(&set, 256), None);
         assert!(!insert(&mut set, 255, 256) && !insert(&mut set, 3, 2));
         assert_eq!(count(&set), 131 + 64, "a refused run adds nothing");
+        clear(&mut set);
+        assert_eq!((count(&set), next_run(&set, 0)), (0, None));
     }
 }
