@@ -57,6 +57,7 @@ extern int nv_rs_ga10x_sleep_save(u32 gpu_id, bool hibernate);
 extern int nv_rs_ga10x_sleep_restore(u32 gpu_id, bool powered);
 extern void nv_rs_ga10x_sleep_discard(u32 gpu_id);
 extern bool nv_rs_ga10x_asleep(u32 gpu_id);
+extern bool nv_rs_ga10x_raw_compr_live(u32 gpu_id);
 extern int nv_rs_gpu_pm_suspend_cleanup(u32 gpu_id, bool removing);
 extern void nv_rs_gpu_pm_mark_suspend_teardown_skipped(u32 gpu_id);
 extern void nv_rs_gpu_pm_forget_heap_zero(u32 gpu_id);
@@ -1259,6 +1260,13 @@ static int nv_rs_pm_system_suspend(struct device *dev, u32 action)
         dev_info(dev, "programs use the GPU: it stays powered during suspend-to-idle\n");
         nv_rs_ga10x_sleep_perf_boosts(nv_rs_pdev_gpu_id(pdev), true);
         return 0;
+    }
+    /* Raw-mode compressible surfaces (ga10x_raw_compr, stock divergence SD-109): neither the save nor the teardown
+     * keeps their compression state, so the sleep is refused whichever path it would take. */
+    if (owner && nv_rs_ga10x_raw_compr_live(nv_rs_pdev_gpu_id(pdev))) {
+        nv_rs_gate_open(dev);
+        dev_warn(dev, "system sleep refused: raw-mode compressible surfaces are live\n");
+        return -EBUSY;
     }
     if (owner && nv_rs_pm_saved(pdev, owner, action == NV_RS_PM_ACTION_HIBERNATE)) {
         error = nv_rs_pm_enter_d3hot(pdev, false);

@@ -2622,6 +2622,20 @@ pub(crate) struct ExternalMemory {
 }
 
 impl ExternalMemory {
+    /// Video memory of `gpu` recorded with `pte_kind`, for tests.
+    #[cfg(test)]
+    pub(crate) fn test_video(gpu: u32, pte_kind: u8) -> Self {
+        Self {
+            is_video: true,
+            gpu,
+            address: 0x2000_0000,
+            size: 0x20_0000,
+            pte_kind,
+            device_read_only: false,
+            gpu_cacheable: true,
+        }
+    }
+
     /// The PTE kind of the memory when `gpu` maps it (`memdescGetPteKindForGpu`). The bridge returns it as it is;
     /// integrated UVM's leaf writers then turn Volta's 0xfe into 6 from Turing on ([`crate::gsp_route::ga10x_kind`]).
     pub fn pte_kind_on(&self, gpu: u32) -> u8 {

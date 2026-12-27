@@ -5290,6 +5290,38 @@ impl KernelUvmBackend {
     }
 }
 
+/// The PTE kind word of an external mapping of `backing` on the GPU `tree_gpu`, as `map_external` writes it, or the
+/// status that refuses the mapping; [`Backend::external_alloc_access`] runs the same checks before a replacement
+/// removes the mapping already there.
+/// - a peer maps with UVM's default PITCH kind, whatever the object recorded (stock divergence SD-52), and refuses
+///   memory its owner keeps compressed in raw mode (`ga10x_raw_compr`, stock divergence SD-109): the owner's PITCH
+///   BAR1 window or a peer aperture would not see it compressed;
+/// - otherwise the recorded kind (or `GENERIC_16BX2` for `format_type` 1), turned into the PLC-disabled compressible
+///   kind for `EnabledNoPlc` (`nvGpuOpsGetPteKind`, which CUDA asks for on compressible memory), and with
+///   comptagline 1 in raw mode (`nvGpuOpsGetExternalAllocPtes`).
+fn external_kind(backing: &rmapi_node::ExternalMemory, tree_gpu: u32, attributes: &MappingAttributes) -> Result<u64, NvStatus> {
+    let is_video = backing.is_video;
+    let is_peer_vram = is_video && tree_gpu != 0 && backing.gpu != tree_gpu;
+    if is_peer_vram {
+        #[cfg(not(nv_rs_edu_guest))]
+        if crate::gsp_route::raw_compr_kind(backing.gpu, backing.pte_kind_on(backing.gpu)) {
+            return Err(status::NOT_SUPPORTED);
+        }
+        return Ok(mmu_v2::PTE_KIND_PITCH);
+    }
+    let kind = if attributes.format_type == 1 {
+        mmu_v2::PTE_KIND_GENERIC_16BX2
+    } else {
+        u64::from(backing.pte_kind_on(tree_gpu))
+    };
+    let kind = mmu_v2::external_compression_kind(kind, attributes.compression_type)?;
+    #[cfg(not(nv_rs_edu_guest))]
+    if is_video && crate::gsp_route::raw_compr_kind(backing.gpu, kind as u8) {
+        return Ok(kind | nv_rs_core::gpu::raw_compr::RAW_COMPTAGLINE);
+    }
+    Ok(kind)
+}
+
 impl Backend for KernelUvmBackend {
     fn table<T: 'static>(
         &mut self,
@@ -5507,7 +5539,7 @@ impl Backend for KernelUvmBackend {
 
     fn external_alloc_access(
         &mut self,
-        _gpu_va_space: u64,
+        gpu_va_space: u64,
         memory: &RmUserObject,
         length: u64,
         offset: u64,
@@ -5517,17 +5549,22 @@ impl Backend for KernelUvmBackend {
             Ok(info) => info,
             Err(st) => return Ok(st),
         };
-        Ok(
-            match mmu_v2::external_mapping_attributes(
-                attributes.mapping_type,
-                attributes.caching_type,
-                backing.device_read_only,
-                backing.gpu_cacheable,
-            ) {
-                Ok(_) => status::OK,
-                Err(st) => st,
-            },
-        )
+        if let Err(st) = mmu_v2::external_mapping_attributes(
+            attributes.mapping_type,
+            attributes.caching_type,
+            backing.device_read_only,
+            backing.gpu_cacheable,
+        ) {
+            return Ok(st);
+        }
+        // the kind checks of `map_external`, before the replacement removes the mapping already there
+        let Some((_, tree)) = find_tree_with_index_mut(gpu_va_space) else {
+            return Ok(status::OK);
+        };
+        Ok(match external_kind(&backing, tree.gpu_id, attributes) {
+            Ok(_) => status::OK,
+            Err(st) => st,
+        })
     }
 
     fn map_external(
@@ -5578,34 +5615,9 @@ impl Backend for KernelUvmBackend {
             prot = mmu_v2::peer_protection(prot, has_nvlink);
         }
         self.last_map_cached_sysmem = cached && !is_video;
-        let kind = if is_peer_vram {
-            // UVM's default kind, whatever the object recorded (stock divergence SD-52)
-            mmu_v2::PTE_KIND_PITCH
-        } else if attributes.format_type == 1 {
-            mmu_v2::PTE_KIND_GENERIC_16BX2
-        } else {
-            u64::from(backing.pte_kind_on(tree.gpu_id))
-        };
-        // `EnabledNoPlc` (`nvGpuOpsGetPteKind`), which CUDA asks for on compressible memory
-        let kind = if is_peer_vram {
-            kind
-        } else {
-            match mmu_v2::external_compression_kind(kind, attributes.compression_type) {
-                Ok(kind) => kind,
-                Err(st) => return Ok(st),
-            }
-        };
-        // Raw-mode compression (`ga10x_raw_compr`, stock divergence SD-109): the owner's own PTEs carry comptagline 1
-        // (`nvGpuOpsGetExternalAllocPtes`); a peer reaches the memory through the owner's PITCH BAR1 window or a peer
-        // aperture without its compression, so it is refused.
-        #[cfg(not(nv_rs_edu_guest))]
-        let kind = if is_video && crate::gsp_route::raw_compr_kind(mem_gpu_id, kind as u8) {
-            if is_peer_vram {
-                return Ok(status::NOT_SUPPORTED);
-            }
-            kind | nv_rs_core::gpu::raw_compr::RAW_COMPTAGLINE
-        } else {
-            kind
+        let kind = match external_kind(&backing, tree.gpu_id, attributes) {
+            Ok(kind) => kind,
+            Err(st) => return Ok(st),
         };
         if is_video {
             if (base & (PAGE_4K - 1)) != 0
@@ -9815,6 +9827,46 @@ fn retire_page_trees(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `external_kind`, which the replacement preflight (`external_alloc_access`) and `map_external` share: on a GPU
+    /// without raw-mode compression, `EnabledNoPlc` turns a compressible kind into 0x09 and refuses an uncompressed
+    /// one before any mapping is removed; a peer takes PITCH. With raw mode on the owner, its own mappings carry
+    /// comptagline 1 and a peer is refused whatever kind the peer would have used.
+    #[test]
+    fn external_kind_is_checked_before_a_replacement_and_refuses_a_raw_compressed_peer() {
+        use nv_rs_core::gpu::raw_compr::RAW_COMPTAGLINE;
+        let attrs = |compression_type: u32| MappingAttributes {
+            gpu_uuid: [0; 16],
+            mapping_type: 1,
+            caching_type: 1,
+            format_type: 0,
+            element_bits: 0,
+            compression_type,
+        };
+        // GPUs 7 and 8 are no GA10x GPU here: the recorded kind as it is
+        let compressible = rmapi_node::ExternalMemory::test_video(7, 0x08);
+        let plain = rmapi_node::ExternalMemory::test_video(7, 0x06);
+        assert_eq!(external_kind(&compressible, 7, &attrs(1)), Ok(0x09));
+        assert_eq!(external_kind(&compressible, 7, &attrs(0)), Ok(0x08));
+        assert_eq!(external_kind(&plain, 7, &attrs(1)), Err(status::INVALID_ARGUMENT));
+        assert_eq!(external_kind(&plain, 7, &attrs(0)), Ok(0x06));
+        assert_eq!(external_kind(&compressible, 8, &attrs(1)), Ok(mmu_v2::PTE_KIND_PITCH));
+        crate::ga10x_gsp::with_test_enodev_transport(false, |gsp| {
+            crate::ga10x::with_test_control_gpu(1, gsp, || {
+                let g = crate::ga10x::get(1).unwrap();
+                g.raw_compr.usable = true;
+                g.raw_compr.page_size = 0x1_0000;
+                let raw = rmapi_node::ExternalMemory::test_video(1, 0x08);
+                assert_eq!(external_kind(&raw, 1, &attrs(0)), Ok(0x08 | RAW_COMPTAGLINE));
+                assert_eq!(external_kind(&raw, 1, &attrs(1)), Ok(0x09 | RAW_COMPTAGLINE));
+                // the peer is refused although it would map PITCH
+                assert_eq!(external_kind(&raw, 2, &attrs(0)), Err(status::NOT_SUPPORTED));
+                let raw_plain = rmapi_node::ExternalMemory::test_video(1, 0x06);
+                assert_eq!(external_kind(&raw_plain, 2, &attrs(0)), Ok(mmu_v2::PTE_KIND_PITCH));
+                g.raw_compr.usable = false;
+            });
+        });
+    }
 
     /// HMM end to end: whatever `uvm_node.c` reports (every ModuleConfig bit, `nv_rs_uvm_set_module_config`) and
     /// whether a driver profile is active, [`environment`] is the stock mapping limited to the implemented steps: since

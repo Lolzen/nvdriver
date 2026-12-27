@@ -6901,6 +6901,16 @@ pub extern "C" fn nv_rs_ga10x_asleep(gpu_id: u32) -> bool {
         .any(|s| s.state.load(Ordering::Acquire) == SLEEPING && s.gpu_id.load(Ordering::Relaxed) == gpu_id)
 }
 
+/// Whether `gpu_id` has live raw-mode compressible surfaces (`ga10x_raw_compr`, stock divergence SD-109): a system
+/// sleep is refused while it does, on every suspend path (their compression state is neither saved nor torn down
+/// safely).
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_ga10x_raw_compr_live(gpu_id: u32) -> bool {
+    let _guard = crate::gsp_bringup::NodeLockGuard::acquire();
+    get(gpu_id).is_some_and(|g| g.raw_compr.surfaces != 0)
+}
+
 /// Whether GSP-RM can save its state on `gpu_id`, and nothing uses the GPU without the RM API node's lock, as the
 /// replayable fault service does (`uvm_r620_faults`, off by default).
 #[cfg(not(test))]
