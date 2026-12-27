@@ -66,7 +66,6 @@ fn chan_mem_bucket(client: u32, memory: u32) -> usize {
     ((h ^ (h >> 11)) as usize) & (CHAN_MEM_BUCKETS - 1)
 }
 
-#[cfg(test)]
 const ST_BUSY_RETRY: u32 = nv_rs_core::rmapi::status::BUSY_RETRY.0;
 const ST_INSERT_DUPLICATE_NAME: u32 = nv_rs_core::rmapi::status::INSERT_DUPLICATE_NAME.0;
 const ST_NO_MEMORY: u32 = 0x51;
@@ -3612,7 +3611,7 @@ fn write_notifier_slot(
         // an overlapping DMA unmap is waited out, as stock's notifier writes never find their memory busy
         let write = |offset: u64, bytes: &[u8]| {
             // SAFETY: `bytes` outlives the call; the writer bounds-checks `offset` against the pages of `ch.err`.
-            crate::rmapi_node::memory_os::wait_out_unmaps(|| unsafe {
+            crate::rmapi_node::memory_os::wait_out_unmaps(ch.err, offset, bytes.len(), || unsafe {
                 nv_rs_rmapi_os_kernel_write(gpu_id, ch.err, offset, bytes.as_ptr(), bytes.len())
             })
         };
@@ -3955,9 +3954,11 @@ pub(crate) enum RcOutcome {
 ///   `krcErrorSendEventNotifications_KERNEL`: the error context DMAs of the scope, no fallback, and the subdevice
 ///   notification also for a VF record without a channel.
 ///
-/// Notifier memory busy with an overlapping DMA unmap is waited for (`memory_os::wait_out_unmaps`), as stock
-/// never finds it busy, so every record is handled in one go. For a TSG-scope record, `rc.tsg_limit` keeps out
-/// members allocated after the record was queued, in the writes and in the client notifications.
+/// Notifier memory busy with an overlapping DMA unmap is waited for (`memory_os::wait_out_unmaps`), as stock never
+/// finds it busy, so every record is handled in one go. The value for a notifier that an unmap holds longer than that
+/// wait is left out (that unmap would undo it), and all the notifications are made. For a TSG-scope record,
+/// `rc.tsg_limit` keeps out members allocated after the record was queued, in the writes and in the client
+/// notifications.
 ///
 /// A listener that cannot be woken stops nothing: stock's writer ignores `notifyEvents`' status
 /// (`krcErrorWriteNotifier_CPU`, kernel_rc_notification.c:180-186 of 615.71.09), and so do
@@ -3999,7 +4000,13 @@ pub(crate) fn rc_triggered(
             limit: rc.tsg_limit,
             notify_err: 0,
         };
-        let write = write_error_notifier_slot0;
+        let write = |g: &Ga10xGpu, ch: &Chan, rec: &[u8; fw::NV_NOTIFICATION_BYTES]| {
+            match write_error_notifier_slot0(g, ch, rec) {
+                // an unmap that hangs (stock divergence SD-32): the walk goes on, and the listeners are woken
+                ST_BUSY_RETRY => 0,
+                st => st,
+            }
+        };
         let wake = |g: &Ga10xGpu, err_ctxdma: u32, err_ctxdma_id: u64| {
             let _ = wake_ctxdma(g, client, err_ctxdma, err_ctxdma_id);
             0
@@ -4068,8 +4075,9 @@ pub(crate) fn rc_triggered(
 /// every live channel but those of clients that `skip` names gets `except_type` in its error notifier and its
 /// listeners woken, each with [`rc_triggered`] in the channel's own scope (stock halts the channels first; here the
 /// caller frees them right after). A channel whose notifier cannot be written has its listeners woken all the same,
-/// as in stock. Returns how many channels were told, how many could not be for want of a notifier, and how many of
-/// both have a listener that could not be woken (stock ignores that).
+/// as in stock. Returns how many channels were told (also one whose value [`rc_triggered`] had to leave out), how many
+/// could not be for want of a notifier, and how many of both have a listener that could not be woken (stock ignores
+/// that).
 pub(crate) fn rc_all_channels(
     g: &mut Ga10xGpu,
     except_type: u32,
@@ -5856,13 +5864,15 @@ pub(crate) mod tests {
 
     /// Every live channel of a program gets the error and its listeners are woken; a client left out and a channel
     /// retired on the host get nothing. A channel without a notifier is counted as not told, and its listeners are
-    /// woken all the same. A notifier busy with an overlapping DMA unmap is waited for and written.
+    /// woken all the same. A notifier busy with an overlapping DMA unmap is waited for and written, and one whose unmap
+    /// hangs is left out, with its listeners woken.
     #[test]
     fn rc_all_channels_tells_each_live_user_channel() {
         unsafe extern "C" {
             fn fixture_gsp_regs(on: bool);
             fn nv_rs_test_kernel_write_status(status: u32);
             fn nv_rs_test_kernel_write_waits() -> u32;
+            fn nv_rs_test_unmap_hangs(hangs: bool);
         }
         // SAFETY: fixture switches; the kernel-unit tests run on one thread
         unsafe {
@@ -5903,28 +5913,34 @@ pub(crate) mod tests {
                     (ch.err_ctxdma, ch.err, ch.err_mem, ch.err_size) = (err_ctxdma, 0x55, 0x3000, 64);
                     g.objs.note_chan_used(slot);
                 }
-                let (mut ctxdmas, mut channels) = (std::vec::Vec::new(), std::vec::Vec::new());
-                let counts = rc_all_channels(
-                    g,
-                    45,
-                    |client| client == display,
-                    |_, _, ctxdma, _| {
-                        ctxdmas.push(ctxdma);
-                        0
-                    },
-                    |_, _, channel| {
-                        channels.push(channel);
-                        ST_NO_MEMORY
-                    },
-                );
-                assert_eq!(counts, (4, 1, 3));
-                // SAFETY: as above
-                assert!(unsafe { nv_rs_test_kernel_write_waits() } >= 2);
-                // as in stock, once by the writer and once by krcErrorNotifyClients; only by the latter without a write
-                assert_eq!(
-                    (ctxdmas, channels),
-                    (std::vec![0x2001, 0x2001, 0x2005, 0x2005], std::vec![0xc36f_0001, 0xc36f_0002, 0xc36f_0006])
-                );
+                for hangs in [false, true] {
+                    // SAFETY: as above
+                    unsafe { nv_rs_test_unmap_hangs(hangs) };
+                    let (mut ctxdmas, mut channels) = (std::vec::Vec::new(), std::vec::Vec::new());
+                    let counts = rc_all_channels(
+                        g,
+                        45,
+                        |client| client == display,
+                        |_, _, ctxdma, _| {
+                            ctxdmas.push(ctxdma);
+                            0
+                        },
+                        |_, _, channel| {
+                            channels.push(channel);
+                            ST_NO_MEMORY
+                        },
+                    );
+                    assert_eq!(counts, (4, 1, 3));
+                    // SAFETY: as above
+                    let waits = unsafe { nv_rs_test_kernel_write_waits() };
+                    assert!(if hangs { waits == 2 } else { waits >= 2 }, "{waits} waits, hangs: {hangs}");
+                    // as in stock, once by the writer and once by krcErrorNotifyClients; only by the latter without a
+                    // write
+                    assert_eq!(
+                        (ctxdmas, channels),
+                        (std::vec![0x2001, 0x2001, 0x2005, 0x2005], std::vec![0xc36f_0001, 0xc36f_0002, 0xc36f_0006])
+                    );
+                }
                 let read = |slot, at| g.mem.try_rd32(pa(slot) + at).unwrap();
                 for (slot, info32, status) in [(0, 45, 0xffff), (1, 45, 0xffff), (3, 0, 0), (4, 0, 0)] {
                     assert_eq!((read(slot, 8), read(slot, 12) >> 16), (info32, status), "channel {slot}");
@@ -5934,6 +5950,7 @@ pub(crate) mod tests {
         // SAFETY: as above
         unsafe {
             fixture_gsp_regs(false);
+            nv_rs_test_unmap_hangs(false);
             nv_rs_test_kernel_write_status(0);
         }
     }

@@ -64,17 +64,35 @@ static int nv_rs_rmapi_range_overlaps_dma_map_checked(struct nv_rs_rmapi_alloc *
 }
 static char mapping;
 static void *nv_rs_rmapi_kernel_map_pages(struct nv_rs_rmapi_alloc *alloc) { (void)alloc; return &mapping; }
+static struct nv_rs_rmapi_alloc memory = { .count = 16 };
+static struct nv_rs_rmapi_alloc *nv_rs_rmapi_alloc_find(u64 token) { return token == 7 ? &memory : NULL; }
+static bool locked;
+#define mutex_lock(lock) do { assert(!locked); locked = true; } while (0)
+#define mutex_unlock(lock) do { assert(locked); locked = false; } while (0)
 
-/* The count of ended unmaps, which moves only when a test says so; a wait for it ends with its time otherwise. */
+/* A wait: the unmap that ends in `ends_in` jiffies, if any, raises the count of ended ones; a timeout otherwise. */
 static long nv_rs_rmapi_pending_unmap_ends;
 static int nv_rs_rmapi_pending_unmap_wq;
+static unsigned long ends_in, waited;
+static unsigned warned;
 #define atomic_long_read(p) (*(p))
-#define wait_event_timeout(wq, cond, timeout) do { (void)(wq); if (!(cond)) jiffies += (timeout); } while (0)
+#define jiffies_to_msecs(j) ((unsigned)(j))
+#define pr_warn_ratelimited(...) (warned++)
+#define wait_event_timeout(wq, cond, timeout) do {                   \
+        (void)(wq);                                                  \
+        assert(!locked && (timeout) > 0 && !(cond));                 \
+        waited = ends_in && ends_in < (timeout) ? ends_in : (timeout); \
+        jiffies += waited;                                           \
+        if (waited == ends_in) {                                     \
+            nv_rs_rmapi_pending_unmap_ends++;                        \
+            nv_rs_rmapi_total_pending_dma_unmaps = 0;                \
+            assert(cond);                                            \
+        }                                                            \
+    } while (0)
 """
 
 CASES = r"""
 static struct device coherent = { true }, noncoherent = { false };
-static struct nv_rs_rmapi_alloc memory = { .count = 16 };
 
 static void unmap_starts(struct nv_rs_rmapi_dma_map *dm, unsigned long attrs)
 {
@@ -87,13 +105,13 @@ static void unmap_starts(struct nv_rs_rmapi_dma_map *dm, unsigned long attrs)
 }
 
 static u32 access(u64 page) { return nv_rs_rmapi_kernel_range_locked(&memory, page << PAGE_SHIFT, 8); }
+static bool wait_for(u64 page) { return nv_rs_rmapi_os_wait_pending_unmap(7, page << PAGE_SHIFT, 8); }
 
 int main(void)
 {
     struct nv_rs_rmapi_dma_map plain = { .dev = &coherent }, bounced = { .dev = &coherent, .needs_sync = true };
     struct nv_rs_rmapi_dma_map cached = { .dev = &noncoherent };
     struct nv_rs_rmapi_dma_map *copying[] = { &bounced, &cached };
-    unsigned long start;
 
     /* near the wrap of the clock */
     jiffies = -50UL;
@@ -110,14 +128,22 @@ int main(void)
         unmap_starts(copying[i], 0);
         assert(access(4) == NV_RS_STATUS_BUSY_RETRY && access(5) == NV_RS_STATUS_BUSY_RETRY);
         assert(access(3) == 0 && access(6) == 0);
-        /* its end ends the wait at once */
-        start = jiffies;
-        nv_rs_rmapi_pending_unmap_ends++;
-        nv_rs_rmapi_os_wait_pending_unmap(nv_rs_rmapi_pending_unmap_ends - 1);
-        assert(jiffies == start && access(4) == NV_RS_STATUS_BUSY_RETRY);
-        /* one that hangs: a tenth of a second, and none for the accesses after that */
-        nv_rs_rmapi_os_wait_pending_unmap(nv_rs_rmapi_pending_unmap_ends);
-        assert(jiffies - start == HZ / 10 && access(4) == 0 && access(5) == 0);
+        /* its end ends the wait, and the access can be made */
+        ends_in = 30;
+        assert(wait_for(4) && waited == 30 && access(4) == 0);
+        /* nothing to wait for: it ended before the wait, other pages, the memory is gone */
+        waited = 0;
+        assert(wait_for(4) && !waited);
+        ends_in = 0;
+        unmap_starts(copying[i], 0);
+        assert(wait_for(3) && nv_rs_rmapi_os_wait_pending_unmap(8, 4 << PAGE_SHIFT, 8) && !waited);
+        /* one that hangs: a tenth of a second from its start, however late the wait begins */
+        jiffies += HZ / 10 - 1;
+        assert(wait_for(4) && waited == 1 && !warned);
+        /* after that no write waits for it or is made: its copy would undo it */
+        assert(!wait_for(4) && !wait_for(5) && waited == 1 && warned == 2);
+        assert(access(4) == NV_RS_STATUS_BUSY_RETRY && access(3) == 0);
+        warned = 0;
         /* a new DMA map of the pages still waits for its end */
         assert(nv_rs_rmapi_has_pending_dma_unmap_locked(&memory, 4, 1) == 1);
     }
@@ -138,7 +164,7 @@ class KernelAccessDuringUnmapTests(unittest.TestCase):
             "nv_rs_rmapi_unmap_copies_into_locked",
             "nv_rs_rmapi_kernel_range_locked",
         ))
-        start = source.index("void nv_rs_rmapi_os_wait_pending_unmap(long ends)\n{")
+        start = source.index("bool nv_rs_rmapi_os_wait_pending_unmap(u64 token, u64 offset, u64 length)\n{")
         functions += "\n\n" + source[start:source.index("\n}", start) + 2]
         with tempfile.TemporaryDirectory() as tmp:
             probe = Path(tmp) / "kernel-access-unmap"

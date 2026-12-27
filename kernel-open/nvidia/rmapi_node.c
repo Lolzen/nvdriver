@@ -1200,7 +1200,7 @@ struct nv_rs_rmapi_dma_map {
     bool needs_sync;
     bool sg_sync_verified;
     /* Whether the in-flight unmap (`pending_unmap_node`) writes the device's data over the pages, and until when (the
-     * low 32 bits of jiffies) a kernel access to them waits for it (nv_rs_rmapi_pending_unmap_add_locked). Here they
+     * low 32 bits of jiffies) a kernel write to them waits for it (nv_rs_rmapi_pending_unmap_add_locked). Here they
      * take no space: a larger header would cost some mappings another page (stock divergence SD-26). */
     bool pending_copies_back;
     u32 pending_wait_end;
@@ -1317,7 +1317,7 @@ static u32 nv_rs_rmapi_total_pending_dma_unmaps;
 static bool nv_rs_rmapi_pending_unmap_had_busy;
 static LIST_HEAD(nv_rs_rmapi_pending_unmap_list);
 static DECLARE_WAIT_QUEUE_HEAD(nv_rs_rmapi_pending_unmap_wq);
-/* How long the kernel accesses to a page wait at most, all together, for an in-flight unmap that copies data back into
+/* How long the kernel writes to a page wait at most, all together, for an in-flight unmap that copies data back into
  * it. The copy out of a bounce buffer is at most the SWIOTLB pool's size, 64 MiB by default: some 10 ms. */
 #define NV_RS_UNMAP_COPY_WAIT max_t(unsigned long, HZ / 10, 1)
 /* Counts the ends of in-flight unlocked DMA unmaps, raised before each wake of `nv_rs_rmapi_pending_unmap_wq`:
@@ -4051,8 +4051,7 @@ void nv_rs_rmapi_os_kernel_unmap_io(u64 address);
 void nv_rs_rmapi_os_kernel_unmap_video(u64 address);
 void *nv_rs_rmapi_os_kernel_address(u64 token);
 u32 nv_rs_rmapi_os_kernel_write(u32 gpu_id, u64 token, u64 offset, const u8 *bytes, size_t length);
-long nv_rs_rmapi_os_pending_unmap_ends(void);
-void nv_rs_rmapi_os_wait_pending_unmap(long ends);
+bool nv_rs_rmapi_os_wait_pending_unmap(u64 token, u64 offset, u64 length);
 u32 nv_rs_rmapi_os_kernel_read(u32 gpu_id, u64 token, u64 offset, u8 *bytes, size_t length);
 u32 nv_rs_rmapi_os_kernel_cmpxchg_u64(u32 gpu_id, u64 token, u64 offset,
                                       u64 expected, u64 desired, u64 *prev_out);
@@ -7135,7 +7134,7 @@ static void nv_rs_dma_sync_range_dev(void *dm_ptr, void *ctx_ptr)
     nv_rs_dma_sync_range(dm_ptr, ctx_ptr, true);
 }
 
-static bool nv_rs_rmapi_unmap_copies_into_locked(struct nv_rs_rmapi_alloc *alloc, u64 start_pg, u64 pg_count);
+static bool nv_rs_rmapi_unmap_copies_into_locked(struct nv_rs_rmapi_alloc *alloc, u64 offset, u64 length, u32 *wait);
 
 static void nv_rs_rmapi_sync_bounced_range_locked(struct nv_rs_rmapi_alloc *alloc,
                                                   const struct nv_rs_dma_sync_ctx *direct,
@@ -7148,15 +7147,10 @@ static void nv_rs_rmapi_sync_bounced_range_locked(struct nv_rs_rmapi_alloc *allo
 static u32 nv_rs_rmapi_kernel_range_locked(struct nv_rs_rmapi_alloc *alloc,
                                            u64 offset, size_t length)
 {
-    u32 rc = 0;
+    u32 rc = 0, wait;
 
-    if (length > 0) {
-        u64 start_pg = offset >> PAGE_SHIFT;
-        u64 end_pg = (offset + (u64)length - 1) >> PAGE_SHIFT;
-
-        if (nv_rs_rmapi_unmap_copies_into_locked(alloc, start_pg, end_pg - start_pg + 1))
-            rc = NV_RS_STATUS_BUSY_RETRY;
-    }
+    if (nv_rs_rmapi_unmap_copies_into_locked(alloc, offset, length, &wait))
+        rc = NV_RS_STATUS_BUSY_RETRY;
     if (!rc && !alloc->kernel) {
         alloc->kernel = nv_rs_rmapi_kernel_map_pages(alloc);
         if (!alloc->kernel)
@@ -7224,24 +7218,36 @@ u32 nv_rs_rmapi_os_kernel_write(u32 gpu_id, u64 token, u64 offset, const u8 *byt
     return rc;
 }
 
-/* How many in-flight unlocked DMA unmaps have ended, read before a kernel access that may answer
- * `NV_RS_STATUS_BUSY_RETRY` (`nv_rs_rmapi_os_kernel_write`, the cmpxchg helpers). */
-long nv_rs_rmapi_os_pending_unmap_ends(void)
+/* After a kernel write or compare-and-swap of [offset, offset + length) answered `NV_RS_STATUS_BUSY_RETRY`: sleeps
+ * until an unmap has ended, and the access can be made again. Stock's CPU-RM writes into memory it has mapped and never
+ * finds it busy. The only unlocked part of an unmap is its `dma_unmap_*` call (`nv_rs_rmapi_dma_map_unmap_hw`), which
+ * takes none of the driver's locks and waits for nothing of it. The unmap is looked up and the count of ended ones read
+ * under one hold of the lock, and its end raises the count later, so that end is never missed; another unmap's end only
+ * means one more try. The caller may hold the RM API lock, on which the events of every GPU wait, so an unmap that
+ * hangs must not hold it. False: NV_RS_UNMAP_COPY_WAIT has passed since the start of an unmap that still copies into
+ * the range. It would undo the access whenever it ends, so the caller gives the access up. Process context. */
+bool nv_rs_rmapi_os_wait_pending_unmap(u64 token, u64 offset, u64 length)
 {
-    return atomic_long_read(&nv_rs_rmapi_pending_unmap_ends);
-}
+    struct nv_rs_rmapi_alloc *alloc;
+    bool busy = false;
+    u32 wait = 0;
+    long ends;
 
-/* After such an access answered `NV_RS_STATUS_BUSY_RETRY`: sleeps until an unmap has ended since `ends` was read, so
- * the access can be made again. Stock's CPU-RM writes into memory it has mapped and never finds it busy. The only
- * unlocked part of an unmap is its `dma_unmap_*` call (`nv_rs_rmapi_dma_map_unmap_hw`), which takes none of the
- * driver's locks and waits for nothing of it. The unmap the access saw raises the count after its end, after `ends`
- * was read, so that end is never missed; another unmap's end only means one more try. The caller may hold the RM API
- * lock, on which the events of every GPU wait, so an unmap that hangs must not hold it: after NV_RS_UNMAP_COPY_WAIT
- * the access is made again as well, and no longer waits for that unmap. Process context. */
-void nv_rs_rmapi_os_wait_pending_unmap(long ends)
-{
-    wait_event_timeout(nv_rs_rmapi_pending_unmap_wq,
-                       atomic_long_read(&nv_rs_rmapi_pending_unmap_ends) != ends, NV_RS_UNMAP_COPY_WAIT);
+    mutex_lock(&nv_rs_rmapi_alloc_lock);
+    alloc = nv_rs_rmapi_alloc_find(token);
+    if (alloc)
+        busy = nv_rs_rmapi_unmap_copies_into_locked(alloc, offset, length, &wait);
+    ends = atomic_long_read(&nv_rs_rmapi_pending_unmap_ends);
+    mutex_unlock(&nv_rs_rmapi_alloc_lock);
+    if (busy && !wait) {
+        pr_warn_ratelimited("nvidia_rs: a DMA unmap still copies into client memory after %u ms, a write is given up\n",
+                            jiffies_to_msecs(NV_RS_UNMAP_COPY_WAIT));
+        return false;
+    }
+    if (busy)
+        wait_event_timeout(nv_rs_rmapi_pending_unmap_wq,
+                           atomic_long_read(&nv_rs_rmapi_pending_unmap_ends) != ends, wait);
+    return true;
 }
 
 /* Kernel read from a system-memory allocation (e.g. 0x00da semaphore surface). */
@@ -8328,13 +8334,15 @@ static int nv_rs_rmapi_range_overlaps_dma_map_checked(struct nv_rs_rmapi_alloc *
 }
 
 /* Returns 1 if `[start_pg, start_pg + pg_count)` overlaps (or cannot be proved disjoint from)
- * any in-flight unlocked DMA unmap on `nv_rs_rmapi_pending_unmap_list`, or 0 if disjoint. `kernel_access`:
- * only the unmaps that a kernel access has to wait for (nv_rs_rmapi_unmap_copies_into_locked).
+ * any in-flight unlocked DMA unmap on `nv_rs_rmapi_pending_unmap_list`, or 0 if disjoint. `copy_wait`: only
+ * those that copy data back, for a kernel access; it gets the shortest wait left for one of them
+ * (nv_rs_rmapi_unmap_copies_into_locked).
  * Never returns -ENOMEM so callers always treat pending DMA teardown as retryable (`BUSY_RETRY`). */
 static int nv_rs_rmapi_pending_unmap_overlaps_locked(struct nv_rs_rmapi_alloc *alloc, u64 start_pg, u64 pg_count,
-                                                     bool kernel_access, size_t *scan_budget)
+                                                     u32 *copy_wait, size_t *scan_budget)
 {
     struct nv_rs_rmapi_dma_map *dm;
+    int busy = 0;
 
     if (!alloc || alloc->external_dma || !pg_count || start_pg >= alloc->count)
         return 0;
@@ -8342,25 +8350,28 @@ static int nv_rs_rmapi_pending_unmap_overlaps_locked(struct nv_rs_rmapi_alloc *a
         return 0;
     list_for_each_entry(dm, &nv_rs_rmapi_pending_unmap_list, pending_unmap_node) {
         struct nv_rs_rmapi_alloc *owner = dm->pending_owner_alloc;
-        int rc;
+        u32 left = dm->pending_wait_end - (u32)jiffies;
 
-        if (!owner || owner->external_dma)
+        if (!owner || owner->external_dma || (copy_wait && !dm->pending_copies_back))
             continue;
-        if (kernel_access && (!dm->pending_copies_back || (int)((u32)jiffies - dm->pending_wait_end) >= 0))
+        if (!nv_rs_rmapi_range_overlaps_dma_map_checked(alloc, start_pg, pg_count, owner, dm, scan_budget))
             continue;
-        rc = nv_rs_rmapi_range_overlaps_dma_map_checked(alloc, start_pg, pg_count, owner, dm, scan_budget);
-        if (rc != 0) {
-            nv_rs_rmapi_pending_unmap_had_busy = true;
+        nv_rs_rmapi_pending_unmap_had_busy = true;
+        if (!copy_wait)
             return 1;
-        }
+        if ((int)left < 0)
+            left = 0;
+        if (!busy || left < *copy_wait)
+            *copy_wait = left;
+        busy = 1;
     }
-    return 0;
+    return busy;
 }
 
 static int nv_rs_rmapi_has_pending_dma_unmap_budget_locked(struct nv_rs_rmapi_alloc *alloc,
                                                     u64 start_pg, u64 pg_count, size_t *scan_budget)
 {
-    return nv_rs_rmapi_pending_unmap_overlaps_locked(alloc, start_pg, pg_count, false, scan_budget);
+    return nv_rs_rmapi_pending_unmap_overlaps_locked(alloc, start_pg, pg_count, NULL, scan_budget);
 }
 
 static int nv_rs_rmapi_has_pending_dma_unmap_locked(struct nv_rs_rmapi_alloc *alloc,
@@ -8371,15 +8382,18 @@ static int nv_rs_rmapi_has_pending_dma_unmap_locked(struct nv_rs_rmapi_alloc *al
     return nv_rs_rmapi_has_pending_dma_unmap_budget_locked(alloc, start_pg, pg_count, &scan_budget);
 }
 
-/* Whether a kernel access to the pages has to wait for an in-flight unmap: one that still copies the device's data
- * back would undo a write and tear a read. Any other unmap only takes the device's translation away, and the pages stay
- * allocated while it is in flight, so it may take as long as it likes. The wait for a copy is bounded
- * (NV_RS_UNMAP_COPY_WAIT from the start of the unmap); after that the access is made all the same, as in stock. */
-static bool nv_rs_rmapi_unmap_copies_into_locked(struct nv_rs_rmapi_alloc *alloc, u64 start_pg, u64 pg_count)
+/* Whether an in-flight unmap keeps a kernel access from [offset, offset + length): one that still copies the device's
+ * data back would undo a write and tear a read, however long it takes. Any other unmap only takes the device's
+ * translation away, and the pages stay allocated while it is in flight. `wait`: how many jiffies a writer still waits
+ * for it (nv_rs_rmapi_os_wait_pending_unmap), up to NV_RS_UNMAP_COPY_WAIT from the start of the unmap; 0 after that. */
+static bool nv_rs_rmapi_unmap_copies_into_locked(struct nv_rs_rmapi_alloc *alloc, u64 offset, u64 length, u32 *wait)
 {
     size_t scan_budget = NV_RS_DMA_SCAN_BUDGET;
+    u64 start_pg = offset >> PAGE_SHIFT;
 
-    return nv_rs_rmapi_pending_unmap_overlaps_locked(alloc, start_pg, pg_count, true, &scan_budget) != 0;
+    return length && nv_rs_rmapi_pending_unmap_overlaps_locked(alloc, start_pg,
+                                                               ((offset + length - 1) >> PAGE_SHIFT) - start_pg + 1,
+                                                               wait, &scan_budget) != 0;
 }
 
 static int nv_rs_rmapi_unmapped_alias_overlaps_locked(struct nv_rs_rmapi_alloc *alloc,
@@ -9376,7 +9390,7 @@ u32 nv_rs_rmapi_os_kernel_cmpxchg_u64(u32 gpu_id, u64 token, u64 offset,
 {
     struct nv_rs_rmapi_alloc *alloc;
     u64 total;
-    u32 rc = 0;
+    u32 rc = 0, wait;
 
     (void)gpu_id;
     if (!prev_out || (offset & 7) != 0)
@@ -9390,7 +9404,7 @@ u32 nv_rs_rmapi_os_kernel_cmpxchg_u64(u32 gpu_id, u64 token, u64 offset,
         if (offset > total || 8 > total - offset) {
             rc = NV_RS_STATUS_INVALID_ARGUMENT;
         } else {
-            if (nv_rs_rmapi_unmap_copies_into_locked(alloc, offset >> PAGE_SHIFT, 1)) {
+            if (nv_rs_rmapi_unmap_copies_into_locked(alloc, offset, 8, &wait)) {
                 rc = NV_RS_STATUS_BUSY_RETRY;
             } else {
                 struct nv_rs_dma_check_ctx check_ctx = {
@@ -9437,7 +9451,7 @@ u32 nv_rs_rmapi_os_kernel_cmpxchg_u32(u32 gpu_id, u64 token, u64 offset,
 {
     struct nv_rs_rmapi_alloc *alloc;
     u64 total;
-    u32 rc = 0;
+    u32 rc = 0, wait;
 
     (void)gpu_id;
     if (!prev_out || (offset & 3) != 0)
@@ -9451,7 +9465,7 @@ u32 nv_rs_rmapi_os_kernel_cmpxchg_u32(u32 gpu_id, u64 token, u64 offset,
         if (offset > total || 4 > total - offset) {
             rc = NV_RS_STATUS_INVALID_ARGUMENT;
         } else {
-            if (nv_rs_rmapi_unmap_copies_into_locked(alloc, offset >> PAGE_SHIFT, 1)) {
+            if (nv_rs_rmapi_unmap_copies_into_locked(alloc, offset, 4, &wait)) {
                 rc = NV_RS_STATUS_BUSY_RETRY;
             } else {
                 struct nv_rs_dma_check_ctx check_ctx = {

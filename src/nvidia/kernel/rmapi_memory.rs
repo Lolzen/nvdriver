@@ -199,25 +199,22 @@ unsafe extern "C" {
     fn nv_rs_rmapi_os_pages_wc(pages: *mut c_void, count: u64) -> bool;
     fn nv_rs_rmapi_os_pages_wb(pages: *mut c_void, count: u64) -> bool;
     fn nv_rs_rmapi_file_post(owner: u64);
-    fn nv_rs_rmapi_os_pending_unmap_ends() -> core::ffi::c_long;
-    fn nv_rs_rmapi_os_wait_pending_unmap(ends: core::ffi::c_long);
+    fn nv_rs_rmapi_os_wait_pending_unmap(token: OsToken, offset: u64, length: u64) -> bool;
 }
 
-/// Makes `access`, a kernel access to client memory that answers `BUSY_RETRY` while an overlapping DMA unmap copies
-/// data back into it (before it touched any byte), and makes it again after each such unmap has ended
+/// Makes `access`, a kernel write to `len` bytes at `offset` of `pages` that answers `BUSY_RETRY` before it touched any
+/// byte while an overlapping DMA unmap copies data back into them, and makes it again after each such unmap has ended
 /// (`nv_rs_rmapi_os_wait_pending_unmap`): stock's CPU-RM accesses memory it has mapped and never finds it busy.
-/// Process context; the wait needs none of the caller's locks to end, and an unmap that hangs is waited for at most
-/// `NV_RS_UNMAP_COPY_WAIT` (rmapi_node.c), after which it no longer makes the access busy.
-pub(crate) fn wait_out_unmaps(mut access: impl FnMut() -> u32) -> u32 {
+/// `BUSY_RETRY`: an unmap that hangs, waited for up to `NV_RS_UNMAP_COPY_WAIT` (rmapi_node.c) from its start; nothing
+/// is written, since that unmap would undo it. Process context; the wait needs none of the caller's locks to end.
+pub(crate) fn wait_out_unmaps(pages: OsToken, offset: u64, len: usize, mut access: impl FnMut() -> u32) -> u32 {
     loop {
-        // SAFETY: reads an atomic counter.
-        let ends = unsafe { nv_rs_rmapi_os_pending_unmap_ends() };
         let st = access();
-        if st != status::BUSY_RETRY.0 {
+        // SAFETY: takes the allocation lock and sleeps on a wait queue; the callers are in process context, without
+        // that lock.
+        if st != status::BUSY_RETRY.0 || !unsafe { nv_rs_rmapi_os_wait_pending_unmap(pages, offset, len as u64) } {
             return st;
         }
-        // SAFETY: sleeps on a wait queue; the callers are in process context.
-        unsafe { nv_rs_rmapi_os_wait_pending_unmap(ends) };
     }
 }
 
@@ -231,7 +228,7 @@ pub(crate) fn alloc_locked_kernel_write(
 ) -> NvStatus {
     // SAFETY: `nv_rs_rmapi_os_kernel_write` synchronizes via `nv_rs_rmapi_alloc_lock` and returns `BUSY_RETRY` only
     // before writing any bytes, so making it again is idempotent; `bytes` outlives each call.
-    NvStatus(wait_out_unmaps(|| unsafe {
+    NvStatus(wait_out_unmaps(pages, offset, bytes.len(), || unsafe {
         nv_rs_rmapi_os_kernel_write(gpu, pages, offset, bytes.as_ptr(), bytes.len())
     }))
 }
@@ -260,7 +257,7 @@ pub(crate) fn alloc_locked_cmpxchg_u64(
     let mut prev = 0u64;
     // SAFETY: `prev` is a live local; C bridge synchronizes via `nv_rs_rmapi_alloc_lock`, and a busy answer comes
     // before the exchange.
-    let st = NvStatus(wait_out_unmaps(|| unsafe {
+    let st = NvStatus(wait_out_unmaps(pages, offset, 8, || unsafe {
         nv_rs_rmapi_os_kernel_cmpxchg_u64(gpu, pages, offset, expected, desired, &mut prev)
     }));
     if st == status::OK { Ok(prev) } else { Err(st) }
@@ -278,7 +275,7 @@ pub(crate) fn alloc_locked_cmpxchg_u32(
     let mut prev = 0u32;
     // SAFETY: `prev` is a live local; C bridge synchronizes via `nv_rs_rmapi_alloc_lock`, and a busy answer comes
     // before the exchange.
-    let st = NvStatus(wait_out_unmaps(|| unsafe {
+    let st = NvStatus(wait_out_unmaps(pages, offset, 4, || unsafe {
         nv_rs_rmapi_os_kernel_cmpxchg_u32(gpu, pages, offset, expected, desired, &mut prev)
     }));
     if st == status::OK { Ok(prev) } else { Err(st) }
