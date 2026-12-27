@@ -187,9 +187,7 @@ extern int nv_rs_nvkms_validate_set_lut(u64 address, u32 size, u32 device_handle
 extern int nv_rs_nvkms_validate_check_lut_notifier(u64 address, u32 size, u32 device_handle,
 						   u32 disp_handle, u32 head);
 extern int nv_rs_nvkms_validate_idle_base_channel(u64 address, u32 size, u32 device_handle);
-extern int nv_rs_nvkms_validate_declare_dynamic_dpy_interest(u64 address, u32 size,
-							     u32 device_handle, u32 disp_handle,
-							     u32 dpy_id);
+extern int nv_rs_nvkms_validate_declare_dynamic_dpy_interest(u64 address, u32 size);
 extern int nv_rs_nvkms_validate_grant_permissions(u64 address, u32 size, bool since_615, u32 device_handle,
 						  s32 fd, u32 perm_type);
 extern int nv_rs_nvkms_validate_acquire_permissions(u64 address, u32 size, bool since_615, u32 device_handle,
@@ -269,12 +267,13 @@ extern u32 nv_rs_nvkms_vblank_sem_action(u32 request_counter, u32 previous_reque
 extern int nv_rs_nvkms_validate_vrr_semaphore_request(u64 address, u32 size, u32 device_handle);
 extern int nv_rs_nvkms_mode_from_edid(const u8 *edid, u32 edid_len, u32 mode_index,
 				      void *out_timing);
+extern int nv_rs_nvkms_output_bpc(const u8 *edid, u32 edid_len, bool dp, const u8 color[16]);
 extern int nv_rs_nvkms_mode_validate(const void *timing, u32 max_w, u32 max_h,
 				     u32 max_pclk_khz);
 extern u32 nv_rs_nvkms_edid_name(const u8 *edid, u32 edid_len, u8 *out_name, u32 out_cap);
 extern u8 nv_rs_nvkms_surface_exists(u64 file_id, u32 device_handle, u32 surface_handle);
 extern u64 nv_rs_nvkms_surface_backing(u64 file_id, u32 device_handle, u32 surface_handle);
-extern int nv_rs_nvkms_validate_flip(u64 address, u32 size, bool since_615, u32 device_handle,
+extern int nv_rs_nvkms_validate_flip(u64 address, u32 size, u32 abi, u32 device_handle,
 					 u64 p_flip_head, u32 num_flip_heads);
 extern int nv_rs_nvkms_event_interest_ok(u64 address, u32 size, bool since_615, u32 mask);
 extern int nv_rs_nvkms_perm_grant(u64 owner_file_id, u32 owner_device_handle, u32 rm_device_id,
@@ -10183,7 +10182,11 @@ struct nv_rs_kms_device_slot {
 	u32 num_disps;
 	u32 num_heads;
 	u32 num_conns;
-	u32 dynamic_dpy_interest_mask;
+	/* Set once ALLOC_DEVICE's reply has reached the client. Until then no event names the handle: each
+	 * change waits here, in order and as many as f->events takes. An unplug's mask is empty. */
+	bool handle_returned;
+	u32 num_early;
+	u32 early_dpy_mask[NV_RS_KMS_EVENT_QUEUE_CAP - 1u];
 	struct nv_rs_kms_device *kms_dev;
 	struct nv_rs_kms_connector_info conns[NV_RS_KMS_MAX_CONNECTORS];
 };
@@ -10271,6 +10274,24 @@ static DEFINE_SPINLOCK(nv_rs_modeset_files_lock);
 static DEFINE_MUTEX(nv_rs_modeset_files_mutex);
 static LIST_HEAD(nv_rs_modeset_open_files);
 
+/* Queues NVKMS_EVENT_TYPE_DPY_CHANGED (type 0) for one device of `f`; dropped when the queue is full. The caller holds
+ * nv_rs_modeset_files_lock. */
+static void nv_rs_modeset_queue_dpy_changed(struct nv_rs_modeset_file *f, u32 device_handle, u32 dpy_mask)
+{
+	u32 tail = f->ev_tail;
+	u32 next_tail = (tail + 1u) % NV_RS_KMS_EVENT_QUEUE_CAP;
+	struct nv_rs_kms_event_item *ev = &f->events[tail];
+
+	if (next_tail == READ_ONCE(f->ev_head))
+		return;
+	memset(ev, 0, sizeof(*ev));
+	ev->device_handle = device_handle;
+	ev->disp_handle = 1u;
+	ev->dpy_id = dpy_mask;
+	smp_store_release(&f->ev_tail, next_tail);
+	wake_up_interruptible(&f->event_wq);
+}
+
 static void nv_rs_modeset_broadcast_hotplug_event(u32 gpu_id, u32 dpy_mask)
 {
 	struct nv_rs_modeset_file *f;
@@ -10279,32 +10300,18 @@ static void nv_rs_modeset_broadcast_hotplug_event(u32 gpu_id, u32 dpy_mask)
 	spin_lock_irqsave(&nv_rs_modeset_files_lock, flags);
 	list_for_each_entry(f, &nv_rs_modeset_open_files, open_link) {
 		u32 i;
-		u32 tail;
-		u32 next_tail;
-		bool want_dpy_changed = (f->event_interest_mask & (1u << 0)) != 0;
 
+		if (!(f->event_interest_mask & (1u << 0)))
+			continue;
 		for (i = 0; i < NV_RS_KMS_MAX_DEVICES_PER_FILE; i++) {
 			struct nv_rs_kms_device_slot *slot = &f->devices[i];
 
 			if (!slot->in_use || slot->gpu_id == 0U || slot->gpu_id != gpu_id)
 				continue;
-			if (!want_dpy_changed &&
-			    (slot->dynamic_dpy_interest_mask & dpy_mask) == 0)
-				continue;
-			tail = f->ev_tail;
-			next_tail = (tail + 1u) % NV_RS_KMS_EVENT_QUEUE_CAP;
-			if (next_tail == READ_ONCE(f->ev_head))
-				break;
-			{
-				struct nv_rs_kms_event_item *ev = &f->events[tail];
-
-				memset(ev, 0, sizeof(*ev)); /* type 0: NVKMS_EVENT_TYPE_DPY_CHANGED */
-				ev->device_handle = slot->handle;
-				ev->disp_handle = 1u;
-				ev->dpy_id = dpy_mask;
-				smp_store_release(&f->ev_tail, next_tail);
-				wake_up_interruptible(&f->event_wq);
-			}
+			if (slot->handle_returned)
+				nv_rs_modeset_queue_dpy_changed(f, slot->handle, dpy_mask);
+			else if (slot->num_early < ARRAY_SIZE(slot->early_dpy_mask))
+				slot->early_dpy_mask[slot->num_early++] = dpy_mask;
 		}
 	}
 	spin_unlock_irqrestore(&nv_rs_modeset_files_lock, flags);
@@ -10514,7 +10521,6 @@ static struct nv_rs_kms_device *nv_rs_modeset_revoke_one_locked(u32 gpu_id, stru
 			slot->num_disps = 0;
 			slot->num_heads = 0;
 			slot->num_conns = 0;
-			slot->dynamic_dpy_interest_mask = 0;
 			spin_unlock_irqrestore(&nv_rs_modeset_files_lock, flags);
 			nv_rs_modeset_release_owner_locked(f, handle, false);
 			mutex_unlock(&f->lock);
@@ -10723,7 +10729,8 @@ static long nv_rs_modeset_alloc_device(struct nv_rs_modeset_file *f,
 		slot->num_disps = num_disps;
 		slot->num_heads = num_heads;
 		slot->num_conns = num_conns;
-		slot->dynamic_dpy_interest_mask = 0;
+		slot->handle_returned = false;
+		slot->num_early = 0;
 		slot->kms_dev = kms_dev;
 		if (num_conns > 0)
 			memcpy(slot->conns, conns, num_conns * sizeof(*conns));
@@ -10814,6 +10821,15 @@ static long nv_rs_modeset_alloc_device(struct nv_rs_modeset_file *f,
 	}
 	kfree(zeros);
 	mutex_lock(&f->lock);
+	if (slot->in_use && slot->handle == handle) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&nv_rs_modeset_files_lock, flags);
+		slot->handle_returned = true;
+		for (i = 0; i < slot->num_early; i++)
+			nv_rs_modeset_queue_dpy_changed(f, handle, slot->early_dpy_mask[i]);
+		spin_unlock_irqrestore(&nv_rs_modeset_files_lock, flags);
+	}
 	f->abi_replies--;
 	f->abi_committed = true;
 	mutex_unlock(&f->lock);
@@ -10858,7 +10874,6 @@ static long nv_rs_modeset_free_device(struct nv_rs_modeset_file *f,
 			f->devices[i].num_disps = 0;
 			f->devices[i].num_heads = 0;
 			f->devices[i].num_conns = 0;
-			f->devices[i].dynamic_dpy_interest_mask = 0;
 			spin_unlock_irqrestore(&nv_rs_modeset_files_lock, flags);
 			nv_rs_modeset_release_owner_locked(f, req.device_handle, false);
 			found = true;
@@ -12098,37 +12113,15 @@ reply:
 	return 0;
 }
 
-static long nv_rs_modeset_declare_dynamic_dpy_interest(struct nv_rs_modeset_file *f,
-						       const struct nv_rs_kms_ioctl_params *p)
+static long nv_rs_modeset_declare_dynamic_dpy_interest(const struct nv_rs_kms_ioctl_params *p)
 {
-	u32 req[4] = { 0, 0, 0, 0 }; /* deviceHandle, dispHandle, dpyId, interest */
-	struct nv_rs_kms_device_slot *dev;
 	u32 zero = 0;
-	unsigned long flags;
-	int rc;
+	/* Stock's handler does nothing and succeeds in every release (DeclareDynamicDpyInterest in nvkms.c of
+	 * 580.178.04, 615.71.09 and 620.85.02): only DECLARE_EVENT_INTEREST selects events. */
+	int rc = nv_rs_nvkms_validate_declare_dynamic_dpy_interest(p->address, p->size);
 
-	if (!p->address || p->size != 20u)
-		return -EINVAL;
-	if (copy_from_user(req, (const void __user *)(uintptr_t)p->address, sizeof(req)))
-		return -EFAULT;
-	req[1] = nv_rs_kms_client_disp(f, req[1]);
-	rc = nv_rs_nvkms_validate_declare_dynamic_dpy_interest(p->address, p->size,
-							       req[0], req[1], req[2]);
 	if (rc)
 		return rc;
-	mutex_lock(&f->lock);
-	dev = nv_rs_modeset_find_device_locked(f, req[0]);
-	if (!dev || req[1] < 1u || req[1] > dev->num_disps) {
-		mutex_unlock(&f->lock);
-		return -EINVAL;
-	}
-	spin_lock_irqsave(&nv_rs_modeset_files_lock, flags);
-	if (req[3] != 0u)
-		dev->dynamic_dpy_interest_mask |= req[2];
-	else
-		dev->dynamic_dpy_interest_mask &= ~req[2];
-	spin_unlock_irqrestore(&nv_rs_modeset_files_lock, flags);
-	mutex_unlock(&f->lock);
 	if (copy_to_user((u8 __user *)(uintptr_t)p->address + 16u, &zero, sizeof(zero)))
 		return -EFAULT;
 	return 0;
@@ -13299,21 +13292,72 @@ static void nv_rs_modeset_encode_nv_mode_timings(u8 dst[48],
 	dst[39] = (mt->flags & 0x08u) ? 1u : 0u; /* vSyncNeg */
 }
 
+/* The display that a request names (nv_rs_modeset_dpy_index_locked), with a reference on its device that the caller
+ * gives back with kms_close_device(), or NULL. */
+static struct nv_rs_kms_device *nv_rs_modeset_get_dpy(struct nv_rs_modeset_file *f, u32 device_handle,
+						      u32 disp_handle, u32 dpy_id,
+						      struct nv_rs_kms_connector_info *out_ci)
+{
+	struct nv_rs_kms_device *kms_dev = NULL;
+	struct nv_rs_kms_device_slot *dev;
+	int index;
+
+	mutex_lock(&f->lock);
+	dev = nv_rs_modeset_find_device_locked(f, device_handle);
+	index = nv_rs_modeset_dpy_index_locked(dev, disp_handle, dpy_id);
+	if (index >= 0) {
+		*out_ci = dev->conns[index];
+		kms_dev = kms_dev_get(dev->kms_dev);
+	}
+	mutex_unlock(&f->lock);
+	return kms_dev;
+}
+
+/* NvKmsDpyOutputColorParams, 16 bytes behind modeValidation in both VALIDATE_MODE requests since 615: format,
+ * formatSpecified at +4, bpc at +8, bpcSpecified at +12. */
+#define NV_RS_KMS_OUTPUT_COLOR_AT                  (12u + 176u)
+
+/* 615's ValidateDpyOutputColor: a mode is not valid when the output cannot have the color the client asks for with it.
+ * nvdriver's outputs are RGB with 8 or 10 bits per component (stock divergence SD-3536), and the link has to carry
+ * the mode with the depth asked for. */
+static bool nv_rs_modeset_output_color_valid(struct nv_rs_kms_device *kms_dev,
+					     const struct nv_rs_kms_connector_info *ci,
+					     const u8 *edid, u32 edid_len, const u8 color[16],
+					     const struct nv_rs_nvkms_mode_timing *mt)
+{
+	struct nv_rs_kms_mode_timings mode;
+	struct nv_rs_kms_dp_sink sink;
+	int bpc = nv_rs_nvkms_output_bpc(edid, edid_len, nv_rs_connector_signal(ci) == 3u /* DP */, color);
+	int rc;
+
+	if (bpc <= 0)
+		return bpc == 0;
+	if (bpc == 10 && ca_use_rgb8(kms_dev, ci->dpy_id, ci->type))
+		return false;
+	BUILD_BUG_ON(offsetof(struct nv_rs_nvkms_mode_timing, width_mm) != sizeof(mode));
+	memcpy(&mode, mt, sizeof(mode));
+	mutex_lock(&nv_rs_kms_lock);
+	kms_dp_sink_load(kms_dev, ci->dpy_id, &sink);
+	rc = kms_validate_mode_locked(kms_dev, ci->dpy_id, ci->type, ci->sor_index, &mode, &sink, bpc == 10);
+	mutex_unlock(&nv_rs_kms_lock);
+	return rc == 0;
+}
+
 static long nv_rs_modeset_validate_mode_index(struct nv_rs_modeset_file *f,
 					      const struct nv_rs_kms_ioctl_params *p)
 {
 	u8 *req_buf = NULL;
 	u32 dev_h = 0, disp_h = 0, dpy_id = 0, mode_idx = 0;
-	struct nv_rs_kms_device_slot *dev;
-	struct nv_rs_kms_device *kms_dev = NULL;
+	struct nv_rs_kms_connector_info ci;
+	struct nv_rs_kms_device *kms_dev;
 	struct nv_rs_nvkms_mode_timing mt;
 	u8 *edid_buf = NULL;
 	u8 *reply = NULL;
 	u32 edid_len = 0;
-	int index, mrc, rc;
+	int mrc, rc;
+	bool color_ok;
 	/* 615 inserts a 16-byte dpyOutputColor before modeIndex, so its reply starts at
-	 * +0xe0; inside the reply only yuv420Mode moved (in 620), and it stays 0 (NONE) here.
-	 * shortcut: dpyOutputColor is ignored; stock checks the mode against it (nvkms-modepool.c ValidateMode). */
+	 * +0xe0; inside the reply only yuv420Mode moved (in 620), and it stays 0 (NONE) here. */
 	const bool since_615 = nv_rs_kms_client_since_615(f);
 	const u32 req_len = since_615 ? 0xe0u : 0xd0u;
 
@@ -13339,14 +13383,7 @@ static long nv_rs_modeset_validate_mode_index(struct nv_rs_modeset_file *f,
 		kfree(req_buf);
 		return rc;
 	}
-	mutex_lock(&f->lock);
-	dev = nv_rs_modeset_find_device_locked(f, dev_h);
-	index = nv_rs_modeset_dpy_index_locked(dev, disp_h, dpy_id);
-	if (index >= 0) {
-		dpy_id = dev->conns[index].dpy_id;
-		kms_dev = kms_dev_get(dev->kms_dev);
-	}
-	mutex_unlock(&f->lock);
+	kms_dev = nv_rs_modeset_get_dpy(f, dev_h, disp_h, dpy_id, &ci);
 	if (!kms_dev) {
 		kfree(req_buf);
 		return -EINVAL;
@@ -13366,10 +13403,14 @@ static long nv_rs_modeset_validate_mode_index(struct nv_rs_modeset_file *f,
 		return -ENOMEM;
 	}
 
-	(void)kms_get_edid(kms_dev, dpy_id, edid_buf, NV_RS_KMS_EDID_MAX_BYTES, &edid_len);
-	kms_close_device(kms_dev);
+	(void)kms_get_edid(kms_dev, ci.dpy_id, edid_buf, NV_RS_KMS_EDID_MAX_BYTES, &edid_len);
 	memset(&mt, 0, sizeof(mt));
 	mrc = nv_rs_nvkms_mode_from_edid(edid_buf, edid_len, mode_idx, &mt);
+	color_ok = mrc == 0 &&
+		   (!since_615 ||
+		    nv_rs_modeset_output_color_valid(kms_dev, &ci, edid_buf, edid_len,
+						     req_buf + NV_RS_KMS_OUTPUT_COLOR_AT, &mt));
+	kms_close_device(kms_dev);
 	kfree(edid_buf);
 
 	/* Exact 580 NvKmsValidateModeIndexReply at +0xd0 (512 bytes):
@@ -13381,7 +13422,7 @@ static long nv_rs_modeset_validate_mode_index(struct nv_rs_modeset_file *f,
 		reply[0] = 0u; /* end = FALSE */
 		reply[236] = mt.preferred ? 1u : 0u;
 		memcpy(reply + 304u, &source, sizeof(source));
-		if (nv_rs_modeset_check_mode_validation(req_buf + 12u, &mt)) {
+		if (color_ok && nv_rs_modeset_check_mode_validation(req_buf + 12u, &mt)) {
 			reply[1] = 1u; /* valid = TRUE */
 			nv_rs_modeset_encode_nv_mode_timings(reply + 8u, &mt);
 			scnprintf((char *)(reply + 8u + 48u), 32, "%ux%u",
@@ -13403,6 +13444,32 @@ static long nv_rs_modeset_validate_mode_index(struct nv_rs_modeset_file *f,
 	return rc;
 }
 
+/* nv_rs_modeset_output_color_valid() for a mode that is not from the display's EDID: 0 or 1, or a negative errno. */
+static int nv_rs_modeset_dpy_color_valid(struct nv_rs_modeset_file *f, u32 device_handle, u32 disp_handle,
+					 u32 dpy_id, const u8 color[16],
+					 const struct nv_rs_nvkms_mode_timing *mt)
+{
+	struct nv_rs_kms_connector_info ci;
+	struct nv_rs_kms_device *kms_dev;
+	u32 edid_len = 0;
+	u8 *edid;
+	int rc = -ENOMEM;
+
+	if (!color[4] && !color[12])
+		return 1; /* no color asked for */
+	kms_dev = nv_rs_modeset_get_dpy(f, device_handle, disp_handle, dpy_id, &ci);
+	if (!kms_dev)
+		return -EINVAL;
+	edid = kzalloc(NV_RS_KMS_EDID_MAX_BYTES, GFP_KERNEL);
+	if (edid) {
+		(void)kms_get_edid(kms_dev, ci.dpy_id, edid, NV_RS_KMS_EDID_MAX_BYTES, &edid_len);
+		rc = nv_rs_modeset_output_color_valid(kms_dev, &ci, edid, edid_len, color, mt);
+		kfree(edid);
+	}
+	kms_close_device(kms_dev);
+	return rc;
+}
+
 static long nv_rs_modeset_validate_mode(struct nv_rs_modeset_file *f,
 					const struct nv_rs_kms_ioctl_params *p)
 {
@@ -13412,8 +13479,8 @@ static long nv_rs_modeset_validate_mode(struct nv_rs_modeset_file *f,
 	u64 pclk_hz = 0;
 	u16 hv = 0, hss = 0, hse = 0, ht = 0, vv = 0, vss = 0, vse = 0, vt = 0;
 	u8 *reply;
-	/* 615 inserts a 16-byte dpyOutputColor between modeValidation and mode (ignored here as in
-	 * nv_rs_modeset_validate_mode_index); 620 adds yuv420Mode at the end of the reply, 0 (NONE) here. */
+	/* 615 inserts a 16-byte dpyOutputColor between modeValidation and mode; 620 adds yuv420Mode at the end of the
+	 * reply, 0 (NONE) here. */
 	const u32 abi = READ_ONCE(f->abi);
 	const u32 mode_at = abi == NV_RS_KMS_CLIENT_580 ? 0xc0u : 0xd0u;
 	const u32 req_len = mode_at + 0x60u;
@@ -13483,7 +13550,14 @@ static long nv_rs_modeset_validate_mode(struct nv_rs_modeset_file *f,
 
 	valid = (mt.pixel_clock_khz != 0u) &&
 		nv_rs_modeset_check_mode_validation(req_buf + 12u, &mt);
+	rc = 1;
+	if (valid && abi != NV_RS_KMS_CLIENT_580)
+		rc = nv_rs_modeset_dpy_color_valid(f, dev_h, disp_h, dpy_id,
+						   req_buf + NV_RS_KMS_OUTPUT_COLOR_AT, &mt);
 	kfree(req_buf);
+	if (rc < 0)
+		return rc;
+	valid = valid && rc;
 
 	reply = kzalloc(reply_len, GFP_KERNEL);
 	if (!reply)
@@ -13565,6 +13639,44 @@ static long nv_rs_modeset_set_mode(struct nv_rs_modeset_file *f,
 	return 0;
 }
 
+/*
+ * The heads that a client's pFlipHead array names, as a mask. FlipPrepUser copies the complete array, so all entries
+ * come from one snapshot; the layer and LUT payload of an entry stays opaque until FLIP can commit. ValidateFlipHeads
+ * (_nv000399kms) rejects repeated (sd, head) pairs even on a validation-only flip. Only subdevice 0 exists here, and
+ * 620 dropped the leading sd. An entry that names no such head leaves the mask empty: the caller refuses it when it
+ * compares the mask with the device's heads.
+ */
+static int nv_rs_modeset_read_flip_heads(u64 p_flip_head, u32 num_flip_heads, u32 entry_size, bool has_sd,
+					 u32 *out_heads)
+{
+	size_t bytes = (size_t)num_flip_heads * entry_size;
+	u32 i, heads = 0;
+	u8 *entries;
+
+	*out_heads = 0;
+	entries = kvzalloc(bytes, GFP_KERNEL);
+	if (!entries)
+		return -ENOMEM;
+	if (copy_from_user(entries, (const void __user *)(uintptr_t)p_flip_head, bytes)) {
+		kvfree(entries);
+		return -EFAULT;
+	}
+	for (i = 0; i < num_flip_heads; i++) {
+		u32 hdr[2]; /* NvKmsFlipRequestOneHead: sd, head; since 620: head, padding */
+		u32 head;
+
+		memcpy(hdr, entries + (size_t)i * entry_size, sizeof(hdr));
+		head = has_sd ? hdr[1] : hdr[0];
+		if ((has_sd && hdr[0] != 0) || head >= NV_RS_KMS_MAX_HEADS || (heads & (1u << head)))
+			break;
+		heads |= 1u << head;
+	}
+	kvfree(entries);
+	if (i == num_flip_heads)
+		*out_heads = heads;
+	return 0;
+}
+
 static long nv_rs_modeset_flip(struct nv_rs_modeset_file *f,
 			       const struct nv_rs_kms_ioctl_params *p)
 {
@@ -13579,16 +13691,16 @@ static long nv_rs_modeset_flip(struct nv_rs_modeset_file *f,
 	const u32 abi = READ_ONCE(f->abi);
 	struct nv_rs_kms_device_slot *dev;
 	bool authorized = false;
-	int rc;
+	int entry_size, rc;
 
 	if (!p->address || p->size < sizeof(req))
 		return -EINVAL;
 	if (copy_from_user(&req, (const void __user *)(uintptr_t)p->address, sizeof(req)))
 		return -EFAULT;
-	rc = nv_rs_nvkms_validate_flip(p->address, p->size, abi != NV_RS_KMS_CLIENT_580,
-				       req.device_handle, req.p_flip_head, req.num_flip_heads);
-	if (rc)
-		return rc;
+	entry_size = nv_rs_nvkms_validate_flip(p->address, p->size, abi, req.device_handle, req.p_flip_head,
+					       req.num_flip_heads);
+	if (entry_size < 0)
+		return entry_size;
 
 	mutex_lock(&nv_rs_modeset_owner_lock);
 	mutex_lock(&f->lock);
@@ -13612,23 +13724,20 @@ static long nv_rs_modeset_flip(struct nv_rs_modeset_file *f,
 	{
 		struct nv_rs_kms_device *kms_dev = NULL;
 		u32 num_heads = 0;
-		/* NvKmsFlipRequestOneHead: sd, head; 620 dropped sd */
-		u32 fh_hdr[2] = { 0, 0 };
+		u32 flip_heads;
 
 		/* Read before the KMS reference: the GPU's removal waits for every one of them, and
 		 * a user page that faults or never resolves must not hold it. */
-		if (copy_from_user(fh_hdr, (const void __user *)(uintptr_t)req.p_flip_head,
-				   sizeof(fh_hdr)))
-			return -EFAULT;
-		if (abi == NV_RS_KMS_CLIENT_620) {
-			fh_hdr[1] = fh_hdr[0];
-			fh_hdr[0] = 0;
-		}
+		rc = nv_rs_modeset_read_flip_heads(req.p_flip_head, req.num_flip_heads, entry_size,
+						   abi != NV_RS_KMS_CLIENT_620, &flip_heads);
+		if (rc)
+			return rc;
 		if (!nv_rs_modeset_get_device_info(f, req.device_handle, NULL, NULL, &num_heads,
 						   &kms_dev) ||
-		    !kms_dev)
+		    !kms_dev) {
 			return -ENODEV;
-		if (fh_hdr[0] != 0 || fh_hdr[1] >= num_heads) {
+		}
+		if (!flip_heads || flip_heads >> num_heads) {
 			kms_close_device(kms_dev);
 			return -EINVAL;
 		}
@@ -13715,6 +13824,7 @@ static long nv_rs_modeset_set_dpy_attribute(struct nv_rs_modeset_file *f,
 		struct nv_rs_kms_device *kms_dev = NULL;
 		struct nv_rs_kms_device_slot *dev_slot;
 		bool authorized = false;
+		s64 old_value = 0;
 
 		mutex_lock(&nv_rs_modeset_owner_lock);
 		mutex_lock(&f->lock);
@@ -13743,15 +13853,21 @@ static long nv_rs_modeset_set_dpy_attribute(struct nv_rs_modeset_file *f,
 		if (kms_dev->dp_dpy_mask & req.dpy_id)
 			rc = -EOPNOTSUPP;
 		else
+			rc = nv_rs_nvkms_dpy_attr_get(rm_dev_id, req.dpy_id, 29u, &old_value);
+		/* Recorded first: with no room left for the value, the monitor's power must not change. Putting the
+		 * old value back cannot fail: its entry exists by then, or it is the default and frees the new one. */
+		if (!rc)
+			rc = nv_rs_nvkms_dpy_attr_set(rm_dev_id, req.dpy_id, 29u, req.value);
+		if (!rc) {
 			rc = kms_set_monitor_power_gsp(kms_dev, req.dpy_id, req.value == 0);
+			if (rc)
+				(void)nv_rs_nvkms_dpy_attr_set(rm_dev_id, req.dpy_id, 29u, old_value);
+		}
 		mutex_unlock(&kms_dev->commit_lock);
 		mutex_unlock(&f->lock);
-		if (rc) {
-			mutex_unlock(&nv_rs_modeset_owner_lock);
-			return rc;
-		}
-		(void)nv_rs_nvkms_dpy_attr_set(rm_dev_id, req.dpy_id, 29u, req.value);
 		mutex_unlock(&nv_rs_modeset_owner_lock);
+		if (rc)
+			return rc;
 		if (copy_to_user((u8 __user *)(uintptr_t)p->address + 24u, &zero, sizeof(zero)))
 			return -EFAULT;
 		return 0;
@@ -14938,7 +15054,7 @@ static long nv_rs_modeset_ioctl(struct file *file, unsigned int cmd,
 	case NV_RS_KMS_CMD_FLIP:
 		return nv_rs_modeset_flip(f, &p);
 	case NV_RS_KMS_CMD_DECLARE_DYNAMIC_DPY_INTEREST:
-		return nv_rs_modeset_declare_dynamic_dpy_interest(f, &p);
+		return nv_rs_modeset_declare_dynamic_dpy_interest(&p);
 	case NV_RS_KMS_CMD_REGISTER_SURFACE:
 		return nv_rs_modeset_register_surface(f, &p);
 	case NV_RS_KMS_CMD_UNREGISTER_SURFACE:
