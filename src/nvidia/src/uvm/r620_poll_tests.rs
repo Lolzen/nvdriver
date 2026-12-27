@@ -5,7 +5,7 @@ const MS: u64 = 1_000_000;
 const US: u64 = 1_000;
 
 #[test]
-fn fetched_runs_again_at_once() {
+fn progress_runs_again_at_once() {
     assert_eq!(next_poll(None, 5 * MS, true), NextPoll::Now);
     assert_eq!(next_poll(Some(0), 500 * MS, true), NextPoll::Now);
 }
@@ -33,8 +33,8 @@ fn empty_inside_window_is_short_and_after_it_a_jiffy() {
 }
 
 #[test]
-fn encode_round_trips_and_keeps_old_answers() {
-    // the answers of the poller before the adaptive interval: 0 idle (a jiffy), 1 fetched (at once)
+fn encode_round_trips() {
+    // uvm_node.c: 0 a jiffy, 1 at once, the flag and the microseconds a short sleep
     assert_eq!(NextPoll::Jiffy.encode(), 0);
     assert_eq!(NextPoll::Now.encode(), 1);
     assert_eq!(NextPoll::Short(20).encode(), 0x8000_0014);
