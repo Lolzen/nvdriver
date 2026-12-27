@@ -5,6 +5,7 @@
 //! the report is diagnostic, not a hardware compatibility or admission decision.
 use super::kchan::DeviceInfoEngine;
 use crate::le::get;
+use crate::uvm::r620_nonreplay::ENGINE_DATA_CHRAM_PRI_BASE;
 
 #[derive(Clone, Copy)]
 pub struct PageLayout {
@@ -97,6 +98,23 @@ pub fn apply_runlist_page(
     summary
 }
 
+/// BAR0 offset of the channel RAM of GR0's runlist (`ENGINE_INFO_TYPE_CHRAM_PRI_BASE`), when one of the first
+/// `consumed` entries of the page is GR0. `engineData` begins the entry, and the index is the same in 580, 615, 620 and
+/// 621.
+pub fn gr0_chram_base(bytes: &[u8], layout: PageLayout, consumed: u32) -> Option<u32> {
+    const GR0: u32 = 1; // RM_ENGINE_TYPE_GR0
+    (0..consumed as usize).find_map(|i| {
+        let entry = layout
+            .stride
+            .checked_mul(i)?
+            .checked_add(layout.entries_offset)?;
+        if get::u32(bytes, entry.checked_add(layout.engine_offset)?)? != GR0 {
+            return None;
+        }
+        get::u32(bytes, entry.checked_add(4 * ENGINE_DATA_CHRAM_PRI_BASE)?)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +141,28 @@ mod tests {
             &mut [],
             &mut 0,
         )
+    }
+
+    #[test]
+    fn the_channel_ram_of_gr0_is_found_in_every_release() {
+        // entry sizes of 580, 615 and 620.85/621
+        for stride in [100, 104, 108] {
+            let layout = PageLayout {
+                stride,
+                entries_offset: 12,
+                engine_offset: 8,
+                runlist_offset: 12,
+            };
+            let mut bytes = vec![0; 12 + 3 * stride];
+            for (i, engine, chram) in [(0, 9, 0x111_0000), (1, 1, 0x222_0000), (2, 10, 0x333_0000)]
+            {
+                fw::wr32(&mut bytes, 12 + i * stride + 8, engine).unwrap();
+                fw::wr32(&mut bytes, 12 + i * stride + 56, chram).unwrap();
+            }
+            assert_eq!(gr0_chram_base(&bytes, layout, 3), Some(0x222_0000));
+            assert_eq!(gr0_chram_base(&bytes, layout, 1), None);
+            assert_eq!(gr0_chram_base(&bytes[..12 + stride + 56], layout, 3), None);
+        }
     }
 
     #[test]
