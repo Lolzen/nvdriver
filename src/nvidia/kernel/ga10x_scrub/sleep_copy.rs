@@ -2,6 +2,7 @@
 use super::*;
 use crate::kernel_vec::AutoKernelVec;
 use core::ffi::c_void;
+use nv_rs_core::rmapi::backing_set::{self, BackingSet};
 use nv_rs_core::rmapi::memory::Extent;
 use nv_rs_core::rmapi::page_set::{self, PAGE};
 
@@ -142,28 +143,38 @@ struct UsedPages {
     heap: Extent,
     /// [`page_set`], allocated whole ahead of the save.
     pages: AutoKernelVec<u64>,
+    /// For a [`BackingSet`], allocated with it.
+    seen: AutoKernelVec<backing_set::Entry>,
 }
 
 impl UsedPages {
-    /// None used yet. `None` without the memory.
+    /// None used yet. `None` without the memory. The caller holds the RM API node's lock.
     #[cfg(not(test))]
     fn new(heap: Extent) -> Option<Self> {
         let words = usize::try_from(page_set::words(heap.last - heap.base + 1)).ok()?;
         let mut pages = AutoKernelVec::new();
         // SAFETY: a zeroed `u64` is valid and needs no drop.
         let zeroed = unsafe { pages.0.reallocate_zeroed_with(words, |_, _| Some(words)) };
-        zeroed.then_some(Self { heap, pages })
+        // the programs' next `MORE_BYTES` are one backing a page at most
+        // SAFETY: the caller's lock; nothing here refers to the node.
+        let backings = unsafe { crate::rmapi_node::ga10x_used_video_backings() } + (MORE_BYTES / PAGE) as usize;
+        let entries = backing_set::entries(backings)?;
+        let mut seen = AutoKernelVec::new();
+        // SAFETY: as for `pages`.
+        let zeroed = zeroed && unsafe { seen.0.reallocate_zeroed_with(entries, |_, _| Some(entries)) };
+        zeroed.then_some(Self { heap, pages, seen })
     }
 
-    /// Finds the pages that are in use now, without an allocation, and returns their bytes. The caller holds the RM API
-    /// node's lock.
+    /// Finds the pages that are in use now, without an allocation, and returns their bytes. `None` when the programs
+    /// made more allocations than [`Self::new`] left room for. The caller holds the RM API node's lock.
     fn fill(&mut self, gpu_id: u32) -> Option<u64> {
         let Extent { base, last } = self.heap;
         let set = self.pages.0.as_mut_slice();
         page_set::clear(set);
         // SAFETY: the caller's lock; nothing here refers to the node.
         let found = unsafe {
-            crate::rmapi_node::ga10x_visit_used_video(gpu_id, &mut |used| {
+            let mut seen = BackingSet::new(self.seen.0.as_mut_slice());
+            crate::rmapi_node::ga10x_visit_used_video(gpu_id, &mut seen, &mut |used| {
                 let (first, end) = (used.base.max(base), used.last.min(last));
                 first > end || page_set::insert(set, (first - base) / PAGE, (end - base) / PAGE)
             })
@@ -271,7 +282,7 @@ pub(crate) fn outgrown(gpu_id: u32) -> bool {
     let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
     // SAFETY: the lock is held.
     match unsafe { &mut *RESERVED.0.get() } {
-        Some((id, saved)) if *id == gpu_id => saved.used.fill(gpu_id).is_some_and(|bytes| bytes > saved.client.bytes),
+        Some((id, saved)) if *id == gpu_id => saved.used.fill(gpu_id).is_none_or(|bytes| bytes > saved.client.bytes),
         _ => false,
     }
 }

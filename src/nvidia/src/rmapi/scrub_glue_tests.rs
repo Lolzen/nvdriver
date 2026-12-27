@@ -3,6 +3,7 @@
 extern crate std;
 use std::vec::Vec;
 
+use super::backing_set::{self, BackingSet};
 use super::channel::{
     self, ContextBuffer, Engine, GrObject, Instance, KernelIds, Phase, RamfcPolicy,
     CONTEXT_BUFFERS, RUNQUEUES,
@@ -1781,12 +1782,23 @@ const SLEEP_HEAP: VideoRegion = VideoRegion {
     last: 0x8f_ffff,
 };
 
+/// `Table::visit_used_video` with room for every backing.
+fn visit_used(
+    table: &memory::Table,
+    gpu: u32,
+    visit: &mut dyn FnMut(memory::Extent) -> bool,
+) -> bool {
+    let entries = backing_set::entries(table.used_video_backings()).unwrap();
+    let mut seen = std::vec![[0; 3]; entries];
+    table.visit_used_video(gpu, &mut BackingSet::new(&mut seen), visit)
+}
+
 /// Its used runs, as a system sleep saves them.
 fn used_runs(table: &memory::Table) -> Vec<(u64, u64)> {
     let VideoRegion { base, last } = SLEEP_HEAP;
     let mut set = std::vec![0u64; page_set::words(last - base + 1) as usize];
     let page = |at: u64| (at - base) / page_set::PAGE;
-    assert!(table.visit_used_video(7, &mut |used| page_set::insert(
+    assert!(visit_used(table, 7, &mut |used| page_set::insert(
         &mut set,
         page(used.base),
         page(used.last)
@@ -1853,25 +1865,25 @@ fn a_sleep_saves_the_used_runs_only() {
     used(&mut full, 1, 7, 0x10_0000, 0x80_0000);
     assert_eq!(used_runs(&full), [(0x10_0000, 0x8f_ffff)]);
     let mut calls = 0;
-    assert!(!table.visit_used_video(7, &mut |_| {
+    assert!(!visit_used(&table, 7, &mut |_| {
         calls += 1;
         false
     }));
     assert_eq!(calls, 1, "memory that is not taken ends the walk");
 }
 
-/// Memory that many objects, exports and CPU maps share is visited once, also without the indexes of it, which stay off
-/// when there was no memory for them once: a sleep does not take longer for each of them.
+/// Memory that many objects, exports and CPU maps share is visited once: a sleep does not take longer for each of them.
 #[test]
 fn a_sleep_visits_shared_memory_once() {
+    let mut table = memory::Table::new();
     let visits = |table: &memory::Table| {
-        let mut seen = Vec::new();
-        assert!(table.visit_used_video(7, &mut |used| {
-            seen.push(used.base);
+        let mut found = Vec::new();
+        assert!(visit_used(table, 7, &mut |used| {
+            found.push(used.base);
             true
         }));
-        seen.sort_unstable();
-        seen
+        found.sort_unstable();
+        found
     };
     let backing = |offset| memory::Backing::Video {
         offset,
@@ -1880,46 +1892,39 @@ fn a_sleep_visits_shared_memory_once() {
         pte_kind: 0,
         scatter_id: 0,
     };
-    for indexed in [true, false] {
-        let mut table = memory::Table::new();
-        if !indexed {
-            super::slab::fail::set(Some("Vec<u32>"));
+    for handle in 1..=100 {
+        use_video(&mut table, handle, 7, 0x40_0000, PAGE_64K);
+        use_video(&mut table, 100 + handle, 7, 0x51_0000, PAGE_64K);
+        // the same place on another GPU
+        use_video(&mut table, 200 + handle, 8, 0x40_0000, PAGE_64K);
+    }
+    assert_eq!(visits(&table), [0x40_0000, 0x51_0000]);
+    // exports of memory that objects hold, and of memory whose objects are gone
+    for _ in 0..10 {
+        assert!(table.pin_export(7, backing(0x40_0000)));
+        assert!(table.pin_export(7, backing(0x60_0000)));
+    }
+    assert_eq!(visits(&table), [0x40_0000, 0x51_0000, 0x60_0000]);
+    // CPU maps of both, and of memory that only they hold
+    for owner in 1..=10 {
+        for (gpu, offset) in [
+            (8, 0x20_0000),
+            (7, 0x40_0000),
+            (7, 0x60_0000),
+            (7, 0x70_0000),
+            (7, 0x80_0000),
+        ] {
+            let slot = table.reserve_cpu_map_pin().unwrap();
+            table.commit_cpu_map_pin(slot, owner, gpu, backing(offset));
         }
-        for handle in 1..=100 {
-            use_video(&mut table, handle, 7, 0x40_0000, PAGE_64K);
-            use_video(&mut table, 100 + handle, 7, 0x51_0000, PAGE_64K);
-            // the same place on another GPU
-            use_video(&mut table, 200 + handle, 8, 0x40_0000, PAGE_64K);
-        }
-        assert_eq!(visits(&table), [0x40_0000, 0x51_0000]);
-        // exports of memory that objects hold, and of memory whose objects are gone
-        for _ in 0..10 {
-            assert!(table.pin_export(7, backing(0x40_0000)));
-            assert!(table.pin_export(7, backing(0x60_0000)));
-        }
-        assert_eq!(visits(&table), [0x40_0000, 0x51_0000, 0x60_0000]);
-        // CPU maps of both, and of memory that only they hold
-        for owner in 1..=10 {
-            for (gpu, offset) in [
-                (8, 0x70_0000),
-                (7, 0x40_0000),
-                (7, 0x60_0000),
-                (7, 0x70_0000),
-                (7, 0x80_0000),
-            ] {
-                let slot = table.reserve_cpu_map_pin().unwrap();
-                table.commit_cpu_map_pin(slot, owner, gpu, backing(offset));
-            }
-        }
-        super::slab::fail::set(None);
-        assert_eq!(table.backing_indexes_active(), (indexed, indexed));
-        assert_eq!(
-            visits(&table),
-            [0x40_0000, 0x51_0000, 0x60_0000, 0x70_0000, 0x80_0000]
-        );
-        // when one map ends, the others still hold the memory
-        table.release_cpu_map_pins(1);
-        assert_eq!(visits(&table).len(), 5);
+    }
+    let all = [0x40_0000, 0x51_0000, 0x60_0000, 0x70_0000, 0x80_0000];
+    assert_eq!(visits(&table), all);
+    // room for one backing less than there are ends the walk
+    for (room, done) in [(all.len(), true), (all.len() - 1, false)] {
+        let mut seen = std::vec![[0; 3]; backing_set::entries(room).unwrap()];
+        let mut seen = BackingSet::new(&mut seen);
+        assert_eq!(table.visit_used_video(7, &mut seen, &mut |_| true), done);
     }
 }
 

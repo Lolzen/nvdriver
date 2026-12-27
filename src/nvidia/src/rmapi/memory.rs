@@ -29,6 +29,7 @@
 //! or depth attributes.
 use super::mem_mapper::ObjectIdentities;
 use crate::gpu::gv100_ce_scrub::scrub_seq_reached;
+use crate::rmapi::backing_set::BackingSet;
 use crate::rmapi::channel::Engine;
 use crate::rmapi::slab::{DefaultAlloc, DynVec, HandleIndex, RmAlloc, Slab};
 use crate::rmapi::status;
@@ -4505,7 +4506,20 @@ impl<A: RmAlloc> Table<A> {
         let Some((k0, k1)) = backing_index_key(gpu, backing) else {
             return;
         };
-        if let Some(idx) = self.first_export_pin_on(gpu, backing) {
+        if self.export_pins_live == 0 {
+            return;
+        }
+        let found_idx = if self.export_pin_index.is_active() {
+            self.export_pin_index.find(k0, k1, |idx| {
+                self.export_pins[idx]
+                    .is_some_and(|(g, b)| backing_shares_resource(g, b, gpu, backing))
+            })
+        } else {
+            self.export_pins
+                .iter()
+                .position(|s| s.is_some_and(|(g, b)| backing_shares_resource(g, b, gpu, backing)))
+        };
+        if let Some(idx) = found_idx {
             if let Some((pin_gpu, pin_backing)) = self.export_pins.clear_slot(idx) {
                 self.export_pin_index.remove(k0, k1, idx);
                 self.export_pins_live = self.export_pins_live.saturating_sub(1);
@@ -4799,65 +4813,61 @@ impl<A: RmAlloc> Table<A> {
         Ok(shared_scatter)
     }
 
+    /// The most backings that [`Self::visit_used_video`] can find now.
+    pub fn used_video_backings(&self) -> usize {
+        self.objects.len() + self.export_pins.len() + self.cpu_map_pins.len()
+    }
+
     /// Passes the used video memory of `gpu` to `visit`: what [`Self::collect_video_extents`] finds, and the pinned
     /// spans, whose frames a BAR1 translation still reaches. In no order, and it can overlap, but the memory that
-    /// objects share comes once. It allocates nothing and leaves the cache alone, for a system sleep that must not
-    /// fail once the programs are frozen. False when `visit` returned false or a scatter chain is broken.
+    /// objects, export pins and CPU map pins share comes once: `seen`, empty, is for that. It allocates nothing and
+    /// leaves the cache alone, for a system sleep that must not fail once the programs are frozen. False when `visit`
+    /// returned false, `seen` has too little room or a scatter chain is broken.
     #[inline(never)]
-    pub fn visit_used_video(&self, gpu: u32, visit: &mut dyn FnMut(Extent) -> bool) -> bool {
+    pub fn visit_used_video(
+        &self,
+        gpu: u32,
+        seen: &mut BackingSet<'_>,
+        visit: &mut dyn FnMut(Extent) -> bool,
+    ) -> bool {
         for &(rgpu, base) in self.retired_pages.as_slice() {
             let last = base.saturating_add(0xfff);
             if rgpu == gpu && !visit(Extent { base, last }) {
                 return false;
             }
         }
-        let mut take = |backing: Backing| match backing {
-            Backing::Video {
+        let objects = self.objects.iter().flatten().map(|o| (o.gpu, o.backing));
+        let exports = self.export_pins.iter().flatten().copied();
+        let maps = self.cpu_map_pins.iter().flatten();
+        for (owner, backing) in objects
+            .chain(exports)
+            .chain(maps.map(|&(_, pin_gpu, backing)| (pin_gpu, backing)))
+        {
+            let Backing::Video {
                 offset,
-                bytes,
+                bytes: bytes @ 1..,
                 scatter_id,
                 ..
-            } => self
-                .visit_video_extents(offset, bytes, scatter_id, |extent| {
-                    if visit(extent) {
-                        Ok(())
-                    } else {
-                        Err(status::INVALID_STATE)
-                    }
-                })
-                .is_ok(),
-            _ => true,
-        };
-        for (slot, object) in self.objects.iter().enumerate() {
-            if let Some(object) = object.filter(|o| o.gpu == gpu)
-                && self
-                    .first_object_on(gpu, object.backing)
-                    .is_none_or(|first| first == slot)
-                && !take(object.backing)
-            {
-                return false;
+            } = backing
+            else {
+                continue;
+            };
+            if owner != gpu {
+                continue;
             }
-        }
-        for (slot, pin) in self.export_pins.iter().enumerate() {
-            if let Some((_, backing)) = pin.filter(|&(owner, _)| owner == gpu)
-                && self.first_object_on(gpu, backing).is_none()
-                && self
-                    .first_export_pin_on(gpu, backing)
-                    .is_none_or(|first| first == slot)
-                && !take(backing)
-            {
-                return false;
+            match seen.insert(offset, bytes, scatter_id) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => return false,
             }
-        }
-        for (slot, pin) in self.cpu_map_pins.iter().enumerate() {
-            if let Some((_, _, backing)) = pin.filter(|&(_, owner, _)| owner == gpu)
-                && self.first_object_on(gpu, backing).is_none()
-                && self.first_export_pin_on(gpu, backing).is_none()
-                && self
-                    .first_cpu_map_pin_on(gpu, backing)
-                    .is_none_or(|first| first == slot)
-                && !take(backing)
-            {
+            let visited = self.visit_video_extents(offset, bytes, scatter_id, |extent| {
+                if visit(extent) {
+                    Ok(())
+                } else {
+                    Err(status::INVALID_STATE)
+                }
+            });
+            if visited.is_err() {
                 return false;
             }
         }
@@ -4866,44 +4876,6 @@ impl<A: RmAlloc> Table<A> {
             .flatten()
             .filter(|span| span.gpu == gpu && span.pinned)
             .all(|span| visit(span.extent()))
-    }
-
-    /// The slot of one object on the memory of `backing`, the same one for every object on it. Without the index the
-    /// objects are scanned.
-    fn first_object_on(&self, gpu: u32, backing: Backing) -> Option<usize> {
-        if self.backing_objects_live == 0 {
-            return None;
-        }
-        self.object_on(&self.backing_index, gpu, backing, usize::MAX)
-    }
-
-    /// As [`Self::first_object_on`], for the export pins.
-    fn first_export_pin_on(&self, gpu: u32, backing: Backing) -> Option<usize> {
-        let (k0, k1) = backing_index_key(gpu, backing).filter(|_| self.export_pins_live > 0)?;
-        let holds = |slot: usize| {
-            self.export_pins[slot].is_some_and(|(g, b)| backing_shares_resource(g, b, gpu, backing))
-        };
-        if self.export_pin_index.is_active() {
-            self.export_pin_index.find(k0, k1, holds)
-        } else {
-            (0..self.export_pins.len()).find(|&slot| holds(slot))
-        }
-    }
-
-    /// As [`Self::first_object_on`], for the CPU map pins, which have no index.
-    fn first_cpu_map_pin_on(&self, gpu: u32, backing: Backing) -> Option<usize> {
-        self.cpu_map_pins.iter().position(|pin| {
-            pin.is_some_and(|(_, g, b)| backing_shares_resource(g, b, gpu, backing))
-        })
-    }
-
-    /// Whether the indexes of the objects' and the export pins' memory are in use.
-    #[cfg(test)]
-    pub fn backing_indexes_active(&self) -> (bool, bool) {
-        (
-            self.backing_index.is_active(),
-            self.export_pin_index.is_active(),
-        )
     }
 
     /// Ensures `self.video_cache[..self.video_cache_len]` holds the exact sorted, disjoint,
@@ -8596,29 +8568,58 @@ impl<A: RmAlloc> Table<A> {
     /// the same OS system-page token, pinned user range or GPU VRAM region, preventing UAF
     /// when an original handle is freed before its `NV_ESC_RM_DUP_OBJECT` / FD-imported alias.
     pub fn has_backing_ref(&self, gpu: u32, backing: Backing) -> bool {
-        self.first_object_on(gpu, backing).is_some()
-            || self.first_export_pin_on(gpu, backing).is_some()
-            || self.first_cpu_map_pin_on(gpu, backing).is_some()
+        let Some((k0, k1)) = backing_index_key(gpu, backing) else {
+            return false;
+        };
+        if self.backing_objects_live > 0
+            && self.object_holds(&self.backing_index, gpu, backing, usize::MAX)
+        {
+            return true;
+        }
+        if self.export_pins_live > 0 {
+            let hit = if self.export_pin_index.is_active() {
+                self.export_pin_index
+                    .find(k0, k1, |slot| {
+                        self.export_pins[slot]
+                            .is_some_and(|(g, b)| backing_shares_resource(g, b, gpu, backing))
+                    })
+                    .is_some()
+            } else {
+                self.export_pins
+                    .iter()
+                    .flatten()
+                    .any(|&(g, b)| backing_shares_resource(g, b, gpu, backing))
+            };
+            if hit {
+                return true;
+            }
+        }
+        self.cpu_map_pins
+            .iter()
+            .flatten()
+            .any(|&(_, g, b)| backing_shares_resource(g, b, gpu, backing))
     }
-    /// The slot of an object, in another slot than `skip`, that holds the memory of `backing` on `gpu`. `index` is
+    /// Whether an object in another slot than `skip` holds the memory of `backing` on `gpu`. `index` is
     /// `backing_index` or a substitute for it; the objects are scanned when it is not active.
-    fn object_on(
+    fn object_holds(
         &self,
         index: &HandleIndex<A>,
         gpu: u32,
         backing: Backing,
         skip: usize,
-    ) -> Option<usize> {
-        let (k0, k1) = backing_index_key(gpu, backing)?;
+    ) -> bool {
+        let Some((k0, k1)) = backing_index_key(gpu, backing) else {
+            return false;
+        };
         let holds = |slot: usize| {
             slot != skip
                 && self.objects[slot]
                     .is_some_and(|obj| backing_shares_resource(obj.gpu, obj.backing, gpu, backing))
         };
         if index.is_active() {
-            index.find(k0, k1, holds)
+            index.find(k0, k1, holds).is_some()
         } else {
-            (0..self.objects.len()).find(|&slot| holds(slot))
+            (0..self.objects.len()).any(holds)
         }
     }
     /// Returns `Some((other.client, other.handle))` for another live (non-orphan) memory handle
@@ -8978,7 +8979,7 @@ impl<A: RmAlloc> Table<A> {
                 *known = (object.client, pid_of(object.client));
             }
             let share = || {
-                if self.object_on(index, gpu, object.backing, slot).is_none() {
+                if !self.object_holds(index, gpu, object.backing, slot) {
                     VideoShare::Private
                 } else if object.duped {
                     VideoShare::Duped
