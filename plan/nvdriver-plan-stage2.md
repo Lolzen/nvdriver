@@ -84,9 +84,9 @@ flowchart TD
 | #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | Head 78f041fd, Gate grün. Der letzte Befund (6519434761, zwei Lesezugriffe auf den Service-Zustand) ist behoben und beantwortet; CodeRabbit hatte den Stand davor approved. Offen: neue Prüfung durch CodeRabbit und randomchaos7800-hub, Änderungswunsch von JoshyDo |
 | #3150 | `pr/uvm-fault-take-owed`: #2714 BB2–BB4, beim Take durch Stock bleibt nichts geschuldet | CodeRabbit APPROVED (6518022870). Hardware-Hold von JoshyDo (Beleg E14) |
 | #3151 | `pr/rc-notifier-wait`: SD-32 geschlossen, RC-Notifier und Kernel-Zugriffe auf Client-Speicher warten ein überlappendes DMA-Unmap ab | CodeRabbit APPROVED (6516621013). Hardware-Hold von JoshyDo |
-| #3536 | `pr/nvkms-client-615`: Stage 2, nvkms für 615- und 621-Clients, Display-Events für jedes Release | Head 30865bd0, Gate grün. CodeRabbits Befunde (6519448652: FLIP prüft jeden Head, Events wie Stock, SD-3536; 6519558468: DPMS-Tabelle) sind behoben, kein Thread offen, neue Prüfung steht aus |
-| #3537 | `pr/drm-prime-after-removal`: #2020-10, PRIME-Export von Systemspeicher nach dem GPU-Removal | Head e40a440f, Gate grün. CodeRabbits Befunde (6519443680, 6519519480: gemeinsames Kernel-Mapping, Test) sind behoben; die Freigabe wartet auf das Auflösen des erledigten Threads 5064680607 |
-| #3538 | `pr/tsg-internal-flags-615`: `internalFlags` der Kanalgruppe auch unter 615 löschen | Head 00e46ac7, Gate grün. CodeRabbit APPROVED (6519442731), keine Befunde |
+| #3536 | `pr/nvkms-client-615`: 615- und 621-Clients in `nvidia_rs_modeset` | Head e2e1fb73. CodeRabbit CHANGES_REQUESTED (6519987047, ein kleiner Testbefund zur vollen DPMS-Tabelle); Fix 537e500a im Gate |
+| #3537 | `pr/drm-prime-after-removal`: #2020-10, PRIME-Export von Systemspeicher nach dem GPU-Removal | Head 762af302, CodeRabbit APPROVED (6519984571). randomchaos7800-hub (6519869320) ist umgesetzt, das Re-Review fehlt. Removal-Test auf der 4090 bestanden (`nvt29`) |
+| #3538 | `pr/tsg-internal-flags-615`: `internalFlags` der Kanalgruppe auch unter 615 löschen | Head ef0911e9, CodeRabbit APPROVED (6519978183). randomchaos7800-hub (6519710571) ist umgesetzt, das Re-Review fehlt |
 | (PR nach #2975) | `pr/uvm-hmm-deferred-fairness`: Follow-up mit den Punkten aus 2.3 | fertig, mit den Fixes aus #2975 gemergt, Gate grün (b103a583); dazu 062ea506, nur Doku (Hinweis aus CodeRabbits Review 6519230908 zu #2975) |
 | (PR nach #2978) | `pr/uvm-hmm-policy`: H4f-3a, Policy-Ioctls auf pageable Speicher (Abschnitt 3) | fertig, Gate grün (bf28a2db) |
 | (PR danach) | `pr/uvm-hmm-residency`: H4f-3b, Residenz eines GPU-Faults nach der Policy | baut auf 3a auf, Gate grün (c4c9f4dc) |
@@ -252,7 +252,7 @@ Alle Läufe auf einem **reinen master-Build**, jeweils mit Stock 615 als Verglei
 | E9 | Ende Phase 2 | **Spur A2**: Spiele-Benchmarks (Vulkan/Proton) | 615-5 | `ada_gaming_bench.py` |
 | E10 | nach E2 und E16, Code ist in `staging` | Stage 2 mit dem 615-Profil: Login, Moduswechsel, DPMS, Hotplug, vblank, Video, Entladen, danach zurück auf Stage 1 | Stage 2 unter 615, erster Lauf | `install_desktop_boot.sh`, `nvt29`, nvsuite Stage 2 |
 | E15 | vor dem Merge von H4f-3b (3b ist nur offline aus OGKM abgeleitet) | Stock 615: `cudaMemAdvise` (`SetPreferredLocation`, `SetAccessedBy`, `SetReadMostly`) auf `malloc`-Speicher, mit und ohne folgendes Prefetch: UVM-Ioctl-Folge und Status ([O], nur Userspace-Capture) | H4f-3 | `tools/ioctl_capture/capture_stock.sh` |
-| E16 | **jetzt** (in `staging`) | 615 auf der 4090: `nvidia_rs` mit `gsp_sleep_selftest=1` laden, danach nvidia-smi und ein kurzer CUDA-Test | S3 (Abschnitt 9.4) | dmesg: `sleep self-test: PASSED if 1, 0` mit 1 und 0 |
+| E16 ✓ | erledigt am 27.12. | 615 auf der 4090: `nvidia_rs` mit `gsp_sleep_selftest=1` laden, danach nvidia-smi und ein kurzer CUDA-Test | S3 (Abschnitt 9.4) | dmesg: `sleep self-test: PASSED if 1, 0` mit 1 und 0 |
 | E11 | zurückgestellt | cuda-gdb mit ioctl-Capture | Debugger-Recht | braucht CUDA-Toolkit |
 | E12 | **jetzt** (#2536, #2593, #2699 gemergt) | Live-Reload Stage 1 (Paar-Prüfung, Abbruch zwischen den Kopien, Rollback) | #2020-1/-3/-5/-6/-9 | `tools/reload_stage1.sh` |
 | E13 | **jetzt** (#2708, #2713, #2974 gemergt); nach #2975 nochmal mit `uvm_r620_faults=3` | R620-Faults unter Last: CUDA mit Managed Memory und HMM, dazu Desktop; danach GPU entladen. Im Log: kein `push timed out` (SD-173), kein `REGISTER … not answered` (SD-174). Mit 2c: pageable Faults auch während UVM-Ioctls bedient | Fault-Service ohne RM-API-Lock | nvdiag 12, `gsp_route_trace=1` |
@@ -360,8 +360,8 @@ die Arbeit weiter, bis die offenen PRs (Abschnitt 2.2) gemergt sind. Der Branch 
 
 ### 9.1 Inhalt
 
-Basis: upstream/master dcbbc22d (27.12.2026). `staging` steht auf 1a9a3a41; Build-Gate, Kernel-Unit-Tests und QEMU-Gäste
-waren dafür grün. Alle Branches unten liegen auf `origin`. Direkt auf `staging` liegt 0405482e: `reload_stage1.sh`
+Basis: upstream/master 99921f3e (27.12.2026). `staging` steht auf 92a255a2, alle drei Gates grün. Der Stand der Tabelle
+(e6f44619) liegt auf `review/staging` und wird nach den Gates vorgespult. Auf der Karte gemessen ist 1a9a3a41. Alle Branches unten liegen auf `origin`. Direkt auf `staging` liegt 0405482e: `reload_stage1.sh`
 nimmt `uvm_r620_faults=3` und `uvm_hmm_migration` an (gehört später zum HMM-Follow-up).
 
 | Reihenfolge | PR | Branch | Stand in `staging` | Inhalt |
@@ -376,11 +376,11 @@ nimmt `uvm_r620_faults=3` und `uvm_hmm_migration` an (gehört später zum HMM-Fo
 | 5 | noch keiner | `pr/uvm-hmm-preferred-unmap` | f5229f12 | H4f-3c-1 |
 | 5 | noch keiner | `pr/uvm-hmm-accessed-map` | f81ed672 | H4f-3c-2 (enthält 3a bis 3c-1) |
 | 6 | noch keiner (nach #2978) | `review/uvm-service-lost` | c7db633e | #2978 LL2 (SD-92) und #2994 |
-| 7 | #3538 | `pr/tsg-internal-flags-615` | 00e46ac7 | `internalFlags` der Kanalgruppe auch unter 615 löschen |
+| 7 | #3538 | `pr/tsg-internal-flags-615` | ef0911e9 | `internalFlags` der Kanalgruppe auch unter 615 löschen |
 | 8 | noch keiner | `review/gsp-sleep-gmc` | 74cc91b5 | GSP-RM 615 sichert sich auf GA10x und AD10x (Selbsttest) |
-| 9 | #3536 | `pr/nvkms-client-615` | d6bd1d37 (30865bd0 folgt mit dem nächsten Merge) | Stage 2: 615- und 621-Clients, Display-Events für jedes Release |
+| 9 | #3536 | `pr/nvkms-client-615` | 537e500a | Stage 2: 615- und 621-Clients, Display-Events für jedes Release |
 | 10 | noch keiner (nach #3536) | `pr/desktop-stage2-profiles` | a75fd5eb | Stage 2 in Installer und Reload für jedes Treiberprofil |
-| 11 | #3537 | `pr/drm-prime-after-removal` | e40a440f | #2020-10: PRIME-Export von Systemspeicher nach dem GPU-Removal |
+| 11 | #3537 | `pr/drm-prime-after-removal` | 762af302 | #2020-10: PRIME-Export von Systemspeicher nach dem GPU-Removal |
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase; wird getrennt geholt), `general/plan` (dieser Plan) und
 `pr/rc-busy-head-divergence` (durch #3151 überholt). Alle anderen `pr/*`-Branches sind schon in master.
@@ -454,8 +454,23 @@ Abschnitt 5.
 | 9 | GPU-Removal bei nativem DRM | fertig, in `staging`: nur #2020-10 war übrig (`drm-prime-after-removal`) |
 | 10 | Stage-2-Eintrag für Profile in `install_desktop_boot` und beim Reload | fertig, in `staging` (`desktop-stage2-profiles`), nur offline geprüft |
 
-Damit ist an Stage 2 offline nichts mehr offen. Als Nächstes braucht es die Karte: Kartenläufe **E16**
-(Sleep-Selbsttest) und **E10** (Stage 2 mit dem 615-Profil).
+Damit ist an Stage 2 offline nichts mehr offen. Als Nächstes braucht es die Karte: Kartenlauf **E10** (Stage 2 mit dem
+615-Profil). E16 (Sleep-Selbsttest) ist bestanden.
+
+**Kartenläufe vom 27.12. (4090, 615.71.09, `staging` 1a9a3a41):** Field-Report auf `review/field-report-ad102-615-2`.
+
+- Bestanden: Compute-Trial, Sleep-Selbsttest (E16: 1 und 0), nvsuite 25/25, `nvd18`/`19`/`23`, Kanalfehler (1162 ioctls
+  wie Stock), HMM ohne und mit Migration, Prefetch, Advise (590/582/600/592 ioctls wie Stock), DRM-Removal (`nvt29`).
+- `nvt29` zeigt nebenbei: Die nativen Module bringen alle drei Monitore auf 1920×1080 hoch (Link-Training fertig).
+- Damit frei: S3 für AD10x (`sleep_supported`) und E10.
+
+**Neue Punkte daraus:**
+
+| # | Punkt | Stand |
+|---|---|---|
+| 11 | HMM-Faults sind langsam: Der Worker (`nv_rs_uvm_fault_work_fn`) schläft nach jedem Durchgang einen Timer-Takt, gemessen 2,0 ms zwischen zwei Paketen. Der Migrationstest braucht 4,1 s, mit Migration 8,8 s, unter Stock 1,7 s. Das Intervall aus `uvm/r620_poll.rs` (schon in master, ungenutzt) ist dafür gedacht. Vorsicht: `FAILED_IDLE_PASSES` zählt Durchgänge; bei schnellen Durchgängen verfällt eine Ablehnung, bevor der Fault wiederkommt. Dabei auch die Log-Zeile je Paket drosseln (tausende Zeilen je Test) | offen, Follow-up nach #2975 |
+| 12 | S3 mit AD10x (`sleep_supported`) | offen, Vorbedingung E16 erfüllt |
+| 13 | `0x90e70113` (`BBX_GET_LAST_FLUSH_TIME`): nvidia_rs antwortet 0x55, Stock 615 auf AD102 0x56 | offen, erst REA |
 
 Zu 6, Ergebnis des Vergleichs (580.178.04, 615.71.09, 620.70.06):
 
