@@ -95,7 +95,8 @@ static void *vmap(struct page **pages, unsigned int count, unsigned long flags, 
     if (other) assert(!nv_rs_gem_vmap(&other->base, &meanwhile_map));
     return &mappings[mapped++];
 }
-static void vunmap(void *addr) { assert(addr); unmapped++; }
+static void *last_unmapped;
+static void vunmap(void *addr) { assert(addr); last_unmapped = addr; unmapped++; }
 '''
 CASES = r'''
 static void check(struct nv_rs_gem_object *gem, int pin, int table_error, int vmap) {
@@ -153,7 +154,7 @@ int main(void) {
     meanwhile = &two;
     assert(!nv_rs_gem_vmap(&one.base, &map));
     assert(map.vaddr == shared.kmap_addr && meanwhile_map.vaddr == shared.kmap_addr);
-    assert(mapped == 3 && unmapped == 1);
+    assert(mapped == 3 && unmapped == 1 && last_unmapped == &mappings[2]);
 }
 '''
 
