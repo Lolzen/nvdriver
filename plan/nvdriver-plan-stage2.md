@@ -361,7 +361,7 @@ die Arbeit weiter, bis die offenen PRs (Abschnitt 2.2) gemergt sind. Der Branch 
 
 ### 9.1 Inhalt
 
-Basis: upstream/master 47e7aeec (27.12.2026). `staging` steht auf ab35a3b9, alle drei Gates grün.
+Basis: upstream/master 4b7278a5 (27.12.2026). `staging` steht auf debd941e, alle drei Gates grün.
 Auf der Karte gemessen sind 1a9a3a41 (alles) und bd9125cc (Tempo der HMM-Faults). Alle Branches unten liegen auf `origin`. Direkt auf `staging` liegt 0405482e:
 `reload_stage1.sh` nimmt `uvm_r620_faults=3` und `uvm_hmm_migration` an (gehört später zum HMM-Follow-up).
 
@@ -381,7 +381,7 @@ Auf der Karte gemessen sind 1a9a3a41 (alles) und bd9125cc (Tempo der HMM-Faults)
 | 9 | #3536 | `pr/nvkms-client-615` | 537e500a | Stage 2: 615- und 621-Clients, Display-Events für jedes Release |
 | 10 | noch keiner (nach #3536) | `pr/desktop-stage2-profiles` | a75fd5eb | Stage 2 in Installer und Reload für jedes Treiberprofil |
 | 11 | #3537 | `pr/drm-prime-after-removal` | 762af302 | #2020-10: PRIME-Export von Systemspeicher nach dem GPU-Removal |
-| 12 | noch keiner | `review/s3-ad10x` | b9d0e200 | S3 für AD10x mit 615 (`sleep_save_vram=1`), baut auf 8 auf |
+| 12 | noch keiner | `s3-ad10x` (nur in `staging`) | b7aa0f55 | S3 für AD10x mit 615 (`sleep_save_vram`): CUDA, HMM, Desktop; nur belegter Speicher; baut auf 8 auf |
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase; wird getrennt geholt), `general/plan` (dieser Plan) und
 `pr/rc-busy-head-divergence` (durch #3151 überholt). Alle anderen `pr/*`-Branches sind schon in master.
@@ -420,7 +420,7 @@ Dieselben Konflikte kommen beim Merge der PRs in master wieder; `staging` ist da
 | 1 | #2978 LL2: nach einem Copy-Timeout allen Nutzern der GPU melden, dass ihr pageable Fault-Service Recovery braucht | fertig, in `staging` (SD-92) |
 | 2 | #2975 RR4 und RR6 gegen den heutigen Code prüfen | erledigt: RR4 verhält sich wie Stock, RR6 deckt der Anteil je VA-Space im Follow-up ab (SD-175) |
 | 3 | #2994: dieselbe Fehler-Identität nicht zweimal an RC geben | fertig, in `staging` |
-| 4 | Suspend/S3: abgleichen, was die fremde Sleep-Serie (#2263, #2647, #2663, #2735, #2747, #2766, #2822) schon löst; den Rest per REA/OGKM | Selbsttest für AD10x mit 615 fertig, in `staging`; echtes S3 ist umgesetzt (Punkt 12), es fehlt der Kartenlauf `nvts3` |
+| 4 | Suspend/S3: abgleichen, was die fremde Sleep-Serie (#2263, #2647, #2663, #2735, #2747, #2766, #2822) schon löst; den Rest per REA/OGKM | Selbsttest für AD10x mit 615 fertig, in `staging`; echtes S3 ist umgesetzt (Punkte 12, 15, 16, 17), es fehlt der Kartenlauf `nvts3` |
 | 5 | Compute 615-2: Display-Instmem, GPU-Nice und MemoryMapper `0xfe` im 615-Modus offline prüfen; `FB_STATS_GET` nur bei Bedarf | erledigt, ein Fehler gefunden und behoben (siehe unten) |
 
 Zu 4: Die Sleep-Serie ist ganz in master. Sie sichert nur GB20x mit der 580-GSP-RM; Turing gibt es nur als
@@ -470,9 +470,12 @@ Damit ist an Stage 2 offline nichts mehr offen. Als Nächstes braucht es die Kar
 | # | Punkt | Stand |
 |---|---|---|
 | 11 | HMM-Faults waren langsam: Der Worker schlief nach jedem Durchgang einen Timer-Takt, gemessen 2,0 ms zwischen zwei Paketen. Der Migrationstest brauchte 4,1 s, mit Migration 8,8 s, unter Stock 1,7 s | umgesetzt in 6336cc6c (Follow-up nach #2975), in `staging`. Der Worker läuft sofort weiter, solange Faults beantwortet werden, danach bis 2 ms lang alle 20–30 µs, sonst je Jiffy. Eine Ablehnung verfällt nach Zeit (2 ms) statt nach Durchgängen. Kartenlauf auf bd9125cc bestanden: 1,7 s ohne Migration (gleich schnell wie Stock), 3,7 s mit Migration (vorher 8,8 s). Stock mit Migration (`uvm_disable_sam_migration=0`): 2,3 s; siehe Punkt 14 |
-| 12 | S3 mit AD10x (`sleep_supported`) | umgesetzt in b9d0e200, in `staging`; **Kartenlauf `nvts3` offen**. Wie Stock (`kgspInitRm_IMPL`) wartet der Start nach dem Stromverlust auf GFW-Boot und stellt die GPU-Uhr; das Scrubber-Image wird schon vor dem Schlaf geladen. Gesichert wird mit `sleep_save_vram=1`, wenn ein CUDA-Programm läuft, ohne `uvm_r620_faults`, und der ganze Videospeicher (~24 GiB freier RAM). Später: auch nur mit Desktop, und nur belegten Speicher sichern |
+| 12 | S3 mit AD10x und 615 | umgesetzt, nur offline geprüft. Wie Stock (`kgspInitRm_IMPL`) wartet der Start nach dem Stromverlust auf GFW-Boot und stellt die GPU-Uhr; das Scrubber-Image wird schon vor dem Schlaf geladen (36585c07). Erster Lauf von `nvts3` am 27.12.: Abbruch schon in der Probe ohne Stromverlust, weil nvdriver die Adresse des Channel-RAM von GR0 nur aus der 580-Tabelle nahm und die GPU unter 615 immer für beschäftigt hielt; behoben in 495e7d86. **Offen: `nvts3`**, jetzt ein Sammeltest: CUDA-Programm, CUDA mit `malloc()`-Speicher (16), Login-Bildschirm mit `glxgears` und CUDA (15), jeder Fall erst als Probe ohne Stromverlust, dann 20 s echtes S3. Nach einem Absturz macht derselbe Befehl mit dem Rest weiter. Archiv `nvrs-s3.tar.gz` |
 | 13 | `0x90e70113` (`BBX_GET_LAST_FLUSH_TIME`): nvidia_rs antwortet 0x55, Stock 615 auf AD102 0x56 | offen, erst REA |
 | 14 | HMM-Migration in größeren Blöcken. Stock 615 auf der 4090: Test 26 mit Migration 2,3 s, wir 3,7 s (je 1 s davon ist eine feste Pause im Test, also 1,3 s gegen 2,7 s). 16 MiB auf der CPU zurücklesen: Stock 17 ms, wir 71 ms mit 4097 Faults | offen, reines Tempo, Ergebnisse sind gleich. Wir verschieben je Fault eine 4-KiB-Seite (`migrate_vma` über eine Seite in `hmm_adapter.c`); Stock nimmt bei Faults über seine Prefetch-Heuristik Nachbarseiten im 2-MiB-Block mit (`uvm_perf_prefetch_get_hint_va_block`, nur anonymer Speicher) |
+| 15 | S3 nur mit Desktop: `sleep_save_vram=2` sichert die GPU, egal wer sie nutzt (`1`: nur mit CUDA-Programm) | umgesetzt in 5b518125, nur offline geprüft; Kartenlauf in `nvts3` (X-Server des Login-Bildschirms), danach `nvd22` in der angemeldeten Sitzung |
+| 16 | S3 mit HMM (`uvm_r620_faults`) | umgesetzt in b7aa0f55, nur offline geprüft; Kartenlauf in `nvts3`. Wie `uvm_suspend`/`uvm_resume`: Kanäle anhalten, Fault-Puffer leeren, Dienst anhalten; danach GET/PUT neu lesen und weiter. Der Puffer bleibt angemeldet, GSP-RM schaltet ihn selbst ab und an (`kgmmuStateUnload_IMPL`, `kgmmuStateLoad_IMPL`). Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
+| 17 | Beim Schlaf nur belegten Videospeicher sichern (Stock: `memmgrSavePowerMgmtState_KERNEL`) | umgesetzt in b7aa0f55, nur offline geprüft. Freie Lücken ab 2 MiB bleiben weg und werden nach dem Aufwachen neu genullt. Nötig ist freier RAM in Höhe des belegten Speichers plus einige hundert MiB |
 
 Zu 6, Ergebnis des Vergleichs (580.178.04, 615.71.09, 620.70.06):
 
