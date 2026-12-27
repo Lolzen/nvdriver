@@ -131,6 +131,22 @@ pub const fn cmd_from_615(cmd: u32) -> Result<u32, i32> {
     }
 }
 
+/// Whether `cmd` with `size` bytes of params is a number of 615 or later, for a client that has not told its release
+/// yet: only ALLOC_DEVICE carries the version string, but stock's DECLARE_EVENT_INTEREST and GET_NEXT_EVENT need no
+/// device (`nvkms.c`: `DeclareEventInterest`, `GetNextEvent`), and 615 moved both one down. The size tells the releases
+/// apart: `cmd` is 580's number when it has the params of 580's `cmd`, and 615's when it has those of the command that
+/// 615 gave this number. 33 with 8 bytes stays 580's DECLARE_EVENT_INTEREST; it is also 615's CLEAR_UNICAST_EVENT,
+/// which names an event file that only a device's requests set up.
+pub const fn cmd_size_since_615(cmd: u32, size: u32) -> bool {
+    if size == param_size_580(cmd) {
+        return false;
+    }
+    match cmd_from_615(cmd) {
+        Ok(cmd580) => size == param_size_580(cmd580),
+        Err(_) => false,
+    }
+}
+
 /// Validates `NVKMS_IOCTL_ALLOC_DEVICE` (`cmd = 0`) request parameters.
 pub const fn validate_alloc_device(
     address: u64,
@@ -2477,6 +2493,18 @@ mod tests {
             validate_query_dpy_dynamic_data(0x1000, 37_160, true, 1, 1, 1),
             Err(EINVAL)
         );
+    }
+
+    #[test]
+    fn the_size_tells_the_release_before_alloc_device() {
+        // GET_NEXT_EVENT has 48 bytes, DECLARE_EVENT_INTEREST 8.
+        assert!(cmd_size_since_615(31, 48) && cmd_size_since_615(32, 8));
+        assert!(!cmd_size_since_615(32, 48) && !cmd_size_since_615(33, 8));
+        assert!(!cmd_size_since_615(32, 12) && !cmd_size_since_615(65, 8));
+        // No command of a 580 client is taken for one of 615.
+        for (cmd, &size) in NVKMS_PARAM_SIZES_580.iter().enumerate() {
+            assert!(!cmd_size_since_615(cmd as u32, size), "580 cmd {cmd}");
+        }
     }
 
     #[test]

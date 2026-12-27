@@ -1,6 +1,7 @@
 """Compiled-C end-to-end tests for DP 1.4a DSC link training, teardown, rollback, Core EVO3/EVO4 pushbuffer emission, and DRM 31-bit clock validation."""
 
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -5597,6 +5598,17 @@ int main(void) {{
         alloc_dev = extract_function(src, "static long nv_rs_modeset_alloc_device(")
         client_abi = extract_function(src, "static u32 nv_rs_kms_client_abi(")
         next_event = extract_function(src, "static long nv_rs_modeset_get_next_event(")
+        declare_interest = extract_function(src, "static long nv_rs_modeset_declare_event_interest(")
+        since_615 = extract_function(src, "static bool nv_rs_kms_client_since_615(")
+        cmd_since_615 = extract_function(src, "static bool nv_rs_kms_cmd_since_615(")
+        ioctl = extract_function(src, "static long nv_rs_modeset_ioctl(")
+        # The dispatch reaches these three; every other command is out of scope here.
+        others = sorted(set(re.findall(r"return (nv_rs_modeset_\w+)\(", ioctl)) - {
+            "nv_rs_modeset_alloc_device",
+            "nv_rs_modeset_get_next_event",
+            "nv_rs_modeset_declare_event_interest",
+        })
+        other_cmds = "\n".join(f"#define {name}(...) (-EOPNOTSUPP)" for name in others)
         event_item = extract_block(src, "struct nv_rs_kms_event_item {", "\n};")
         alloc_abi = "\n".join(
             line for line in src.splitlines()
@@ -5606,6 +5618,9 @@ int main(void) {{
                 "#define NV_RS_KMS_ALLOC_DEVICE_STATUS_SUCCESS ",
                 "#define NV_RS_KMS_CLIENT_",
                 "#define NV_RS_KMS_GET_NEXT_EVENT_",
+                "#define NV_RS_KMS_CMD_",
+                "#define NV_RS_KMS_SIMPLE_8B_SIZE ",
+                "#define NV_RS_FD_ROLE_",
             ))
         ) + "\n" + extract_block(
             src, "struct nv_rs_kms_alloc_device_req_head {", "\tu32 disp_handles[8];\n};"
@@ -5674,8 +5689,17 @@ struct nv_rs_kms_device_slot {{
 }};
 #define NV_RS_KMS_EVENT_QUEUE_CAP 8U
 {event_item}
+typedef struct {{ int v; }} atomic_t;
+#define ATOMIC_INIT(n) {{ (n) }}
+static int atomic_cmpxchg(atomic_t *a, int old, int new) {{
+    int was = a->v;
+    if (was == old) a->v = new;
+    return was;
+}}
+struct file {{ void *private_data; }};
 struct nv_rs_modeset_file {{
     int lock;
+    atomic_t fd_role;
     u32 next_handle;
     u32 abi;
     bool abi_committed;
@@ -5837,6 +5861,33 @@ static int nv_rs_nvkms_validate_get_next_event(u64 a, u32 s) {{ (void)a; return 
 {alloc_dev}
 {broadcast}
 {next_event}
+/* The numbers of 615 that the event commands have, and the sizes of their params ({{31, 48}} and {{32, 8}}). */
+static int nv_rs_nvkms_cmd_from_615(u32 cmd) {{ return cmd == 31U || cmd == 32U ? (int)cmd + 1 : -EINVAL; }}
+static bool nv_rs_nvkms_cmd_size_since_615(u32 cmd, u32 size) {{
+    return (cmd == 31U && size == 48U) || (cmd == 32U && size == 8U);
+}}
+static int nv_rs_nvkms_event_interest_ok(u64 a, u32 s, bool since_615, u32 mask) {{
+    (void)a;
+    return s == 8U && !(mask & ~(since_615 ? 0x7fU : 0x3fU)) ? 0 : -EINVAL;
+}}
+#define NV_RS_KMS_IOCTL_IOWR 0x6dU
+#define pr_debug(...) ((void)0)
+#define DECLARE_BITMAP(name, bits) unsigned long name[(bits) / 32U]
+static bool test_and_set_bit(u32 nr, unsigned long *map) {{
+    bool was = map[nr / 32U] >> (nr % 32U) & 1UL;
+    map[nr / 32U] |= 1UL << (nr % 32U);
+    return was;
+}}
+{other_cmds}
+{since_615}
+{declare_interest}
+{cmd_since_615}
+{ioctl}
+static long kms_ioctl(struct nv_rs_modeset_file *f, u32 cmd, void *params, u32 size) {{
+    struct file file = {{ .private_data = f }};
+    struct nv_rs_kms_ioctl_params p = {{ .address = (u64)(uintptr_t)params, .size = size, .cmd = cmd }};
+    return nv_rs_modeset_ioctl(&file, NV_RS_KMS_IOCTL_IOWR, (unsigned long)(uintptr_t)&p);
+}}
 
 static struct nv_rs_modeset_file *race_file;
 static const char *race_version;
@@ -6007,28 +6058,46 @@ int main(void) {{
             {{ "621.73.03", NV_RS_KMS_CLIENT_620, {{ 0U, 0U, 1U, 4U }} }},
         }};
         u8 ev[NV_RS_KMS_GET_NEXT_EVENT_SIZE];
-        struct nv_rs_kms_ioctl_params e = {{ .address = (u64)(uintptr_t)ev, .size = sizeof(ev) }};
+        u32 interest[2];
         u32 r;
 
         nv_rs_modeset_open_files = &f;
         for (r = 0; r < 4U; r++) {{
+            bool since_615 = releases[r].abi != NV_RS_KMS_CLIENT_580;
+            u32 next = since_615 ? 31U : 32U, declare = since_615 ? 32U : 33U;
+
             memset(&f, 0, sizeof(f));
             f.next_handle = 1U;
-            f.event_interest_mask = 1U;
+            /* 615 added event type 6. The file has no release yet: only the command tells it. */
+            interest[0] = 0x40U;
+            assert(kms_ioctl(&f, declare, interest, sizeof(interest)) == (since_615 ? 0 : -EINVAL));
+            assert(f.event_interest_mask == (since_615 ? 0x40U : 0U));
+            interest[0] = 1U;
+            assert(kms_ioctl(&f, declare, interest, sizeof(interest)) == 0);
+            assert(f.event_interest_mask == 1U);
+            memset(ev, 0xaa, sizeof(ev));
+            assert(kms_ioctl(&f, next, ev, sizeof(ev)) == 0 && ev[8] == 0U);
+            assert(f.abi == NV_RS_KMS_CLIENT_580 && !f.abi_committed);
             memset(buf, 0, sizeof(buf));
             strcpy(req->version_string, releases[r].version);
-            assert(nv_rs_modeset_alloc_device(&f, &p) == 0);
+            assert(kms_ioctl(&f, NV_RS_KMS_CMD_ALLOC_DEVICE, buf, sizeof(buf)) == 0);
             assert(f.abi == releases[r].abi);
+            /* The release is known now: the number is the client's, whatever the size. */
+            interest[0] = 2U;
+            assert(kms_ioctl(&f, 32U, interest, sizeof(interest)) == (since_615 ? 0 : -EINVAL));
+            assert(f.event_interest_mask == (since_615 ? 2U : 1U));
+            interest[0] = 1U;
+            assert(kms_ioctl(&f, declare, interest, sizeof(interest)) == 0);
             /* Only 620 dropped subDeviceMask, the word after deviceHandle. */
             assert(rep->device_handle == 1U);
             assert(((u32 *)rep)[2] == (releases[r].abi == NV_RS_KMS_CLIENT_620 ? 2U : 1U));
             nv_rs_modeset_broadcast_hotplug_event(0x10U, 4U);
             assert(f.ev_head != f.ev_tail);
             memset(ev, 0xaa, sizeof(ev));
-            assert(nv_rs_modeset_get_next_event(&f, &e) == 0);
+            assert(kms_ioctl(&f, next, ev, sizeof(ev)) == 0);
             assert(ev[8] == 1U && memcmp(ev + 16, releases[r].event, 32) == 0);
             assert(f.ev_head == f.ev_tail);
-            assert(nv_rs_modeset_get_next_event(&f, &e) == 0 && ev[8] == 0U);
+            assert(kms_ioctl(&f, next, ev, sizeof(ev)) == 0 && ev[8] == 0U);
         }}
 
         /* Every change before the reply has reached the client is queued with the reply, in order, and none when the

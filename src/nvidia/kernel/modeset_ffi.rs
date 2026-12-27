@@ -2130,6 +2130,13 @@ pub extern "C" fn nv_rs_nvkms_cmd_from_615(cmd: u32) -> i32 {
     nv_rs_core::nvkms::cmd_from_615(cmd).map_or_else(|e| e, |c| c as i32)
 }
 
+/// FFI entry point for `nvidia_rs_modeset.ko`: whether a command of a client whose release is not known yet is one of
+/// 615 or later ([`nv_rs_core::nvkms::cmd_size_since_615`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_nvkms_cmd_size_since_615(cmd: u32, size: u32) -> bool {
+    nv_rs_core::nvkms::cmd_size_since_615(cmd, size)
+}
+
 /// FFI entry point for `nvidia_rs_modeset.ko`: the 580 number of a dpy attribute of a 615, 620 or 621 client.
 #[unsafe(no_mangle)]
 pub extern "C" fn nv_rs_nvkms_dpy_attr_from_615(attr: u32) -> u32 {

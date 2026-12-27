@@ -141,6 +141,7 @@ extern int nv_rs_modeset_calc_dp_sst_watermark(const u8 *dp_caps_raw, u32 dp_cap
 					       u32 *out_hblank_sym, u32 *out_vblank_sym);
 extern u32 nv_rs_nvkms_param_size_580(u32 cmd);
 extern int nv_rs_nvkms_cmd_from_615(u32 cmd);
+extern bool nv_rs_nvkms_cmd_size_since_615(u32 cmd, u32 size);
 extern u32 nv_rs_nvkms_dpy_attr_from_615(u32 attr);
 extern int nv_rs_nvkms_validate_alloc_device(u64 address, u32 size, u32 rm_device_id,
 					     u32 mig_device);
@@ -11362,7 +11363,8 @@ static long nv_rs_modeset_get_next_event(struct nv_rs_modeset_file *f,
 }
 
 static long nv_rs_modeset_declare_event_interest(struct nv_rs_modeset_file *f,
-						 const struct nv_rs_kms_ioctl_params *p)
+						 const struct nv_rs_kms_ioctl_params *p,
+						 bool since_615)
 {
 	u32 mask = 0;
 	u32 zero = 0;
@@ -11372,7 +11374,7 @@ static long nv_rs_modeset_declare_event_interest(struct nv_rs_modeset_file *f,
 		return -EINVAL;
 	if (copy_from_user(&mask, (const void __user *)(uintptr_t)p->address, sizeof(mask)))
 		return -EFAULT;
-	rc = nv_rs_nvkms_event_interest_ok(p->address, p->size, nv_rs_kms_client_since_615(f), mask);
+	rc = nv_rs_nvkms_event_interest_ok(p->address, p->size, since_615, mask);
 	if (rc)
 		return rc;
 	{
@@ -14973,11 +14975,30 @@ static long nv_rs_modeset_headless_disp_cmd(struct nv_rs_modeset_file *f,
 	return -EINVAL;
 }
 
+/* Whether p.cmd is a number of 615 or later. The first ALLOC_DEVICE tells the client's release; the size of the params
+ * tells it for the commands before, such as DECLARE_EVENT_INTEREST. */
+static bool nv_rs_kms_cmd_since_615(struct nv_rs_modeset_file *f, const struct nv_rs_kms_ioctl_params *p)
+{
+	bool since_615;
+
+	if (p->cmd == NV_RS_KMS_CMD_ALLOC_DEVICE)
+		return false;
+	if (nv_rs_kms_client_since_615(f))
+		return true;
+	if (!nv_rs_nvkms_cmd_size_since_615(p->cmd, p->size))
+		return false;
+	mutex_lock(&f->lock);
+	since_615 = nv_rs_kms_client_since_615(f) || !(f->abi_committed || f->abi_replies);
+	mutex_unlock(&f->lock);
+	return since_615;
+}
+
 static long nv_rs_modeset_ioctl(struct file *file, unsigned int cmd,
 				unsigned long arg)
 {
 	struct nv_rs_modeset_file *f = file->private_data;
 	struct nv_rs_kms_ioctl_params p;
+	bool since_615;
 	int role;
 
 	if (!f)
@@ -14992,7 +15013,8 @@ static long nv_rs_modeset_ioctl(struct file *file, unsigned int cmd,
 		return -EFAULT;
 
 	pr_debug("nvidia_rs_modeset: nvkms ioctl cmd=%u size=%u\n", p.cmd, p.size);
-	if (p.cmd != NV_RS_KMS_CMD_ALLOC_DEVICE && nv_rs_kms_client_since_615(f)) {
+	since_615 = nv_rs_kms_cmd_since_615(f, &p);
+	if (since_615) {
 		int cmd580 = nv_rs_nvkms_cmd_from_615(p.cmd);
 
 		if (cmd580 < 0) {
@@ -15081,7 +15103,7 @@ static long nv_rs_modeset_ioctl(struct file *file, unsigned int cmd,
 	case NV_RS_KMS_CMD_GET_NEXT_EVENT:
 		return nv_rs_modeset_get_next_event(f, &p);
 	case NV_RS_KMS_CMD_DECLARE_EVENT_INTEREST:
-		return nv_rs_modeset_declare_event_interest(f, &p);
+		return nv_rs_modeset_declare_event_interest(f, &p, since_615);
 	case NV_RS_KMS_CMD_CLEAR_UNICAST_EVENT:
 		return nv_rs_modeset_clear_unicast_event(&p);
 	case NV_RS_KMS_CMD_GET_3DVISION_DONGLE_PARAM_BYTES:

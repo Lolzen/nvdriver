@@ -971,16 +971,14 @@ fn max_rgb_bpc(edid: &[u8], dp: bool) -> u32 {
 /// not take the depth, or it is not one of nvdriver's outputs, which are RGB with 8 or 10 bits (stock divergence
 /// SD-3536).
 pub fn requested_output_bpc(edid: &[u8], dp: bool, color: &[u8; 16]) -> Result<Option<u32>, i32> {
-    let word =
-        |at: usize| u32::from_le_bytes([color[at], color[at + 1], color[at + 2], color[at + 3]]);
     const FORMAT_RGB: u32 = 0;
-    if color[4] != 0 && word(0) != FORMAT_RGB {
+    if color[4] != 0 && crate::le::idx::u32(color, 0) != FORMAT_RGB {
         return Err(EINVAL);
     }
     if color[12] == 0 {
         return Ok(None);
     }
-    match word(8) {
+    match crate::le::idx::u32(color, 8) {
         bpc @ (8 | 10) if bpc <= max_rgb_bpc(edid, dp) => Ok(Some(bpc)),
         _ => Err(EINVAL),
     }
