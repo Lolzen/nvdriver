@@ -477,7 +477,7 @@ struct mm_struct { bool busy, locked; };
 struct nv_rs_hmm_block { void *notifier; };
 struct nv_rs_hmm_devmem;
 struct nv_rs_hmm_migration;
-struct nv_rs_uvm_handle { struct list_head link; void *state; struct mm_struct *mm; bool mm_notifier; };
+struct nv_rs_uvm_handle { struct list_head link; void *state; struct mm_struct *mm; };
 
 /* the VMA at the page, the memory for its block, and the block once made */
 static bool vma_there, vma_writable, vma_io, no_memory;
@@ -489,7 +489,7 @@ static bool remap;
 static unsigned remapped;
 
 static struct mm_struct mm;
-static struct nv_rs_uvm_handle file = { .mm = &mm, .mm_notifier = true };
+static struct nv_rs_uvm_handle file = { .mm = &mm };
 static struct list_head nv_rs_uvm_handles = { &file.link, &file.link };
 
 struct mutex { bool locked; };
@@ -545,8 +545,12 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
 }
 
 static bool nv_rs_uvm_hmm_migration;
-static int nv_rs_hmm_register_mm_try(struct mm_struct *m) { assert(false); return -EBUSY; }
-static void nv_rs_uvm_refuse_pageable(struct nv_rs_uvm_handle *va) { assert(false); }
+/* the mm's notifier is there; the worker never sleeps on the mmap_lock for it */
+static int nv_rs_uvm_mm_notifier_ensure(struct nv_rs_uvm_handle *va, struct mm_struct *m, bool try)
+{
+    assert(va == &file && m == &mm && try);
+    return 0;
+}
 static bool nv_rs_hmm_must_use_sysmem(struct mm_struct *m, u64 addr) { return true; }
 static void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 vid) { assert(false); }
 static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { }

@@ -1,7 +1,7 @@
 //! The UVM node's 14-lock hierarchy model after the stage S4a lock split, as data: every lock of
 //! the node and the R620 fault service with its rank, and reference multi-lock paths modeled step by
 //! step in [`PATHS`]. The offline unit tests verify this modeled table: each reference path takes its
-//! locks in rank order, respects leaf-lock nesting constraints, never lets servicer paths take the RM
+//! locks in rank order (but for a marked try, [`Step::TryTakeBelow`]), respects leaf-lock nesting constraints, never lets servicer paths take the RM
 //! API node's lock, `mmap_lock`, `nv_rs_uvm_lock`, `ManagedWrite`, or the runtime worker, never makes
 //! an RPC under `managed_sem`, a block mutex, the page-tree lock, the fault service mutex, or the UVM
 //! channel's producer, and never waits for the poller to stop while holding a lock the poller (or a
@@ -105,6 +105,10 @@ pub enum Step {
     /// Nonblocking try-lock attempt that observes contention and does NOT acquire the lock
     /// (e.g., S6 victim `BlockGuard::try_lock` busy path that aborts eviction back to LRU).
     TryTakeContended(Lock),
+    /// Nonblocking try-lock acquisition of a lock that ranks below one that is held: `HMM denials` tries the RM API
+    /// node lock under the `mmap_lock` it needs before it. It never waits, so it makes no edge of the order graph; the
+    /// leaf rules still hold, and what the path waits for afterwards is an edge from this lock as from any other.
+    TryTakeBelow(Lock),
     Drop(Lock),
     /// An RPC to GSP-RM through the runtime worker (a control, an alloc, a free, the page-directory SET/UNSET).
     Rpc,
@@ -186,7 +190,7 @@ pub const PATHS: &[Path] = &[
             Drop(Uvm),
             TryTake(MmapLock),
             // the page's block and hmm_range_fault, under the mmap_lock alone
-            TryTake(RmapiNode),
+            TryTakeBelow(RmapiNode),
             TryTake(Uvm),
             Take(HmmDeferred),
             Drop(HmmDeferred),
@@ -1291,9 +1295,11 @@ const fn refill_takes(l: Lock) -> bool {
 /// - `VramPool`, `NrWork`, `FaultIntr` and `HmmDeferred` are strict leaves (zero locks may nest beneath them);
 /// - `HmmDeferred`, a mutex, is never taken under one of the spinlocks.
 const fn violates_order_or_leaf(held: Lock, taking: Lock) -> bool {
-    if held.rank() >= taking.rank() {
-        return true;
-    }
+    held.rank() >= taking.rank() || violates_leaf(held, taking)
+}
+
+/// The leaf-lock rules of [`violates_order_or_leaf`] alone.
+const fn violates_leaf(held: Lock, taking: Lock) -> bool {
     match held {
         Pt => !matches!(taking, CpuDma),
         VramPool | NrWork | FaultIntr | HmmDeferred => true,
@@ -1308,15 +1314,18 @@ pub fn check(p: &Path) -> Option<Violation> {
     let mut n = 0usize;
     for (at, s) in p.steps.iter().enumerate() {
         match *s {
-            Take(l) | TryTake(l) => {
+            Take(l) | TryTake(l) | TryTakeBelow(l) => {
                 if p.servicer && matches!(l, RmapiNode | MmapLock | Uvm | ManagedWrite) {
                     return Some(Violation::ServicerTakes { at });
                 }
-                if held[..n]
-                    .iter()
-                    .flatten()
-                    .any(|h| violates_order_or_leaf(*h, l))
-                {
+                let below = matches!(s, TryTakeBelow(_));
+                if held[..n].iter().flatten().any(|h| {
+                    if below {
+                        *h == l || violates_leaf(*h, l)
+                    } else {
+                        violates_order_or_leaf(*h, l)
+                    }
+                }) {
                     return Some(Violation::OutOfOrder { at });
                 }
                 held[n] = Some(l);
@@ -1418,9 +1427,11 @@ pub fn edges(out: &mut [[bool; NUM_RANKS]; NUM_RANKS]) {
         let mut n = 0usize;
         for s in p.steps {
             match *s {
-                Take(l) | TryTake(l) => {
-                    for h in held[..n].iter().flatten() {
-                        out[h.rank() as usize][l.rank() as usize] = true;
+                Take(l) | TryTake(l) | TryTakeBelow(l) => {
+                    if !matches!(s, TryTakeBelow(_)) {
+                        for h in held[..n].iter().flatten() {
+                            out[h.rank() as usize][l.rank() as usize] = true;
+                        }
                     }
                     if n < held.len() {
                         held[n] = Some(l);

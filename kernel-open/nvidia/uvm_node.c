@@ -2858,10 +2858,6 @@ static int nv_rs_uvm_hmm_vma(struct mm_struct *mm, u64 addr, bool write, u64 *vm
     return err;
 }
 
-/* Without the UVM and RM API locks: hmm_range_fault on the page (hmm_make_resident_cpu, uvm_hmm.c), under the mm's
- * mmap_lock taken first (uvm_va_space_mm.h's lock order); with migration on, a page that may move goes to the GPU
- * first (H4c, residency as block_select_processor_residency without policy: the faulting GPU unless
- * uvm_hmm_must_use_sysmem). */
 /* uvm_va_space_mm_register's __mmu_notifier_register on mm, if UVM_INITIALIZE did not do it (no GPU serviced pageable
  * faults yet then, or it failed): pageable access may have come on since, and blocks need it. With none of our locks
  * held (it takes the mmap_lock for write); `try`: without sleeping on it (-EBUSY). A registration a pending signal
@@ -2897,6 +2893,10 @@ unlock:
     return nrc;
 }
 
+/* Without the UVM and RM API locks: hmm_range_fault on the page (hmm_make_resident_cpu, uvm_hmm.c), under the mm's
+ * mmap_lock taken first (uvm_va_space_mm.h's lock order); with migration on, a page that may move goes to the GPU
+ * first (H4c, residency as block_select_processor_residency without policy: the faulting GPU unless
+ * uvm_hmm_must_use_sysmem). */
 static void nv_rs_uvm_hmm_fault(struct nv_rs_uvm_deferred *d)
 {
     u64 vm_start = 0, vm_end = 0;

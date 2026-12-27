@@ -69,7 +69,10 @@ fn the_servicer_paths_take_only_what_the_poller_may() {
     for p in PATHS.iter().filter(|p| p.servicer) {
         for s in p.steps {
             match *s {
-                Step::Take(l) | Step::TryTake(l) | Step::TryTakeContended(l) => assert!(
+                Step::Take(l)
+                | Step::TryTake(l)
+                | Step::TryTakeContended(l)
+                | Step::TryTakeBelow(l) => assert!(
                     matches!(
                         l,
                         Lock::FaultService
@@ -117,6 +120,36 @@ fn the_checker_catches_each_violation() {
     assert_eq!(
         bad(&[Take(Block), Take(Block)], false),
         Some(Violation::OutOfOrder { at: 1 })
+    );
+    // Only a try may go against the order, never under a leaf or for a lock that is held, and a wait under the lock it
+    // got is checked as ever.
+    assert_eq!(
+        bad(
+            &[
+                Take(MmapLock),
+                TryTakeBelow(RmapiNode),
+                Drop(RmapiNode),
+                Drop(MmapLock)
+            ],
+            false
+        ),
+        None
+    );
+    for steps in [
+        &[Take(MmapLock), Take(RmapiNode)],
+        &[Take(MmapLock), TryTake(RmapiNode)],
+        &[Take(HmmDeferred), TryTakeBelow(RmapiNode)],
+        &[Take(RmapiNode), TryTakeBelow(RmapiNode)],
+    ] {
+        assert_eq!(
+            bad(steps, false),
+            Some(Violation::OutOfOrder { at: 1 }),
+            "{steps:?}"
+        );
+    }
+    assert_eq!(
+        bad(&[Take(FaultService), TryTakeBelow(Uvm)], true),
+        Some(Violation::ServicerTakes { at: 1 })
     );
     assert_eq!(
         bad(&[Take(ManagedWrite), Rpc, Drop(ManagedWrite)], false),
