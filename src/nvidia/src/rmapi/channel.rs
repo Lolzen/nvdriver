@@ -1441,52 +1441,31 @@ fn next_free_run<A: RmAlloc>(
     Ok(None)
 }
 
-/// The `shortest` for [`used_video_runs`] with which small holes do not make a long list.
-pub const SHORT_FREE_RUN: u64 = 2 << 20;
-
 /// Passes every used run of `gpu`'s client heap to `visit`, in address order, as a system sleep has to save them
-/// (`memmgrSavePowerMgmtState_KERNEL` saves allocated memory only, too). What lies between them is free. A free run
-/// shorter than `shortest` bytes counts as used; with 1 none does. False when `visit` returned false or the used memory
-/// is not known.
+/// (`memmgrSavePowerMgmtState_KERNEL` saves allocated memory only, too). What lies between them is free. False when
+/// `visit` returned false or the used memory is not known.
 #[inline(never)]
 pub fn used_video_runs<A: RmAlloc>(
     memory: &mut memory::Table<A>,
     gpu: u32,
     heap: memory::VideoRegion,
-    shortest: u64,
     visit: &mut dyn FnMut(memory::Extent) -> bool,
 ) -> bool {
-    let (mut used, mut from) = (heap.base, heap.base);
+    let mut base = heap.base;
     loop {
-        let free = match next_free_run(memory, gpu, heap, from) {
-            Ok(Some(free)) => free,
-            Ok(None) => break,
+        let free = match next_free_run(memory, gpu, heap, base) {
+            Ok(free) => free,
             Err(_) => return false,
         };
-        let next = free.last.checked_add(1).filter(|_| free.last < heap.last);
-        if free.last - free.base + 1 >= shortest {
-            if free.base > used
-                && !visit(memory::Extent {
-                    base: used,
-                    last: free.base - 1,
-                })
-            {
-                return false;
-            }
-            match next {
-                Some(next) => used = next,
-                None => return true,
-            }
+        let last = free.map_or(heap.last, |free| free.base.saturating_sub(1));
+        if free.is_none_or(|free| free.base > base) && !visit(memory::Extent { base, last }) {
+            return false;
         }
-        match next {
-            Some(next) => from = next,
-            None => break,
+        match free {
+            Some(free) if free.last < heap.last => base = free.last + 1,
+            _ => return true,
         }
     }
-    visit(memory::Extent {
-        base: used,
-        last: heap.last,
-    })
 }
 
 /// What [`settle_scrub_fault`] did with a stopped scrubber.

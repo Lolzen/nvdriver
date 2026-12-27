@@ -1782,19 +1782,11 @@ const SLEEP_HEAP: VideoRegion = VideoRegion {
 
 /// Its used runs, as a system sleep saves them.
 fn used_runs(table: &mut memory::Table) -> Vec<(u64, u64)> {
-    used_runs_without(table, channel::SHORT_FREE_RUN)
-}
-
-/// Its used runs without the free runs of at least `shortest` bytes.
-fn used_runs_without(table: &mut memory::Table, shortest: u64) -> Vec<(u64, u64)> {
     let mut runs = Vec::new();
-    let mut take = |run: memory::Extent| {
+    assert!(channel::used_video_runs(table, 7, SLEEP_HEAP, &mut |run| {
         runs.push((run.base, run.last));
         true
-    };
-    assert!(channel::used_video_runs(
-        table, 7, SLEEP_HEAP, shortest, &mut take
-    ));
+    }));
     runs
 }
 
@@ -1822,7 +1814,7 @@ fn use_video(table: &mut memory::Table, handle: u32, gpu: u32, offset: u64, byte
 }
 
 /// A sleep saves what is in use: allocated memory, also of another process, and freed frames that a BAR1 translation
-/// still reaches. Holes under 2 MiB go with their neighbours, and memory that is being scrubbed is free.
+/// still reaches. Memory that is being scrubbed is free.
 #[test]
 fn a_sleep_saves_the_used_runs_only() {
     let mut table = memory::Table::new();
@@ -1834,14 +1826,14 @@ fn a_sleep_saves_the_used_runs_only() {
     used(&mut table, 2, 7, 0x51_0000, PAGE_64K);
     // another GPU's
     used(&mut table, 3, 8, 0x20_0000, PAGE_64K);
-    assert_eq!(used_runs(&mut table), [(0x40_0000, 0x51_ffff)]);
+    let two = [(0x40_0000, 0x40_ffff), (0x51_0000, 0x51_ffff)];
+    assert_eq!(used_runs(&mut table), two);
     // a pinned frame is saved, a frame that is being zeroed is not
     assert!(table.mark_pinned(7, 0x80_0000, PAGE_64K));
     assert!(table.mark_scrubbing(7, 0x10_0000, PAGE_64K, 1));
     assert_eq!(
         used_runs(&mut table),
-        [(0x40_0000, 0x51_ffff), (0x80_0000, 0x8f_ffff)],
-        "the hole up to the end is under 2 MiB"
+        [two[0], two[1], (0x80_0000, 0x80_ffff)]
     );
     // at the start of the heap
     used(&mut table, 4, 7, 0x10_0000, PAGE_64K);
@@ -1855,7 +1847,6 @@ fn a_sleep_saves_the_used_runs_only() {
         &mut table,
         7,
         SLEEP_HEAP,
-        channel::SHORT_FREE_RUN,
         &mut |_| {
             calls += 1;
             false
@@ -1864,28 +1855,29 @@ fn a_sleep_saves_the_used_runs_only() {
     assert_eq!(calls, 1, "a run that is not taken ends the list");
 }
 
-/// An allocation between the reservation and the save can turn a long free run into short ones. Without any free run
-/// the used memory grows only by what was allocated, so the reservation's allowance holds.
+/// From each place the next free gap is the one that a look at every frame finds.
 #[test]
-fn a_split_free_run_does_not_outgrow_the_reservation() {
-    let bytes = |runs: Vec<(u64, u64)>| -> u64 { runs.iter().map(|r| r.1 - r.0 + 1).sum() };
+fn the_next_free_gap_is_found_from_any_place() {
     let mut table = memory::Table::new();
-    use_video(&mut table, 1, 7, 0x10_0000, PAGE_64K);
-    use_video(&mut table, 2, 7, 0x50_0000, 0x40_0000);
-    let reserved = bytes(used_runs(&mut table));
-    assert_eq!(reserved, PAGE_64K + 0x40_0000);
-    // in the middle of the free run of almost 4 MiB
-    use_video(&mut table, 3, 7, 0x30_0000, PAGE_64K);
-    assert_eq!(used_runs(&mut table), [(0x10_0000, 0x8f_ffff)]);
-    assert_eq!(
-        used_runs_without(&mut table, 1),
-        [
-            (0x10_0000, 0x10_ffff),
-            (0x30_0000, 0x30_ffff),
-            (0x50_0000, 0x8f_ffff)
-        ]
-    );
-    assert_eq!(bytes(used_runs_without(&mut table, 1)), reserved + PAGE_64K);
+    // every third and every tenth frame of 64 KiB, so that some lie side by side
+    let frames = SLEEP_HEAP.base / PAGE_64K..(SLEEP_HEAP.last + 1) / PAGE_64K;
+    let in_use = |frame: u64| frame.is_multiple_of(3) || frame.is_multiple_of(10);
+    for frame in frames.clone().filter(|&f| in_use(f)) {
+        use_video(&mut table, frame as u32, 7, frame * PAGE_64K, PAGE_64K);
+    }
+    for from in frames.clone() {
+        let gap = table
+            .free_video_gap(7, SLEEP_HEAP, from * PAGE_64K)
+            .unwrap();
+        let first = (from..frames.end).find(|&f| !in_use(f));
+        let want = first.map(|first| {
+            let end = (first..frames.end)
+                .find(|&f| in_use(f))
+                .unwrap_or(frames.end);
+            (first * PAGE_64K, end * PAGE_64K - 1)
+        });
+        assert_eq!(gap.map(|g| (g.base, g.last)), want, "from frame {from:#x}");
+    }
 }
 
 /// After a sleep that restored only the used memory the free frames are zeroed again: none is granted Clean before the

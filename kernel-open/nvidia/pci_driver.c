@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Opt-in ownership path. A bound PCI device is not a CUDA-ready GPU. */
 #include <linux/pci.h>
+#include <linux/ctype.h>
 #include <linux/delay.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
@@ -101,10 +102,10 @@ static int nv_rs_sleep_save_vram_set(const char *val, const struct kernel_param 
 
     if (val && kstrtouint(val, 0, &mode)) {
         bool on;
-        int error = kstrtobool(val, &on);
 
-        if (error)
-            return error;
+        /* kstrtobool() looks at the first letters only: "1x" is no bool either */
+        if (isdigit(*val) || kstrtobool(val, &on))
+            return -EINVAL;
         mode = on;
     }
     if (mode > 2)

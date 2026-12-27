@@ -2,7 +2,8 @@
 use super::*;
 use crate::kernel_vec::AutoKernelVec;
 use core::ffi::c_void;
-use nv_rs_core::rmapi::{channel::SHORT_FREE_RUN, memory::Extent};
+use nv_rs_core::rmapi::memory::Extent;
+use nv_rs_core::rmapi::page_set::{self, PAGE};
 
 unsafe extern "C" {
     fn nv_rs_sleep_buffer_alloc(pci: *mut c_void, bytes: u64, out: *mut *mut c_void) -> i32;
@@ -83,13 +84,18 @@ const COPIES_IN_FLIGHT: u32 = 480;
 /// Copies the whole of `buffer` from (`save`) or to the video memory at `vram`, as [`copy_runs`] does.
 pub(crate) fn copy(g: &mut Ga10xGpu, vram: u64, buffer: &SleepBuffer, save: bool) -> Result<(), i32> {
     let last = vram.checked_add(buffer.bytes).and_then(|end| end.checked_sub(1)).ok_or(EINVAL)?;
-    copy_runs(g, &[Extent { base: vram, last }], buffer, save)
+    copy_runs(g, core::iter::once(Extent { base: vram, last }), buffer, save)
 }
 
 /// Copies `runs` of video memory to `buffer` (`save`), where they lie one after the other, or back, and waits for the
 /// end. On an error copies may still be under way.
 #[inline(never)]
-pub(crate) fn copy_runs(g: &mut Ga10xGpu, runs: &[Extent], buffer: &SleepBuffer, save: bool) -> Result<(), i32> {
+pub(crate) fn copy_runs(
+    g: &mut Ga10xGpu,
+    runs: impl Iterator<Item = Extent>,
+    buffer: &SleepBuffer,
+    save: bool,
+) -> Result<(), i32> {
     if !is_active(g) {
         return Err(EINVAL);
     }
@@ -131,11 +137,54 @@ pub(crate) fn copy_runs(g: &mut Ga10xGpu, runs: &[Extent], buffer: &SleepBuffer,
     Ok(())
 }
 
+/// The used pages of the programs' memory.
+struct UsedPages {
+    heap: Extent,
+    /// [`page_set`], allocated whole ahead of the save.
+    pages: AutoKernelVec<u64>,
+}
+
+impl UsedPages {
+    /// None used yet. `None` without the memory.
+    #[cfg(not(test))]
+    fn new(heap: Extent) -> Option<Self> {
+        let words = usize::try_from(page_set::words(heap.last - heap.base + 1)).ok()?;
+        let mut pages = AutoKernelVec::new();
+        // SAFETY: a zeroed `u64` is valid and needs no drop.
+        let zeroed = unsafe { pages.0.reallocate_zeroed_with(words, |_, _| Some(words)) };
+        zeroed.then_some(Self { heap, pages })
+    }
+
+    /// Adds the pages that are in use now and returns their bytes. The caller holds the RM API node's lock.
+    fn fill(&mut self, gpu_id: u32) -> Option<u64> {
+        let Extent { base, last } = self.heap;
+        let set = self.pages.0.as_mut_slice();
+        // SAFETY: the caller's lock; nothing here refers to the node.
+        let listed = unsafe {
+            crate::rmapi_node::ga10x_used_video_runs(gpu_id, base, last, &mut |run| {
+                page_set::insert(set, (run.base - base) / PAGE, (run.last - base) / PAGE)
+            })
+        };
+        listed.then(|| page_set::count(self.pages.0.as_slice()) * PAGE)
+    }
+
+    /// Their runs, in address order.
+    fn runs(&self) -> impl Iterator<Item = Extent> + '_ {
+        let mut from = 0;
+        core::iter::from_fn(move || {
+            let (first, last) = page_set::next_run(self.pages.0.as_slice(), from)?;
+            from = last + 1;
+            let last = (self.heap.base + last * PAGE + (PAGE - 1)).min(self.heap.last);
+            Some(Extent { base: self.heap.base + first * PAGE, last })
+        })
+    }
+}
+
 /// The used video memory of a GPU whose GSP-RM has saved itself and stopped.
 struct Saved {
+    /// The runs of `used`, one after the other.
     client: SleepBuffer,
-    /// What `client` holds, one run after the other.
-    runs: AutoKernelVec<Extent>,
+    used: UsedPages,
     /// The kernel side's area.
     area: SleepBuffer,
     /// Used up by the save.
@@ -159,21 +208,6 @@ fn area_bytes(g: &Ga10xGpu) -> Option<u64> {
         .then_some(area)
 }
 
-/// The used runs of the programs' memory and their bytes, free runs under `shortest` bytes included. The caller holds
-/// the RM API node's lock.
-fn used_runs(g: &Ga10xGpu, shortest: u64) -> Option<(AutoKernelVec<Extent>, u64)> {
-    let (mut runs, mut bytes) = (AutoKernelVec::new(), 0u64);
-    // SAFETY: the caller's lock; nothing here refers to the node.
-    let listed = unsafe {
-        let (base, last) = (g.mem.client_base, g.mem.client_last);
-        crate::rmapi_node::ga10x_used_video_runs(g.gpu_id, base, last, shortest, &mut |run| {
-            bytes += run.last - run.base + 1;
-            runs.0.push(run).is_some()
-        })
-    };
-    listed.then_some((runs, bytes))
-}
-
 /// What the programs may still allocate between [`reserve`] and their freeze.
 #[cfg(not(test))]
 const MORE_BYTES: u64 = 256 << 20;
@@ -189,9 +223,17 @@ pub(crate) fn reserve(gpu_id: u32) {
         }
         crate::ga10x::get(gpu_id).and_then(|g| {
             let sizes = area_bytes(g).and_then(|area| {
-                let heap = g.mem.client_last - g.mem.client_base + 1;
-                let (_, used) = used_runs(g, SHORT_FREE_RUN)?;
-                Some(((used + MORE_BYTES).min(heap).next_multiple_of(0x1000), area))
+                let heap = Extent { base: g.mem.client_base, last: g.mem.client_last };
+                let mut used = 0u64;
+                // SAFETY: the lock is held; nothing here refers to the node.
+                let listed = unsafe {
+                    crate::rmapi_node::ga10x_used_video_runs(gpu_id, heap.base, heap.last, &mut |run| {
+                        used += run.last - run.base + 1;
+                        true
+                    })
+                };
+                let most = heap.last - heap.base + 1;
+                listed.then(|| (heap, (used + MORE_BYTES).min(most).next_multiple_of(PAGE), area))
             });
             let Some(sizes) = sizes else {
                 ga10x_gsp::error(
@@ -213,17 +255,15 @@ pub(crate) fn reserve(gpu_id: u32) {
             }
         })
     };
-    let Some((pci, (client, area), request)) = sizes else {
+    let Some((pci, (heap, client, area), request)) = sizes else {
         return;
     };
     // not under the lock, which the programs still need: the caller keeps the GPU bound
-    if let (Ok(client), Ok(area)) = (SleepBuffer::new(pci, client), SleepBuffer::new(pci, area)) {
+    let used = UsedPages::new(heap);
+    if let (Some(used), Ok(client), Ok(area)) = (used, SleepBuffer::new(pci, client), SleepBuffer::new(pci, area)) {
         let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
         // SAFETY: the lock is held.
-        unsafe {
-            *RESERVED.0.get() =
-                Some((gpu_id, Saved { client, runs: AutoKernelVec::new(), area, request, pte_clears: 0 }))
-        };
+        unsafe { *RESERVED.0.get() = Some((gpu_id, Saved { client, used, area, request, pte_clears: 0 })) };
     } else {
         ga10x_gsp::error(pci, b"sleep: too little free system memory for the save (bytes)\0", client, area, 0, 0);
     }
@@ -262,22 +302,18 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
         return Err(ga10x_gsp::EBUSY); // it did not get quiet before the freeze, or a program came later
     }
     let reserved = take_reserved(g.gpu_id).filter(|s| s.area.bytes == area_bytes);
-    let Saved { client, mut area, mut request, .. } = reserved.ok_or(ENOMEM)?;
-    let (mut runs, mut used) = used_runs(g, SHORT_FREE_RUN).ok_or(ENOMEM)?;
-    if used > client.bytes {
-        // An allocation in a long free run can leave short ones beside it, and the reservation has no room for them.
-        // Without any free run it holds what was in use then and `MORE_BYTES` of new allocations.
-        (runs, used) = used_runs(g, 1).ok_or(ENOMEM)?;
-    }
+    let Saved { client, mut used, mut area, mut request, .. } = reserved.ok_or(ENOMEM)?;
+    // no memory is allocated for the list: the programs are frozen, and a failure here would end them
+    let bytes = used.fill(g.gpu_id).ok_or(ENOMEM)?;
     ga10x_gsp::note(
         g.pci,
         b"sleep: used memory of the programs (bytes, runs, bytes reserved, bytes of the kernel side)\0",
-        used,
-        runs.0.len() as u64,
+        bytes,
+        used.runs().count() as u64,
         client.bytes,
         area_bytes,
     );
-    if used > client.bytes {
+    if bytes > client.bytes {
         return Err(ENOMEM); // the programs took more after the reservation than it allows for
     }
     g.pause_user_channels(true)?;
@@ -291,7 +327,7 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
         let _ = g.pause_user_channels(false);
         return Err(ga10x_gsp::EBUSY);
     }
-    let saved = copy_runs(g, runs.0.as_slice(), &client, true).and_then(|()| copy(g, floor, &area, true));
+    let saved = copy_runs(g, used.runs(), &client, true).and_then(|()| copy(g, floor, &area, true));
     if let Err(e) = saved {
         client.abandon(g.gpu_id);
         area.abandon(g.gpu_id);
@@ -316,7 +352,7 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
         return Err(e);
     }
     g.sleep_gsp(true)?;
-    Ok(Saved { client, runs, area, request, pte_clears })
+    Ok(Saved { client, used, area, request, pte_clears })
 }
 
 /// Puts the pages in use of the kernel side's area back. The BAR0 window takes 0.4 ms for a page, so only the top of the
@@ -373,7 +409,7 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
     let t2 = ga10x_gsp::now_ns();
     crate::ga10x_events::sleep(g, false)?;
     g.sleep_kernel_channels(false)?;
-    if let Err(e) = copy_runs(g, saved.runs.0.as_slice(), &saved.client, false) {
+    if let Err(e) = copy_runs(g, saved.used.runs(), &saved.client, false) {
         saved.client.abandon(g.gpu_id);
         return Err(e);
     }

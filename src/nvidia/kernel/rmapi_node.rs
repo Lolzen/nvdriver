@@ -863,7 +863,6 @@ pub(crate) unsafe fn ga10x_used_video_runs(
     gpu_id: u32,
     base: u64,
     last: u64,
-    shortest: u64,
     visit: &mut dyn FnMut(nv_rs_core::rmapi::memory::Extent) -> bool,
 ) -> bool {
     // SAFETY: the node stays while the lock is held, and the caller has no other reference to it.
@@ -871,7 +870,7 @@ pub(crate) unsafe fn ga10x_used_video_runs(
         return false;
     };
     let heap = nv_rs_core::rmapi::memory::VideoRegion { base, last };
-    nv_rs_core::rmapi::channel::used_video_runs(&mut node.classes.memory, gpu_id, heap, shortest, visit)
+    nv_rs_core::rmapi::channel::used_video_runs(&mut node.classes.memory, gpu_id, heap, visit)
 }
 
 /// The caller holds the RM API node's lock. False when the node is missing or the hold list is full.

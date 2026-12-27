@@ -2038,7 +2038,7 @@ pub(crate) mod tests {
                 let first = g.scrub.last_submit;
                 // the semaphore says that every push has ended
                 g.scrub.ring.wr32(g.sys.dma(), SEM_OFF, first + 4).expect("semaphore");
-                assert_eq!(sleep_copy::copy_runs(g, &runs, &buffer, save), Ok(()));
+                assert_eq!(sleep_copy::copy_runs(g, runs.into_iter(), &buffer, save), Ok(()));
                 assert_eq!(g.scrub.last_submit, first + 4);
                 let pushes = [
                     (0, DMA, MIB),
@@ -2058,7 +2058,7 @@ pub(crate) mod tests {
             }
             // the runs need more than the buffer has
             let runs = [nv_rs_core::rmapi::memory::Extent { base: 0, last: 4 * MIB }];
-            assert_eq!(sleep_copy::copy_runs(g, &runs, &buffer, true), Err(EINVAL));
+            assert_eq!(sleep_copy::copy_runs(g, runs.into_iter(), &buffer, true), Err(EINVAL));
         });
     }
 

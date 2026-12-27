@@ -14,6 +14,7 @@ from cc_helper import cc_cmd, run_probe  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 PRELUDE = r"""
 #include <assert.h>
+#include <ctype.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -167,7 +168,7 @@ static void test_parameter(void)
         { NULL, 1 }, { "0", 0 }, { "1", 1 }, { "2", 2 }, { "2\n", 2 }, { "Y", 1 }, { "y\n", 1 }, { "N", 0 },
         { "on", 1 }, { "off", 0 }, { "true", 1 }, { "false", 0 },
     };
-    static const char *const refuses[] = { "3", "-1", "", "x", "8" };
+    static const char *const refuses[] = { "3", "-1", "", "x", "10000000000", "1x", "1.5", "02x" };
     int mode;
     const struct kernel_param kp = { .arg = &mode };
 

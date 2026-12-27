@@ -5581,12 +5581,10 @@ impl<A: RmAlloc> Table<A> {
     ) -> Result<Option<Extent>, NvStatus> {
         self.ensure_video_cache(gpu)?;
         let mut cur = from.max(heap.base);
-        for ext in &self.video_cache.as_slice()[..self.video_cache_len] {
+        let occupied = &self.video_cache.as_slice()[..self.video_cache_len];
+        for ext in &occupied[occupied.partition_point(|e| e.last < cur)..] {
             if cur > heap.last {
                 return Ok(None);
-            }
-            if ext.last < cur {
-                continue;
             }
             if ext.base > cur {
                 let last = (ext.base - 1).min(heap.last);
