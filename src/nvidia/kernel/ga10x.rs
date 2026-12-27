@@ -1072,7 +1072,7 @@ pub(crate) struct Ga10xGpu {
     /// Runlist of each RM engine type (`NV2080_ENGINE_TYPE`: GR0 1, COPY0.. 9..), from GSP-RM's device info.
     pub runlist: [u8; 0x40],
     pub runlist_valid: [bool; 0x40],
-    /// BAR0 offset of the channel RAM of GR0's runlist (`ENGINE_INFO_TYPE_CHRAM_PRI_BASE`, 580), 0 when unknown.
+    /// BAR0 offset of the channel RAM of GR0's runlist (`gsp_device_info::gr0_chram_base`), 0 when unknown.
     pub gr0_chram: u32,
     /// GR0 got quiet for the sleep that begins (`nv_rs_ga10x_sleep_quiesce`), so its state may be saved.
     pub sleep_ready: bool,
@@ -4464,19 +4464,14 @@ impl Ga10xGpu {
             fw::zero(b);
             fw::wr32(b, 0, base).map_err(|_| EINVAL)?;
             self.internal_control(0x2080_1112, &mut b[..len])?;
+            let layout = nv_rs_core::gpu::gsp_device_info::PageLayout {
+                stride, entries_offset: entries_off, engine_offset: eng_off, runlist_offset: rl_off,
+            };
             let page = nv_rs_core::gpu::gsp_device_info::apply_runlist_page(
-                b, nv_rs_core::gpu::gsp_device_info::PageLayout {
-                    stride, entries_offset: entries_off, engine_offset: eng_off, runlist_offset: rl_off,
-                }, &mut self.runlist, &mut self.runlist_valid, &mut self.engines, &mut count,
+                b, layout, &mut self.runlist, &mut self.runlist_valid, &mut self.engines, &mut count,
             );
-            if !self.gmc() {
-                const GR0: u32 = 1;
-                const CHRAM_PRI_BASE: usize = 14 * 4;
-                for entry in b[entries_off..len].chunks_exact(stride).take(page.consumed as usize) {
-                    if fw::rd32(entry, eng_off) == Ok(GR0) {
-                        self.gr0_chram = fw::rd32(entry, CHRAM_PRI_BASE).unwrap_or(0);
-                    }
-                }
+            if let Some(base) = nv_rs_core::gpu::gsp_device_info::gr0_chram_base(b, layout, page.consumed) {
+                self.gr0_chram = base;
             }
             if diagnostic {
                 if page.reported != page.consumed || page.missing_header_fields != 0
@@ -6642,6 +6637,17 @@ pub extern "C" fn nv_rs_ga10x_sleep_quiesce(gpu_id: u32) -> bool {
         // SAFETY: as above
         unsafe { nv_rs_rmapi_pause_user_mappings(gpu_id, false) };
         if ga10x_gsp::now_ns() - start >= ALL_NS {
+            let _guard = crate::gsp_bringup::NodeLockGuard::acquire();
+            if let Some(g) = get(gpu_id) {
+                ga10x_gsp::error(
+                    g.pci,
+                    b"sleep: GR0 stayed busy (tries, all channel status bits seen, channel RAM at)\0",
+                    tries,
+                    u64::from(seen),
+                    u64::from(g.gr0_chram),
+                    0,
+                );
+            }
             return false;
         }
         ga10x_gsp::sleep_us(30_000);
