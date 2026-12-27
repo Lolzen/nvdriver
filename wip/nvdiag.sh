@@ -1,5 +1,5 @@
 #!/bin/bash
-# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|rest|help   (Fälle 1-40, Kommentare je Fall)
+# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|rest|tempo|help   (Fälle 1-40, Kommentare je Fall)
 # Gepflegt auf dem Branch wip-tools (nur wip/), nach wip-stuff2 gemergt; der Nutzer macht nur git pull. Nie in einen
 # Upstream-PR. Aliase: wip/aliases; Übersicht: nvhelp. Hilfsskripte (*.py) liegen in wip/, sonst unter /home/gee.
 
@@ -1115,15 +1115,17 @@ tty|reload)
     fi
     [ "$FAILED" = 0 ]
     ;;
-rest)
+rest|tempo)
     # What the card runs of 2026-12-27 left open, in one go and with one restart at the end: HMM without migration, HMM
     # with migration and the advise captures (40), then the DRM removal (29), whose own archive is written last. A run
     # after which a task hangs in the driver ends the series. /home/gee/nvrs-rest.tar.gz has all of it; it is written
     # again after every run, so a restart in between keeps what was done.
-    L=/home/gee/nvrs-rest.log
+    # tempo: only HMM without and with migration, for the time of the fault service (nvrs-tempo.tar.gz).
+    N=$1
+    L=/home/gee/nvrs-$N.log
     nv_detach "$L" "$@"
     exec > >(tee "$L") 2>&1
-    A=/home/gee/nvrs-rest.tar.gz; rm -f "$A"
+    A=/home/gee/nvrs-$N.tar.gz; rm -f "$A"
     FILES=""
     lauf() { # lauf TAG FÄLLE [MODUS]
         local t="$1"; shift
@@ -1132,12 +1134,19 @@ rest)
         NVDIAG_KEEP=1 bash "$0" tty "$@"; echo "=== $* rc=$?"
         FILES="$FILES nvrs-tty$t.log"
         [ -f "/home/gee/nvrs-tty$t.tar.gz" ] && FILES="$FILES nvrs-tty$t.tar.gz"
-        tar czf "$A" -C /home/gee $FILES nvrs-rest.log; chown gee: "$A" "$L"; sync
+        tar czf "$A" -C /home/gee $FILES "nvrs-$N.log"; chown gee: "$A" "$L"; sync
         [ -z "$(nv_stuck)" ] || { echo "Prozess im D-Zustand, Ende der Reihe"; nv_reboot; exit 1; }
     }
     lauf 24-26-27 "24 26 27" hmm
-    lauf 24-26-27-40-mig "24 26 27 40" hmmmig
-    lauf 29 29
+    if [ "$N" = tempo ]; then
+        lauf 24-26-27-mig "24 26 27" hmmmig
+        # the fault worker's counts, noted when the module's last fault buffer goes (at the second load)
+        dmesg | grep 'uvm r620: fault poll' || echo "keine Zeile 'uvm r620: fault poll'"
+        tar czf "$A" -C /home/gee $FILES "nvrs-$N.log"; chown gee: "$A"; sync
+    else
+        lauf 24-26-27-40-mig "24 26 27 40" hmmmig
+        lauf 29 29
+    fi
     echo "=== fertig: $A"
     nv_reboot
     ;;
@@ -1530,6 +1539,8 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
   nvtoffen  die am 27.12. offen gebliebenen Läufe: HMM ohne und mit Migration,
          Advise-Captures (40), DRM-Removal (29); ein Neustart am Ende,
          alles in /home/gee/nvrs-rest.tar.gz                               nur nvdriver
+  nvttempo  nur HMM ohne und mit Migration (Tempo der Faults), ein Neustart;
+         alles in /home/gee/nvrs-tempo.tar.gz                              nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
          alles in /home/gee/nvrs-tty12-24.tar.gz                           nur nvdriver
   nvthmm  24, 26, 27 ohne Migration (uvm_r620_faults=3), ein Laden, ein Neustart;
@@ -1597,6 +1608,6 @@ Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|rest|help (Fälle 1-40)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|rest|tempo|help (Fälle 1-40)"
     ;;
 esac
