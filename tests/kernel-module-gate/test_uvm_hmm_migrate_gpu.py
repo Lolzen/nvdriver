@@ -10,46 +10,13 @@ divergence SD-172).
 """
 
 import os
-import re
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
+from c_fixture import CSource, run_c_harness
+
 ROOT = Path(os.environ.get("NV_RS_TEST_ROOT", Path(__file__).resolve().parents[2])).resolve()
 UVM_NODE = ROOT / "kernel-open/nvidia/uvm_node.c"
-
-
-def run_c_harness(name: str, source: str) -> None:
-    cc = os.environ.get("CC", "cc")
-    with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / f"{name}.c"
-        exe = Path(tmp) / name
-        src.write_text(source, encoding="utf-8")
-        subprocess.run([cc, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(src), "-o", str(exe)],
-                       check=True)
-        subprocess.run([str(exe)], check=True)
-
-
-def function(text: str, signature: str) -> str:
-    """The first definition whose line starts with `signature`, up to its closing brace at column 0."""
-    start = re.search(rf"^{re.escape(signature)}", text, flags=re.MULTILINE)
-    if start is None:
-        raise AssertionError(f"{signature!r} not found in {UVM_NODE}")
-    end = text.index("\n}\n", start.start())
-    return text[start.start():end + 3]
-
-
-def struct(text: str, name: str) -> str:
-    start = text.index(f"struct {name} {{")
-    return text[start:text.index("\n};\n", start) + 4]
-
-
-def define(text: str, name: str) -> str:
-    match = re.search(rf"^#define {name} .*$", text, flags=re.MULTILINE)
-    if match is None:
-        raise AssertionError(f"#define {name} not found in {UVM_NODE}")
-    return match.group(0) + "\n"
 
 
 DEFINES = (
@@ -72,11 +39,13 @@ FUNCTIONS = (
 
 PRELUDE = r"""
 #include <errno.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef uint8_t u8;
 typedef uint32_t u32;
@@ -99,7 +68,13 @@ struct nv_rs_hmm_notifier;
 struct nv_rs_hmm_devmem { int id; };
 struct nv_rs_hmm_migration { int id; };
 /* the fields of the VA-space file these functions read */
-struct nv_rs_uvm_handle { void *state; bool mm_alive; bool mm_notifier; bool pageable_refused; };
+struct nv_rs_uvm_handle {
+    void *state;
+    bool mm_alive;
+    struct mutex mm_notifier_mutex;
+    bool mm_notifier;
+    bool pageable_refused;
+};
 
 static bool test_bit(u64 nr, const unsigned long *addr) { return addr[nr / 64] & (1UL << (nr % 64)); }
 static void set_bit(u64 nr, unsigned long *addr) { addr[nr / 64] |= 1UL << (nr % 64); }
@@ -113,10 +88,13 @@ static const char *scenario = "";
 /* the model's answers, set per scenario */
 static int m_copy_err, m_rm_busy_tries, m_fatal, m_notifier_err;
 static struct nv_rs_uvm_handle m_handle;
-static u32 m_map_res, m_gone_at_stop, m_withdrawn_at_stop, m_live_gen;
+static u32 m_map_res, m_gone_at_stop, m_withdrawn_at_stop, m_refused_at_stop, m_live_gen;
 /* what happened */
 static int m_rm_tries, m_copies, m_commits, m_maps, m_resident, m_released, m_kept, m_sleeps, m_stop_checks;
 static int m_registers, m_core_refusals;
+/* the notifier's registration while other callers want it: it lasts, and one that only tries comes meanwhile */
+static bool m_slow_register;
+static pthread_mutex_t m_notifier_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int m_rm_held, m_uvm_held, m_mmap_held;
 
 static struct mutex nv_rs_uvm_lock, nv_rs_uvm_hmm_block_mutex;
@@ -131,9 +109,31 @@ static int fatal_signal_pending(const int *task) { (void)task; return m_fatal; }
 static bool nv_rs_gate_closing(void) { return false; }
 static void msleep(unsigned int ms) { (void)ms; m_sleeps++; }
 static void cond_resched(void) {}
-static void mutex_lock(struct mutex *m) { m->locked = 1; if (m == &nv_rs_uvm_lock) m_uvm_held++; }
-static int mutex_trylock(struct mutex *m) { mutex_lock(m); return 1; }
-static void mutex_unlock(struct mutex *m) { m->locked = 0; if (m == &nv_rs_uvm_lock) m_uvm_held--; }
+static void mutex_locked(struct mutex *m) { m->locked = 1; if (m == &nv_rs_uvm_lock) m_uvm_held++; }
+/* the notifier's mutex is a real one: the only one two threads take here */
+static void mutex_lock(struct mutex *m)
+{
+    if (m == &m_handle.mm_notifier_mutex) {
+        CHECK(!m_mmap_held && !m_uvm_held && !m_rm_held, "the notifier's mutex was taken under a lock");
+        pthread_mutex_lock(&m_notifier_mutex);
+    }
+    mutex_locked(m);
+}
+static int mutex_trylock(struct mutex *m)
+{
+    if (m == &m_handle.mm_notifier_mutex && pthread_mutex_trylock(&m_notifier_mutex))
+        return 0;
+    mutex_locked(m);
+    return 1;
+}
+static void mutex_unlock(struct mutex *m)
+{
+    m->locked = 0;
+    if (m == &nv_rs_uvm_lock)
+        m_uvm_held--;
+    if (m == &m_handle.mm_notifier_mutex)
+        pthread_mutex_unlock(&m_notifier_mutex);
+}
 static void mmap_read_lock(struct mm_struct *mm) { (void)mm; m_mmap_held++; }
 static void mmap_read_unlock(struct mm_struct *mm) { (void)mm; m_mmap_held--; }
 static void nv_rs_hmm_lock(void) {}
@@ -149,12 +149,19 @@ static void nv_rs_rmapi_node_unlock(void) { m_rm_held--; }
 
 static struct mm_struct *nv_rs_uvm_mm_retain(struct nv_rs_uvm_handle *va) { (void)va; return &m_mm; }
 static void nv_rs_uvm_mm_release(struct nv_rs_uvm_handle *va) { (void)va; }
+static int nv_rs_uvm_mm_notifier_ensure(struct nv_rs_uvm_handle *va, struct mm_struct *mm, bool try);
 /* __mmu_notifier_register as nv_rs_uvm_mm_notifier_ensure calls it */
 static int nv_rs_hmm_register_mm(struct mm_struct *mm)
 {
     CHECK(mm == &m_mm, "the notifier was registered on another mm");
     CHECK(!m_mmap_held && !m_uvm_held && !m_rm_held, "the notifier was registered under a lock");
+    CHECK(m_handle.mm_notifier_mutex.locked, "the notifier was registered without its mutex");
     m_registers++;
+    if (m_slow_register) {
+        CHECK(nv_rs_uvm_mm_notifier_ensure(&m_handle, mm, true) == -EBUSY && m_registers == 1,
+              "the fault worker did not leave the page to a later pass during a registration");
+        usleep(50000);
+    }
     return m_notifier_err;
 }
 static int nv_rs_hmm_register_mm_try(struct mm_struct *mm)
@@ -323,6 +330,9 @@ static u32 nv_rs_uvm_hmm_migrated_check(void *file, u32 gpu_id, u64 va_space, u6
             return NV_RS_HMM_TARGET_GONE;
         if (m_withdrawn_at_stop && (u32)m_stop_checks >= m_withdrawn_at_stop)
             return NV_RS_HMM_TARGET_WITHDRAWN;
+        /* another call's registration failed for good */
+        if (m_refused_at_stop && (u32)m_stop_checks >= m_refused_at_stop)
+            m_handle.pageable_refused = true;
     }
     return NV_RS_HMM_TARGET_LIVE;
 }
@@ -335,7 +345,8 @@ static void reset(const char *name)
     m_copy_err = m_rm_busy_tries = m_fatal = m_notifier_err = 0;
     m_registers = m_core_refusals = 0;
     m_map_res = NV_RS_HMM_MAPPED;
-    m_gone_at_stop = m_withdrawn_at_stop = 0;
+    m_gone_at_stop = m_withdrawn_at_stop = m_refused_at_stop = 0;
+    m_slow_register = false;
     m_live_gen = 7;
     m_rm_tries = m_copies = m_commits = m_maps = m_resident = m_released = m_kept = m_sleeps = m_stop_checks = 0;
     m_rm_held = m_uvm_held = m_mmap_held = 0;
@@ -363,6 +374,32 @@ static u32 migrate(u32 pages, u64 tree_gen)
     memcpy(&st, buf + NV_RS_UVM_MIGRATE_STATUS, sizeof(st));
     CHECK(!m_rm_held && !m_uvm_held && !m_mmap_held, "a lock is still held after the call");
     return st;
+}
+
+static pthread_barrier_t m_start;
+static void *register_notifier(void *err)
+{
+    pthread_barrier_wait(&m_start);
+    *(int *)err = nv_rs_uvm_mm_notifier_ensure(&m_handle, &m_mm, false);
+    return NULL;
+}
+
+/* two calls on one VA space without a notifier at once, whose registration answers `answer`: both get `expected` */
+static void register_at_once(int answer, int expected)
+{
+    pthread_t threads[2];
+    int errs[2] = { 1, 1 };
+
+    m_notifier_err = answer;
+    m_slow_register = true;
+    pthread_barrier_init(&m_start, NULL, 2);
+    for (int i = 0; i < 2; i++)
+        CHECK(!pthread_create(&threads[i], NULL, register_notifier, &errs[i]), "no thread");
+    for (int i = 0; i < 2; i++)
+        pthread_join(threads[i], NULL);
+    pthread_barrier_destroy(&m_start);
+    CHECK(errs[0] == expected && errs[1] == expected, "a call did not get the registration's outcome");
+    CHECK(m_registers == 1, "the notifier was not registered once");
 }
 
 int main(void)
@@ -440,8 +477,18 @@ int main(void)
     CHECK(m_registers == 2 && m_handle.mm_notifier && m_commits == 2 && m_released == 1,
           "the retry did not register again, move the pages and release the semaphore");
 
+    reset("two calls at once register the notifier once");
+    register_at_once(0, 0);
+    CHECK(m_handle.mm_notifier && !m_handle.pageable_refused && !m_core_refusals, "the VA space has no notifier");
+
+    reset("two calls at once refuse pageable access once when the registration fails");
+    register_at_once(-ENOMEM, -ENOMEM);
+    CHECK(!m_handle.mm_notifier && m_handle.pageable_refused && m_core_refusals == 1, "not one refusal");
+    CHECK(migrate(2, 7) == 0x51u && m_registers == 1 && !m_copies && !m_released,
+          "a later call registered again, went on or was released");
+
     reset("a VA space that refused pageable access during the call fails it before the release");
-    m_handle.pageable_refused = true;
+    m_refused_at_stop = 3;
     CHECK(migrate(2, 7) == 0x51u, "the status is not NV_ERR_NO_MEMORY");
     CHECK(m_commits == 2 && !m_released, "the pages did not move, or the semaphore was released");
 
@@ -470,18 +517,18 @@ int main(void)
 
 class UvmHmmMigrateGpu(unittest.TestCase):
     def test_pageable_migrate_to_a_gpu(self) -> None:
-        text = UVM_NODE.read_text(encoding="utf-8")
+        text = CSource(UVM_NODE)
         source = "".join((
             PRELUDE,
-            *(define(text, name) for name in DEFINES),
-            struct(text, "nv_rs_hmm_pte_slot"),
-            struct(text, "nv_rs_hmm_block"),
-            struct(text, "nv_rs_uvm_deferred"),
+            *(text.define(name) for name in DEFINES),
+            text.struct("nv_rs_hmm_pte_slot"),
+            text.struct("nv_rs_hmm_block"),
+            text.struct("nv_rs_uvm_deferred"),
             MODEL,
-            *(function(text, signature) for signature in FUNCTIONS),
+            *(text.function(signature) for signature in FUNCTIONS),
             TESTS,
         ))
-        run_c_harness("uvm_hmm_migrate_gpu", source)
+        run_c_harness("uvm_hmm_migrate_gpu", source, ("-Wno-unused-function", "-pthread"))
 
 
 if __name__ == "__main__":

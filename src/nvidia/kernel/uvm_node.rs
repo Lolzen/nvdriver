@@ -9049,28 +9049,41 @@ fn hmm_withdrawn(gpu_id: u32) -> bool {
     !crate::uvm_r620::gpu_hmm(gpu_id) && crate::uvm_r620::published(gpu_id) && !crate::uvm_kchan::ready_gpu(gpu_id)
 }
 
+/// The active tree of the GPU VA space `token` of the file at `owner`, whatever its state.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock` while it uses the tree.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_token_tree(owner: usize, token: u64) -> Option<&'static SysmemPageTree> {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`, under which alone the trees change.
+    let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
+    trees
+        .iter()
+        .find(|t| t.active && t.token == token && t.owner == owner)
+}
+
 /// The GPU and page-tree key of the GPU VA space `token` of the file at `owner`, if its tree is live, takes new maps
 /// (as [`hmm_migrated_tree`] checks before each page) and its GPU services pageable faults: the pages then move to
 /// that GPU and are mapped in that tree, as stock makes a GPU
 /// destination resident and maps it there (`UVM_MIGRATE_MODE_MAKE_RESIDENT_AND_MAP`, [OGKM 615]
 /// `uvm_migrate.c:651` and `:669`). A GPU whose service a broken channel withdrew ([`hmm_withdrawn`]) is a target too,
-/// not a missing one: the C side's first check of it ([`nv_rs_uvm_hmm_migrated_check`]) fails the call with
-/// `NV_ERR_RC_ERROR` and no semaphore release, where a missing target would report the request accepted for a fault
-/// service that is gone. `None` leaves the pages where they are (H4f-1).
+/// not a missing one, whatever state its tree is in (quarantined, refusing new maps, its video memory lost): the C
+/// side's first check of it ([`nv_rs_uvm_hmm_migrated_check`]) fails the call with `NV_ERR_RC_ERROR` and no semaphore
+/// release, where a missing target would report the request accepted for a fault service that is gone. `None` leaves
+/// the pages where they are (H4f-1).
 ///
 /// # Safety
 /// The caller holds `nv_rs_uvm_lock`.
 #[cfg(not(nv_rs_edu_guest))]
 unsafe fn hmm_migrate_tree(owner: usize, token: u64) -> Option<(u32, u64, u64)> {
-    // SAFETY: the caller holds `nv_rs_uvm_lock`, under which alone the trees change.
-    let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
-    trees
-        .iter()
-        .find(|t| t.active && !t.vid_lost && t.token == token && t.owner == owner)
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    unsafe { hmm_token_tree(owner, token) }
         .filter(|t| {
-            t.hold.takes_new_mappings()
-                && !t.is_quarantined()
-                && (crate::uvm_r620::gpu_hmm(t.gpu_id) || hmm_withdrawn(t.gpu_id))
+            hmm_withdrawn(t.gpu_id)
+                || (!t.vid_lost
+                    && t.hold.takes_new_mappings()
+                    && !t.is_quarantined()
+                    && crate::uvm_r620::gpu_hmm(t.gpu_id))
         })
         .map(|t| (t.gpu_id, t.va_space_key(), t.generation))
 }
@@ -9088,12 +9101,8 @@ unsafe fn hmm_migrate_tree(_owner: usize, _token: u64) -> Option<(u32, u64, u64)
 /// The caller holds `nv_rs_uvm_lock`.
 #[cfg(not(nv_rs_edu_guest))]
 unsafe fn hmm_token_withdrawn(owner: usize, token: u64) -> bool {
-    // SAFETY: the caller holds `nv_rs_uvm_lock`, under which alone the trees change.
-    let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
-    trees
-        .iter()
-        .find(|t| t.active && t.token == token && t.owner == owner)
-        .is_some_and(|t| hmm_withdrawn(t.gpu_id))
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    unsafe { hmm_token_tree(owner, token) }.is_some_and(|t| hmm_withdrawn(t.gpu_id))
 }
 
 #[cfg(nv_rs_edu_guest)]
@@ -25296,6 +25305,50 @@ mod tests {
                 });
             });
         }
+    }
+
+    /// HMM H4f-2: a GPU whose service a broken channel withdrew is the target of a pageable `UVM_MIGRATE` whatever its
+    /// tree's state, so the call's first check fails it (`NV_ERR_RC_ERROR`) instead of reporting the request accepted.
+    /// A GPU without a published fault buffer, or another file's tree, is none.
+    #[test]
+    fn a_withdrawn_gpu_stays_the_migrate_target_whatever_its_tree() {
+        const FILE: usize = 0x1000;
+        const GPU: u32 = 0x0007_0097;
+        let _trees = PageTreesTestGuard::lock();
+        let slot = push_tree(FILE, GPU, TreeHold::Normal);
+        let token = u64::from(GPU);
+        crate::ga10x_objects::tests::with_ram_backed_test_gpu(GPU, 0x8a0_0000, 64, false, |g| {
+            // SAFETY: the test holds `PageTreesTestGuard`, which serializes `PAGE_TREES`, in place of the lock; no
+            // reference to a tree is held across a call.
+            let (target, tree) = unsafe {
+                (
+                    || hmm_migrate_tree(FILE, token),
+                    || &mut (&mut *ptr::addr_of_mut!(PAGE_TREES)).as_mut_slice()[slot],
+                )
+            };
+            assert_eq!(target(), None, "no fault buffer published");
+            crate::uvm_r620::tests::with_published_buffer(g, || {
+                let t = tree();
+                let expected = Some((GPU, t.va_space_key(), t.generation));
+                assert!(hmm_withdrawn(GPU));
+                assert_eq!(target(), expected);
+                for hold in [TreeHold::PendingInvalidation, TreeHold::PendingUnset, TreeHold::Kept] {
+                    tree().hold = hold;
+                    assert_eq!(target(), expected, "{hold:?}");
+                }
+                tree().hold = TreeHold::Normal;
+                tree().pdb_detached = true;
+                assert!(tree().is_quarantined());
+                assert_eq!(target(), expected, "quarantined");
+                tree().vid_lost = true;
+                assert_eq!(target(), expected, "video memory lost");
+                // SAFETY: as above.
+                assert_eq!(unsafe { hmm_migrate_tree(FILE + 1, token) }, None);
+                tree().vid_lost = false;
+                tree().pdb_detached = false;
+            });
+            assert_eq!(target(), None, "the buffer is withdrawn");
+        });
     }
 
     /// HMM H4f-2: the destination of a deferred pageable `UVM_MIGRATE` is taken once, and only by the file that
