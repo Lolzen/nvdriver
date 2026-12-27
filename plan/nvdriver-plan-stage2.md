@@ -469,9 +469,10 @@ Damit ist an Stage 2 offline nichts mehr offen. Als Nächstes braucht es die Kar
 
 | # | Punkt | Stand |
 |---|---|---|
-| 11 | HMM-Faults waren langsam: Der Worker schlief nach jedem Durchgang einen Timer-Takt, gemessen 2,0 ms zwischen zwei Paketen. Der Migrationstest brauchte 4,1 s, mit Migration 8,8 s, unter Stock 1,7 s | umgesetzt in 6336cc6c (Follow-up nach #2975), in `staging`. Der Worker läuft sofort weiter, solange Faults beantwortet werden, danach bis 2 ms lang alle 20–30 µs, sonst je Jiffy. Eine Ablehnung verfällt nach Zeit (2 ms) statt nach Durchgängen. Kartenlauf auf bd9125cc bestanden: 1,7 s ohne Migration (gleich schnell wie Stock), 3,7 s mit Migration (vorher 8,8 s). Für den Lauf mit Migration gibt es keine Stock-Messung |
+| 11 | HMM-Faults waren langsam: Der Worker schlief nach jedem Durchgang einen Timer-Takt, gemessen 2,0 ms zwischen zwei Paketen. Der Migrationstest brauchte 4,1 s, mit Migration 8,8 s, unter Stock 1,7 s | umgesetzt in 6336cc6c (Follow-up nach #2975), in `staging`. Der Worker läuft sofort weiter, solange Faults beantwortet werden, danach bis 2 ms lang alle 20–30 µs, sonst je Jiffy. Eine Ablehnung verfällt nach Zeit (2 ms) statt nach Durchgängen. Kartenlauf auf bd9125cc bestanden: 1,7 s ohne Migration (gleich schnell wie Stock), 3,7 s mit Migration (vorher 8,8 s). Stock mit Migration (`uvm_disable_sam_migration=0`): 2,3 s; siehe Punkt 14 |
 | 12 | S3 mit AD10x (`sleep_supported`) | offen, Vorbedingung E16 erfüllt |
 | 13 | `0x90e70113` (`BBX_GET_LAST_FLUSH_TIME`): nvidia_rs antwortet 0x55, Stock 615 auf AD102 0x56 | offen, erst REA |
+| 14 | HMM-Migration in größeren Blöcken. Stock 615 auf der 4090: Test 26 mit Migration 2,3 s, wir 3,7 s (je 1 s davon ist eine feste Pause im Test, also 1,3 s gegen 2,7 s). 16 MiB auf der CPU zurücklesen: Stock 17 ms, wir 71 ms mit 4097 Faults | offen, reines Tempo, Ergebnisse sind gleich. Wir verschieben je Fault eine 4-KiB-Seite (`migrate_vma` über eine Seite in `hmm_adapter.c`); Stock nimmt bei Faults über seine Prefetch-Heuristik Nachbarseiten im 2-MiB-Block mit (`uvm_perf_prefetch_get_hint_va_block`, nur anonymer Speicher) |
 
 Zu 6, Ergebnis des Vergleichs (580.178.04, 615.71.09, 620.70.06):
 
