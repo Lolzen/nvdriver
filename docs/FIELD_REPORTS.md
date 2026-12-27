@@ -221,12 +221,14 @@ configuration, VDPAU and one Vulkan client (`libplacebo`).
 
 ## GeForce RTX 4090 (AD102, 24 GB), Void Linux, kernel 7.3.1, second round — [full report](FIELD-REPORT-rtx-4090-ad102-615-2.md)
 
-The same machine on 2026-12-27, on `master` plus open PRs (listed in the report), against stock 615.71.09. The CUDA
-parity suite passes with all 28 digests equal to stock. The Stage 1 desktop passes 25 of 25 checks, now with CUDA
+The same machine on 2026-12-27, on an integration tree: `master` plus open PRs and work not proposed yet (HMM range
+policies, GSP-RM sleep on the GMCAPI path; the report lists all of it), against stock 615.71.09. The CUDA parity suite
+passes with all 28 digests equal to stock. The Stage 1 desktop passes 25 of 25 checks, now with CUDA
 beside it, DPMS and a monitor switched off and on. A CUDA process with an illegal write, and the processes after it,
 get the same answer to each of 1162 ioctls as under stock. GSP-RM saves itself, is unloaded and resumes (self-test).
-HMM (faults on `malloc()` memory, migration, prefetch, advise) gives stock's results, but fault service is slower. A GPU
-removal under an open DRM client is clean with the native modules. Not tried: a Stage 2 desktop and system suspend.
+HMM (faults on `malloc()` memory, prefetch, advise) gives correct data, but fault service is slower than on stock. Where
+the pages are is as on stock only with migration off, the default: with it on, GPU-written and prefetched pages move to
+video memory, while stock kept them in system memory on this machine. A GPU removal under an open DRM client is clean with the native modules. Not tried: a Stage 2 desktop and system suspend.
 
 ## GeForce GTX 750 Ti (GM107), Debian kernel 6.12 — [full report](FIELD-REPORT-gm107-750ti-big-pages.md)
 

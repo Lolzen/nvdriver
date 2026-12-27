@@ -206,16 +206,20 @@ None of them caused a visible failure.
 
 ## Reproduction
 
-`make modules modeset-bridge` with the installed 615.71.09 stack, then (the reloads had `NV_RS_ALLOW_UNSIGNED=1` set):
+`make modules modeset-bridge` with the installed 615.71.09 stack, then (`NV_RS_ALLOW_UNSIGNED=1` because these modules are not signed):
 
 ```sh
-# compute, in the test boot without a desktop; the second run adds the sleep self-test
+# compute, in the test boot without a desktop; the run restarts the machine when it ends
 sudo GSP_RM=615.71.09 bash tools/ada_single_gpu_trial.sh run
+
+# the same with the sleep self-test: select the test boot again after that restart, then
 sudo GSP_RM=615.71.09 EXTRA_INSMOD="gsp_sleep_selftest=1" bash tools/ada_single_gpu_trial.sh run
 
 # Stage 1 desktop; it ends the running session, so start it from a console or detached from the desktop
-sudo bash tools/reload_stage1.sh
-sudo NV_RS_EXTRA_ARGS="uvm_kchan=1 uvm_r620_faults=3 uvm_hmm_migration=1" bash tools/reload_stage1.sh   # with HMM
+sudo NV_RS_ALLOW_UNSIGNED=1 bash tools/reload_stage1.sh
+# with HMM
+sudo NV_RS_ALLOW_UNSIGNED=1 NV_RS_EXTRA_ARGS="uvm_kchan=1 uvm_r620_faults=3 uvm_hmm_migration=1" \
+    bash tools/reload_stage1.sh
 
 # one capture, under stock and under nvidia_rs
 sh tools/ioctl_capture/capture_stock.sh run <name> -- <program> [arguments]
