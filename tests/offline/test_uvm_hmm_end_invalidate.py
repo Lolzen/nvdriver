@@ -41,7 +41,7 @@ def definition(source, pattern, name):
 def function(source, name):
     return definition(
         source,
-        rf"(?m)^(?:static )?(?:bool|int|long|void) {name}\([^)]*\)\n\{{[\s\S]*?\n\}}",
+        rf"(?m)^(?:static )?(?:bool |int |long |void |struct \w+ \*){name}\([^)]*\)\n\{{[\s\S]*?\n\}}",
         name,
     )
 
@@ -398,6 +398,7 @@ UNMAP_FIXTURE = r"""
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define max(a, b) ((a) > (b) ? (a) : (b))
@@ -410,11 +411,58 @@ enum mmu_notifier_event {
 struct mmu_notifier_range { u64 start, end; enum mmu_notifier_event event; void *owner; bool blockable; };
 struct mmu_interval_notifier { unsigned long seq; };
 struct nv_rs_hmm_notifier { struct mmu_interval_notifier mni; u64 cookie; };
-struct nv_rs_hmm_block { u32 gpu_id; u64 va_space, start, end; bool treeless; };
+#define NV_RS_HMM_BLOCK_SIZE (2ULL << 20)
+#define NV_RS_HMM_BLOCK_PAGES 4
+#define READ_ONCE(x) (x)
+struct list_head { struct list_head *next, *prev; };
+#define LIST_HEAD_INIT(name) { &(name), &(name) }
+static void list_add(struct list_head *node, struct list_head *head)
+{
+    node->next = head->next;
+    node->prev = head;
+    head->next->prev = node;
+    head->next = node;
+}
+#define list_for_each_entry(pos, head, member)                                                                       \
+    for (pos = container_of((head)->next, __typeof__(*pos), member); &pos->member != (head);                         \
+         pos = container_of(pos->member.next, __typeof__(*pos), member))
+#define list_for_each_entry_safe(pos, n, head, member)                                                               \
+    for (pos = container_of((head)->next, __typeof__(*pos), member),                                                 \
+        n = container_of(pos->member.next, __typeof__(*pos), member);                                                \
+         &pos->member != (head); pos = n, n = container_of(n->member.next, __typeof__(*n), member))
+#define test_bit(i, bits) ((bits)[i])
+struct mm_struct { int unused; };
+struct nv_rs_hmm_block {
+    struct list_head link;
+    struct mm_struct *mm;
+    void *notifier;
+    u32 gpu_id;
+    u64 va_space, start, end;
+    bool kept, treeless, mapped[NV_RS_HMM_BLOCK_PAGES], held[NV_RS_HMM_BLOCK_PAGES];
+    u64 dma[NV_RS_HMM_BLOCK_PAGES], stale_dma[NV_RS_HMM_BLOCK_PAGES], stale_pfn[NV_RS_HMM_BLOCK_PAGES];
+};
+struct nv_rs_uvm_handle { struct list_head link, hmm_blocks; bool mm_notifier; };
+static struct list_head nv_rs_uvm_handles = LIST_HEAD_INIT(nv_rs_uvm_handles);
+static struct list_head nv_rs_hmm_orphans = LIST_HEAD_INIT(nv_rs_hmm_orphans);
+static u64 nv_rs_uvm_hmm_tree_losses;
 struct mutex { bool locked; };
 static struct mutex nv_rs_hmm_mutex;
 static void mutex_lock(struct mutex *m) { assert(!m->locked); m->locked = true; }
 static void mutex_unlock(struct mutex *m) { assert(m->locked); m->locked = false; }
+static void nv_rs_hmm_lock(void) { mutex_lock(&nv_rs_hmm_mutex); }
+static void nv_rs_hmm_unlock(void) { mutex_unlock(&nv_rs_hmm_mutex); }
+static void nv_rs_uvm_hmm_page_drop(struct nv_rs_hmm_block *block, u64 i) { block->dma[i] = 0; }
+static void nv_rs_uvm_hmm_orphan_free(struct nv_rs_hmm_block *block) { assert(false); }
+static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block_alloc(struct mm_struct *mm)
+{
+    return calloc(1, sizeof(struct nv_rs_hmm_block));
+}
+static void kvfree(void *p) { free(p); }
+static int nv_rs_hmm_notifier_insert(struct mm_struct *mm, u64 start, u64 size, u64 cookie, void **out)
+{
+    *out = (void *)(uintptr_t)cookie;
+    return 0;
+}
 static void mmu_interval_set_seq(struct mmu_interval_notifier *mni, unsigned long seq) { mni->seq = seq; }
 static bool mmu_notifier_range_blockable(const struct mmu_notifier_range *range) { return range->blockable; }
 static int owner;
@@ -437,11 +485,23 @@ static void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end)
 """
 
 UNMAP_CHECKS = r"""
-static struct nv_rs_hmm_block block = { .gpu_id = 3, .va_space = 0x7000, .start = 0x40000000, .end = 0x40200000 };
+static struct mm_struct mm;
+static struct nv_rs_uvm_handle file = { .hmm_blocks = LIST_HEAD_INIT(file.hmm_blocks), .mm_notifier = true };
+static struct nv_rs_hmm_block *block;
+
+/* the fault worker's lookup of a page of the block, collected when `losses` trees had gone */
+static bool look_up(u64 losses)
+{
+    struct nv_rs_hmm_block *found = nv_rs_uvm_hmm_block(&file, &mm, 3, 0x7000, 0x40001000, 0x40000000, 0x40200000);
+
+    assert(found && (!block || found == block));
+    block = found;
+    return nv_rs_uvm_hmm_block_live(block, losses);
+}
 
 static bool notify(enum mmu_notifier_event event, void *by, bool blockable)
 {
-    struct nv_rs_hmm_notifier n = { .cookie = (u64)(uintptr_t)&block };
+    struct nv_rs_hmm_notifier n = { .cookie = (u64)(uintptr_t)block };
     struct mmu_notifier_range range = {
         .start = 0x3ff00000, .end = 0x40003000, .event = event, .owner = by, .blockable = blockable,
     };
@@ -456,7 +516,11 @@ int main(void)
         MMU_NOTIFY_CLEAR, MMU_NOTIFY_PROTECTION_VMA, MMU_NOTIFY_PROTECTION_PAGE, MMU_NOTIFY_MIGRATE,
     };
 
-    assert(notify(MMU_NOTIFY_UNMAP, NULL, true));
+    list_add(&file.link, &nv_rs_uvm_handles);
+    /* a new block found for a page whose tree went meanwhile reports nothing; one found for a live tree does */
+    nv_rs_uvm_hmm_tree_gone(3, 0x7000);
+    assert(!look_up(0) && notify(MMU_NOTIFY_UNMAP, NULL, true) && !gone && retired == 1);
+    assert(look_up(1) && notify(MMU_NOTIFY_UNMAP, NULL, true));
     assert(gone == 1 && retired == 1 && gone_start == 0x40000000 && gone_end == 0x40003000);
     /* the mapping stays: the pages are retired, nothing is reported */
     for (unsigned i = 0; i < sizeof(others) / sizeof(others[0]); i++)
@@ -466,8 +530,15 @@ int main(void)
     assert(notify(MMU_NOTIFY_RELEASE, NULL, true) && !gone && !retired);
     assert(!notify(MMU_NOTIFY_CLEAR, NULL, false) && !gone && !retired);
     /* its tree went: another process's tree may have its name, so only the block's pages are retired */
-    block.treeless = true;
+    nv_rs_uvm_hmm_tree_gone(3, 0x7000);
     assert(notify(MMU_NOTIFY_UNMAP, NULL, true) && !gone && retired == 1);
+    /* a page collected before that does not bring the reports back, one of a new tree of the file does */
+    assert(!look_up(1) && notify(MMU_NOTIFY_UNMAP, NULL, true) && !gone && retired == 1);
+    assert(look_up(2) && notify(MMU_NOTIFY_UNMAP, NULL, true) && gone == 1 && retired == 1);
+    /* another tree's end leaves the block as it is */
+    nv_rs_uvm_hmm_tree_gone(3, 0x8000);
+    assert(notify(MMU_NOTIFY_UNMAP, NULL, true) && gone == 1 && retired == 1);
+    free(block);
     assert(!nv_rs_hmm_mutex.locked);
     return 0;
 }
@@ -562,10 +633,12 @@ class HmmEndInvalidateTest(unittest.TestCase):
             EVICT_CHECKS,
         ))
 
-    def test_the_notifier_reports_an_unmap_and_no_other_event(self):
+    def test_the_notifier_reports_an_unmap_of_a_live_tree_and_no_other_event(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        helpers = ("vma_unmapped", "tree_gone", "block", "block_live")
         self.run_fixture((
             UNMAP_FIXTURE,
-            function(SOURCE.read_text(encoding="utf-8"), "nv_rs_uvm_hmm_vma_unmapped"),
+            *(function(source, "nv_rs_uvm_hmm_" + h) for h in helpers),
             function(ADAPTER.read_text(encoding="utf-8"), "nv_rs_hmm_invalidate"),
             UNMAP_CHECKS,
         ))

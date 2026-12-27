@@ -1284,7 +1284,8 @@ struct nv_rs_hmm_block {
     bool lost;
     /* the tree went or lost its video memory: another file's tree may have its name (the root address) since, so an
      * unmap in this block's mm says nothing about the pages deferred under it (nv_rs_uvm_hmm_vma_unmapped), until the
-     * fault worker finds the block again for a tree of its own file (nv_rs_uvm_hmm_block). Under nv_rs_hmm_lock. */
+     * fault worker resolves a page in the block for a live tree of its own file (nv_rs_uvm_hmm_block_live); a new block
+     * starts so. Under nv_rs_hmm_lock. */
     bool treeless;
     /* nv_rs_uvm_hmm_blocks_free moved the block to the orphans while its notifier is being removed: a scan may drop
      * its pages but not free it (retire_link is that release's own list) */
@@ -1800,6 +1801,10 @@ static void nv_rs_uvm_hmm_orphans_free(void)
     nv_rs_hmm_unlock();
 }
 
+/* How many trees went or lost their video memory: a page collected before the last of them may name a tree that is gone
+ * (nv_rs_uvm_hmm_block_live). Written under nv_rs_uvm_lock and nv_rs_hmm_lock, read under either. */
+static u64 nv_rs_uvm_hmm_tree_losses;
+
 /* HMM H3c: the tree (gpu_id, va_space) is destroyed or lost its video memory (uvm_node.rs): the GPU no longer walks
  * its tables, so every block page mapped in it forgets its PTE slot and its dma, and a held page is let go. The
  * caller holds nv_rs_uvm_lock, which keeps the handle list. */
@@ -1810,6 +1815,7 @@ void nv_rs_uvm_hmm_tree_gone(u32 gpu_id, u64 va_space)
     u64 i;
 
     nv_rs_hmm_lock();
+    nv_rs_uvm_hmm_tree_losses++;
     list_for_each_entry(handle, &nv_rs_uvm_handles, link) {
         list_for_each_entry(block, &handle->hmm_blocks, link) {
             if (block->gpu_id != gpu_id || block->va_space != va_space)
@@ -1856,6 +1862,7 @@ void nv_rs_uvm_hmm_tree_lost(u32 gpu_id, u64 va_space)
     struct nv_rs_hmm_block *block;
 
     nv_rs_hmm_lock();
+    nv_rs_uvm_hmm_tree_losses++;
     list_for_each_entry(handle, &nv_rs_uvm_handles, link) {
         list_for_each_entry(block, &handle->hmm_blocks, link) {
             if (block->gpu_id == gpu_id && block->va_space == va_space)
@@ -2060,11 +2067,11 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
     /* only this worker adds blocks, but nv_rs_uvm_hmm_tree_gone walks the list under nv_rs_hmm_lock */
     nv_rs_hmm_lock();
     list_for_each_entry(block, &va->hmm_blocks, link) {
-        /* a GPU VA space registered again on this file has a new tree: the old one's blocks are not reused */
+        /* the tree's name is its root address: a GPU VA space registered again on this file has a new tree, which finds
+         * the old one's blocks only when its root is at the same address */
         if (block->gpu_id != gpu_id || block->va_space != va_space)
             continue;
         if (addr >= block->start && addr < block->end) {
-            block->treeless = false;
             found = block;
             break;
         }
@@ -2088,6 +2095,7 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
     block->gpu_id = gpu_id;
     block->va_space = va_space;
     block->mm = mm;
+    block->treeless = true;
     if (nv_rs_hmm_notifier_insert(mm, start, end - start, (u64)(uintptr_t)block, &block->notifier)) {
         kvfree(block);
         return NULL;
@@ -2096,6 +2104,21 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
     list_add(&block->link, &va->hmm_blocks);
     nv_rs_hmm_unlock();
     return block;
+}
+
+/* Whether the tree a page was collected for, `losses` read then under nv_rs_uvm_lock, is known to be live still: no
+ * tree went since. `block`, found for that page, reports unmaps for it then (nv_rs_uvm_hmm_vma_unmapped). The caller
+ * holds the mmap_lock since it looked at the VMA, so no unmap of the page's address is missed before. */
+static bool nv_rs_uvm_hmm_block_live(struct nv_rs_hmm_block *block, u64 losses)
+{
+    bool live;
+
+    nv_rs_hmm_lock();
+    live = losses == nv_rs_uvm_hmm_tree_losses;
+    if (live)
+        block->treeless = false;
+    nv_rs_hmm_unlock();
+    return live;
 }
 
 extern void nv_rs_uvm_file_refuse_pageable(void *file);
@@ -2118,6 +2141,8 @@ struct nv_rs_uvm_deferred {
     u32 gpu_id;
     u64 va_space;
     u64 addr;
+    /* nv_rs_uvm_hmm_tree_losses when the page was collected, its tree live */
+    u64 losses;
     bool write;
     /* the VA space lets its pageable memory move: no UVM_INIT_FLAGS_DISABLE_PAGEABLE_MIGRATIONS */
     bool migrations;
@@ -2169,6 +2194,7 @@ static u32 nv_rs_uvm_hmm_collect(void)
         memset(d, 0, sizeof(*d));
         if (!nv_rs_uvm_hmm_next(&state, &d->gpu_id, &d->va_space, &d->addr, &d->write, &d->migrations))
             break;
+        d->losses = nv_rs_uvm_hmm_tree_losses;
         list_for_each_entry(handle, &nv_rs_uvm_handles, link) {
             if (handle->state == state) {
                 d->mm = nv_rs_uvm_mm_retain(handle);
@@ -2779,6 +2805,9 @@ static void nv_rs_uvm_hmm_fault(struct nv_rs_uvm_deferred *d)
         d->block = nv_rs_uvm_hmm_block(d->va, d->mm, d->gpu_id, d->va_space, d->addr, vm_start, vm_end);
         if (!d->block)
             d->err = -ENOMEM;
+        else if (!nv_rs_uvm_hmm_block_live(d->block, d->losses))
+            /* a tree went since: a page of that tree is no longer deferred, any other is collected again */
+            d->err = -EBUSY;
     }
     if (!d->err && d->vid_held && !nv_rs_hmm_must_use_sysmem(d->mm, d->addr))
         nv_rs_uvm_hmm_migrate(d, writable);
