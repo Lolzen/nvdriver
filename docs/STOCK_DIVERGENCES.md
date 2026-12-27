@@ -2412,8 +2412,10 @@ Existing entries keep their original numbers.
   With `1`, a GPU without a CUDA program is torn down as before, also when a graphics program uses it; with `2` it is
   saved whatever uses it. With either, a GPU is torn down while
   video memory is exported to another device as a dma-buf (RM exports; not the PRIME path of the DRM driver). A GPU
-  with the replayable fault service (`uvm_r620_faults`) is not saved either: unless `s2idle_keep_gpu` keeps it powered, it
-  is torn down. On resume or restore the driver opens the entry gate (SD-39) before user tasks run again.
+  with the replayable fault service (`uvm_r620_faults`) is saved too (not run on hardware yet): the buffer is flushed
+  and the service pauses, as in `uvm_suspend`. When the kernel takes a page back from the GPU during the sleep, after
+  the programs are frozen, and the page's table is in video memory, the restored table would still map it: the restore
+  fails then. On resume or restore the driver opens the entry gate (SD-39) before user tasks run again.
   If hibernation stops after the snapshot, the saved GPU stays off until the post-hibernation notifier runs.
   User tasks can already be running then, so calls to other GPUs can wait at the same gate while the notifier
   tries to power on the saved GPU. After two failed attempts the driver gives up the programs' state and opens
