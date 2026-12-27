@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 621" width="1080" height="621" font-family="DejaVu Sans, Verdana, Arial, sans-serif" role="img"><title>Geschätzter Fortschritt je Phase, Stand 27.12.2026</title><rect width="1080" height="621" fill="#ffffff"/>
+<text x="420" y="18" font-size="12" fill="#57606a">erledigt (geschätzt)</text>
+<text x="790" y="18" font-size="12" fill="#57606a">was noch fehlt</text>
+<line x1="0" x2="1080" y1="28" y2="28" stroke="#d0d7de"/>
+<text x="4" y="51" font-size="15" fill="#191919" font-weight="bold">Phase 2a · Stage-1-PRs</text>
+<rect x="420" y="38" width="300" height="16" rx="4" fill="#dfeccb"/>
+<rect x="420" y="38" width="270" height="16" rx="4" fill="#4d7c00"/>
+<text x="772" y="51" font-size="15" fill="#191919" font-weight="bold" text-anchor="end">90 %</text>
+<text x="22" y="75" font-size="12.5" fill="#191919">Gemergte Serien (Warteschlange, Serie A, RC, Installer)</text>
+<rect x="420" y="67" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="67" width="300" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="75" font-size="12.5" fill="#191919" text-anchor="end">100 %</text>
+<text x="790" y="75" font-size="12" fill="#57606a">✓ fertig</text>
+<text x="22" y="96" font-size="12.5" fill="#191919">Offen im Review: #2975, #3150, #3151</text>
+<rect x="420" y="88" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="88" width="270" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="96" font-size="12.5" fill="#191919" text-anchor="end">90 %</text>
+<text x="790" y="96" font-size="12" fill="#57606a">Freigabe der Reviewer, Merge</text>
+<text x="22" y="117" font-size="12.5" fill="#191919">Follow-ups</text>
+<rect x="420" y="109" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="109" width="180" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="117" font-size="12.5" fill="#191919" text-anchor="end">60 %</text>
+<text x="790" y="117" font-size="12" fill="#57606a">Code fertig; PRs öffnen, Review, Merge</text>
+<line x1="0" x2="1080" y1="134" y2="134" stroke="#d0d7de"/>
+<text x="4" y="157" font-size="15" fill="#191919" font-weight="bold">Phase 2b · Lücken in Stage 1</text>
+<rect x="420" y="144" width="300" height="16" rx="4" fill="#dfeccb"/>
+<rect x="420" y="144" width="255" height="16" rx="4" fill="#4d7c00"/>
+<text x="772" y="157" font-size="15" fill="#191919" font-weight="bold" text-anchor="end">85 %</text>
+<text x="22" y="181" font-size="12.5" fill="#191919">HMM H1–H4, H4f-1, H4f-2</text>
+<rect x="420" y="173" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="173" width="300" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="181" font-size="12.5" fill="#191919" text-anchor="end">100 %</text>
+<text x="790" y="181" font-size="12" fill="#57606a">✓ fertig</text>
+<text x="22" y="202" font-size="12.5" fill="#191919">HMM H4f-3: Policy-Ioctls</text>
+<rect x="420" y="194" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="194" width="225" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="202" font-size="12.5" fill="#191919" text-anchor="end">75 %</text>
+<text x="790" y="202" font-size="12" fill="#57606a">Code fertig; PR öffnen, Review, Merge</text>
+<text x="22" y="223" font-size="12.5" fill="#191919">HMM-Tempo: Migration in Blöcken</text>
+<rect x="420" y="215" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="215" width="150" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="223" font-size="12.5" fill="#191919" text-anchor="end">50 %</text>
+<text x="790" y="223" font-size="12" fill="#57606a">Code da; Tests, Kartenlauf, PR</text>
+<text x="22" y="244" font-size="12.5" fill="#191919">Suspend/S3</text>
+<rect x="420" y="236" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="236" width="240" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="244" font-size="12.5" fill="#191919" text-anchor="end">80 %</text>
+<text x="790" y="244" font-size="12" fill="#57606a">auf der Karte bestanden; Rest als PRs</text>
+<text x="22" y="265" font-size="12.5" fill="#191919">Compute-Reste 615-2</text>
+<rect x="420" y="257" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="257" width="270" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="265" font-size="12.5" fill="#191919" text-anchor="end">90 %</text>
+<text x="790" y="265" font-size="12" fill="#57606a">Heap-Abstand prüfen; FB_STATS_GET</text>
+<line x1="0" x2="1080" y1="282" y2="282" stroke="#d0d7de"/>
+<text x="4" y="305" font-size="15" fill="#191919" font-weight="bold">Phase 2c · Evidenz Stage 1</text>
+<rect x="420" y="292" width="300" height="16" rx="4" fill="#dfeccb"/>
+<rect x="420" y="292" width="180" height="16" rx="4" fill="#4d7c00"/>
+<text x="772" y="305" font-size="15" fill="#191919" font-weight="bold" text-anchor="end">60 %</text>
+<text x="22" y="329" font-size="12.5" fill="#191919">M4: Compute-Trial auf der 4090</text>
+<rect x="420" y="321" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="321" width="255" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="329" font-size="12.5" fill="#191919" text-anchor="end">85 %</text>
+<text x="790" y="329" font-size="12" fill="#57606a">bestanden auf staging; reiner master-Build</text>
+<text x="22" y="350" font-size="12.5" fill="#191919">nvsuite Stage 1</text>
+<rect x="420" y="342" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="342" width="255" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="350" font-size="12.5" fill="#191919" text-anchor="end">85 %</text>
+<text x="790" y="350" font-size="12" fill="#57606a">25/25 auf staging; reiner master-Build</text>
+<text x="22" y="371" font-size="12.5" fill="#191919">Spiele-Benchmarks</text>
+<rect x="420" y="363" width="300" height="8" rx="4" fill="#dfeccb"/>
+<text x="772" y="371" font-size="12.5" fill="#191919" text-anchor="end">0 %</text>
+<text x="790" y="371" font-size="12" fill="#57606a">Lauf E9</text>
+<text x="22" y="392" font-size="12.5" fill="#191919">PARITY Stage 1</text>
+<rect x="420" y="384" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="384" width="75" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="392" font-size="12.5" fill="#191919" text-anchor="end">25 %</text>
+<text x="790" y="392" font-size="12" fill="#57606a">Field Report da; PARITY-Doku</text>
+<line x1="0" x2="1080" y1="409" y2="409" stroke="#d0d7de"/>
+<text x="4" y="432" font-size="15" fill="#191919" font-weight="bold">Phase 3 · Stage 2 für 615</text>
+<rect x="420" y="419" width="300" height="16" rx="4" fill="#dfeccb"/>
+<rect x="420" y="419" width="135" height="16" rx="4" fill="#4d7c00"/>
+<text x="772" y="432" font-size="15" fill="#191919" font-weight="bold" text-anchor="end">45 %</text>
+<text x="22" y="456" font-size="12.5" fill="#191919">nvkms 615/621 und PRIME: #3536, #3537</text>
+<rect x="420" y="448" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="448" width="270" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="456" font-size="12.5" fill="#191919" text-anchor="end">90 %</text>
+<text x="790" y="456" font-size="12" fill="#57606a">Freigabe der Reviewer, Merge</text>
+<text x="22" y="477" font-size="12.5" fill="#191919">Desktop-Skripte für Profile</text>
+<rect x="420" y="469" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="469" width="210" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="477" font-size="12.5" fill="#191919" text-anchor="end">70 %</text>
+<text x="790" y="477" font-size="12" fill="#57606a">Code fertig; PR nach #3536</text>
+<text x="22" y="498" font-size="12.5" fill="#191919">Evidenz Stage 2</text>
+<rect x="420" y="490" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="490" width="45" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="498" font-size="12.5" fill="#191919" text-anchor="end">15 %</text>
+<text x="790" y="498" font-size="12" fill="#57606a">nvt29 bestanden; Desktop-Lauf E10, nvsuite</text>
+<text x="22" y="519" font-size="12.5" fill="#191919">PARITY Stage 2, Daily Driver</text>
+<rect x="420" y="511" width="300" height="8" rx="4" fill="#dfeccb"/>
+<text x="772" y="519" font-size="12.5" fill="#191919" text-anchor="end">0 %</text>
+<text x="790" y="519" font-size="12" fill="#57606a">nach E10</text>
+<line x1="0" x2="1080" y1="536" y2="536" stroke="#d0d7de"/>
+<text x="4" y="559" font-size="15" fill="#191919" font-weight="bold">Phase 4 · Wechsel auf 621.73.03</text>
+<rect x="420" y="546" width="300" height="16" rx="4" fill="#dfeccb"/>
+<rect x="420" y="546" width="60" height="16" rx="4" fill="#4d7c00"/>
+<text x="772" y="559" font-size="15" fill="#191919" font-weight="bold" text-anchor="end">20 %</text>
+<text x="22" y="583" font-size="12.5" fill="#191919">Treiberprofil im Baum</text>
+<rect x="420" y="575" width="300" height="8" rx="4" fill="#dfeccb"/>
+<rect x="420" y="575" width="300" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="583" font-size="12.5" fill="#191919" text-anchor="end">100 %</text>
+<text x="790" y="583" font-size="12" fill="#57606a">✓ fertig</text>
+<text x="22" y="604" font-size="12.5" fill="#191919">Trial, nvsuite, PARITY</text>
+<rect x="420" y="596" width="300" height="8" rx="4" fill="#dfeccb"/>
+<text x="772" y="604" font-size="12.5" fill="#191919" text-anchor="end">0 %</text>
+<text x="790" y="604" font-size="12" fill="#57606a">nach Phase 3</text>
+</svg>

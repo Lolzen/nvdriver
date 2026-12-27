@@ -1,10 +1,10 @@
 # Plan (general/plan)
 
-- `nvdriver-plan-stage2.md`: der Plan von master bis Stage 2 (Mermaid-Diagramme, GitHub rendert sie direkt).
-- `nvdriver-plan-stage2.pdf`: dasselbe als PDF (A4 quer).
+- [`nvdriver-plan-stage2.md`](nvdriver-plan-stage2.md): der Plan von master bis Stage 2 (Mermaid-Diagramme, GitHub
+  rendert sie direkt), als PDF: `nvdriver-plan-stage2.pdf` (A4 quer).
+- [`staging.md`](staging.md): Arbeitsstand des Branches `staging`, getrennt vom Plan, als PDF: `staging.pdf`.
+- `uebersicht.svg`: die Balkenübersicht im Plan. Die geschätzten Prozentwerte stehen oben in `uebersicht.py`.
 
-PDF neu erzeugen (aus diesem Verzeichnis, mit pandoc, Node und Playwright; `npm install mermaid@11` vorher):
+Alles neu erzeugen (einmal vorher in diesem Verzeichnis `npm install mermaid@11`):
 
-    pandoc nvdriver-plan-stage2.md -s --metadata lang=de -c style.css --embed-resources -o raw.html
-    # <pre class="mermaid"><code>…</code></pre> -> <pre class="mermaid">…</pre>, dann:
-    node render.js
+    sh build.sh

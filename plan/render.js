@@ -1,11 +1,12 @@
-// Renders nvdriver-plan-stage2.html (pandoc output with mermaid blocks) to PDF with Chromium.
+// Renders <name>.html (pandoc output, mermaid blocks allowed) to <name>.pdf with Chromium: node render.js <name>
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
 
 (async () => {
   const dir = __dirname;
-  const html = fs.readFileSync(path.join(dir, 'nvdriver-plan-stage2.html'), 'utf8');
+  const name = process.argv[2];
+  const html = fs.readFileSync(path.join(dir, `${name}.html`), 'utf8');
   const mermaidJs = fs.readFileSync(path.join(dir, 'node_modules/mermaid/dist/mermaid.min.js'), 'utf8');
   const browser = await chromium.launch();
   const page = await browser.newPage();
@@ -20,8 +21,7 @@ const path = require('path');
   });
   const errors = await page.$$eval('.mermaid', els => els.filter(e => !e.querySelector('svg')).length);
   if (errors) { console.error('mermaid blocks not rendered:', errors); process.exit(1); }
-  await page.pdf({ path: path.join(dir, 'nvdriver-plan-stage2.pdf'), format: 'A4', landscape: true, printBackground: true,
+  await page.pdf({ path: path.join(dir, `${name}.pdf`), format: 'A4', landscape: true, printBackground: true,
     margin: { top: '16mm', bottom: '16mm', left: '14mm', right: '14mm' } });
-  await page.screenshot({ path: path.join(dir, 'preview.png'), fullPage: false });
   await browser.close();
 })();
