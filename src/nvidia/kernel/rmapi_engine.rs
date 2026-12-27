@@ -461,6 +461,10 @@ impl FaultIntrOwners {
             .any(|(id, used)| used.load(Ordering::Acquire) && id.load(Ordering::Relaxed) == gpu_id)
     }
 
+    fn has_free_slot(&self) -> bool {
+        self.slots().any(|(_, used)| !used.load(Ordering::Acquire))
+    }
+
     /// Records `gpu_id`'s ownership: whether it changed, or `NV_ERR_INSUFFICIENT_RESOURCES` when no slot is free for
     /// a take (the take is then refused, not ignored).
     fn set(&self, gpu_id: u32, own: bool) -> Result<bool, NvStatus> {
@@ -13105,26 +13109,40 @@ impl LiveEnginePool {
         self.by_gpu(gpu_id).is_some_and(|e| e.fault_ring.enabled) && !uvm_owns_fault_intr(gpu_id)
     }
 
+    /// Everything a take of `gpu_id`'s replayable fault interrupt can be refused for: no ownership slot is free, or the
+    /// GET or the replay nvidia_rs owes cannot be written ([`ReplayableFaultRing::hand_over`]). A refusal leaves the
+    /// ring with nvidia_rs. After `Ok(true)`, [`Self::set_fault_intr_owner`] succeeds as long as the RM API node lock
+    /// is held: only a pass over the ring, which takes that lock, makes nvidia_rs owe either again. `Ok(false)`: stock
+    /// nvidia-uvm.ko already owns the interrupt. Caller holds the RM API node lock.
+    pub fn prepare_fault_intr_take(&mut self, gpu_id: u32) -> Result<bool, NvStatus> {
+        if UVM_FAULT_INTR_OWNERS.owns(gpu_id) {
+            return Ok(false);
+        }
+        if !UVM_FAULT_INTR_OWNERS.has_free_slot() {
+            return Err(nv_rs_core::uvm::interface_dispatch::NV_ERR_INSUFFICIENT_RESOURCES);
+        }
+        if let Some(eng) = self.by_gpu_mut(gpu_id).filter(|eng| eng.fault_ring.enabled)
+            && !eng.pci.is_null()
+        {
+            // stock starts from the hardware GET, read after the take: the GET and a replay nvidia_rs owes are
+            // written first, an owed global cancel waits for the give-back
+            eng.fault_ring.hand_over(&mut IrqCheckedIo(eng.pci, None))?;
+        }
+        Ok(true)
+    }
+
     /// `nvUvmInterfaceOwnPageFaultIntr` for `gpu_id` (`kgmmuChangeReplayableFaultOwnership_GV100`,
     /// `kern_gmmu_gv100.c:84-104`): while stock nvidia-uvm.ko owns the interrupt (`own`), the poll worker leaves
     /// this GPU's ring to it; when it gives it back, nvidia_rs services the ring again from the hardware GET
     /// ([`ReplayableFaultRing::resync`]), as RM takes the interrupt back. Other GPUs' rings go on either way. A take
-    /// is refused, and the ring stays nvidia_rs's, when the GET or the replay nvidia_rs owes cannot be written
-    /// ([`ReplayableFaultRing::hand_over`]) or no ownership slot is free. Caller holds the RM API node lock.
+    /// is refused as [`Self::prepare_fault_intr_take`] tells. Caller holds the RM API node lock.
     pub fn set_fault_intr_owner(&mut self, gpu_id: u32, own: bool) -> Result<(), NvStatus> {
         if own == UVM_FAULT_INTR_OWNERS.owns(gpu_id) {
             return Ok(());
         }
-        let ring = self.by_gpu_mut(gpu_id).filter(|eng| eng.fault_ring.enabled);
         if own {
-            if let Some(eng) = ring
-                && !eng.pci.is_null()
-            {
-                // stock starts from the hardware GET, read after the take: the GET and a replay nvidia_rs owes are
-                // written first, an owed global cancel waits for the give-back
-                eng.fault_ring.hand_over(&mut IrqCheckedIo(eng.pci, None))?;
-            }
-        } else if let Some(eng) = ring
+            self.prepare_fault_intr_take(gpu_id)?;
+        } else if let Some(eng) = self.by_gpu_mut(gpu_id).filter(|eng| eng.fault_ring.enabled)
             && !eng.pci.is_null()
         {
             // a GPU that does not answer BAR0 keeps the resync owed (`needs_resync`): each pass retries it before
@@ -31775,6 +31793,72 @@ mod tests {
         assert!(!pool.gpu_fault_buffer_enabled(GPU));
         assert!(!pool.engines[0].fault_ring.pending_replay_start);
         pool.set_fault_intr_owner(GPU, false).unwrap();
+    }
+
+    /// `nvUvmInterfaceOwnPageFaultIntr` maps the managed pages only for a take that nothing can refuse any more: one
+    /// refused for the replay nvidia_rs owes, or for want of an ownership slot, has mapped none. A mapping that fails
+    /// refuses the take too. A second take of an interrupt that stock already owns maps nothing, so it can neither fail
+    /// nor lose what the first one left to the worker.
+    #[test]
+    fn a_take_maps_only_once_it_can_no_longer_be_refused() {
+        use crate::rmapi_node::change_fault_intr_owner;
+        use crate::uvm_node::TakeBackfill;
+        let _lock = crate::rmapi_node::lock_test_engine_pool();
+        let mock = MockPraminGuard::install();
+        const GPU: u32 = 0x0000_0e4b;
+        // SAFETY: the test holds the pool lock. Each borrow ends with its statement.
+        let pool = || unsafe { &mut *crate::rmapi_node::test_engine_pool() };
+        let mut ring = [[0u32; 8]; 8];
+        install_replayable_fault_ring(&mut pool().engines[0], GPU, mock.pci(), &mut ring);
+        pool().engines[0].fault_ring.pending_replay_start = true;
+        let status = u64::from(nv_rs_core::uvm::replayable_faults::MMU_INVALIDATE_STATUS);
+        let maps = Cell::new(0);
+        let take = |answer: TakeBackfill| {
+            change_fault_intr_owner(GPU, true, || {
+                maps.set(maps.get() + 1);
+                answer
+            })
+        };
+
+        // the invalidate FIFO never has space
+        mock.with(|m| m.plain_regs.insert(status, 0));
+        assert!(take(TakeBackfill::Complete).is_err());
+        assert_eq!(maps.get(), 0, "a refused take has mapped nothing");
+        assert!(pool().gpu_fault_buffer_enabled(GPU));
+        assert!(pool().engines[0].fault_ring.pending_replay_start);
+
+        // FIFO space and the global ACK
+        mock.with(|m| m.plain_regs.insert(status, 0x0020_8000));
+        assert!(take(TakeBackfill::Failed).is_err());
+        assert_eq!(maps.get(), 1);
+        assert!(pool().gpu_fault_buffer_enabled(GPU), "the ring stays nvidia_rs's");
+        assert_eq!(take(TakeBackfill::Partial), Ok(()));
+        assert_eq!((maps.get(), pool().gpu_fault_buffer_enabled(GPU)), (2, false));
+        assert_eq!(pool().owed_take_backfills().len, 1);
+
+        assert_eq!(take(TakeBackfill::Failed), Ok(()));
+        assert_eq!(maps.get(), 2, "stock owns the interrupt already");
+        assert_eq!(pool().owed_take_backfills().len, 1, "the worker still has the pages to map");
+
+        let give_back = change_fault_intr_owner(GPU, false, || unreachable!("a give-back maps nothing"));
+        assert_eq!(give_back, Ok(()));
+        assert!(pool().gpu_fault_buffer_enabled(GPU));
+        pool().engines[0].fault_ring = ReplayableFaultRing::new();
+        pool().engines[0].fault_ring_cpu = core::ptr::null_mut();
+        pool().clear_test_engine();
+    }
+
+    /// Every slot in use refuses a take before it does anything.
+    #[test]
+    fn a_full_owner_table_has_no_free_slot() {
+        let owners = FaultIntrOwners::new();
+        for gpu in 0..MAX_UVM_GPUS as u32 {
+            assert!(owners.has_free_slot());
+            assert_eq!(owners.set(gpu, true), Ok(true));
+        }
+        assert!(!owners.has_free_slot());
+        assert_eq!(owners.set(0, false), Ok(true));
+        assert!(owners.has_free_slot());
     }
 
     /// Managed pages a take left out keep the fault poll worker running while stock owns the ring, until a pass maps

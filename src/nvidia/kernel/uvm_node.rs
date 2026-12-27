@@ -3774,8 +3774,11 @@ pub(crate) enum TakeBackfill {
 /// holds up another one, and it first makes up what a quarantined tree owes, as a request of its VA space would: a
 /// program that only runs kernels makes none. A tree that fails there pauses for [`TAKE_RECOVERY_PASSES`]. One that
 /// maps nothing more until it is torn down ([`SysmemPageTree::never_maps_again`]) is not waited for.
-/// [`TakeBackfill::Failed`] refuses the take; the pages mapped stay mapped (the range's free unmaps every tree).
-/// Caller holds the RM API node lock and `nv_rs_uvm_lock`.
+/// [`TakeBackfill::Failed`] refuses the take. The pages mapped until then stay mapped, as if each had faulted:
+/// nvidia_rs goes on servicing the GPU's faults and maps the others on demand, an unconfirmed invalidate stays owed
+/// ([`managed_tlb_flushed`]), and the range's free unmaps every tree. A take that is refused for another reason does
+/// not get here, and neither does one of an interrupt that stock already owns, whose trees may still be owed pages
+/// (`rmapi_node::change_fault_intr_owner`). Caller holds the RM API node lock and `nv_rs_uvm_lock`.
 pub(crate) fn map_managed_for_take(gpu_id: u32, retry: bool) -> TakeBackfill {
     // SAFETY: caller holds `nv_rs_uvm_lock`, which serializes both tables; `PAGE_TREES` and `MANAGED_RANGES` are
     // disjoint.
@@ -17447,6 +17450,7 @@ mod tests {
 
         assert_eq!(backend.managed_unmap(base), Ok(()));
         assert_eq!((pte(0, base), pte(2, base)), (0, 0));
+        // SAFETY: serialized under `PageTreesTestGuard`.
         unsafe {
             *ptr::addr_of_mut!(CURRENT_UVM_FILE) = prev_file;
             *ptr::addr_of_mut!(CURRENT_MMAP_VMA) = prev_vma;

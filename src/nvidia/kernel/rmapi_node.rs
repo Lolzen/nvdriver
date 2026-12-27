@@ -9572,6 +9572,44 @@ pub(crate) unsafe fn gpu_replayable_fault_buffer_enabled(_gpu_id: u32) -> bool {
     false
 }
 
+/// `nvUvmInterfaceOwnPageFaultIntr` for `gpu_id`: a take (`own`) maps the managed pages that nvidia_rs left to its own
+/// fault service (`map`, `uvm_node::map_managed_for_take`), since stock nvidia-uvm.ko cannot service those faults. It
+/// maps them once nothing else can refuse the take any more ([`LiveEnginePool::prepare_fault_intr_take`]), so a take
+/// that is refused for the ring has mapped none. A take of an interrupt that stock already owns changes nothing: each
+/// managed mmap since the first take mapped its own pages, and what that take left out stays with the fault poll
+/// worker. `map` runs with no borrow of the live engines held, since its TLB flushes reach them. Caller holds the RM
+/// API node lock and `nv_rs_uvm_lock` ([`with_uvm_backing_and_uvm_lock`]), both across the whole change.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) fn change_fault_intr_owner(
+    gpu_id: u32,
+    own: bool,
+    map: impl FnOnce() -> crate::uvm_node::TakeBackfill,
+) -> Result<(), NvStatus> {
+    use crate::uvm_node::TakeBackfill;
+    if !own {
+        // SAFETY: the caller holds the RM API node lock, and no other borrow of the engines is live.
+        return unsafe { with_live_engines_locked(|engines| engines.set_fault_intr_owner(gpu_id, false)) };
+    }
+    // SAFETY: as above; the borrow ends with the call, before `map` runs.
+    if !unsafe { with_live_engines_locked(|engines| engines.prepare_fault_intr_take(gpu_id)) }? {
+        return Ok(());
+    }
+    let backfill = map();
+    if backfill == TakeBackfill::Failed {
+        return Err(nv_rs_core::uvm::status::NO_MEMORY);
+    }
+    // SAFETY: as above, a new borrow after `map` returned.
+    unsafe {
+        with_live_engines_locked(|engines| {
+            engines.set_fault_intr_owner(gpu_id, true)?;
+            if backfill == TakeBackfill::Partial {
+                engines.owe_take_backfill(gpu_id);
+            }
+            Ok(())
+        })
+    }
+}
+
 /// A fault poll pass: for each GPU whose take still owes managed pages ([`LiveEnginePool::owed_take_backfills`]),
 /// `backfill(gpu_id)` maps them and answers whether all are mapped now; those GPUs owe nothing more
 /// ([`LiveEnginePool::take_backfill_done`]). `backfill` runs with no borrow of the live engines held, since its TLB
