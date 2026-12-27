@@ -1002,6 +1002,11 @@ Existing entries keep their original numbers.
     CPU/BAR1 `RM_MAP_MEMORY` (`memory::raw_compr_no_cpu_view`), dma-buf export, and a peer GPU's UVM map. RM peer maps
     were already refused. System sleep is refused (EBUSY) while such surfaces live (`sleep_copy::sleep`). Eviction
     already skips compressible kinds.
+  Observed [O] on an RTX 3090 (580 GSP-RM): the probe reads raw mode, compbit backing, 64 KiB pages. CUDA
+  `CU_MEM_ALLOCATION_COMP_GENERIC` handles come back compressed as on stock (`cuMemGetAllocationPropertiesFromHandle`
+  GENERIC, `EnabledNoPlc` UVM maps taking kind 0x09); 18 GiB written compressed reads back what was written, and the
+  next process's allocation of the same frames, compressed or not, reads zero (eight rounds of each pair); fill
+  bandwidth on compressible memory matches stock's.
 - **Why:** the default path has no proof that a compressible surface is clean; the opt-in follows stock's raw-mode
   rules where nvdriver can and refuses where its mechanism differs (static PITCH BAR1 window, physical sleep copy
   without the raw-mode toggle `NV2080_CTRL_CMD_INTERNAL_MEMSYS_PROGRAM_RAW_COMPRESSION_MODE`, CPU zero fallbacks).
