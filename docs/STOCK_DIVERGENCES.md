@@ -1490,7 +1490,8 @@ Existing entries keep their original numbers.
      `NV_ERR_RC_ERROR` as well and does not release its semaphore: its pages not reached have no fault service left
      to move them, so the call does not report them as accepted. That holds wherever the withdrawal is seen: a call
      whose destination GPU's service was withdrawn before the ioctl took its target still gets that GPU as its target
-     (`hmm_migrate_tree` tells a withdrawn service from a missing target, which reports `NV_OK`) and fails at its first
+     (`hmm_migrate_tree` tells a withdrawn service from a missing target, which reports `NV_OK`; it does so whatever
+     the tree's state, a quarantined one or one that refuses new maps included) and fails at its first
      check; when that withdrawal took the system's last pageable fault service, and with it the VA space's pageable
      access, the ioctl itself returns `NV_ERR_RC_ERROR` for a destination on that GPU
      (`Backend::pageable_service_withdrawn`, only while the module configuration allows HMM:
@@ -1527,9 +1528,10 @@ Existing entries keep their original numbers.
        rather than hold the closer past its 12 s. A fatal signal ends it with `NV_ERR_BUSY_RETRY`, and the VA space's
        mm file closing with `NV_ERR_INVALID_ADDRESS`; stock checks neither, and moves up to 2 MiB per step.
      A VA space initialized before any GPU serviced pageable faults has no MMU notifier from `UVM_INITIALIZE`: the
-     ioctl registers it before the `mmap_lock`, as the fault worker does (`nv_rs_uvm_mm_notifier_ensure`); if that
-     fails, the VA space stops advertising pageable access and the call fails with `NV_ERR_NO_MEMORY`, its semaphore
-     not released: its pages would have no fault service left to move them. A registration a pending signal
+     ioctl registers it before the `mmap_lock`, as the fault worker does (`nv_rs_uvm_mm_notifier_ensure`, one caller
+     at a time per VA space, the others taking its outcome); if that fails, the VA space stops advertising pageable
+     access and the call fails with `NV_ERR_NO_MEMORY`, its semaphore not released: its pages would have no fault
+     service left to move them. A registration a pending signal
      interrupted (`-EINTR`) refuses nothing: the call fails with `NV_ERR_BUSY_RETRY`, and the next call or GPU fault
      registers again. Another call of the same VA space already past its checks fails the same way
      (`NV_ERR_NO_MEMORY`, no release) when the refusal comes before its final check. Stock registers in

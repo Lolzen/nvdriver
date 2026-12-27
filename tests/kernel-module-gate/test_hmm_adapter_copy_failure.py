@@ -8,46 +8,13 @@ to it after its GPU went fails with SIGBUS instead of reading zeros (stock diver
 """
 
 import os
-import re
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
+from c_fixture import CSource, run_c_harness
+
 ROOT = Path(os.environ.get("NV_RS_TEST_ROOT", Path(__file__).resolve().parents[2])).resolve()
 ADAPTER = ROOT / "kernel-open/nvidia/hmm_adapter.c"
-
-
-def run_c_harness(name: str, source: str) -> None:
-    cc = os.environ.get("CC", "cc")
-    with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / f"{name}.c"
-        exe = Path(tmp) / name
-        src.write_text(source, encoding="utf-8")
-        subprocess.run([cc, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(src), "-o", str(exe)],
-                       check=True)
-        subprocess.run([str(exe)], check=True)
-
-
-def function(text: str, signature: str) -> str:
-    """The first definition whose line starts with `signature`, up to its closing brace at column 0."""
-    start = re.search(rf"^{re.escape(signature)}", text, flags=re.MULTILINE)
-    if start is None:
-        raise AssertionError(f"{signature!r} not found in {ADAPTER}")
-    end = text.index("\n}\n", start.start())
-    return text[start.start():end + 3]
-
-
-def struct(text: str, name: str) -> str:
-    start = text.index(f"struct {name} {{")
-    return text[start:text.index("\n};\n", start) + 4]
-
-
-def define(text: str, name: str) -> str:
-    match = re.search(rf"^#define {name} .*$", text, flags=re.MULTILINE)
-    if match is None:
-        raise AssertionError(f"#define {name} not found in {ADAPTER}")
-    return match.group(0) + "\n"
 
 
 PRELUDE = r"""
@@ -400,22 +367,22 @@ int main(void)
 
 class HmmAdapterCopyFailure(unittest.TestCase):
     def test_no_page_is_installed_that_is_not_a_copy(self) -> None:
-        text = ADAPTER.read_text(encoding="utf-8")
+        text = CSource(ADAPTER)
         source = "".join((
             PRELUDE,
-            define(text, "NV_RS_HMM_ROOT_BYTES"),
-            define(text, "NV_RS_HMM_ROOT_PAGES"),
-            struct(text, "nv_rs_hmm_root"),
-            struct(text, "nv_rs_hmm_devmem"),
-            function(text, "u64 nv_rs_hmm_devmem_pfn("),
-            function(text, "u64 nv_rs_hmm_devmem_hmm_pfn("),
-            function(text, "bool nv_rs_hmm_devmem_dead("),
-            function(text, "static vm_fault_t nv_rs_hmm_devmem_migrate_to_ram("),
-            function(text, "static int nv_rs_hmm_devmem_evict_page("),
-            function(text, "u32 nv_rs_hmm_devmem_evict("),
+            text.define("NV_RS_HMM_ROOT_BYTES"),
+            text.define("NV_RS_HMM_ROOT_PAGES"),
+            text.struct("nv_rs_hmm_root"),
+            text.struct("nv_rs_hmm_devmem"),
+            text.function("u64 nv_rs_hmm_devmem_pfn("),
+            text.function("u64 nv_rs_hmm_devmem_hmm_pfn("),
+            text.function("bool nv_rs_hmm_devmem_dead("),
+            text.function("static vm_fault_t nv_rs_hmm_devmem_migrate_to_ram("),
+            text.function("static int nv_rs_hmm_devmem_evict_page("),
+            text.function("u32 nv_rs_hmm_devmem_evict("),
             TESTS,
         ))
-        run_c_harness("hmm_adapter_copy_failure", source)
+        run_c_harness("hmm_adapter_copy_failure", source, ("-Wno-unused-function",))
 
 
 if __name__ == "__main__":

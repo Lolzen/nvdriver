@@ -8,19 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-
-def run_c_harness(name: str, source: str, extra_cflags: tuple[str, ...] = ()) -> None:
-    cc = os.environ.get("CC", "cc")
-    with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / f"{name}.c"
-        exe = Path(tmp) / name
-        src.write_text(source, encoding="utf-8")
-        subprocess.run(
-            [cc, "-Wall", "-Wextra", "-Werror", *extra_cflags, str(src), "-o", str(exe)],
-            check=True,
-        )
-        subprocess.run([str(exe)], check=True)
-
+from c_fixture import run_c_harness
 
 ROOT = Path(os.environ.get("NV_RS_TEST_ROOT", Path(__file__).resolve().parents[2])).resolve()
 SOURCE = ROOT / "src/nvidia/kernel/uvm_interface_ffi.rs"
@@ -3529,6 +3517,7 @@ int main(void) {
         ioctl_body = c_body(raw_uvm_c, "nv_rs_uvm_ioctl")
         release_body = c_body(raw_uvm_c, "nv_rs_uvm_release")
         unretained_body = c_body(raw_uvm_c, "nv_rs_uvm_mm_unretained")
+        ensure_body = c_body(raw_uvm_c, "nv_rs_uvm_mm_notifier_ensure")
         handle_struct = re.search(r"^struct nv_rs_uvm_handle \{.*?^\};", raw_uvm_c, flags=re.M | re.S).group(0)
         policy_call_struct = re.search(
             r"^struct nv_rs_uvm_hmm_policy_call \{.*?^\};", raw_uvm_c, flags=re.M | re.S
@@ -3563,8 +3552,11 @@ typedef uint64_t u64;
 #define EFAULT 14
 #define EINVAL 22
 #define ERESTARTSYS 512
+#define EINTR 4
+#define EBUSY 16
 #define pr_info_ratelimited(...) ((void)0)
 #define pr_warn_ratelimited(...) ((void)0)
+#define READ_ONCE(x) (x)
 #define WRITE_ONCE(x, value) ((x) = (value))
 {macro_defs}
 
@@ -3872,6 +3864,11 @@ static int nv_rs_hmm_register_mm(struct mm_struct *mm) {{
     hmm_registers++;
     return hmm_register_result;
 }}
+static int nv_rs_hmm_register_mm_try(struct mm_struct *mm) {{
+    (void)mm;
+    assert(false); /* the ioctl waits for the mmap_lock */
+    return -EBUSY;
+}}
 static bool nv_rs_uvm_proc_tree_exists(void) {{
     no_lock_held(); /* the path lookup can block */
     proc_lookups++;
@@ -3887,6 +3884,8 @@ static void nv_rs_uvm_refuse_pageable(struct nv_rs_uvm_handle *va) {{
     assert(!va->mm_notifier);
     hmm_refusals++;
 }}
+static int nv_rs_uvm_mm_notifier_ensure(struct nv_rs_uvm_handle *va, struct mm_struct *mm, bool try)
+{{{ensure_body}}}
 static int nv_rs_uvm_file_ioctl(void *st, u32 cmd, u8 *buf, size_t sz,
                                 bool mm_same, void *mm_other, bool mm_live,
                                 struct nv_rs_external_map_diagnostic *diag,

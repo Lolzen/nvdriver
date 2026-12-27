@@ -1114,10 +1114,15 @@ struct nv_rs_uvm_handle {
     bool mm_alive;
     unsigned int mm_retained;
     wait_queue_head_t mm_wait;
-    /* VA-space file: __mmu_notifier_register succeeded on the mm (pageable access only) */
+    /* VA-space file: one registration of the mm's notifier at a time (nv_rs_uvm_mm_notifier_ensure). Taken with none
+     * of our locks held, and before the mmap_lock and nv_rs_uvm_lock. */
+    struct mutex mm_notifier_mutex;
+    /* VA-space file: __mmu_notifier_register succeeded on the mm (pageable access only). Set under
+     * mm_notifier_mutex, never cleared. */
     bool mm_notifier;
     /* VA-space file: a registration failed for good, and the VA space refuses pageable access from then on
-     * (nv_rs_uvm_refuse_pageable); a pageable UVM_MIGRATE to a GPU reads it before it reports its pages accepted */
+     * (nv_rs_uvm_refuse_pageable, under mm_notifier_mutex); a pageable UVM_MIGRATE to a GPU reads it before it
+     * reports its pages accepted */
     bool pageable_refused;
     /* on nv_rs_uvm_handles, under nv_rs_uvm_lock: the fault worker finds the file of a deferred page by its state */
     struct list_head link;
@@ -2225,7 +2230,7 @@ static bool nv_rs_uvm_hmm_block_live(struct nv_rs_hmm_block *block, u64 losses)
 extern void nv_rs_uvm_file_refuse_pageable(void *file);
 
 /* The mm's MMU notifier could not be registered for the VA space of `va`: it no longer advertises or services
- * pageable access (uvm_node.rs). Takes nv_rs_uvm_lock; called with none of our locks held. */
+ * pageable access (uvm_node.rs). Takes nv_rs_uvm_lock; called with only va->mm_notifier_mutex of our locks held. */
 static void nv_rs_uvm_refuse_pageable(struct nv_rs_uvm_handle *va)
 {
     mutex_lock(&nv_rs_uvm_lock);
@@ -3047,24 +3052,35 @@ static int nv_rs_uvm_hmm_vma(struct mm_struct *mm, u64 addr, bool write, u64 *vm
  * faults yet then, or it failed): pageable access may have come on since, and blocks need it. With none of our locks
  * held (it takes the mmap_lock for write); `try`: without sleeping on it (-EBUSY). A registration a pending signal
  * interrupted (-EINTR, mm_take_all_locks) is tried again by the next caller. Any other failure makes the VA space stop
- * advertising pageable access (no notifier, no block). For the fault worker and a pageable UVM_MIGRATE to a GPU. */
+ * advertising pageable access (no notifier, no block). For UVM_INITIALIZE, the fault worker and a pageable
+ * UVM_MIGRATE to a GPU, which may come at once: mm_notifier_mutex lets one register, and the others take its outcome,
+ * a refusal included, instead of a second registration of the same mm. */
 static int nv_rs_uvm_mm_notifier_ensure(struct nv_rs_uvm_handle *va, struct mm_struct *mm, bool try)
 {
-    int nrc;
+    int nrc = 0;
 
     if (READ_ONCE(va->mm_notifier))
         return 0;
-    nrc = try ? nv_rs_hmm_register_mm_try(mm) : nv_rs_hmm_register_mm(mm);
-    if (try && nrc == -EBUSY)
+    if (!try)
+        mutex_lock(&va->mm_notifier_mutex);
+    else if (!mutex_trylock(&va->mm_notifier_mutex))
         return -EBUSY;
-    if (nrc == -EINTR)
-        return -EINTR;
-    if (nrc) {
-        nv_rs_uvm_refuse_pageable(va);
-        return -ENOMEM;
+    if (va->mm_notifier)
+        goto unlock;
+    if (READ_ONCE(va->pageable_refused)) {
+        nrc = -ENOMEM;
+        goto unlock;
     }
-    WRITE_ONCE(va->mm_notifier, true);
-    return 0;
+    nrc = try ? nv_rs_hmm_register_mm_try(mm) : nv_rs_hmm_register_mm(mm);
+    if (!nrc) {
+        WRITE_ONCE(va->mm_notifier, true);
+    } else if (nrc != -EINTR && !(try && nrc == -EBUSY)) {
+        nv_rs_uvm_refuse_pageable(va);
+        nrc = -ENOMEM;
+    }
+unlock:
+    mutex_unlock(&va->mm_notifier_mutex);
+    return nrc;
 }
 
 /* Without the UVM and RM API locks: hmm_range_fault on the page (hmm_make_resident_cpu, uvm_hmm.c), under the mm's
@@ -3399,6 +3415,7 @@ static int nv_rs_uvm_open(struct inode *inode, struct file *file)
         return -ENOMEM;
     init_rwsem(&handle->vma_prot_lock);
     spin_lock_init(&handle->mm_lock);
+    mutex_init(&handle->mm_notifier_mutex);
     init_waitqueue_head(&handle->mm_wait);
     INIT_LIST_HEAD(&handle->link);
     INIT_LIST_HEAD(&handle->hmm_blocks);
@@ -4542,12 +4559,10 @@ static long nv_rs_uvm_ioctl(struct file *file, unsigned int cmd, unsigned long a
     /* uvm_va_space_mm_register's __mmu_notifier_register for pageable access, with none of our locks held (it takes
      * the mmap_lock for write); without it the pageable-fault service leaves this VA space's faults alone */
     if (register_mm) {
-        int nrc = nv_rs_hmm_register_mm(register_mm);
+        int nrc = nv_rs_uvm_mm_notifier_ensure(handle, register_mm, false);
 
-        WRITE_ONCE(handle->mm_notifier, nrc == 0);
-        if (nrc)
-            nv_rs_uvm_refuse_pageable(handle);
-        if (nrc)
+        /* one a signal interrupted is made up for by the first fault or UVM_MIGRATE that needs it */
+        if (nrc && nrc != -EINTR)
             pr_warn_ratelimited("nvidia_rs: UVM: mmu notifier registration failed (%d); no pageable faults for this VA space\n",
                                 nrc);
     }
