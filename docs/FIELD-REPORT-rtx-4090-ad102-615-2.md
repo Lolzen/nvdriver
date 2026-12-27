@@ -206,7 +206,8 @@ None of them caused a visible failure.
 
 ## Reproduction
 
-`make modules modeset-bridge` with the installed 615.71.09 stack, then (`NV_RS_ALLOW_UNSIGNED=1` because these modules are not signed):
+`make modules modeset-bridge` with the installed 615.71.09 stack, then (`NV_RS_ALLOW_UNSIGNED=1`
+because these modules are not signed):
 
 ```sh
 # compute, in the test boot without a desktop; the run restarts the machine when it ends
