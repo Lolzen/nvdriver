@@ -184,8 +184,9 @@ pub const PATHS: &[Path] = &[
             Take(HmmDeferred),
             Drop(HmmDeferred),
             Drop(Uvm),
-            TryTake(RmapiNode),
             TryTake(MmapLock),
+            // the page's block and hmm_range_fault, under the mmap_lock alone
+            TryTake(RmapiNode),
             TryTake(Uvm),
             Take(HmmDeferred),
             Drop(HmmDeferred),
@@ -198,8 +199,8 @@ pub const PATHS: &[Path] = &[
             Take(HmmDeferred),
             Drop(HmmDeferred),
             Drop(Uvm),
-            Drop(MmapLock),
             Drop(RmapiNode),
+            Drop(MmapLock),
         ],
     },
     Path {

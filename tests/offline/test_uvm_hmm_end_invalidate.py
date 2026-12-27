@@ -18,7 +18,9 @@ The notifier itself (nv_rs_hmm_invalidate, hmm_adapter.c) reports an unmap of th
 (nv_rs_uvm_hmm_vma_unmapped) before it retires them, clamped to the block, and reports no other event.
 
 A page that failed because its block could not be made (no notifier then) is not held against the mapping a denial finds
-(nv_rs_uvm_hmm_deny): the denial makes the block first, and confirms the failure only when that fails again.
+(nv_rs_uvm_hmm_deny): the denial makes the block first, and confirms the failure only when that fails again. One that
+hmm_range_fault failed for (past the end of a mapped file) is looked up again by the denial, and resolved again when it
+is there now.
 """
 
 import os
@@ -548,9 +550,15 @@ static void nv_rs_uvm_refuse_pageable(struct nv_rs_uvm_handle *va) { assert(fals
 static bool nv_rs_hmm_must_use_sysmem(struct mm_struct *m, u64 addr) { return true; }
 static void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 vid) { assert(false); }
 static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { }
+/* hmm_range_fault for the page, with the mmap_lock alone held: it may do I/O */
+static int page_err = -EFAULT;
+static unsigned lookups;
 static int nv_rs_hmm_range_fault(void *notifier, u64 addr, u64 n, bool write, u64 *pfn, unsigned long *seq)
 {
-    return -EFAULT;
+    assert(mm.locked && !node_locked && !nv_rs_uvm_lock.locked && !nv_rs_uvm_hmm_block_mutex.locked);
+    assert(addr == 0x40001000 && n == 1);
+    lookups++;
+    return page_err;
 }
 
 /* one failed page to confirm; what the recheck was told, and the cancels */
@@ -569,12 +577,12 @@ static bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, 
     *write = write_failed;
     return true;
 }
-static bool nv_rs_uvm_hmm_recheck(u32 gpu_id, u64 va_space, u64 address, bool vma_ok)
+static bool nv_rs_uvm_hmm_recheck(u32 gpu_id, u64 va_space, u64 address, bool page_ok)
 {
     assert(node_locked && mm.locked && nv_rs_uvm_lock.locked && gpu_id == 3 && address == 0x40001000);
     rechecks++;
-    told_ok = vma_ok;
-    return !vma_ok;
+    told_ok = page_ok;
+    return !page_ok;
 }
 static void nv_rs_uvm_hmm_cancel_denied(u32 gpu_id) { assert(node_locked && mm.locked); cancels++; }
 """
@@ -598,7 +606,7 @@ static struct nv_rs_uvm_deferred fault(bool write)
 
 static void deny(bool write)
 {
-    rechecks = cancels = blocks_tried = 0;
+    rechecks = cancels = blocks_tried = lookups = 0;
     denied = true;
     write_failed = write;
     nv_rs_uvm_hmm_deny();
@@ -615,23 +623,39 @@ int main(void)
     /* no memory for the block: the failure is not one of an allowing mapping */
     vma_there = no_memory = true;
     d = fault(false);
-    assert(d.err == -ENOMEM && !d.vma_ok && !d.block);
+    assert(d.err == -ENOMEM && !d.page_ok && !d.block);
     /* still none at the denial: confirmed for that, tried once */
     deny(false);
     assert(blocks_tried == 1 && rechecks == 1 && !told_ok && cancels == 1);
     /* memory again: the denial makes the block, and the page is resolved again */
     no_memory = false;
+    page_err = 0;
     deny(false);
     assert(blocks_tried == 1 && made && rechecks == 1 && told_ok && !cancels);
-    /* with the block a failure is one under the mapping, whose unmap the block reports */
+    /* a page found is the process's to access: a failure from here on is the DMA mapping's or the PTE's */
     d = fault(false);
-    assert(d.err == -EFAULT && d.vma_ok && d.block == made);
+    assert(!d.err && d.page_ok && d.block == made);
+    /* past the end of its file: the mapping allows the access, the page is not there. The denial finds the same */
+    page_err = -EFAULT;
+    d = fault(false);
+    assert(d.err == -EFAULT && !d.page_ok && d.block == made);
+    deny(false);
+    assert(lookups == 1 && rechecks == 1 && !told_ok && cancels == 1);
+    /* the file grew since, without an unmap: the page is there at the denial, and is resolved again */
+    page_err = 0;
+    deny(false);
+    assert(lookups == 1 && rechecks == 1 && told_ok && !cancels);
+    /* the page changes while it is looked up: neither confirmed nor resolved again */
+    page_err = -EBUSY;
+    deny(false);
+    assert(lookups == 1 && !rechecks && !cancels);
+    page_err = 0;
 
     /* a mapping that does not allow the access: no block is made for it, and the failure is confirmed */
     made = NULL;
     blocks_tried = 0;
     d = fault(true);
-    assert(d.err == -EFAULT && !d.vma_ok && !blocks_tried);
+    assert(d.err == -EFAULT && !d.page_ok && !blocks_tried);
     deny(true);
     assert(!blocks_tried && rechecks == 1 && !told_ok && cancels == 1);
     vma_there = false;
@@ -665,7 +689,7 @@ class HmmEndInvalidateTest(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         structs = (definition(source, rf"(?m)^struct {s} \{{[\s\S]*?\n\}};", s)
                    for s in ("nv_rs_uvm_deferred", "nv_rs_uvm_denial"))
-        helpers = ("vma", "fault", "denial_block", "deny")
+        helpers = ("vma", "fault", "denial_check", "deny")
         self.run_fixture((
             DENY_FIXTURE,
             *structs,

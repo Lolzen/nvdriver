@@ -8486,19 +8486,20 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next_denied(
 }
 
 /// HMM: a page [`nv_rs_uvm_hmm_next_denied`] gave the HMM pass, checked again under the locks its failure depends on.
-/// `vma_ok`: the caller found a VMA at `address` in the VA space's mm that allows the access (`nv_rs_hmm_vma_check`,
-/// not an I/O or PFN mapping, writable for a write), and the page's block, whose notifier reports that VMA's unmap
-/// ([`nv_rs_uvm_hmm_mapping_gone`]), is there. The rest is [`nv_rs_uvm_hmm_next`]'s decision again: the GPU
-/// still services pageable faults, the VA space's tree and owner are live, and the address is pageable there
-/// (`service_fault_batch_dispatch`, uvm_gpu_replayable_faults.c:1961-1974). A page that is serviceable now is queued
-/// and resolved again; any other failure is confirmed until [`nv_rs_uvm_hmm_cancel_denied`]. Returns whether it is.
+/// `page_ok`: the caller found a VMA at `address` in the VA space's mm that allows the access (`nv_rs_hmm_vma_check`,
+/// not an I/O or PFN mapping, writable for a write), the page's block, whose notifier reports that VMA's unmap
+/// ([`nv_rs_uvm_hmm_mapping_gone`]), is there, and `hmm_range_fault` found the page just now. The rest is
+/// [`nv_rs_uvm_hmm_next`]'s decision again: the GPU still services pageable faults, the VA space's tree and owner are
+/// live, and the address is pageable there (`service_fault_batch_dispatch`, uvm_gpu_replayable_faults.c:1961-1974). A
+/// page that is serviceable now is queued and resolved again; any other failure is confirmed until
+/// [`nv_rs_uvm_hmm_cancel_denied`]. Returns whether it is.
 ///
 /// # Safety
 /// The caller holds the RM API node lock, the `mmap_lock` of the VA space's mm (when it has one) and `nv_rs_uvm_lock`,
 /// and keeps them until [`nv_rs_uvm_hmm_cancel_denied`] returned.
 #[cfg(not(nv_rs_edu_guest))]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nv_rs_uvm_hmm_recheck(gpu_id: u32, va_space: u64, address: u64, vma_ok: bool) -> bool {
+pub unsafe extern "C" fn nv_rs_uvm_hmm_recheck(gpu_id: u32, va_space: u64, address: u64, page_ok: bool) -> bool {
     let key = nv_rs_core::uvm::hmm_faults::PageKey {
         gpu: gpu_id,
         va_space,
@@ -8507,7 +8508,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_recheck(gpu_id: u32, va_space: u64, addre
     // SAFETY: the caller holds `nv_rs_uvm_lock`, under which an active tree's owner is a live file (see
     // `nv_rs_uvm_hmm_next`).
     let file = unsafe { hmm_tree(gpu_id, va_space) }.map(|(_, file)| file);
-    let serviceable = vma_ok
+    let serviceable = page_ok
         && crate::uvm_r620::gpu_hmm(gpu_id)
         && file.is_some_and(|file| {
             // SAFETY: as above, a live file.
@@ -8538,16 +8539,16 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_cancel_denied(gpu_id: u32) {
 }
 
 /// HMM H3b-3: the fault worker's outcome for a page [`nv_rs_uvm_hmm_next`] gave it. `dma` 0: the page could not be
-/// made resident (no valid VMA, `hmm_range_fault` failed, no DMA mapping), and the GPU's next fault there is
-/// cancelled. With `video` (HMM H4c) `dma` is instead the video memory offset of the device page the page migrated to
-/// (0 is a valid offset there), mapped cached as every video memory page. Otherwise the page is mapped in the VA space's tree at `address` (read-only unless `writable`), the
-/// tree's TLB invalidated, and the GPU's next fault there replayed. A write fault on a page that is not writable
-/// fails, as stock's write `hmm_range_fault` would. `requeue`: the worker could not finish the page now (the
-/// notifier's sequence moved): queued again. `vma_ok`: the worker found a VMA at `address` that allows the access
-/// and the page's block (the check [`nv_rs_uvm_hmm_recheck`] repeats); a failure without them is one no later mapping
-/// is held to
-/// ([`nv_rs_core::uvm::hmm_faults::DeferredPages::failed_by_mapping`]). Returns whether the page is mapped; then
-/// `slot` (if not null) holds where its PTE is, for the invalidation callback (HMM H3c).
+/// made resident (no valid VMA, `hmm_range_fault` failed, no DMA mapping), and the GPU's next fault there is cancelled.
+/// With `video` (HMM H4c) `dma` is instead the video memory offset of the device page the page migrated to (0 is a
+/// valid offset there), mapped cached as every video memory page. Otherwise the page is mapped in the VA space's tree
+/// at `address` (read-only unless `writable`), the tree's TLB invalidated, and the GPU's next fault there replayed. A
+/// write fault on a page that is not writable fails, as stock's write `hmm_range_fault` would. `requeue`: the worker
+/// could not finish the page now (the notifier's sequence moved): queued again. `page_ok`: the process could access the
+/// page: the worker found a VMA at `address` that allows the access, the page's block, and the page with
+/// `hmm_range_fault` (the check [`nv_rs_uvm_hmm_recheck`] repeats); a failure without them goes with what caused it
+/// ([`nv_rs_core::uvm::hmm_faults::DeferredPages::failed_by_mapping`]). Returns whether the page is mapped; then `slot`
+/// (if not null) holds where its PTE is, for the invalidation callback (HMM H3c).
 ///
 /// Returns [`HMM_MAPPED`], [`HMM_NOT_MAPPED`], or [`HMM_WRITTEN`] when the PTE is in the table but its TLB
 /// invalidate was not confirmed: the slot is returned all the same (the invalidation clears it), and the caller keeps
@@ -8577,7 +8578,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
     video: bool,
     writable: bool,
     requeue: bool,
-    vma_ok: bool,
+    page_ok: bool,
     slot: *mut HmmPteSlot,
 ) -> u32 {
     unsafe {
@@ -8607,7 +8608,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
                 // the PTE is there but its invalidate unconfirmed: resolved again by the next pass until it is, so
                 // the GPU's next fault there is not answered Mapped before the GPU is known to see the PTE
                 deferred.requeue(key);
-            } else if !mapped && !vma_ok {
+            } else if !mapped && !page_ok {
                 deferred.failed_by_mapping(key, write);
             } else {
                 deferred.resolved(key, write, mapped);

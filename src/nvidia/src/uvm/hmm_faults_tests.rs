@@ -527,7 +527,7 @@ fn a_retry_spent_under_one_mapping_does_not_confirm_a_failure_under_another() {
     let mut d = DeferredPages::EMPTY;
     assert_eq!(d.on_fault(K, false), Serviced::Deferred);
     assert_eq!(d.next_queued(), Some((K, false)));
-    // an unchanged failure first (`hmm_range_fault` failed with the VMA there): its one retry is spent
+    // an unchanged failure first (the DMA mapping failed): its one retry is spent
     d.resolved(K, false, false);
     assert_eq!(d.next_denied(), Some((K, false)));
     assert!(!d.recheck(K, true));
@@ -566,6 +566,36 @@ fn a_retry_spent_under_one_mapping_does_not_confirm_a_failure_under_another() {
     d.disarm();
 }
 
+/// #2975 review (JoshyDo): a page past the end of its mapped file fails in `hmm_range_fault` under a mapping that allows
+/// the access, and the file grows after the failure, without an unmap that would report it. The confirmation looks the
+/// page up again: while it still fails its fault is cancelled, and once it is there the page is resolved again, however
+/// often it was before.
+#[test]
+fn a_page_that_came_without_an_unmap_is_resolved_again_not_cancelled() {
+    let mut d = DeferredPages::EMPTY;
+    assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    assert_eq!(d.next_queued(), Some((K, false)));
+    // a DMA mapping that failed first: the retry is spent
+    d.resolved(K, false, false);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert!(!d.recheck(K, true));
+    // the file was truncated below the page meanwhile, and grows again before the confirmation, twice
+    for _ in 0..2 {
+        assert_eq!(d.next_queued(), Some((K, false)));
+        d.failed_by_mapping(K, false);
+        assert_eq!(d.next_denied(), Some((K, false)));
+        assert!(!d.recheck(K, true), "the page is there now");
+        assert_eq!(d.on_fault(K, false), Serviced::Deferred);
+    }
+    // it does not grow: the page still fails at the confirmation
+    assert_eq!(d.next_queued(), Some((K, false)));
+    d.failed_by_mapping(K, false);
+    assert_eq!(d.next_denied(), Some((K, false)));
+    assert!(d.recheck(K, false));
+    assert_eq!(d.on_fault(K, false), Serviced::NotManaged);
+    d.disarm();
+}
+
 /// A failure the mapping caused that is still the mapping's at its check (no VMA there yet) is confirmed; one whose
 /// mapping changed spends no retry, so the first failure under a mapping that allows the access still has its own.
 #[test]
@@ -583,7 +613,7 @@ fn a_failure_the_mapping_caused_is_confirmed_while_the_mapping_stays_and_spends_
     assert_eq!(d.next_denied(), Some((K, true)));
     assert!(!d.recheck(K, true));
     assert_eq!(d.next_queued(), Some((K, true)));
-    // `hmm_range_fault` fails under the writable mapping: the retry is still there
+    // the DMA mapping fails under the writable mapping: the retry is still there
     d.resolved(K, true, false);
     assert_eq!(d.next_denied(), Some((K, true)));
     assert!(!d.recheck(K, true), "the mapping change spent no retry");

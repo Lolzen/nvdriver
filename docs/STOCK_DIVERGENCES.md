@@ -1585,24 +1585,27 @@ Existing entries keep their original numbers.
   whether its address is pageable (stock's `service_fault_batch_dispatch` choice), and one that is not fails there and
   is cancelled precisely at the GPU's next fault on it, one replay later than stock cancels it. A failure is decided
   under locks the worker drops before that fault comes back, so the fault is cancelled only once the worker has checked
-  the page again under the VA space's `mmap_lock`, the RM API node lock and `nv_rs_uvm_lock` (all only tried; while one
-  is busy the fault is replayed and asks again) and still holds them: the GPU's pass that cancels it runs under the same
-  locks, as stock flushes, refetches and cancels under the `mmap_lock` and the VA space lock it decided under
-  (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04). A page that is serviceable by
-  then (a VMA there that allows the access, no VA range covering the address, which `pageable_fault` refuses and the
-  check confirms the failure for, and the GPU still servicing pageable faults) is queued and resolved again instead, so
-  a mapping or permission change between the failure and the cancel does not cancel a fault that is serviceable now. A
-  failure resolved under a mapping that allowed the access too (its `hmm_range_fault`, DMA mapping or PTE failed) gets
-  that once, and fails for good the next time; a failure its mapping caused (no VMA or one that does not allow the
-  access, a VA range, no pageable access) is resolved again at every check that finds the mapping changed. So is a
-  failure whose mapping the process unmapped since the page was taken, when another one that allows the access is there
-  now: the notifier of the page's block reports every `MMU_NOTIFY_UNMAP` (`munmap`, `mremap`, a `MAP_FIXED` mapping)
-  before the address can be mapped again (`nv_rs_uvm_hmm_mapping_gone`). Each such mapping starts with a retry of its
-  own, so a retry used under one mapping does not cancel a fault the current one allows; such rounds follow the
-  process's own mapping changes. A page whose block could not be made (no memory) has no notifier, so its failure is not
-  held against the mapping a check finds: the check first tries to make the block (`nv_rs_uvm_hmm_denial_block`),
-  resolves the page again when it can, and confirms the failure only when there is still no memory for it; it holds the
-  `mmap_lock` from that try to the end of the cancel, so the mapping it tried is the one it answers for. UVM ioctls wait
+  the page again (its VMA, and the page itself with `hmm_range_fault`) under the VA space's `mmap_lock`, the RM API node
+  lock and `nv_rs_uvm_lock` (all only tried; while one is busy the fault is replayed and asks again) and still holds
+  them: the GPU's pass that cancels it runs under the same locks, as stock flushes, refetches and cancels under the
+  `mmap_lock` and the VA space lock it decided under (`service_fault_batch_for_cancel`,
+  uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04). A page that is serviceable by then (a VMA there that allows the
+  access, the page behind it, no VA range covering the address, which `pageable_fault` refuses and the check confirms
+  the failure for, and the GPU still servicing pageable faults) is queued and resolved again instead, so a change of the
+  mapping, its permissions or its file between the failure and the cancel does not cancel a fault that is serviceable
+  now. A failure of a page the process could access all the same (its DMA mapping or PTE failed) gets that once, and
+  fails for good the next time; one of a page it could not access (no VMA or one that does not allow the access, no page
+  behind it, past the end of a mapped file, say, a VA range, no pageable access) is resolved again at every check that
+  finds the page accessible. So is a failure whose mapping the process unmapped since the page was taken, when another
+  one that allows the access is there now: the notifier of the page's block reports every `MMU_NOTIFY_UNMAP` (`munmap`,
+  `mremap`, a `MAP_FIXED` mapping) before the address can be mapped again (`nv_rs_uvm_hmm_mapping_gone`). Each such
+  mapping starts with a retry of its own, so a retry used under one mapping does not cancel a fault the current one
+  allows; such rounds follow the process's own changes. A file's size is not held by these locks, so one that grows
+  between the check and the cancel does not save the fault; stock has the same window. A page whose block could not be
+  made (no memory) has no notifier, so its failure is not held against the mapping a check finds: the check first tries
+  to make the block (`nv_rs_uvm_hmm_denial_check`), resolves the page again when it can, and confirms the failure only
+  when there is still no memory for it; it holds the `mmap_lock` from that try to the end of the cancel, so the mapping
+  it tried is the one it answers for. UVM ioctls wait
   for that pass. A pass that deferred a fault ends after the replay of that batch, however many of the 64 pages are
   free: the fault comes back at once while the worker has not resolved it, so a further batch would only fetch it again,
   and later batches of that GPU wait for the next poll. The failed answer stays until the end of the first pass without
