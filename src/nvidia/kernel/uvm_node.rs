@@ -3171,14 +3171,11 @@ impl SysmemPageTree {
         self.rollback_pending() || self.refuses_maps()
     }
 
-    /// Whether HMM may map pages into this tree now: it still has its tables, is registered, not quarantined, and its
-    /// GPU services pageable faults.
+    /// Whether HMM may map pages into this tree now, while its GPU services pageable faults: it still has its tables,
+    /// is registered and not quarantined. The service is the caller's to read, once ([`PageableService`]).
     #[cfg(not(nv_rs_edu_guest))]
     fn takes_hmm_maps(&self) -> bool {
-        !self.vid_lost
-            && self.hold.takes_new_mappings()
-            && !self.is_quarantined()
-            && crate::uvm_r620::gpu_hmm(self.gpu_id)
+        !self.vid_lost && self.hold.takes_new_mappings() && !self.is_quarantined()
     }
 
     #[inline(never)]
@@ -8889,12 +8886,10 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_check(
     generation: u64,
     address: u64,
 ) -> u32 {
-    if !crate::uvm_r620::gpu_hmm(gpu_id) {
-        return if hmm_withdrawn(gpu_id) {
-            HMM_TARGET_WITHDRAWN
-        } else {
-            HMM_TARGET_GONE
-        };
+    match PageableService::of(gpu_id) {
+        PageableService::Serving => {}
+        PageableService::Withdrawn => return HMM_TARGET_WITHDRAWN,
+        PageableService::Gone => return HMM_TARGET_GONE,
     }
     // SAFETY: the caller holds `nv_rs_uvm_lock`.
     match unsafe { hmm_migrated_lookup(file, gpu_id, va_space, generation, address & !0xfff) } {
@@ -9464,12 +9459,40 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
 /// until it has taken it.
 static mut HMM_MIGRATE_TARGET: Option<(usize, u32, u64, u64)> = None;
 
-/// Whether GPU `gpu_id`'s pageable-fault service was withdrawn by its broken UVM kernel channel: its fault buffer is
-/// still published, but the channel is not ready ([`HMM_TARGET_WITHDRAWN`]), rather than ended with the GPU or its
-/// buffer.
+/// A GPU's pageable-fault service at one moment. A broken UVM kernel channel withdraws it without `nv_rs_uvm_lock`
+/// (`uvm_r620::kchan_broken`), so a caller takes one [`PageableService::of`] and decides on that: two reads could find
+/// the service neither withdrawn (the first) nor there (the second).
 #[cfg(not(nv_rs_edu_guest))]
-fn hmm_withdrawn(gpu_id: u32) -> bool {
-    !crate::uvm_r620::gpu_hmm(gpu_id) && crate::uvm_r620::published(gpu_id) && !crate::uvm_kchan::ready_gpu(gpu_id)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageableService {
+    Serving,
+    /// Withdrawn by the GPU's broken UVM kernel channel: its fault buffer is still published, but the channel is not
+    /// ready ([`HMM_TARGET_WITHDRAWN`]).
+    Withdrawn,
+    /// Never there, or ended with the GPU or its buffer.
+    Gone,
+}
+
+#[cfg(not(nv_rs_edu_guest))]
+impl PageableService {
+    fn of(gpu_id: u32) -> Self {
+        Self::read(
+            || crate::uvm_r620::gpu_hmm(gpu_id),
+            || crate::uvm_r620::published(gpu_id) && !crate::uvm_kchan::ready_gpu(gpu_id),
+        )
+    }
+
+    /// `serving` is read first and once. The channel stops being ready before the service goes (`uvm_kchan::push_on`),
+    /// so a service that `serving` finds withdrawn is `broken` afterwards.
+    fn read(serving: impl FnOnce() -> bool, broken: impl FnOnce() -> bool) -> Self {
+        if serving() {
+            Self::Serving
+        } else if broken() {
+            Self::Withdrawn
+        } else {
+            Self::Gone
+        }
+    }
 }
 
 /// The active tree of the GPU VA space `token` of the file at `owner`, whatever its state.
@@ -9489,9 +9512,9 @@ unsafe fn hmm_token_tree(owner: usize, token: u64) -> Option<&'static SysmemPage
 /// (as [`hmm_migrated_tree`] checks before each page) and its GPU services pageable faults: the pages then move to
 /// that GPU and are mapped in that tree, as stock makes a GPU
 /// destination resident and maps it there (`UVM_MIGRATE_MODE_MAKE_RESIDENT_AND_MAP`, [OGKM 615]
-/// `uvm_migrate.c:651` and `:669`). A GPU whose service a broken channel withdrew ([`hmm_withdrawn`]) is a target too,
-/// not a missing one, whatever state its tree is in (quarantined, refusing new maps, its video memory lost): the C
-/// side's first check of it ([`nv_rs_uvm_hmm_migrated_check`]) fails the call with `NV_ERR_RC_ERROR` and no semaphore
+/// `uvm_migrate.c:651` and `:669`). A GPU whose service a broken channel withdrew ([`PageableService`]) is a target
+/// too, not a missing one, whatever state its tree is in (quarantined, refusing new maps, its video memory lost): the
+/// C side's first check of it ([`nv_rs_uvm_hmm_migrated_check`]) fails the call with `NV_ERR_RC_ERROR` and no semaphore
 /// release, where a missing target would report the request accepted for a fault service that is gone. `None` leaves
 /// the pages where they are (H4f-1).
 ///
@@ -9501,7 +9524,11 @@ unsafe fn hmm_token_tree(owner: usize, token: u64) -> Option<&'static SysmemPage
 unsafe fn hmm_migrate_tree(owner: usize, token: u64) -> Option<(u32, u64, u64)> {
     // SAFETY: the caller holds `nv_rs_uvm_lock`.
     unsafe { hmm_token_tree(owner, token) }
-        .filter(|t| hmm_withdrawn(t.gpu_id) || t.takes_hmm_maps())
+        .filter(|t| match PageableService::of(t.gpu_id) {
+            PageableService::Serving => t.takes_hmm_maps(),
+            PageableService::Withdrawn => true,
+            PageableService::Gone => false,
+        })
         .map(|t| (t.gpu_id, t.va_space_key(), t.generation))
 }
 
@@ -9521,6 +9548,9 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_target(
     va_space: *mut u64,
     generation: *mut u64,
 ) -> bool {
+    if !crate::uvm_r620::gpu_hmm(gpu_id) {
+        return false;
+    }
     // SAFETY: the caller holds `nv_rs_uvm_lock`.
     let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
     let Some(tree) = trees
@@ -9543,7 +9573,7 @@ unsafe fn hmm_migrate_tree(_owner: usize, _token: u64) -> Option<(u32, u64, u64)
 }
 
 /// Whether the GPU of the GPU VA space `token` of the file at `owner` had its pageable fault service withdrawn by its
-/// broken channel ([`hmm_withdrawn`]), whatever its tree's state:
+/// broken channel ([`PageableService::Withdrawn`]), whatever its tree's state:
 /// [`nv_rs_core::uvm::va_space::Backend::pageable_service_withdrawn`].
 ///
 /// # Safety
@@ -9551,7 +9581,8 @@ unsafe fn hmm_migrate_tree(_owner: usize, _token: u64) -> Option<(u32, u64, u64)
 #[cfg(not(nv_rs_edu_guest))]
 unsafe fn hmm_token_withdrawn(owner: usize, token: u64) -> bool {
     // SAFETY: the caller holds `nv_rs_uvm_lock`.
-    unsafe { hmm_token_tree(owner, token) }.is_some_and(|t| hmm_withdrawn(t.gpu_id))
+    unsafe { hmm_token_tree(owner, token) }
+        .is_some_and(|t| PageableService::of(t.gpu_id) == PageableService::Withdrawn)
 }
 
 #[cfg(nv_rs_edu_guest)]
@@ -26360,8 +26391,16 @@ mod tests {
             crate::uvm_r620::tests::with_published_buffer(g, || {
                 let t = tree();
                 let expected = Some((GPU, t.va_space_key(), t.generation));
-                assert!(hmm_withdrawn(GPU));
+                assert_eq!(PageableService::of(GPU), PageableService::Withdrawn);
                 assert_eq!(target(), expected);
+                // while the GPU serves pageable faults its tree's state counts; once the service is withdrawn, not
+                crate::uvm_r620::tests::serve_pageable_faults(GPU);
+                assert_eq!(PageableService::of(GPU), PageableService::Serving);
+                assert_eq!(target(), expected, "serving");
+                tree().hold = TreeHold::PendingUnset;
+                assert_eq!(target(), None, "serving, but the tree takes no maps");
+                crate::uvm_r620::kchan_broken(GPU);
+                assert_eq!(target(), expected, "withdrawn since");
                 for hold in [TreeHold::PendingInvalidation, TreeHold::PendingUnset, TreeHold::Kept] {
                     tree().hold = hold;
                     assert_eq!(target(), expected, "{hold:?}");
@@ -26379,6 +26418,29 @@ mod tests {
             });
             assert_eq!(target(), None, "the buffer is withdrawn");
         });
+    }
+
+    /// The pageable-fault service goes without `nv_rs_uvm_lock`. Wherever that falls among the reads, a published
+    /// buffer's GPU is found serving or withdrawn, never gone: the service is read once, before the channel.
+    #[test]
+    fn a_service_withdrawn_between_the_reads_is_not_gone() {
+        for withdrawn_before_read in 0..3 {
+            let reads = core::cell::Cell::new(0);
+            // the state at the next read: true while the service is there (and the channel ready)
+            let there = || {
+                let n = reads.get();
+                reads.set(n + 1);
+                n < withdrawn_before_read
+            };
+            let expected = if withdrawn_before_read == 0 {
+                PageableService::Withdrawn
+            } else {
+                PageableService::Serving
+            };
+            assert_eq!(PageableService::read(there, || !there()), expected, "{withdrawn_before_read}");
+            assert_eq!(reads.get(), if withdrawn_before_read == 0 { 2 } else { 1 });
+        }
+        assert_eq!(PageableService::read(|| false, || false), PageableService::Gone);
     }
 
     /// HMM H4f-2: the destination of a deferred pageable `UVM_MIGRATE` is taken once, and only by the file that

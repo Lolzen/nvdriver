@@ -1088,6 +1088,12 @@ pub(crate) mod tests {
         withdraw(slot);
     }
 
+    /// The pageable-fault service of `gpu_id`, whose buffer is published, on until [`kchan_broken`] or the buffer's
+    /// withdrawal.
+    pub(crate) fn serve_pageable_faults(gpu_id: u32) {
+        hmm_on(slot_of(gpu_id).unwrap());
+    }
+
     /// A channel that reuses the handles of a GR channel UVM still retains replaces its entry: the flush that the old
     /// channel's release can no longer trigger is owed at once.
     #[test]
