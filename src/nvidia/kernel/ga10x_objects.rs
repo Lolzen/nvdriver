@@ -3955,10 +3955,10 @@ pub(crate) enum RcOutcome {
 ///   `krcErrorSendEventNotifications_KERNEL`: the error context DMAs of the scope, no fallback, and the subdevice
 ///   notification also for a VF record without a channel.
 ///
-/// The writer never finds the notifier memory busy, also while a DMA unmap of it is in flight
-/// (`nv_rs_rmapi_os_kernel_write`), so every record is handled in one go, as in stock. For a TSG-scope record,
-/// `rc.tsg_limit` keeps out members allocated after the record was queued, in the writes and in the client
-/// notifications.
+/// The writer never finds the notifier memory busy, also while a DMA unmap of it is in flight, and that unmap does not
+/// undo what it wrote (`nv_rs_rmapi_dma_map_copy_back_locked`), so every record is handled in one go, as in stock. For
+/// a TSG-scope record, `rc.tsg_limit` keeps out members allocated after the record was queued, in the writes and in the
+/// client notifications.
 ///
 /// A listener that cannot be woken stops nothing: stock's writer ignores `notifyEvents`' status
 /// (`krcErrorWriteNotifier_CPU`, kernel_rc_notification.c:180-186 of 615.71.09), and so do

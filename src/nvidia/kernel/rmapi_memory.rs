@@ -199,14 +199,11 @@ unsafe extern "C" {
     fn nv_rs_rmapi_os_pages_wc(pages: *mut c_void, count: u64) -> bool;
     fn nv_rs_rmapi_os_pages_wb(pages: *mut c_void, count: u64) -> bool;
     fn nv_rs_rmapi_file_post(owner: u64);
-    fn nv_rs_rmapi_os_sleep_us(microseconds: u32);
 }
 
-const CMPXCHG_BUSY_MAX_RETRIES: u32 = 20;
-
-/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) sysmem write. It is made at once, and again after a DMA unmap in
-/// flight that copies the device's data over it (`nv_rs_rmapi_os_kernel_write`). Safe to call without
-/// `nv_rs_rmapi_lock` (e.g. lock-decoupled `0x00da` fast path).
+/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) sysmem write. A DMA unmap in flight neither refuses nor undoes it
+/// (`nv_rs_rmapi_dma_map_copy_back_locked`). Safe to call without `nv_rs_rmapi_lock` (e.g. lock-decoupled `0x00da` fast
+/// path).
 pub(crate) fn alloc_locked_kernel_write(
     gpu: u32,
     pages: OsToken,
@@ -229,8 +226,8 @@ pub(crate) fn alloc_locked_kernel_read(
     })
 }
 
-/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) 64-bit atomic compare-and-swap with
-/// bounded `BUSY_RETRY` backoff. Safe to call without `nv_rs_rmapi_lock`.
+/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) 64-bit atomic compare-and-swap. Safe to call without
+/// `nv_rs_rmapi_lock`.
 pub(crate) fn alloc_locked_cmpxchg_u64(
     gpu: u32,
     pages: OsToken,
@@ -238,26 +235,16 @@ pub(crate) fn alloc_locked_cmpxchg_u64(
     expected: u64,
     desired: u64,
 ) -> Result<u64, NvStatus> {
-    let mut attempt = 0u32;
-    loop {
-        let mut prev = 0u64;
-        // SAFETY: `prev` is a live local; C bridge synchronizes via `nv_rs_rmapi_alloc_lock`.
-        let st = NvStatus(unsafe {
-            nv_rs_rmapi_os_kernel_cmpxchg_u64(gpu, pages, offset, expected, desired, &mut prev)
-        });
-        if st == status::OK {
-            return Ok(prev);
-        }
-        if st != status::BUSY_RETRY || attempt >= CMPXCHG_BUSY_MAX_RETRIES {
-            return Err(st);
-        }
-        attempt += 1;
-        unsafe { nv_rs_rmapi_os_sleep_us(50) };
-    }
+    let mut prev = 0u64;
+    // SAFETY: `prev` is a live local; C bridge synchronizes via `nv_rs_rmapi_alloc_lock`.
+    let st = NvStatus(unsafe {
+        nv_rs_rmapi_os_kernel_cmpxchg_u64(gpu, pages, offset, expected, desired, &mut prev)
+    });
+    if st == status::OK { Ok(prev) } else { Err(st) }
 }
 
-/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) 32-bit atomic compare-and-swap with
-/// bounded `BUSY_RETRY` backoff. Safe to call without `nv_rs_rmapi_lock`.
+/// Alloc-lock-synchronized (`nv_rs_rmapi_alloc_lock`) 32-bit atomic compare-and-swap. Safe to call without
+/// `nv_rs_rmapi_lock`.
 pub(crate) fn alloc_locked_cmpxchg_u32(
     gpu: u32,
     pages: OsToken,
@@ -265,22 +252,12 @@ pub(crate) fn alloc_locked_cmpxchg_u32(
     expected: u32,
     desired: u32,
 ) -> Result<u32, NvStatus> {
-    let mut attempt = 0u32;
-    loop {
-        let mut prev = 0u32;
-        // SAFETY: `prev` is a live local; C bridge synchronizes via `nv_rs_rmapi_alloc_lock`.
-        let st = NvStatus(unsafe {
-            nv_rs_rmapi_os_kernel_cmpxchg_u32(gpu, pages, offset, expected, desired, &mut prev)
-        });
-        if st == status::OK {
-            return Ok(prev);
-        }
-        if st != status::BUSY_RETRY || attempt >= CMPXCHG_BUSY_MAX_RETRIES {
-            return Err(st);
-        }
-        attempt += 1;
-        unsafe { nv_rs_rmapi_os_sleep_us(50) };
-    }
+    let mut prev = 0u32;
+    // SAFETY: `prev` is a live local; C bridge synchronizes via `nv_rs_rmapi_alloc_lock`.
+    let st = NvStatus(unsafe {
+        nv_rs_rmapi_os_kernel_cmpxchg_u32(gpu, pages, offset, expected, desired, &mut prev)
+    });
+    if st == status::OK { Ok(prev) } else { Err(st) }
 }
 
 /// Releases one atomic-CAS pin acquired via `KernelOs::pin_atomic_backing`.

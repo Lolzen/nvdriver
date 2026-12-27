@@ -464,14 +464,14 @@ Existing entries keep their original numbers.
 - **Why**: One order for every record. Letting a later record pass the busy head would deliver subdevice notifications out of fault order and could hand a SINGLE action to the later fault instead of the waiting one; per-channel ordering alone would not prevent that. The wait ends with the unmap that made the memory busy.
 - **Stock's likely reason**: Stock has nothing to wait for: its notifier memory is mapped for CPU-RM, so the write cannot be refused.
 - **Suspect it when**: A client's RC notification (error notifier, error context DMA event, `NV2080_NOTIFIERS_RC_ERROR` on a subdevice) arrives late, after another client's channel faulted while a DMA unmap of its notifier memory was in progress; when the wait outlasts the Xid hold, the trace shows `RC: error notifier still busy, Xid lines no longer wait for it`.
-- **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`), `kernel-open/nvidia/rmapi_node.c` (`nv_rs_rmapi_os_kernel_write`, `nv_rs_rmapi_write_again_later_locked`).
-- **Status**: **Closed** by the commit that makes a kernel write into client memory during a DMA unmap at once. Such a
-  write is never refused and waits for nothing, as in stock: every record is handled in one go when its turn comes, and
-  the Xid lines follow without a hold. Only an unmap that copies the device's data back into the pages (a bounce buffer,
-  a device that is not cache-coherent) undoes a write made meanwhile. The writes it can undo are kept, in order, and
-  made again when it has ended, before the pages can be mapped for a device again; until then a program can briefly
-  find the old value again. Kernel reads and compare-and-swaps answer `BUSY_RETRY` only for such an unmap; the latter
-  still try again for about 1 ms.
+- **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`), `kernel-open/nvidia/rmapi_node.c` (`nv_rs_rmapi_dma_map_copy_back_locked`).
+- **Status**: **Closed** by the commit that copies the device's data back before a DMA unmap leaves the lock. The memory
+  was busy because `dma_unmap_*` runs without `nv_rs_rmapi_alloc_lock` and copies the device's data back into the pages
+  when they are bounced or the device is not cache-coherent; that copy would have undone a write made meanwhile. The
+  copy now comes first, under the lock, and the unmap copies nothing. A kernel write, read or compare-and-swap is
+  therefore made at once while an unmap is in flight, and what it wrote stays, as in stock: every record is handled in
+  one go when its turn comes, and the Xid lines follow without a hold. Only a new DMA map of the pages still waits for
+  the unmap.
 
 ### SD-118 — The RC error list stays empty on a GPU without GSP-RM
 
