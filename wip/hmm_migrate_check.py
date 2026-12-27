@@ -109,10 +109,12 @@ def where(label, address, size):
     info(f"pages {label}: {device} device-private (video memory), {present} in system memory, {none} not populated")
 
 
-def minor_faults():
-    """CPU page faults of this process so far: reading back a page that sits in video memory (a device-private page)
-    faults (migrate_to_ram), one in system memory does not."""
-    return resource.getrusage(resource.RUSAGE_SELF).ru_minflt
+def cpu_faults():
+    """CPU page faults of this process so far, minor and major: reading back a page that sits in video memory (a
+    device-private page) faults (migrate_to_ram), one in system memory does not. Stock's nvidia-uvm reports such a fault
+    as a major one, nvidia_rs as a minor one."""
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return usage.ru_minflt + usage.ru_majflt
 
 
 cuda = C.CDLL("libcuda.so.1")
@@ -201,10 +203,10 @@ check("GPU writes untouched memory", launch(store_index, C.addressof(first_value
 info(f"video memory used by 16 MiB GPU-written pages: {before - free_mib()} MiB "
      f"(with migration about 16, without about 0)")
 where("the GPU wrote", C.addressof(first_values), N * 4)
-start, faults = time.monotonic(), minor_faults()
+start, faults = time.monotonic(), cpu_faults()
 check("CPU reads what the GPU wrote (sampled words, every page)",
       mismatches(first_values, N, lambda i: i ^ KEY), (0, None))
-faults = minor_faults() - faults
+faults = cpu_faults() - faults
 info(f"CPU read-back of 16 MiB: {1000 * (time.monotonic() - start):.0f} ms")
 # the clearest sign of migration: CPU faults while reading pages the GPU wrote (8 or more for 16 MiB when they moved
 # to video memory: one per migrated range, up to one per page; 0 when they stayed in system memory)

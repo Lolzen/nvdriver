@@ -95,8 +95,9 @@ def where(label, address, size):
     info(f"pages {label}: {device} device-private (video memory), {present} in system memory, {none} not populated")
 
 
-def minor_faults():
-    return resource.getrusage(resource.RUSAGE_SELF).ru_minflt
+def cpu_faults():
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return usage.ru_minflt + usage.ru_majflt  # stock reports a migration back as a major fault
 
 
 def launch(function, address, count):
@@ -118,11 +119,11 @@ def prefetch(address, nbytes, device):
 
 def sample_faults(values):
     """Reads one word per page; (CPU faults while reading, first word)."""
-    before = minor_faults()
+    before = cpu_faults()
     first = values[0]
     for page in range(N // WORDS_PER_PAGE):
         _ = values[page * WORDS_PER_PAGE]
-    return minor_faults() - before, first
+    return cpu_faults() - before, first
 
 
 if cu("cuInit", 0) != 0:
