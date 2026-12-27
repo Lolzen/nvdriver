@@ -308,19 +308,21 @@ impl Ga10xGsp {
         Ok(())
     }
 
-    /// `kgspWaitForRmResumeDone_IMPL`: GSP-RM's events are handled until its `GSP_RESUME_DONE`.
+    /// `kgspWaitForRmResumeDone_IMPL`: GSP-RM's events are handled until its `GSP_RESUME_DONE`. An event of the same
+    /// round that stops the transport or marks GSP-RM fatal goes first: it did not resume.
     #[inline(never)]
     fn wait_resume_done_gmc(&mut self) -> Result<(), i32> {
         let end = now_ns() + INIT_DONE_TIMEOUT_MS * 1_000_000;
         loop {
             let mut out = DrainOut::default();
             let drained = self.drain_gmc(u32::MAX, 0, end, &mut out);
-            if self.resume_done {
-                return Ok(());
-            }
             drained?;
             if self.rpc_refused() {
                 return Err(ENODEV);
+            }
+            // taken, as stock resets `bResumeDoneEventReceived` here for the next resume
+            if core::mem::take(&mut self.resume_done) {
+                return Ok(());
             }
             if now_ns() > end {
                 return Err(ETIMEDOUT);
@@ -336,6 +338,7 @@ impl Ga10xGsp {
         let t0 = now_ns();
         self.program_sysmem_flush(self.sysmem_flush.addr())?;
         self.sleep_resume_args()?;
+        // of a resume that failed after its event
         self.resume_done = false;
         let booted = if self.sleeps_through_booter() {
             // no FWSEC-FRTS, no reset into RISC-V and no LibOS address: Booter restores WPR2 and starts the core. AD10x
@@ -403,19 +406,56 @@ mod tests {
         }
     }
 
+    /// The record of a GMCAPI event with 8 bytes of data.
+    fn gmc_event(command: u32) -> [u8; nv_rs_core::gpu::gsp_rpc::GMCAPI_HEADER_BYTES + 8] {
+        let mut event = [0u8; nv_rs_core::gpu::gsp_rpc::GMCAPI_HEADER_BYTES + 8];
+        nv_rs_core::gpu::gsp_rpc::GmcApiHeader::request(command, 8, 1, 0).encode(&mut event).unwrap();
+        event
+    }
+
     /// `GSP_RESUME_DONE` ends the wait of a 615 resume, and the event of an earlier one does not.
     #[test]
     fn a_615_resume_ends_with_its_event() {
-        use nv_rs_core::gpu::gsp_rpc::{gmcapi_cmd, GmcApiHeader, GMCAPI_HEADER_BYTES, NVDM_TYPE_GMCAPI};
-        let mut event = [0u8; GMCAPI_HEADER_BYTES + 8];
-        GmcApiHeader::request(gmcapi_cmd::GSP_RESUME_DONE, 8, 1, 0).encode(&mut event).unwrap();
-        with_test_gmc_pci(&[(NVDM_TYPE_GMCAPI, &event)], |gsp| {
-            assert!(!gsp.resume_done);
+        use nv_rs_core::gpu::gsp_rpc::{gmcapi_cmd::GSP_RESUME_DONE, NVDM_TYPE_GMCAPI};
+        with_test_gmc_pci(&[(NVDM_TYPE_GMCAPI, &gmc_event(GSP_RESUME_DONE))], |gsp| {
             assert_eq!(gsp.wait_resume_done_gmc(), Ok(()));
-            gsp.resume_done = false;
             assert_eq!(gsp.wait_resume_done_gmc(), Err(ETIMEDOUT));
             gsp.fatal = true;
             assert_eq!(gsp.wait_resume_done_gmc(), Err(ENODEV));
         });
+    }
+
+    /// #3594 review (JoshyDo, randomchaos7800-hub): a resume whose event comes in one round with the end of the
+    /// transport fails, whichever of the two is first.
+    #[test]
+    fn a_615_resume_fails_when_the_transport_ends_with_its_event() {
+        /// The tests run without a driver profile, and 580.178.04 has no `PMU_HALTED`.
+        struct Gmc;
+        impl Drop for Gmc {
+            fn drop(&mut self) {
+                nv_rs_core::profile::select(None);
+            }
+        }
+        use nv_rs_core::gpu::gsp_rpc::{
+            event::PMU_HALTED,
+            gmcapi_cmd::{EXEC_HS_BINARY, GSP_RESUME_DONE},
+            NVDM_TYPE_GMCAPI, NVDM_TYPE_RM_RPC,
+        };
+        let done = gmc_event(GSP_RESUME_DONE);
+        // a request that nvdriver cannot carry out: the drain itself fails and the transport stops
+        let refused = gmc_event(EXEC_HS_BINARY);
+        // GSP-RM is marked fatal and the drain goes on
+        nv_rs_core::profile::select(Some(0));
+        let _release = Gmc;
+        let mut halted = test_gmc_rpc_header(PMU_HALTED, 0);
+        let length = halted.len() as u32;
+        fw::wr32(&mut halted, 8, length).unwrap();
+        for records in [
+            [(NVDM_TYPE_GMCAPI, &done[..]), (NVDM_TYPE_GMCAPI, &refused[..])],
+            [(NVDM_TYPE_GMCAPI, &done[..]), (NVDM_TYPE_RM_RPC, &halted[..])],
+            [(NVDM_TYPE_RM_RPC, &halted[..]), (NVDM_TYPE_GMCAPI, &done[..])],
+        ] {
+            with_test_gmc_pci(&records, |gsp| assert_eq!(gsp.wait_resume_done_gmc(), Err(ENODEV)));
+        }
     }
 }
