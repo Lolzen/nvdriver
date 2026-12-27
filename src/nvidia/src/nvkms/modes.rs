@@ -934,11 +934,9 @@ fn hdmi_deep_color_30(edid: &[u8]) -> bool {
         .take(usize::from(base[126]))
         .filter(|blk| blk[0] == 0x02 && edid_block_intact(blk))
         .flat_map(cta_data_blocks)
+        .filter(|block| block.len <= block.data.len() + 1)
         .find(|block| block.tag == 3 && matches!(block.data, [0x03, 0x0c, 0x00, ..]))
-        .is_some_and(|block| {
-            block.len <= block.data.len() + 1
-                && block.data.get(5).is_some_and(|caps| caps & 0x10 != 0)
-        })
+        .is_some_and(|block| block.data.get(5).is_some_and(|caps| caps & 0x10 != 0))
 }
 
 /// The most bits per component of an RGB output that the display takes, of the depths 6, 8 and 10 (`rgb444.maxBpc` of
@@ -2705,6 +2703,9 @@ mod tests {
                 "dp {dp}, input {input:#x}, {data:x?}"
             );
         }
+        // a dropped block does not hide the one of a later extension
+        let two = with_cta_data(edid_with_input(0xa2, &longer(2)), &deep);
+        assert_eq!(max_rgb_bpc(&two, false), 10);
         // EDID 1.3 does not tell a depth, and a damaged one nothing
         let mut old = edid_with_input(0xb5, &[]);
         let base = &mut old.as_chunks_mut::<128>().0[0];
