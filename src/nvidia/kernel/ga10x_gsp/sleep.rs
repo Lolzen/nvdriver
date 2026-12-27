@@ -288,11 +288,14 @@ impl Ga10xGsp {
         self.suspend_gen = unsafe { crate::pci::nv_rs_pci_suspend_dma_gen(self.pci) };
     }
 
-    /// The arguments of the last boot in system memory become those of a resume; the rest of the page stays.
+    /// The arguments of the last boot in system memory become those of a resume; the rest of the page stays. No memory
+    /// is allocated: the programs' state is saved by now, and a failure here would lose it. The copy ends with the
+    /// arguments of a resume, so it is small enough for the compiler to clear it without a `memset` call.
     #[inline(never)]
     fn sleep_resume_args(&mut self) -> Result<(), i32> {
-        let mut page = Bytes::zeroed(if self.gmc { gsp_gmc::rm_args::bytes() } else { 0x2c })?;
-        let args = page.get();
+        let mut args = [0u8; 0x60];
+        let end = if self.gmc { gsp_gmc::rm_args::sr_init() + 8 } else { 0x2c };
+        let args = args.get_mut(..end).ok_or(EINVAL)?;
         for off in (0..args.len()).step_by(4) {
             let word = self.rmargs.try_rd32(&self.dma, off as u64)?;
             fw::wr32(args, off, word).map_err(fw_errno)?;
@@ -308,27 +311,30 @@ impl Ga10xGsp {
         Ok(())
     }
 
-    /// `kgspWaitForRmResumeDone_IMPL`: GSP-RM's events are handled until its `GSP_RESUME_DONE`. An event of the same
-    /// round that stops the transport or marks GSP-RM fatal goes first: it did not resume.
+    /// `kgspWaitForRmResumeDone_IMPL`: GSP-RM's events are handled until its `GSP_RESUME_DONE`.
     #[inline(never)]
     fn wait_resume_done_gmc(&mut self) -> Result<(), i32> {
         let end = now_ns() + INIT_DONE_TIMEOUT_MS * 1_000_000;
-        loop {
-            let mut out = DrainOut::default();
-            let drained = self.drain_gmc(u32::MAX, 0, end, &mut out);
-            drained?;
-            if self.rpc_refused() {
-                return Err(ENODEV);
-            }
-            // taken, as stock resets `bResumeDoneEventReceived` here for the next resume
-            if core::mem::take(&mut self.resume_done) {
-                return Ok(());
-            }
+        while !self.resume_done_gmc(end)? {
             if now_ns() > end {
                 return Err(ETIMEDOUT);
             }
             sleep_us(100);
         }
+        Ok(())
+    }
+
+    /// One round of [`Self::wait_resume_done_gmc`]: whether GSP-RM has resumed. Its event counts only once the status
+    /// queue is empty: another event that is queued with it, or still being written, can stop the transport or mark
+    /// GSP-RM fatal, and then it did not resume.
+    fn resume_done_gmc(&mut self, end: u64) -> Result<bool, i32> {
+        let mut out = DrainOut::default();
+        self.drain_gmc(u32::MAX, 0, end, &mut out)?;
+        if self.rpc_refused() {
+            return Err(ENODEV);
+        }
+        // taken, as stock resets `bResumeDoneEventReceived` here for the next resume
+        Ok(out.empty && core::mem::take(&mut self.resume_done))
     }
 
     /// Boots GSP-RM from the save area. It restores its queues and objects itself: no init RPC is sent
@@ -456,6 +462,27 @@ mod tests {
             [(NVDM_TYPE_RM_RPC, &halted[..]), (NVDM_TYPE_GMCAPI, &done[..])],
         ] {
             with_test_gmc_pci(&records, |gsp| assert_eq!(gsp.wait_resume_done_gmc(), Err(ENODEV)));
+            // a deadline that has passed ends a round after one record, with the other one still queued
+            with_test_gmc_pci(&records, |gsp| {
+                let first = gsp.resume_done_gmc(0);
+                assert_ne!(first, Ok(true));
+                if first == Ok(false) {
+                    assert_eq!(gsp.resume_done_gmc(0), Err(ENODEV));
+                }
+            });
         }
+    }
+
+    /// The event ends the wait once the queue is empty, also when its round ended before that.
+    #[test]
+    fn a_615_resume_ends_with_an_empty_queue() {
+        use nv_rs_core::gpu::gsp_rpc::{gmcapi_cmd::GSP_RESUME_DONE, NVDM_TYPE_GMCAPI};
+        let done = gmc_event(GSP_RESUME_DONE);
+        with_test_gmc_pci(&[(NVDM_TYPE_GMCAPI, &done), (NVDM_TYPE_GMCAPI, &done)], |gsp| {
+            assert_eq!(gsp.resume_done_gmc(0), Ok(false), "one of two records read");
+            assert_eq!(gsp.resume_done_gmc(0), Ok(false), "both read, the queue not seen empty");
+            assert_eq!(gsp.resume_done_gmc(0), Ok(true));
+            assert_eq!(gsp.resume_done_gmc(0), Ok(false), "the event is taken");
+        });
     }
 }
