@@ -5298,8 +5298,13 @@ impl KernelUvmBackend {
 ///   BAR1 window or a peer aperture would not see it compressed;
 /// - otherwise the recorded kind (or `GENERIC_16BX2` for `format_type` 1), turned into the PLC-disabled compressible
 ///   kind for `EnabledNoPlc` (`nvGpuOpsGetPteKind`, which CUDA asks for on compressible memory), and with
-///   comptagline 1 in raw mode (`nvGpuOpsGetExternalAllocPtes`).
-fn external_kind(backing: &rmapi_node::ExternalMemory, tree_gpu: u32, attributes: &MappingAttributes) -> Result<u64, NvStatus> {
+///   comptagline 1 in raw mode (`nvGpuOpsGetExternalAllocPtes`) at a `base` on a compression page, which it must be.
+fn external_kind(
+    backing: &rmapi_node::ExternalMemory,
+    tree_gpu: u32,
+    base: u64,
+    attributes: &MappingAttributes,
+) -> Result<u64, NvStatus> {
     let is_video = backing.is_video;
     let is_peer_vram = is_video && tree_gpu != 0 && backing.gpu != tree_gpu;
     if is_peer_vram {
@@ -5317,6 +5322,10 @@ fn external_kind(backing: &rmapi_node::ExternalMemory, tree_gpu: u32, attributes
     let kind = mmu_v2::external_compression_kind(kind, attributes.compression_type)?;
     #[cfg(not(nv_rs_edu_guest))]
     if is_video && crate::gsp_route::raw_compr_kind(backing.gpu, kind as u8) {
+        // a compression page is the unit of its compression state, as for the RM API's maps (`raw_compr_ptes`)
+        if !crate::gsp_route::raw_compr_map_ok(backing.gpu, kind as u8, base) {
+            return Err(status::INVALID_ARGUMENT);
+        }
         return Ok(kind | nv_rs_core::gpu::raw_compr::RAW_COMPTAGLINE);
     }
     Ok(kind)
@@ -5540,6 +5549,7 @@ impl Backend for KernelUvmBackend {
     fn external_alloc_access(
         &mut self,
         gpu_va_space: u64,
+        base: u64,
         memory: &RmUserObject,
         length: u64,
         offset: u64,
@@ -5561,7 +5571,7 @@ impl Backend for KernelUvmBackend {
         let Some((_, tree)) = find_tree_with_index_mut(gpu_va_space) else {
             return Ok(status::OK);
         };
-        Ok(match external_kind(&backing, tree.gpu_id, attributes) {
+        Ok(match external_kind(&backing, tree.gpu_id, base, attributes) {
             Ok(_) => status::OK,
             Err(st) => st,
         })
@@ -5615,7 +5625,7 @@ impl Backend for KernelUvmBackend {
             prot = mmu_v2::peer_protection(prot, has_nvlink);
         }
         self.last_map_cached_sysmem = cached && !is_video;
-        let kind = match external_kind(&backing, tree.gpu_id, attributes) {
+        let kind = match external_kind(&backing, tree.gpu_id, base, attributes) {
             Ok(kind) => kind,
             Err(st) => return Ok(st),
         };
@@ -9846,23 +9856,26 @@ mod tests {
         // GPUs 7 and 8 are no GA10x GPU here: the recorded kind as it is
         let compressible = rmapi_node::ExternalMemory::test_video(7, 0x08);
         let plain = rmapi_node::ExternalMemory::test_video(7, 0x06);
-        assert_eq!(external_kind(&compressible, 7, &attrs(1)), Ok(0x09));
-        assert_eq!(external_kind(&compressible, 7, &attrs(0)), Ok(0x08));
-        assert_eq!(external_kind(&plain, 7, &attrs(1)), Err(status::INVALID_ARGUMENT));
-        assert_eq!(external_kind(&plain, 7, &attrs(0)), Ok(0x06));
-        assert_eq!(external_kind(&compressible, 8, &attrs(1)), Ok(mmu_v2::PTE_KIND_PITCH));
+        assert_eq!(external_kind(&compressible, 7, 0x20_0000, &attrs(1)), Ok(0x09));
+        assert_eq!(external_kind(&compressible, 7, 0x20_0000, &attrs(0)), Ok(0x08));
+        assert_eq!(external_kind(&plain, 7, 0x20_0000, &attrs(1)), Err(status::INVALID_ARGUMENT));
+        assert_eq!(external_kind(&plain, 7, 0x20_0000, &attrs(0)), Ok(0x06));
+        assert_eq!(external_kind(&compressible, 8, 0x20_0000, &attrs(1)), Ok(mmu_v2::PTE_KIND_PITCH));
         crate::ga10x_gsp::with_test_enodev_transport(false, |gsp| {
             crate::ga10x::with_test_control_gpu(1, gsp, || {
                 let g = crate::ga10x::get(1).unwrap();
                 g.raw_compr.usable = true;
                 g.raw_compr.page_size = 0x1_0000;
                 let raw = rmapi_node::ExternalMemory::test_video(1, 0x08);
-                assert_eq!(external_kind(&raw, 1, &attrs(0)), Ok(0x08 | RAW_COMPTAGLINE));
-                assert_eq!(external_kind(&raw, 1, &attrs(1)), Ok(0x09 | RAW_COMPTAGLINE));
+                assert_eq!(external_kind(&raw, 1, 0x20_0000, &attrs(0)), Ok(0x08 | RAW_COMPTAGLINE));
+                assert_eq!(external_kind(&raw, 1, 0x20_0000, &attrs(1)), Ok(0x09 | RAW_COMPTAGLINE));
                 // the peer is refused although it would map PITCH
-                assert_eq!(external_kind(&raw, 2, &attrs(0)), Err(status::NOT_SUPPORTED));
+                assert_eq!(external_kind(&raw, 2, 0x20_0000, &attrs(0)), Err(status::NOT_SUPPORTED));
+                // not on a 64 KiB compression page
+                assert_eq!(external_kind(&raw, 1, 0x20_1000, &attrs(0)), Err(status::INVALID_ARGUMENT));
                 let raw_plain = rmapi_node::ExternalMemory::test_video(1, 0x06);
-                assert_eq!(external_kind(&raw_plain, 2, &attrs(0)), Ok(mmu_v2::PTE_KIND_PITCH));
+                assert_eq!(external_kind(&raw_plain, 1, 0x20_1000, &attrs(0)), Ok(0x06));
+                assert_eq!(external_kind(&raw_plain, 2, 0x20_0000, &attrs(0)), Ok(mmu_v2::PTE_KIND_PITCH));
                 g.raw_compr.usable = false;
             });
         });

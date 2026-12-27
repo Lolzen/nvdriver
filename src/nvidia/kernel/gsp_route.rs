@@ -14454,6 +14454,11 @@ pub(crate) fn raw_compr_kind(gpu: u32, kind: u8) -> bool {
     nv_rs_core::gpu::raw_compr::compressible(kind) && ga10x::get(gpu).is_some_and(|g| g.raw_compr.usable)
 }
 
+/// Whether a mapping of `kind` at `va` starts on a compression page of `gpu` ([`raw_compr_ptes`]'s check).
+pub(crate) fn raw_compr_map_ok(gpu: u32, kind: u8, va: u64) -> bool {
+    ga10x::get(gpu).is_none_or(|g| nv_rs_core::gpu::raw_compr::map_va_ok(kind, va, g.raw_compr.page_size))
+}
+
 /// [`ga10x::RawCompr::grant_ok`]. `false` for a non-GA10x gpu.
 pub(crate) fn raw_compr_grant_ok(gpu: u32) -> bool {
     ga10x::get(gpu).is_some_and(|g| g.raw_compr.grant_ok(crate::ga10x_scrub::is_active(g)))

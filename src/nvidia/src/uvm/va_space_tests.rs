@@ -309,6 +309,7 @@ impl Backend for Mock {
     fn external_alloc_access(
         &mut self,
         token: u64,
+        _base: u64,
         _memory: &RmUserObject,
         _length: u64,
         _offset: u64,

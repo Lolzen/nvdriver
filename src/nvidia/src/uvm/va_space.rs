@@ -550,6 +550,7 @@ pub trait Backend {
     fn external_alloc_access(
         &mut self,
         _gpu_va_space: u64,
+        _base: u64,
         _memory: &RmUserObject,
         _length: u64,
         _offset: u64,
@@ -2536,7 +2537,8 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
         if !offset.is_multiple_of(PAGE_SIZE_4K) {
             return Ok(Err(status::INVALID_ARGUMENT));
         }
-        let access = backend.external_alloc_access(token, memory, length, offset, &attributes)?;
+        let access =
+            backend.external_alloc_access(token, base, memory, length, offset, &attributes)?;
         if access != status::OK {
             return Ok(Err(access));
         }
