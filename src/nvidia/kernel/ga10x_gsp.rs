@@ -7045,17 +7045,9 @@ impl Ga10xGsp {
                     return false;
                 }
             };
-            if suspended && out.records == 0 && out.empty {
-                self.note(
-                    b"gmc: GSP-RM suspended (mailbox0)\0",
-                    u64::from(self.frd(GSP, 0x040)),
-                    0,
-                    0,
-                    0,
-                );
-                return sent;
-            }
-            // GSP-RM marked fatal, before this pass or by a record it drained, or the GPU gone: no reply-dependent wait
+            // GSP-RM marked fatal, before this pass or by a record it drained, or the GPU gone, also after the mailbox
+            // was read: no reply-dependent wait, and no suspend that a save can follow. Stock's `_kgspRpcDrainEvents`
+            // takes the condition before `_kgspRpcSanityCheck` looks (stock divergence SD-311)
             if self.rpc_refused() {
                 self.note(
                     b"gmc: GSP-RM fatal or GPU gone: suspend not waited for (mailbox0)\0",
@@ -7065,6 +7057,16 @@ impl Ga10xGsp {
                     0,
                 );
                 return false;
+            }
+            if suspended && out.records == 0 && out.empty {
+                self.note(
+                    b"gmc: GSP-RM suspended (mailbox0)\0",
+                    u64::from(self.frd(GSP, 0x040)),
+                    0,
+                    0,
+                    0,
+                );
+                return sent;
             }
             if now_ns() > end {
                 self.error(

@@ -473,6 +473,29 @@ mod tests {
         }
     }
 
+    /// #3594 review (randomchaos7800-hub): a GPU that is lost after `GSP_SUSPEND` was sent has not suspended, whatever
+    /// its mailbox said just before; Booter would save its WPR2 next.
+    #[test]
+    fn a_615_suspend_is_not_confirmed_by_a_gpu_that_is_lost() {
+        unsafe extern "C" {
+            fn fixture_gsp_read_loses_gpu(offset: u64);
+        }
+        with_test_gmc_pci(&[], |gsp| {
+            gsp.fwr(GSP, 0x040, 0x8000_0000);
+            assert!(gsp.suspend_gmc(0));
+            let _restore = TestDmaRevoked;
+            // SAFETY: a switch of the single-threaded register fixture
+            unsafe { fixture_gsp_read_loses_gpu(u64::from(GSP + 0x040)) };
+            assert!(!gsp.suspend_gmc(0), "lost after the mailbox was read");
+            assert!(gsp.gpu_gone());
+        });
+        with_test_gmc_pci(&[], |gsp| {
+            gsp.fwr(GSP, 0x040, 0x8000_0000);
+            gsp.fatal = true;
+            assert!(!gsp.suspend_gmc(0), "GSP-RM marked fatal");
+        });
+    }
+
     /// The event ends the wait once the queue is empty, also when its round ended before that.
     #[test]
     fn a_615_resume_ends_with_an_empty_queue() {
