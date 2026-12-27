@@ -789,7 +789,8 @@ static void nv_rs_uvm_hmm_cancel_denied(u32 gpu_id) { assert(node_locked && mm.l
 """
 
 DENY_STUBS = r"""
-static void nv_rs_uvm_hmm_prealloc(struct nv_rs_uvm_deferred *d) { assert(false); }
+static void nv_rs_uvm_hmm_prealloc(struct nv_rs_uvm_deferred *d, u32 pages) { assert(false); }
+static void nv_rs_uvm_hmm_prealloc_release(struct nv_rs_uvm_deferred *d) { assert(!d->vid_held && !d->mig); }
 static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable) { assert(false); }
 static struct nv_rs_uvm_denial nv_rs_uvm_hmm_denials[NV_RS_UVM_HMM_PASS_MAX];
 """
