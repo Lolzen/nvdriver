@@ -5586,6 +5586,15 @@ impl Backend for KernelUvmBackend {
         } else {
             u64::from(backing.pte_kind_on(tree.gpu_id))
         };
+        // `EnabledNoPlc` (`nvGpuOpsGetPteKind`), which CUDA asks for on compressible memory
+        let kind = if is_peer_vram {
+            kind
+        } else {
+            match mmu_v2::external_compression_kind(kind, attributes.compression_type) {
+                Ok(kind) => kind,
+                Err(st) => return Ok(st),
+            }
+        };
         // Raw-mode compression (`ga10x_raw_compr`, stock divergence SD-109): the owner's own PTEs carry comptagline 1
         // (`nvGpuOpsGetExternalAllocPtes`); a peer reaches the memory through the owner's PITCH BAR1 window or a peer
         // aperture without its compression, so it is refused.

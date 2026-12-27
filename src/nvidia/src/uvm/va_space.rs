@@ -282,6 +282,8 @@ impl GpuProperties {
     /// does not add 512M or 256G to `page_sizes`.
     pub const fn for_arch_impl(id: u8, uuid: [u8; 16], arch: u32, implementation: u32) -> Self {
         let mut props = Self::volta(id, uuid);
+        // `uvm_hal_turing_arch_init_properties` and later (580.178.04): post-L2 compression; 620 no longer checks it
+        props.plc_supported = arch >= 0x160;
         match arch {
             0x110 | 0x120 => {
                 props.scoped_atomics_supported = false;
