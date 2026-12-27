@@ -234,6 +234,24 @@ impl HmmPolicies {
             .map_or(HmmPolicy::default(), |s| s.policy)
     }
 
+    /// The policy at `address` and the part of `[start, end]` (inclusive, `address` in it) that has it: the span over
+    /// `address`, or the hole between the spans around it for the default policy (`uvm_hmm_get_prefetch_region`'s
+    /// limit to the policy range, `uvm_hmm.c:1545-1577` [OGKM 615]).
+    pub fn policy_region(&self, address: u64, start: u64, end: u64) -> (HmmPolicy, u64, u64) {
+        let (mut first, mut last) = (start, end);
+        for s in self.spans.iter().filter(|s| s.used != 0) {
+            if s.contains(address) {
+                return (s.policy, start.max(s.start), end.min(s.end));
+            }
+            if s.end < address {
+                first = first.max(s.end + 1);
+            } else {
+                last = last.min(s.start - 1);
+            }
+        }
+        (HmmPolicy::default(), first, last)
+    }
+
     /// The ranges of `[start, end]` (inclusive) whose preferred location is not `location` (with `nid` for the CPU),
     /// in address order, written to `out` as `[first, last]`: where `UVM_SET_PREFERRED_LOCATION` changes it, read
     /// before the set. Stock acts only on those (`hmm_set_preferred_location_locked` skips a policy node whose

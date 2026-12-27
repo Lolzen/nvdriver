@@ -1342,6 +1342,9 @@ struct nv_rs_hmm_block {
     u64 va_space;
     /* the mm the block serves, only compared (nv_rs_uvm_hmm_addr_busy, nv_rs_uvm_hmm_retire_others) */
     const void *mm;
+    /* the VA-space file whose list the block is on, for its policy (nv_rs_uvm_hmm_cpu_fault_pages); NULL once the
+     * file's release moved it to the orphans. Under nv_rs_hmm_lock. */
+    struct nv_rs_uvm_handle *va;
     struct nv_rs_hmm_notifier *notifier;
     /* the device every dma below is mapped for, NULL until the first */
     void *dev;
@@ -1752,27 +1755,69 @@ static void nv_rs_uvm_hmm_gpu_unmap(u32 gpu_id)
                gpu_id);
 }
 
-/* The GPU side of a CPU fault that moves the device page at `address` of block back to system memory (H4d, the unmap of
- * every mapped processor uvm_va_block_make_resident_copy does before it copies), under nv_rs_hmm_lock: one attempt,
- * as a CPU invalidation's (nv_rs_uvm_hmm_retire_pass: the PTE cleared also for a kept tree, whose held page would not
- * stop a GPU write). True when no GPU PTE of the page is left and its TLB invalidate is confirmed: only then may the
- * caller copy the page. Otherwise the page is held and the caller leaves it where it is. Unlike
+/* The GPU side of a CPU fault that moves device pages of block back to system memory (H4d, the unmap of every mapped
+ * processor uvm_va_block_make_resident_copy does before it copies), under nv_rs_hmm_lock: the page at `address`, or
+ * with `pages` (a bit per page of the 2 MiB window around it) those. One attempt, as a CPU invalidation's
+ * (nv_rs_uvm_hmm_retire_pass: the PTE cleared also for a kept tree, whose held page would not stop a GPU write), with
+ * one TLB invalidate for them all. True when no GPU PTE of the pages is left and the invalidate is confirmed: only then
+ * may the caller copy them. Otherwise they are held and the caller leaves them where they are. Unlike
  * nv_rs_uvm_hmm_invalidate it never drops nv_rs_hmm_lock: the fault does not run on the block's notifier, so a release
  * (nv_rs_uvm_hmm_blocks_free) could free the block while the lock is dropped. */
-bool nv_rs_uvm_hmm_cpu_fault_retire(void *cookie, u64 address)
+bool nv_rs_uvm_hmm_cpu_fault_retire(void *cookie, u64 address, const unsigned long *pages)
 {
+    DECLARE_BITMAP(one, NV_RS_HMM_BLOCK_PAGES);
     struct nv_rs_hmm_block *block = cookie;
-    u64 page;
+    bool mapped_left = false, flush_needed = false;
+    unsigned long i;
 
     if (address < block->start || address >= block->end)
         return true;
-    page = (address - (block->start & ~(NV_RS_HMM_BLOCK_SIZE - 1))) >> PAGE_SHIFT;
-    if (!nv_rs_uvm_hmm_retire_pass(block, page, page))
+    if (!pages) {
+        bitmap_zero(one, NV_RS_HMM_BLOCK_PAGES);
+        set_bit((address - (block->start & ~(NV_RS_HMM_BLOCK_SIZE - 1))) >> PAGE_SHIFT, one);
+        pages = one;
+    }
+    for_each_set_bit(i, pages, NV_RS_HMM_BLOCK_PAGES)
+        flush_needed |= nv_rs_uvm_hmm_retire_unmap(block, i, i, &mapped_left);
+    /* not confirmed: a cleared page stays held (reference and dma) until a retry answers */
+    if (flush_needed && !nv_rs_uvm_hmm_tlb_invalidate(block->gpu_id))
         return false;
-    /* the page goes back to system memory, where stock's devmem fault makes it resident (populate_region); while it is
-     * still a device page of this block a GPU fault finds it there first (NV_RS_HMM_MIGRATE_SAME) */
-    set_bit(page, block->cpu_resident);
+    for_each_set_bit(i, pages, NV_RS_HMM_BLOCK_PAGES)
+        nv_rs_uvm_hmm_retire_release(block, i, i);
+    if (mapped_left)
+        return false;
+    /* the pages go back to system memory, where stock's devmem fault makes them resident (populate_region); while one
+     * is still a device page of this block a GPU fault finds it there first (NV_RS_HMM_MIGRATE_SAME) */
+    bitmap_or(block->cpu_resident, block->cpu_resident, pages, NV_RS_HMM_BLOCK_PAGES);
     return true;
+}
+
+/* Rust (uvm_node.rs): the pages one fault service moves to `processor` (a policy processor code) */
+#define NV_RS_HMM_PROCESSOR_CPU 1u
+extern void nv_rs_uvm_hmm_service_pages(const void *table, u32 processor, u64 address, u64 start, u64 last,
+                                        bool resident_anywhere, const unsigned long *resident,
+                                        const unsigned long *faulted, unsigned long *out);
+
+/* uvm_va_block_get_prefetch_hint for a CPU fault on the device page at `address` of block, in the anonymous VMA
+ * [vm_start, vm_end): the pages that go back to system memory with it, a bit per page of the 2 MiB window, the faulting
+ * one among them; that one alone for a block whose file is closed (its policy went) or that does not cover `address`.
+ * Which of the others are device pages, the caller sees when it isolates them. Under nv_rs_hmm_lock. */
+void nv_rs_uvm_hmm_cpu_fault_pages(void *cookie, u64 address, u64 vm_start, u64 vm_end, unsigned long *pages)
+{
+    DECLARE_BITMAP(faulted, NV_RS_HMM_BLOCK_PAGES);
+    struct nv_rs_hmm_block *block = cookie;
+
+    bitmap_zero(pages, NV_RS_HMM_BLOCK_PAGES);
+    set_bit((address >> PAGE_SHIFT) & (NV_RS_HMM_BLOCK_PAGES - 1), pages);
+    /* the masks Rust reads and writes have a bit per 4 KiB page */
+    if (PAGE_SIZE != 4096 || !block->va || address < block->start || address >= block->end)
+        return;
+    bitmap_copy(faulted, pages, NV_RS_HMM_BLOCK_PAGES);
+    spin_lock(&block->va->policy_lock);
+    /* the faulting page is resident on the GPU */
+    nv_rs_uvm_hmm_service_pages(block->va->policy, NV_RS_HMM_PROCESSOR_CPU, address, max(block->start, vm_start),
+                                min(block->end, vm_end) - 1, true, block->cpu_resident, faulted, pages);
+    spin_unlock(&block->va->policy_lock);
 }
 
 /* No lock that the notifier's invalidate takes may be held: mmu_interval_notifier_remove waits for it. */
@@ -1853,6 +1898,7 @@ static void nv_rs_uvm_hmm_blocks_free(struct nv_rs_uvm_handle *va)
         }
         /* the release's own list, while the block moves to the orphans below */
         block->retiring = true;
+        block->va = NULL;
         list_add_tail(&block->retire_link, &blocks);
     }
     /* the blocks stay where the scans of a tree's loss, retirement and the GPU's quiescence find them
@@ -2220,6 +2266,7 @@ static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, 
     block->gpu_id = gpu_id;
     block->va_space = va_space;
     block->mm = mm;
+    block->va = va;
     block->treeless = true;
     if (nv_rs_hmm_notifier_insert(mm, start, end - start, (u64)(uintptr_t)block, &block->notifier)) {
         kvfree(block);

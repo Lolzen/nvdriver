@@ -24,7 +24,8 @@ bool nv_rs_uvm_vma_is_managed(struct vm_area_struct *vma);
  * nv_rs_hmm_lock: cookie is the block nv_rs_hmm_notifier_insert was given. */
 void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end);
 void nv_rs_uvm_hmm_vma_unmapped(u64 cookie, u64 start, u64 end);
-bool nv_rs_uvm_hmm_cpu_fault_retire(void *block, u64 address);
+bool nv_rs_uvm_hmm_cpu_fault_retire(void *block, u64 address, const unsigned long *pages);
+void nv_rs_uvm_hmm_cpu_fault_pages(void *block, u64 address, u64 vm_start, u64 vm_end, unsigned long *pages);
 /* HMM H4f-3 (uvm_node.c): the CPU mapping of [start, last] went, and the policy there of the file whose handle is
  * cookie goes too; for the policy notifier (hmm_adapter.c), which may not sleep. */
 void nv_rs_uvm_hmm_policy_unmapped(u64 cookie, u64 start, u64 last);

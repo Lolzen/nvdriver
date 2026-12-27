@@ -465,3 +465,31 @@ fn spans_without_an_accessed_by_gpu_map_nothing_after_a_migration() {
     let mut out = [[0u64; 3]; POLICY_SPANS];
     assert_eq!(p.accessed_by_gpus(s, e, &mut out), 0);
 }
+
+#[test]
+fn the_region_of_a_policy_ends_at_the_next_other_one() {
+    let mut p = HmmPolicies::EMPTY;
+    let (ws, we) = span(0, 512);
+    assert_eq!(p.policy_region(ws, ws, we), (HmmPolicy::default(), ws, we));
+    let (s, e) = span(16, 8);
+    p.set_preferred_location(s, e, Some(GPU), -1).unwrap();
+    let (s2, e2) = span(100, 1000);
+    p.set_preferred_location(s2, e2, Some(ProcessorId::Cpu), -1)
+        .unwrap();
+    // inside a span: the span, clipped to the window
+    let (policy, first, last) = p.policy_region(span(17, 1).0, ws, we);
+    assert_eq!(policy.preferred_location(), Some(GPU));
+    assert_eq!((first, last), (s, e));
+    let (policy, first, last) = p.policy_region(we - 0xfff, ws, we);
+    assert_eq!(policy.preferred_location(), Some(ProcessorId::Cpu));
+    assert_eq!((first, last), (s2, we));
+    // before, between and after the spans: the hole
+    assert_eq!(
+        p.policy_region(ws, ws, we),
+        (HmmPolicy::default(), ws, s - 1)
+    );
+    assert_eq!(
+        p.policy_region(span(50, 1).0, ws, we),
+        (HmmPolicy::default(), e + 1, s2 - 1)
+    );
+}

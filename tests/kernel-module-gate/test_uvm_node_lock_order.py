@@ -2542,6 +2542,16 @@ static void bitmap_clear(unsigned long *map, unsigned int start, unsigned int le
 static bool test_bit(unsigned long nr, const unsigned long *addr) {
     return (addr[nr / 64] & (1UL << (nr % 64))) != 0;
 }
+#define for_each_set_bit(bit, addr, size) \
+    for ((bit) = 0; (bit) < (size); (bit)++) \
+        if (test_bit(bit, addr))
+static void bitmap_copy(unsigned long *dst, const unsigned long *src, unsigned int nbits) {
+    memcpy(dst, src, ((nbits + 63) / 64) * sizeof(unsigned long));
+}
+static void bitmap_or(unsigned long *dst, const unsigned long *a, const unsigned long *b, unsigned int nbits) {
+    for (unsigned int i = 0; i < (nbits + 63) / 64; i++)
+        dst[i] = a[i] | b[i];
+}
 static int test_and_set_bit(unsigned long nr, unsigned long *addr) {
     int old = test_bit(nr, addr);
     set_bit(nr, addr);
@@ -2627,6 +2637,12 @@ u32 nv_rs_uvm_hmm_migrated_check(void *file, u32 gpu_id, u64 va_space, u64 tree_
 }
 bool nv_rs_uvm_hmm_policy_cpu(const void *table, u32 gpu_id, u64 address, bool cpu_resident) {
     (void)table; (void)gpu_id; (void)address; (void)cpu_resident; return false;
+}
+void nv_rs_uvm_hmm_service_pages(const void *table, u32 processor, u64 address, u64 start, u64 last,
+                                 bool resident_anywhere, const unsigned long *resident,
+                                 const unsigned long *faulted, unsigned long *out) {
+    (void)table; (void)processor; (void)address; (void)start; (void)last; (void)resident_anywhere; (void)resident;
+    (void)faulted; (void)out;
 }
 void nv_rs_uvm_file_refuse_pageable(void *file) { (void)file; }
 bool nv_rs_uvm_hmm_next(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write,

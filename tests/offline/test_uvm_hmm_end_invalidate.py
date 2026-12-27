@@ -450,6 +450,7 @@ struct mm_struct { int unused; };
 struct nv_rs_hmm_block {
     struct list_head link;
     struct mm_struct *mm;
+    struct nv_rs_uvm_handle *va;
     void *notifier;
     u32 gpu_id;
     u64 va_space, start, end;

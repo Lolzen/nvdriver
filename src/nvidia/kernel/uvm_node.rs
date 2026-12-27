@@ -8331,6 +8331,59 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_copy(
     }
 }
 
+/// `count` pages copied for HMM migration on `gpu_id`, page `i` between system memory at DMA address `sys[i]` and video
+/// memory at offset `vid[i]`, into video memory with `to_video`: runs contiguous at both ends as one copy
+/// ([`nv_rs_core::gpu::uvm_push::Push::copy_pages`]), in as few pushes as hold them, each waited for before the next.
+/// 0 or a negative errno, after which no page is known to be copied; after `-ETIMEDOUT` the GPU may still access any of
+/// them.
+///
+/// # Safety
+/// Caller holds the RM API node lock; `sys` and `vid` hold `count` entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_copy_pages(
+    gpu_id: u32,
+    count: u32,
+    sys: *const u64,
+    vid: *const u64,
+    to_video: bool,
+) -> i32 {
+    #[cfg(not(nv_rs_edu_guest))]
+    {
+        use nv_rs_core::gpu::uvm_push::{Address, Aperture};
+        let count = count as usize;
+        let page = |i: usize| {
+            // SAFETY: `copy_pages` asks for pages below `count`, which both arrays hold (`# Safety`).
+            let (s, v) = unsafe { (ptr::read(sys.add(i)), ptr::read(vid.add(i))) };
+            let (s, v) = (
+                Address::Physical(Aperture::Sys, s),
+                Address::Physical(Aperture::Vid, v),
+            );
+            if to_video { (v, s) } else { (s, v) }
+        };
+        let mut next = 0usize;
+        while next < count {
+            let mut pushed = next;
+            // SAFETY: the caller holds the RM API node lock.
+            let err = unsafe {
+                hmm_push(gpu_id, |p| {
+                    pushed = p.copy_pages(next, count, nv_rs_core::uvm::managed::PAGE_SIZE, page)?;
+                    Ok(())
+                })
+            };
+            if err != 0 {
+                return err;
+            }
+            next = pushed;
+        }
+        0
+    }
+    #[cfg(nv_rs_edu_guest)]
+    {
+        let _ = (gpu_id, count, sys, vid, to_video);
+        -19 // -ENODEV
+    }
+}
+
 /// `size` bytes (a page, a multiple of 8) of video memory at `offset` on `gpu_id` zeroed and waited for: the device
 /// page of an HMM page that had no source (an untouched anonymous page, which stock also starts zeroed). 0 or a
 /// negative errno.
@@ -9815,6 +9868,64 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_cpu(
         Resident::Nowhere
     };
     select_residency(&policy, nv_rs_core::uvm::va_space::ProcessorId::Gpu(minor), resident) == Placement::Cpu
+}
+
+/// HMM: the pages one fault service of a pageable 2 MiB block moves to `processor`
+/// ([`nv_rs_core::uvm::hmm_policy::processor_code`]) for the faults on `faulted`, the one at `address` among them:
+/// those and the pages stock's heuristic prefetches with them, within `[start, last]` (inclusive, the block within its
+/// VMA) and the policy range of `address` in `table` ([`nv_rs_core::uvm::managed::hmm_service_pages`]). The masks have
+/// a bit per page of the 2 MiB window: `resident` the pages the VA space knows on `processor`; `resident_anywhere`
+/// whether any page of the block is resident on some processor. The result goes to `out`.
+///
+/// # Safety
+/// `table` is null or the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, under its lock; the masks are valid,
+/// and `out` is writable and none of the others.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_service_pages(
+    table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    processor: u32,
+    address: u64,
+    start: u64,
+    last: u64,
+    resident_anywhere: bool,
+    resident: *const nv_rs_core::uvm::managed::PageMask,
+    faulted: *const nv_rs_core::uvm::managed::PageMask,
+    out: *mut nv_rs_core::uvm::managed::PageMask,
+) {
+    use nv_rs_core::uvm::hmm_policy::{HmmPolicy, processor_of_code};
+    use nv_rs_core::uvm::managed::{
+        BlockRegion, HmmService, PAGE_SIZE, block_align_down, hmm_service_pages,
+    };
+
+    // SAFETY: the masks are valid and `out` is none of the others (`# Safety`).
+    let (resident, faulted, out) = unsafe { (&*resident, &*faulted, &mut *out) };
+    let window = block_align_down(address);
+    let (policy, first, last) = if table.is_null() {
+        (HmmPolicy::default(), start, last)
+    } else {
+        // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+        unsafe { (*table).policy_region(address, start, last) }
+    };
+    let page = |a: u64| (a.wrapping_sub(window) / PAGE_SIZE) as usize;
+    // without a processor nothing is prefetched: the region is empty
+    let max_region = match processor_of_code(processor) {
+        Some(_) if first >= window && first <= last => BlockRegion::new(page(first), page(last) + 1),
+        _ => BlockRegion::new(0, 0),
+    };
+    hmm_service_pages(
+        &HmmService {
+            window,
+            max_region,
+            preferred: policy.preferred_location(),
+            new_residency: processor_of_code(processor)
+                .unwrap_or(nv_rs_core::uvm::va_space::ProcessorId::Cpu),
+            resident_anywhere,
+            resident,
+            faulted,
+        },
+        out,
+    );
 }
 
 /// HMM H4f-3c: the ranges of `[base, base + length)` where `UVM_SET_PREFERRED_LOCATION` to `processor` (with `nid`)

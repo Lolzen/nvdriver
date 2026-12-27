@@ -138,7 +138,7 @@ void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m);
  * its destination device page allocated, until the GPU's DMA is confirmed stopped (nv_rs_hmm_kept_release); under the
  * RM API node lock */
 void nv_rs_hmm_migrate_keep(struct nv_rs_hmm_migration *m, u32 gpu_id, void *dev, u64 dma);
-/* the records nv_rs_hmm_migrate_keep takes, reserved before the copy is submitted (false: not submitted) */
+/* the record nv_rs_hmm_migrate_keep takes, reserved before the copy is submitted (false: not submitted) */
 bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m);
 void nv_rs_hmm_kept_release(u32 gpu_id);
 /* HMM H4e: every used device page that `evictable` takes (with nv_rs_hmm_lock held) goes back to system memory; how
@@ -154,6 +154,9 @@ bool nv_rs_uvm_hmm_vram_roots_held(u32 gpu_id);
  * video memory by offset when the flag is set, else system memory by DMA address; caller holds the RM API node lock.
  * -ETIMEDOUT: the push was submitted but not seen to complete, so the GPU may still access both pages */
 int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_video, u64 size);
+/* Rust (uvm_node.rs): `count` pages copied between system memory at the DMA addresses `sys` and video memory at the
+ * offsets `vid`, waited for, as nv_rs_uvm_hmm_copy; an error leaves no page known to be copied */
+int nv_rs_uvm_hmm_copy_pages(u32 gpu_id, u32 count, const u64 *sys, const u64 *vid, bool to_video);
 int nv_rs_uvm_hmm_zero(u32 gpu_id, u64 offset, u64 size);
 
 #endif

@@ -268,6 +268,17 @@ impl Address {
             Address::Virtual(a) | Address::Physical(_, a) => a,
         }
     }
+
+    /// Whether `next` is the address `bytes` after this one, in the same aperture.
+    fn runs_into(self, next: Address, bytes: u64) -> bool {
+        match (self, next) {
+            (Address::Virtual(a), Address::Virtual(b)) => a.checked_add(bytes) == Some(b),
+            (Address::Physical(x, a), Address::Physical(y, b)) => {
+                x == y && a.checked_add(bytes) == Some(b)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// `uvm_gpu_phys_address_t` (uvm_hal_types.h:158-163): a PDB or an instance block.
@@ -595,6 +606,50 @@ impl<S: Sink> Push<S> {
                 }
             }
         })
+    }
+
+    /// The page copies `first..count` of `page_size` bytes, `page(i)` the destination and source of copy `i`, as many
+    /// as the push has room for: `block_copy_push` (uvm_va_block.c:3755-3795 [OGKM 615]) for each run of pages contiguous
+    /// at both ends, the first one not pipelined and the others pipelined, all without a membar, which the push's end
+    /// makes up for ([`Self::end_semaphore_release`]). Returns the first copy not pushed; [`PushError::Full`] when not
+    /// even one fits.
+    pub fn copy_pages(
+        &mut self,
+        first: usize,
+        count: usize,
+        page_size: u64,
+        page: impl Fn(usize) -> (Address, Address),
+    ) -> Result<usize> {
+        let mut next = first;
+        while next < count {
+            let (dst, src) = page(next);
+            let (mut n, mut bytes) = (1, page_size);
+            while next + n < count {
+                let (d, s) = page(next + n);
+                if !dst.runs_into(d, bytes) || !src.runs_into(s, bytes) {
+                    break;
+                }
+                n += 1;
+                bytes += page_size;
+            }
+            if next != first {
+                self.set_flag(flag::CE_NEXT_PIPELINED);
+            }
+            self.set_flag(flag::NEXT_MEMBAR_NONE);
+            match self.memcopy(dst, src, bytes) {
+                Ok(()) => next += n,
+                Err(e) => {
+                    // the next push starts with its own flags, and this one's end takes none
+                    self.take_flag(flag::CE_NEXT_PIPELINED);
+                    self.take_flag(flag::NEXT_MEMBAR_NONE);
+                    if e == PushError::Full && next != first {
+                        break;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(next)
     }
 
     /// `memset_common` (uvm_turing_ce.c:323-373) for `elements` elements of `element_size` bytes:
