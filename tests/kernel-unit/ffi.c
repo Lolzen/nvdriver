@@ -12,8 +12,16 @@
 
 /* Minimal no-op adapters for the first-open stage fixture. */
 u32 nv_rs_pci_upstream_max_gen(void *pci) { (void)pci; return 3; }
-u32 nv_rs_pci_upstream_get_target_gen(void *pci) { (void)pci; return 0; }
-int nv_rs_pci_upstream_set_target_gen(void *pci, u32 gen) { (void)pci; (void)gen; return 0; }
+int nv_rs_pci_upstream_get_target_gen(void *pci)
+{
+    return pci ? 0 : -EINVAL;
+}
+int nv_rs_pci_upstream_set_target_gen(void *pci, u32 gen)
+{
+    if (!pci || gen < 1 || gen > 5)
+        return -EINVAL;
+    return 0;
+}
 bool nv_rs_pci_bdf(void *pci, uint16_t *domain, uint8_t *bus, uint8_t *dev, uint8_t *func)
 {
     (void)pci; *domain = 0; *bus = 0; *dev = 0; *func = 0; return true;
@@ -318,6 +326,10 @@ void fixture_irq_regs(fixture_irq_regs_fn model) { irq_regs = model; }
 bool nv_rs_ga10x_events_enabled(void) { return irq_regs != NULL; }
 bool nv_rs_uvm_kchan_enabled(void) { return false; }
 bool nv_rs_ga10x_raw_compr_enabled(void) { return false; }
+static const char *ga10x_nvlink = "off";
+const char *nv_rs_ga10x_nvlink(void) { return ga10x_nvlink; }
+void fixture_set_ga10x_nvlink(const char *value);
+void fixture_set_ga10x_nvlink(const char *value) { ga10x_nvlink = value; }
 static pthread_mutex_t uvm_kchan_lock[8] = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
@@ -888,7 +900,6 @@ u32 nv_rs_rmapi_os_pid_ns_nr(u64 handle) { return (u32)handle; }
 long nv_rs_test_pid_refs(void) { return test_pid_refs; }
 void nv_rs_rmapi_os_sleep_us(u32) {}
 bool nv_rs_rmapi_userd_block_available(u32, u32, u64) { return false; }
-void nv_rs_uvm_fault_poll_start(void) {}
 void nv_rs_uvm_fault_poll_r620(bool on) { (void)on; }
 static _Thread_local bool fail_next_uvm_procfs_add;
 static _Thread_local bool skip_uvm_procfs_add;
@@ -1187,10 +1198,10 @@ int nv_rs_irq_bind(void *irq, const struct nv_rs_irq_ops *ops, void *ctx)
 int nv_rs_irq_quiesce(void *irq) { (void)irq; if (!irq_regs) abort(); return irq_ops->mask(irq_ctx); }
 u32 fixture_irq_top(void) { return irq_ops->top(irq_ctx, 0); }
 void fixture_irq_thread(void) { irq_ops->thread(irq_ctx, 0); }
-int nv_rs_irq_arm(void *irq)
+int nv_rs_irq_arm_with(void *irq, int (*bound)(void *), int (*unmask)(void *))
 {
     if (irq_regs)
-        return irq_ops->unmask(irq_ctx);
+        return (unmask && bound == irq_ops->unmask ? unmask : irq_ops->unmask)(irq_ctx);
     if (!fixture_gp102_irq_on) {
         fputs("unexpected kernel call: nv_rs_irq_arm\n", stderr);
         abort();
@@ -1206,6 +1217,7 @@ int nv_rs_irq_arm(void *irq)
     }
     return 0;
 }
+int nv_rs_irq_arm(void *irq) { return nv_rs_irq_arm_with(irq, NULL, NULL); }
 int nv_rs_irq_close(void *irq)
 {
     if (!fixture_gp102_irq_on) {
@@ -1260,6 +1272,9 @@ void fixture_gsp_read_fails_once(u64 offset, int rc)
     gsp_read_fail_offset = offset;
     gsp_read_fail_rc = rc;
 }
+/* The GPU's DMA is revoked right after the next read of this register (`fixture_gsp_read_loses_gpu`). */
+static u64 gsp_read_loss_offset;
+void fixture_gsp_read_loses_gpu(u64 offset) { gsp_read_loss_offset = offset; }
 static bool tlb_inv_stuck;
 static unsigned gsp_reg_count;
 static u64 gsp_reg_offsets[NV_RS_TEST_GSP_REGS];
@@ -1499,6 +1514,10 @@ int nv_rs_pci_read32_irq(void *pci, u64 offset, u32 *value)
     }
     *value = *gsp_reg(offset);
     log_access('r', offset, *value);
+    if (gsp_read_loss_offset && offset == gsp_read_loss_offset) {
+        gsp_read_loss_offset = 0;
+        fixture_suspend_dma_revoke(true);
+    }
     return 0;
 }
 /* The VF invalidate lock (pci_adapter.c): the unit tests run one thread on a fake adapter. */
