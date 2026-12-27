@@ -743,7 +743,9 @@ Existing entries keep their original numbers.
      tools also learns it, and a `UVM_MIGRATE` to the CPU makes every page of the span known, where here only those an
      accessed-by GPU maps. A page known nowhere here counts as resident nowhere, and an accessed-by GPU's fault
      migrates it where stock maps it in system memory. The residency is per GPU block, read across the file's blocks.
-     The pages prefetched with a fault come from the same residency, and no page is left out of them for thrashing.
+     The pages prefetched with a fault come from the same residency, and no page is left out of them for thrashing. A
+     page the GPU maps in system memory is not among them: it stays there until a CPU invalidation retires that
+     mapping and the GPU faults again, where stock's prefetch moves it.
   5. More than 64 spans with different policies in one VA space give `NV_ERR_NO_MEMORY` where stock has room.
 - **Why:** the ioctls answer as stock's from the first step, so CUDA's `cudaMemAdvise` on `malloc` memory sees the
   statuses it expects while the effects are built. A fixed table needs no allocation under the policy lock, which the

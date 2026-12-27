@@ -8959,9 +8959,146 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_check(
     }
 }
 
-/// Maps `page` of `tree` at `dma` (with `video`, the video memory offset of a device page, mapped cached as every video
-/// memory page), read-only unless `writable`, and invalidates the tree's TLB: whether that was confirmed. `written` is
-/// set once the PTE is in the table, and `slot`, if not null, then holds where it is.
+/// The tree of `file`'s GPU VA space `va_space` on `gpu_id` with its owner, for a region of pages the GPU's faults move
+/// ([`nv_rs_uvm_hmm_region_prepare`]): as [`hmm_page_tree`], while the GPU services pageable faults. That it is the
+/// tree the faults named, and no later one with the same root address, the caller knows from the block
+/// (`nv_rs_uvm_hmm_block_live`, under the same hold of `nv_rs_uvm_lock`).
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_region_tree(
+    file: *const UvmFile,
+    gpu_id: u32,
+    va_space: u64,
+) -> Option<(&'static mut SysmemPageTree, &'static UvmFile)> {
+    if !crate::uvm_r620::gpu_hmm(gpu_id) {
+        return None;
+    }
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let (tree, owner) = unsafe { hmm_tree(gpu_id, va_space) }?;
+    // SAFETY: `hmm_tree` gives only a live owner.
+    (ptr::eq(owner, file)).then(|| (tree, unsafe { &*owner }))
+}
+
+/// HMM: before the pages `pages` (a bit per page) of the pageable 2 MiB `window` that faults of `gpu_id` move to its
+/// video memory are copied: one that no longer is a pageable address of `file`'s VA space, whose tree is gone say,
+/// leaves `pages`, and the 4 KiB tables of the others exist ([`nv_rs_uvm_hmm_prepare`]).
+///
+/// # Safety
+/// The caller holds the RM API node lock and `nv_rs_uvm_lock`, not `nv_rs_hmm_lock`; `pages` is a valid mask.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_region_prepare(
+    file: *const UvmFile,
+    gpu_id: u32,
+    va_space: u64,
+    window: u64,
+    pages: *mut nv_rs_core::uvm::managed::PageMask,
+) {
+    use nv_rs_core::uvm::managed::{PAGE_SIZE, PAGES_PER_BLOCK};
+
+    // SAFETY: `pages` is a valid mask of the caller's.
+    let pages = unsafe { &mut *pages };
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let Some((tree, owner)) = (unsafe { hmm_region_tree(file, gpu_id, va_space) }) else {
+        pages.clear_all_in_place();
+        return;
+    };
+    let env = environment(owner);
+    for i in 0..PAGES_PER_BLOCK {
+        let page = window + i as u64 * PAGE_SIZE;
+        if !pages.test(i) {
+            continue;
+        }
+        if owner.pageable_fault(&env, page) {
+            // SAFETY: the caller holds the RM API node lock and `nv_rs_uvm_lock`, not `nv_rs_hmm_lock`.
+            unsafe { prepare_hmm_pte(tree, page) };
+        } else {
+            pages.clear(i);
+        }
+    }
+}
+
+/// HMM: the PTEs of the pages `pages` of `window` that moved to the video memory offsets `vid`, after
+/// [`nv_rs_uvm_hmm_region_prepare`] under the same locks, with one TLB invalidate for them all, as
+/// `uvm_va_block_map` pushes a region's PTEs. A page whose PTE was written gets its slot in `slots` (64 bytes each)
+/// and its bit in `mapped`, which the caller gives empty; of those, the deferred faults of the pages in `faulted` (a
+/// write's in `written`) are answered as [`nv_rs_uvm_hmm_resolved`]: mapped, or queued again when the invalidate was
+/// not confirmed. The masks and arrays go by the page's place in the window.
+///
+/// # Safety
+/// The caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock`; the masks are valid, `mapped` writable
+/// and none of the others, `vid` and `slots` have an entry per page of the window.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_region_mapped(
+    file: *const UvmFile,
+    gpu_id: u32,
+    va_space: u64,
+    window: u64,
+    pages: *const nv_rs_core::uvm::managed::PageMask,
+    faulted: *const nv_rs_core::uvm::managed::PageMask,
+    written: *const nv_rs_core::uvm::managed::PageMask,
+    vid: *const u64,
+    writable: bool,
+    slots: *mut [u64; 8],
+    mapped: *mut nv_rs_core::uvm::managed::PageMask,
+) {
+    use nv_rs_core::uvm::managed::{PAGE_SIZE, PAGES_PER_BLOCK};
+
+    // SAFETY: the masks are valid and `mapped` is none of the others (`# Safety`).
+    let (pages, faulted, written, mapped) = unsafe { (&*pages, &*faulted, &*written, &mut *mapped) };
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let Some((tree, _)) = (unsafe { hmm_region_tree(file, gpu_id, va_space) }) else {
+        return;
+    };
+    for i in 0..PAGES_PER_BLOCK {
+        if !pages.test(i) {
+            continue;
+        }
+        // SAFETY: the locks as `# Safety`, after the page's preparation; `vid` and `slots` have entry `i`, and a slot
+        // of 64 bytes holds an `HmmPteSlot`.
+        if unsafe {
+            put_hmm_pte(
+                tree,
+                window + i as u64 * PAGE_SIZE,
+                ptr::read(vid.add(i)),
+                true,
+                writable,
+                slots.add(i).cast(),
+            )
+        } {
+            mapped.set(i);
+        }
+    }
+    if mapped.is_empty() {
+        return;
+    }
+    // SAFETY: the caller holds the RM API node lock.
+    let confirmed = unsafe { with_rmapi_lock(|| tree.flush_tlb_checked().is_ok()) };
+    // the deferred mutex is a leaf, not held across the invalidate, as in `nv_rs_uvm_hmm_resolved`
+    with_hmm_deferred(|deferred| {
+        for i in 0..PAGES_PER_BLOCK {
+            if !mapped.test(i) || !faulted.test(i) {
+                continue;
+            }
+            let key = nv_rs_core::uvm::hmm_faults::PageKey {
+                gpu: gpu_id,
+                va_space,
+                page: window + i as u64 * PAGE_SIZE,
+            };
+            if confirmed {
+                deferred.resolved(key, written.test(i), true);
+            } else {
+                deferred.requeue(key);
+            }
+        }
+    });
+}
+
+/// Maps `page` of `tree` at `dma` ([`put_hmm_pte`]) and invalidates the tree's TLB: whether that was confirmed.
+/// `written` is set once the PTE is in the table.
 ///
 /// # Safety
 /// The caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock`, after the page's
@@ -8976,6 +9113,28 @@ unsafe fn write_hmm_pte(
     slot: *mut HmmPteSlot,
     written: &mut bool,
 ) -> bool {
+    // SAFETY: the caller's contract.
+    *written = unsafe { put_hmm_pte(tree, page, dma, video, writable, slot) };
+    // SAFETY: the caller holds the RM API node lock.
+    *written && unsafe { with_rmapi_lock(|| tree.flush_tlb_checked().is_ok()) }
+}
+
+/// The PTE of `page` in `tree` at `dma` (with `video`, the video memory offset of a device page, mapped cached as
+/// every video memory page), read-only unless `writable`, without a TLB invalidate: whether it is in the table. `slot`,
+/// if not null, then holds where it is, whatever becomes of the invalidate, so the invalidation callback still clears
+/// it.
+///
+/// # Safety
+/// As [`write_hmm_pte`].
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn put_hmm_pte(
+    tree: &mut SysmemPageTree,
+    page: u64,
+    dma: u64,
+    video: bool,
+    writable: bool,
+    slot: *mut HmmPteSlot,
+) -> bool {
     let prot = if writable {
         Protection::ReadWriteAtomic
     } else {
@@ -8987,21 +9146,14 @@ unsafe fn write_hmm_pte(
         return false;
     };
     // SAFETY: the caller holds the RM API node lock.
-    unsafe {
-        with_rmapi_lock(|| {
-            if !tree.map_page_4k_at(page, dma, video, prot, video, SplitTlb::Unavailable) {
-                return false;
-            }
-            // the PTE is in the table from here on: its slot goes back even if the flush fails, so the invalidation
-            // callback still clears it
-            *written = true;
-            if !slot.is_null() {
-                // SAFETY: `slot` is writable (the caller's contract).
-                ptr::write(slot, pte);
-            }
-            tree.flush_tlb_checked().is_ok()
-        })
+    if !unsafe { with_rmapi_lock(|| tree.map_page_4k_at(page, dma, video, prot, video, SplitTlb::Unavailable)) } {
+        return false;
     }
+    if !slot.is_null() {
+        // SAFETY: `slot` is writable (the caller's contract).
+        unsafe { ptr::write(slot, pte) };
+    }
+    true
 }
 
 /// Every deferred page an earlier pass of the fault worker took without answering goes back to the queue
@@ -9870,21 +10022,23 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_cpu(
     select_residency(&policy, nv_rs_core::uvm::va_space::ProcessorId::Gpu(minor), resident) == Placement::Cpu
 }
 
-/// HMM: the pages one fault service of a pageable 2 MiB block moves to `processor`
-/// ([`nv_rs_core::uvm::hmm_policy::processor_code`]) for the faults on `faulted`, the one at `address` among them:
-/// those and the pages stock's heuristic prefetches with them, within `[start, last]` (inclusive, the block within its
-/// VMA) and the policy range of `address` in `table` ([`nv_rs_core::uvm::managed::hmm_service_pages`]). The masks have
-/// a bit per page of the 2 MiB window: `resident` the pages the VA space knows on `processor`; `resident_anywhere`
-/// whether any page of the block is resident on some processor. The result goes to `out`.
+/// HMM: the pages one fault service of a pageable 2 MiB block moves to the CPU (`to_cpu`) or to `gpu_id`, for the
+/// faults on `faulted`, the one at `address` among them: those and the pages stock's heuristic prefetches with them,
+/// within `[start, last]` (inclusive, the block within its VMA) and the policy range of `address` in `table`
+/// ([`nv_rs_core::uvm::managed::hmm_service_pages`]). The masks have a bit per page of the 2 MiB window: `resident` the
+/// pages the VA space knows on that processor; `resident_anywhere` whether any page of the block is resident on some
+/// processor. The result goes to `out`; for a GPU that is not registered as a minor any more it is `faulted`.
 ///
 /// # Safety
 /// `table` is null or the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, under its lock; the masks are valid,
-/// and `out` is writable and none of the others.
+/// and `out` is writable and none of the others. Without `to_cpu` the caller holds the RM API node lock (the GPU's
+/// minor).
 #[cfg(not(nv_rs_edu_guest))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_hmm_service_pages(
     table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
-    processor: u32,
+    to_cpu: bool,
+    gpu_id: u32,
     address: u64,
     start: u64,
     last: u64,
@@ -9893,13 +10047,20 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_service_pages(
     faulted: *const nv_rs_core::uvm::managed::PageMask,
     out: *mut nv_rs_core::uvm::managed::PageMask,
 ) {
-    use nv_rs_core::uvm::hmm_policy::{HmmPolicy, processor_of_code};
+    use nv_rs_core::uvm::hmm_policy::HmmPolicy;
     use nv_rs_core::uvm::managed::{
         BlockRegion, HmmService, PAGE_SIZE, block_align_down, hmm_service_pages,
     };
+    use nv_rs_core::uvm::va_space::ProcessorId;
 
     // SAFETY: the masks are valid and `out` is none of the others (`# Safety`).
     let (resident, faulted, out) = unsafe { (&*resident, &*faulted, &mut *out) };
+    let processor = if to_cpu {
+        Some(ProcessorId::Cpu)
+    } else {
+        // SAFETY: the caller holds the RM API node lock (`# Safety`), under which the GPU table changes.
+        unsafe { rmapi_node::minor_of_gpu_id(gpu_id) }.map(ProcessorId::Gpu)
+    };
     let window = block_align_down(address);
     let (policy, first, last) = if table.is_null() {
         (HmmPolicy::default(), start, last)
@@ -9909,7 +10070,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_service_pages(
     };
     let page = |a: u64| (a.wrapping_sub(window) / PAGE_SIZE) as usize;
     // without a processor nothing is prefetched: the region is empty
-    let max_region = match processor_of_code(processor) {
+    let max_region = match processor {
         Some(_) if first >= window && first <= last => BlockRegion::new(page(first), page(last) + 1),
         _ => BlockRegion::new(0, 0),
     };
@@ -9918,8 +10079,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_service_pages(
             window,
             max_region,
             preferred: policy.preferred_location(),
-            new_residency: processor_of_code(processor)
-                .unwrap_or(nv_rs_core::uvm::va_space::ProcessorId::Cpu),
+            new_residency: processor.unwrap_or(ProcessorId::Cpu),
             resident_anywhere,
             resident,
             faulted,
