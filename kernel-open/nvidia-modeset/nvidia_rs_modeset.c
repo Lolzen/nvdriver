@@ -10182,8 +10182,9 @@ struct nv_rs_kms_device_slot {
 	u32 num_heads;
 	u32 num_conns;
 	/* Set once ALLOC_DEVICE's reply has reached the client. Until then no event names the handle, and a
-	 * hotplug waits in early_dpy_mask. */
+	 * hotplug waits in early_dpy_mask, with early_change set: an unplug's mask is empty. */
 	bool handle_returned;
+	bool early_change;
 	u32 early_dpy_mask;
 	struct nv_rs_kms_device *kms_dev;
 	struct nv_rs_kms_connector_info conns[NV_RS_KMS_MAX_CONNECTORS];
@@ -10306,10 +10307,12 @@ static void nv_rs_modeset_broadcast_hotplug_event(u32 gpu_id, u32 dpy_mask)
 
 			if (!slot->in_use || slot->gpu_id == 0U || slot->gpu_id != gpu_id)
 				continue;
-			if (slot->handle_returned)
+			if (slot->handle_returned) {
 				nv_rs_modeset_queue_dpy_changed(f, slot->handle, dpy_mask);
-			else
+			} else {
+				slot->early_change = true;
 				slot->early_dpy_mask |= dpy_mask;
+			}
 		}
 	}
 	spin_unlock_irqrestore(&nv_rs_modeset_files_lock, flags);
@@ -10728,6 +10731,7 @@ static long nv_rs_modeset_alloc_device(struct nv_rs_modeset_file *f,
 		slot->num_heads = num_heads;
 		slot->num_conns = num_conns;
 		slot->handle_returned = false;
+		slot->early_change = false;
 		slot->early_dpy_mask = 0;
 		slot->kms_dev = kms_dev;
 		if (num_conns > 0)
@@ -10824,7 +10828,7 @@ static long nv_rs_modeset_alloc_device(struct nv_rs_modeset_file *f,
 
 		spin_lock_irqsave(&nv_rs_modeset_files_lock, flags);
 		slot->handle_returned = true;
-		if (slot->early_dpy_mask)
+		if (slot->early_change)
 			nv_rs_modeset_queue_dpy_changed(f, handle, slot->early_dpy_mask);
 		spin_unlock_irqrestore(&nv_rs_modeset_files_lock, flags);
 	}
