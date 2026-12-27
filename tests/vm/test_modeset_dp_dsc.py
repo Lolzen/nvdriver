@@ -5829,7 +5829,10 @@ static void race_free_and_alloc(void) {{
     fail_copy_to_user = outer;
 }}
 /* An unplug, whose mask is empty, while an ALLOC_DEVICE copies its reply. */
-static void unplug_during_reply(void) {{ nv_rs_modeset_broadcast_hotplug_event(0x10U, 0U); }}
+static void unplug_during_reply(void) {{
+    nv_rs_modeset_broadcast_hotplug_event(0x10U, 0U);
+    assert(race_file->ev_head == race_file->ev_tail);
+}}
 /* Two hotplugs on the device's GPU while an ALLOC_DEVICE copies its reply. */
 static void hotplug_during_reply(void) {{
     nv_rs_modeset_broadcast_hotplug_event(0x10U, 4U);
@@ -6005,18 +6008,20 @@ int main(void) {{
         /* A hotplug before the reply has reached the client is queued with the reply, and not at all when the
          * reply fails: no event names a handle that the client never got. An unplug, whose mask is
          * empty, is queued as well. */
-        for (r = 0; r < 3U; r++) {{
+        for (r = 0; r < 4U; r++) {{
+            bool unplug = r & 2U, fails = r & 1U;
+
             memset(&f, 0, sizeof(f));
             f.next_handle = 1U;
             f.event_interest_mask = 1U;
             memset(buf, 0, sizeof(buf));
             strcpy(req->version_string, "620.73.04");
-            during_copy_to_user = r == 2U ? unplug_during_reply : hotplug_during_reply;
-            fail_copy_to_user = r == 1U;
-            assert(nv_rs_modeset_alloc_device(&f, &p) == (r == 1U ? -EFAULT : 0));
+            during_copy_to_user = unplug ? unplug_during_reply : hotplug_during_reply;
+            fail_copy_to_user = fails;
+            assert(nv_rs_modeset_alloc_device(&f, &p) == (fails ? -EFAULT : 0));
             fail_copy_to_user = 0;
-            assert(f.ev_tail == (r == 1U ? 0U : 1U));
-            assert(r == 1U || (f.events[0].device_handle == 1U && f.events[0].dpy_id == (r ? 0U : 12U)));
+            assert(f.ev_tail == (fails ? 0U : 1U));
+            assert(fails || (f.events[0].device_handle == 1U && f.events[0].dpy_id == (unplug ? 0U : 12U)));
         }}
     }}
 
