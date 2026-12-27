@@ -47,11 +47,13 @@ const MAX_SHARE: usize = 1024;
 const MAX_VAS: usize = 256;
 const CHID_MIN: usize = 8;
 /// Where `NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS` of `bytes` bytes has `internalFlags`: the last word of the struct of
-/// 615 (28 bytes) and of 620 and later (32 bytes, `reserved2` before it). 580's 20 bytes have none.
+/// 615 (28 bytes) and of 620 and later (32 bytes, `reserved2` before it). 580's 20 bytes have none. The length is the
+/// release's own (`rmapi::abi::parameter_size`), not the client's; a longer block still has the word where 620 has it.
 const fn tsg_internal_flags(bytes: usize) -> Option<usize> {
     match bytes {
-        28 | 32 => Some(bytes - 4),
-        _ => None,
+        0..28 => None,
+        28..32 => Some(24),
+        32.. => Some(28),
     }
 }
 /// Counting hash buckets tracking channel-referenced memory handles (`userd_mem` / `err_mem`)
@@ -6124,18 +6126,18 @@ pub(crate) mod tests {
 
     #[test]
     fn tsg_alloc_clears_client_internal_flags_and_notifier_handles() {
-        // 615, then 620 and later: the sizes of the compiled-in releases, and no other
+        // the sizes of the compiled-in releases: the word is the last of the struct
         for release in nv_rs_core::profile::PROFILES {
             let bytes = release.layout.rm.channel_group_alloc_bytes as usize;
             assert_eq!(tsg_internal_flags(bytes), Some(bytes - 4), "{bytes} bytes");
         }
         assert_eq!(tsg_internal_flags(20), None); // 580
-        tsg_alloc_clears_client_fields::<28>();
-        tsg_alloc_clears_client_fields::<32>();
+        tsg_alloc_clears_client_fields::<28>(24); // 615
+        tsg_alloc_clears_client_fields::<32>(28); // 620 and later
+        tsg_alloc_clears_client_fields::<36>(28); // longer than any release's struct
     }
 
-    fn tsg_alloc_clears_client_fields<const BYTES: usize>() {
-        let internal_flags = tsg_internal_flags(BYTES).unwrap();
+    fn tsg_alloc_clears_client_fields<const BYTES: usize>(internal_flags: usize) {
         use nv_rs_core::gpu::gsp_rpc::{
             RM_ALLOC_HEADER_BYTES as H, RM_CONTROL_HEADER_BYTES as CH,
         };
