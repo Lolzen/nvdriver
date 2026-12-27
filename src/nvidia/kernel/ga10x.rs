@@ -6877,7 +6877,7 @@ pub extern "C" fn nv_rs_ga10x_sleep_quiesce(gpu_id: u32) -> bool {
         // SAFETY: as above
         unsafe { nv_rs_rmapi_pause_user_mappings(gpu_id, false) };
         if ga10x_gsp::now_ns() - start >= ALL_NS {
-            let _guard = crate::gsp_bringup::NodeLockGuard::acquire();
+            let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
             if let Some(g) = get(gpu_id) {
                 ga10x_gsp::error(
                     g.pci,
