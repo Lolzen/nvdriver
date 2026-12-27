@@ -22,6 +22,6 @@ const path = require('path');
   const errors = await page.$$eval('.mermaid', els => els.filter(e => !e.querySelector('svg')).length);
   if (errors) { console.error('mermaid blocks not rendered:', errors); process.exit(1); }
   await page.pdf({ path: path.join(dir, `${name}.pdf`), format: 'A4', landscape: true, printBackground: true,
-    margin: { top: '16mm', bottom: '16mm', left: '14mm', right: '14mm' } });
+    margin: { top: '11mm', bottom: '11mm', left: '13mm', right: '13mm' } });
   await browser.close();
 })();
