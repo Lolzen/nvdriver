@@ -2336,9 +2336,9 @@ Existing entries keep their original numbers.
   image has the saved memory in it: it needs that much more swap space and time. One GPU at a time is saved, the first
   that gets the memory for it before the programs are frozen.
   With `1`, a GPU without a CUDA program is torn down as before, also when a graphics program uses it; with `2` it is
-  saved whatever uses it (not run on hardware yet). With either, a GPU is torn down while
+  saved whatever uses it. With either, a GPU is torn down while
   video memory is exported to another device as a dma-buf (RM exports; not the PRIME path of the DRM driver). A GPU
-  with the replayable fault service (`uvm_r620_faults`) is saved too (not run on hardware yet): the buffer is flushed
+  with the replayable fault service (`uvm_r620_faults`) is saved too: the buffer is flushed
   and the service pauses, as in `uvm_suspend`. When the kernel takes a page back from the GPU during the sleep, after
   the programs are frozen, and the page's table is in video memory, the restored table would still map it: the restore
   fails then. On resume or restore the driver opens the entry gate (SD-39) before user tasks run again.
@@ -2359,6 +2359,9 @@ Existing entries keep their original numbers.
 - **Suspect it when**: a suspend fails or takes long with little free system memory, or a program computes wrong results
   after a sleep. A kernel of about 5 ms that the pause does interrupt never ends, with stock 580.196.07 neither.
 - **Code**: `kernel-open/nvidia/pci_driver.c` (`nv_rs_pm_saved`), `src/nvidia/kernel/ga10x_scrub/sleep_copy.rs`.
+- **Seen on hardware**: AD102 with the 615.71.09 GSP-RM, 2026-12-27, suspend to RAM for 20 s: a CUDA program with 8.9 GiB
+  of video memory, the same with `uvm_r620_faults=3` and `uvm_hmm_migration=1`, and (`2`) an X server with a GL program
+  beside it all went on with their data intact. The save takes 0.6 s and the restore 0.9 s. Hibernation was not run there.
 - **Status**: Open.
 
 ### SD-311: Before FSP, GSP-RM that did not suspend is not saved
