@@ -627,6 +627,17 @@ case "$1" in
     dmesg -w > $D/dmesg.txt 2>&1 & DPID=$!
     sleep 1; echo "nvdiag22 start" > /dev/kmsg
     XPID=$(pgrep -o Xorg); echo "Xorg vorher: $XPID" >> $D/rc.txt
+    # nvdriver: save the whole GPU to system memory, whatever uses it (a build before 2 existed refuses it)
+    PARAM=/sys/module/nvidia_rs/parameters/sleep_save_vram
+    if [ -w "$PARAM" ]; then
+        echo 2 > "$PARAM" 2>/dev/null || echo 1 > "$PARAM"
+        echo "sleep_save_vram: $(cat "$PARAM")" >> $D/rc.txt
+    fi
+    free -m > $D/speicher.txt
+    GPID=""
+    if command -v glxgears >/dev/null; then   # a program that draws through the sleep
+        as_gee glxgears > $D/glxgears.txt 2>&1 & GPID=$!; sleep 6
+    fi
     as_gee bash -c "$(declare -f nv_xrandr); nv_xrandr" > $D/xrandr-before.txt 2>&1
     as_gee timeout 30 glxinfo -B > $D/glxinfo-before.txt 2>&1; echo "glxinfo vorher rc=$?" >> $D/rc.txt
     cp /var/log/Xorg.0.log $D/xorg-before.log 2>/dev/null
@@ -637,6 +648,11 @@ case "$1" in
     sleep 15
     nv_health "nach resume" >> $D/health.txt
     if kill -0 "$XPID" 2>/dev/null; then echo "Xorg $XPID lebt" >> $D/rc.txt; else echo "Xorg $XPID ist weg" >> $D/rc.txt; fi
+    if [ -n "$GPID" ]; then
+        if kill -0 "$GPID" 2>/dev/null; then echo "glxgears lebt" >> $D/rc.txt; else echo "glxgears ist weg" >> $D/rc.txt; fi
+        pkill -u gee -x glxgears; wait "$GPID" 2>/dev/null
+    fi
+    [ -w "$PARAM" ] && echo 0 > "$PARAM"
     as_gee bash -c "$(declare -f nv_xrandr); nv_xrandr" > $D/xrandr-after.txt 2>&1; echo "xrandr nachher rc=$?" >> $D/rc.txt
     as_gee timeout 30 glxinfo -B > $D/glxinfo-after.txt 2>&1; GRC=$?; echo "glxinfo nachher rc=$GRC" >> $D/rc.txt
     timeout 60 nvidia-smi > $D/smi-after.txt 2>&1; echo "nvidia-smi nachher rc=$?" >> $D/rc.txt
@@ -649,6 +665,7 @@ case "$1" in
     fi
     nv_health end >> $D/health.txt
     echo "nvdiag22 end" > /dev/kmsg; sleep 1; kill $DPID; wait $DPID 2>/dev/null
+    { cat $D/rc.txt; grep -E 'sleep:|sleep_save_vram|GFW boot|video memory not saved|did not get idle' $D/dmesg.txt | cut -c1-200; } > $D/summary.txt
     nv_pack 22$NV_SFX
     ;;
 
@@ -1572,7 +1589,7 @@ rest|tempo)
         sync
         grep -q '^RESULT PASS' "$D/programm-$name.txt" && grep -q '^RESULT PASS' "$D/neu-$name.txt"
     }
-    echo Y > "$PARAM"
+    echo 1 > "$PARAM"
     if grep -qw devices /sys/power/pm_test 2>/dev/null; then
         echo devices > /sys/power/pm_test
         schlaf probe sh -c 'echo mem > /sys/power/state' || BAD=1
@@ -1585,7 +1602,7 @@ rest|tempo)
     else
         echo "s3: ausgelassen, die Probe ist gescheitert" >> "$D/rc.txt"
     fi
-    echo N > "$PARAM"
+    echo 0 > "$PARAM"
     echo "nvdiag41 end" > /dev/kmsg; sleep 1; kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null
     nv_health end >> "$D/health.txt"
     {
@@ -1660,7 +1677,7 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd25  Heap-Lücke: FB-Region und CUDA-Heap gegen Stock (Sekunden)        nvdriver oder Stock
   nvd19  Hotplug je Ausgang, Cold-Plug, DPMS (fragt nach)                 nvdriver oder Stock
   nvd20  Entladen und Neuladen (Desktop geht weg, Login kommt wieder)     nur nvdriver
-  nvd22  Suspend mit Desktop (Desktop geht weg)                           nvdriver oder Stock
+  nvd22  Suspend mit Desktop (nvdriver: sleep_save_vram=2, ~24 GiB RAM)   nvdriver oder Stock
   nvd23  DP-Ausgang dunkel nach Monitor-aus (fragt nach)                  nvdriver oder Stock
   nvd30  Benchmark (nvrs-perf, 3 Läufe; "nvd30 5": 5 Läufe) mit Takten,   nvdriver oder Stock
          smi -q und CE-Probe; mit beiden Treibern gelaufen: Vergleichsreport
