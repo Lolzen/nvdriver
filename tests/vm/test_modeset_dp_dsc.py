@@ -3770,7 +3770,9 @@ static int nv_rs_nvkms_dpy_attr_get(u32 r, u32 dpy, u32 attr, s64 *val) {{
 }}
 static int nv_rs_nvkms_dpy_attr_set(u32 r, u32 dpy, u32 attr, s64 val) {{
     (void)r;(void)dpy; assert(attr == 29U);
-    if (mock_attrs_full) return -ENOSPC;
+    /* As DisplayControlState::set_dpy_attr: 0, the default, needs no entry; another value takes one, if the display
+     * has none yet. */
+    if (mock_attrs_full && val != 0 && mock_dpms == 0) return -ENOSPC;
     mock_dpms = val;
     return 0;
 }}
@@ -4132,7 +4134,14 @@ int main(void) {{
 
             /* No room for the readable value: refused, with the monitor's power unchanged. */
             mock_attrs_full = true;
+            dpms_req.val = 1; /* DPMS OFF */
             assert(nv_rs_modeset_set_dpy_attribute(&mf, &ip) == -ENOSPC && pwr_set_calls == 2U);
+            assert(mock_dpms == 0);
+            /* DPMS ON is the default, so it needs no room. */
+            dpms_req.val = 0;
+            assert(nv_rs_modeset_set_dpy_attribute(&mf, &ip) == 0);
+            assert(mock_dpms == 0);
+            assert(pwr_set_calls == 3U && pwr_set_last_dpy == 0x0800U && pwr_set_last_on);
             mock_attrs_full = false;
             assert(live30->dsc_teardown_sink_mask == 0x0800U);
             assert(live30->heads[0].hw_pending_cleanup_dpy_mask == 0x0800U); /* DSC still pending! */
@@ -4142,7 +4151,7 @@ int main(void) {{
             live30->dsc_teardown_fec_ready_mask = 0U;
             live30->heads[0].hw_pending_cleanup_dpy_mask = 0x0800U;
             assert(nv_rs_modeset_set_dpy_attribute(&mf, &ip) == 0);
-            assert(pwr_set_calls == 3U && pwr_set_last_dpy == 0x0800U && pwr_set_last_on);
+            assert(pwr_set_calls == 4U && pwr_set_last_dpy == 0x0800U && pwr_set_last_on);
 
             /* Explicit DPMS on a DP sink is unsupported. */
             live30->dp_dpy_mask = 0x0800U;
