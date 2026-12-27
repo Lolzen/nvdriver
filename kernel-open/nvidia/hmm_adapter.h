@@ -117,34 +117,38 @@ int nv_rs_hmm_devmem_add_root(struct nv_rs_hmm_devmem *devmem, struct nv_rs_hmm_
 int nv_rs_hmm_devmem_alloc_page(struct nv_rs_hmm_devmem *devmem, u64 *offset);
 void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 offset);
 bool nv_rs_hmm_devmem_take_empty_root(struct nv_rs_hmm_devmem *devmem, u64 *offset, u32 *handle);
-/* HMM H4c: one page's migration to a GPU (uvm_hmm_va_block_service_locked); the caller holds mmap_lock from setup to
- * finalize */
+/* HMM H4c: the migration of a region of at most `pages` pages to a GPU (uvm_hmm_va_block_service_locked), page `i` the
+ * i-th of the region; the caller holds mmap_lock from setup to finalize */
 #define NV_RS_HMM_MIGRATE_NONE 0
 #define NV_RS_HMM_MIGRATE_COPY 1
 #define NV_RS_HMM_MIGRATE_SAME 2
 struct nv_rs_hmm_migration;
 bool nv_rs_hmm_must_use_sysmem(struct mm_struct *mm, u64 addr);
-struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(void);
+struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(u32 pages);
 void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m);
-int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem, struct mm_struct *mm,
-                            u64 addr, const void *block);
-u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, void **dev_out);
-void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset);
-bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m);
+int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, struct mm_struct *mm, u64 addr, u32 pages);
+int nv_rs_hmm_migrate_kind(const struct nv_rs_hmm_migration *m, u32 i, const struct nv_rs_hmm_devmem *devmem,
+                           const void *block);
+u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 i, u32 gpu_id, void **dev_out);
+void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, u32 i, struct nv_rs_hmm_devmem *devmem, u64 offset);
+void nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m);
+bool nv_rs_hmm_migrate_moved(const struct nv_rs_hmm_migration *m, u32 i);
 void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m);
-u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem);
+u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, u32 i, const struct nv_rs_hmm_devmem *devmem);
 u64 nv_rs_hmm_devmem_hmm_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset);
 /* HMM H4d: the device page's block (its GPU PTE), the link dropped when the block goes, and a migration's destination
  * given back when it does not reach migrate_vma_pages */
 void nv_rs_hmm_devmem_set_block(struct nv_rs_hmm_devmem *devmem, u64 offset, void *block);
+bool nv_rs_hmm_pfn_linked(u64 hmm_pfn, const void *block);
 void nv_rs_hmm_pfn_unlink(u64 hmm_pfn, void *block);
-void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m);
-/* a copy nv_rs_uvm_hmm_copy could not see complete (-ETIMEDOUT): its system page stays referenced and DMA-mapped, and
- * its destination device page allocated, until the GPU's DMA is confirmed stopped (nv_rs_hmm_kept_release); under the
- * RM API node lock */
-void nv_rs_hmm_migrate_keep(struct nv_rs_hmm_migration *m, u32 gpu_id, void *dev, u64 dma);
-/* the record nv_rs_hmm_migrate_keep takes, reserved before the copy is submitted (false: not submitted) */
-bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m);
+void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m, u32 i);
+/* a copy that could not be seen complete (-ETIMEDOUT): its system pages stay referenced and DMA-mapped, and its
+ * destination device pages allocated, each given with nv_rs_hmm_migrate_keep_page, until the GPU's DMA is confirmed
+ * stopped (nv_rs_hmm_kept_release); under the RM API node lock */
+void nv_rs_hmm_migrate_keep_page(struct nv_rs_hmm_migration *m, u32 i, void *dev, u64 dma);
+void nv_rs_hmm_migrate_keep(struct nv_rs_hmm_migration *m, u32 gpu_id);
+/* the record they take, for `pages` pages, reserved before the copy is submitted (false: not submitted) */
+bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m, u32 pages);
 void nv_rs_hmm_kept_release(u32 gpu_id);
 /* HMM H4e: every used device page that `evictable` takes (with nv_rs_hmm_lock held) goes back to system memory; how
  * many could not now. `rm_locked`: the caller holds the RM API node lock */
