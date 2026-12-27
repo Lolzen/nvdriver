@@ -92,9 +92,9 @@ static int s2idle_keep_gpu;
 module_param(s2idle_keep_gpu, int, 0644);
 MODULE_PARM_DESC(s2idle_keep_gpu, "Leave the GPU powered during suspend-to-idle, so the programs on it survive: 1 = on AC power if a CUDA program uses it, 2 = whatever uses it, and refuse S3 (default: 0)");
 /* stock divergence SD-190 */
-static bool sleep_save_vram = false;
-module_param(sleep_save_vram, bool, 0644);
-MODULE_PARM_DESC(sleep_save_vram, "Save the video memory and the GSP-RM state of a GPU that a CUDA program uses to system memory during suspend and hibernation, so the program survives (GB20x with 580, AD10x with 615; experimental; default: 0)");
+static int sleep_save_vram;
+module_param(sleep_save_vram, int, 0644);
+MODULE_PARM_DESC(sleep_save_vram, "Save the video memory and the GSP-RM state of a GPU to system memory during suspend and hibernation, so the programs on it survive: 1 = if a CUDA program uses it, 2 = whatever uses it (GB20x with 580, AD10x with 615; experimental; default: 0)");
 
 static inline bool nv_rs_rtd3_active(void)
 {
@@ -1011,13 +1011,15 @@ static bool nv_rs_pm_stays_on(struct pci_dev *pdev, struct nv_rs_gpu_owner *owne
  * takes them back. */
 static bool nv_rs_pm_can_save(struct pci_dev *pdev, struct nv_rs_gpu_owner *owner)
 {
-    return READ_ONCE(sleep_save_vram) && !nv_rs_dmabuf_any_live() && nv_rs_pm_running(pdev, owner) &&
-           nv_rs_uvm_gpu_in_use(nv_rs_pdev_gpu_id(pdev)) &&
+    int save = READ_ONCE(sleep_save_vram);
+
+    return save && !nv_rs_dmabuf_any_live() && nv_rs_pm_running(pdev, owner) &&
+           (save == 2 || nv_rs_uvm_gpu_in_use(nv_rs_pdev_gpu_id(pdev))) &&
            nv_rs_pm_session_alive(pdev, owner) && nv_rs_ga10x_sleep_supported(nv_rs_pdev_gpu_id(pdev));
 }
 
-/* Saves the video memory and the GSP-RM state of a GPU that a program uses (sleep_save_vram). When this fails the GPU is
- * torn down as in every other suspend. */
+/* Saves the video memory and the GSP-RM state of a GPU (sleep_save_vram). When this fails the GPU is torn down as in
+ * every other suspend. */
 static bool nv_rs_pm_saved(struct pci_dev *pdev, struct nv_rs_gpu_owner *owner, bool hibernate)
 {
     u32 gpu_id = nv_rs_pdev_gpu_id(pdev);
@@ -1201,6 +1203,9 @@ static int nv_rs_pm_quiesce(struct device *dev, void *prepare)
             nv_rs_ga10x_sleep_reserve(gpu_id, false); /* another GPU may use it */
             dev_warn(dev, "the GPU did not get idle: a sleep that powers it off ends the programs that use it\n");
         }
+    } else if (owner && READ_ONCE(sleep_save_vram) && nv_rs_pm_running(pdev, owner)) {
+        dev_info(dev, "sleep_save_vram: this GPU is not saved (dma-buf exports %d, CUDA program %d, can be saved %d)\n",
+                 nv_rs_dmabuf_any_live(), nv_rs_uvm_gpu_in_use(gpu_id), nv_rs_ga10x_sleep_supported(gpu_id));
     }
     if (!prepare)
         nv_rs_gate_open(dev);
