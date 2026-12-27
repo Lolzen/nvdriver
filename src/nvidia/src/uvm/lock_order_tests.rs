@@ -140,6 +140,8 @@ fn the_checker_catches_each_violation() {
         &[Take(MmapLock), TryTake(RmapiNode)],
         &[Take(HmmDeferred), TryTakeBelow(RmapiNode)],
         &[Take(RmapiNode), TryTakeBelow(RmapiNode)],
+        &[Take(ManagedRead), TryTakeBelow(ManagedWrite)],
+        &[Take(ManagedWrite), TryTakeBelow(ManagedRead)],
     ] {
         assert_eq!(
             bad(steps, false),

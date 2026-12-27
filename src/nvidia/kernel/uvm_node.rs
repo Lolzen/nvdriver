@@ -8455,7 +8455,8 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next(
 /// HMM: the next failed page whose failure the HMM pass confirms
 /// ([`nv_rs_core::uvm::hmm_faults::DeferredPages::next_denied`]), with the file of its VA space (`state`, the C
 /// handle's `state`; null when its tree or owner went, and the failure is then confirmed without an mm), the GPU, the
-/// VA space's key, its address and whether it failed for a write. False when none is wanted.
+/// VA space's key, its address, whether it failed for a write, and whether the address is pageable now
+/// ([`hmm_pageable`]): for one that is not, nothing of the mm is looked at. False when none is wanted.
 ///
 /// # Safety
 /// The caller holds `nv_rs_uvm_lock`; the out pointers are writable.
@@ -8467,6 +8468,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next_denied(
     va_space: *mut u64,
     address: *mut u64,
     write: *mut bool,
+    pageable: *mut bool,
 ) -> bool {
     let Some((key, w)) = with_hmm_deferred(|deferred| deferred.next_denied()) else {
         return false;
@@ -8474,6 +8476,8 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next_denied(
     // SAFETY: the caller holds `nv_rs_uvm_lock`, under which an active tree's owner is a live file (see
     // `nv_rs_uvm_hmm_next`).
     let file = unsafe { hmm_tree(key.gpu, key.va_space) }.map_or(ptr::null_mut(), |(_, file)| file);
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let eligible = unsafe { hmm_pageable(&key) };
     // SAFETY: the caller's out pointers are writable.
     unsafe {
         ptr::write(state, file);
@@ -8481,17 +8485,36 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next_denied(
         ptr::write(va_space, key.va_space);
         ptr::write(address, key.page);
         ptr::write(write, w);
+        ptr::write(pageable, eligible);
     }
     true
+}
+
+/// [`nv_rs_uvm_hmm_next`]'s decision again, for a page that failed: the GPU still services pageable faults, the VA
+/// space's tree and owner are live, and the address is pageable there (`service_fault_batch_dispatch`,
+/// uvm_gpu_replayable_faults.c:1961-1974).
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_pageable(key: &nv_rs_core::uvm::hmm_faults::PageKey) -> bool {
+    if !crate::uvm_r620::gpu_hmm(key.gpu) {
+        return false;
+    }
+    // SAFETY: under the caller's `nv_rs_uvm_lock` an active tree's owner is a live file (see `nv_rs_uvm_hmm_next`).
+    unsafe { hmm_tree(key.gpu, key.va_space) }.is_some_and(|(_, file)| {
+        // SAFETY: as above, a live file.
+        let owner = unsafe { &*file };
+        owner.pageable_fault(&environment(owner), key.page)
+    })
 }
 
 /// HMM: a page [`nv_rs_uvm_hmm_next_denied`] gave the HMM pass, checked again under the locks its failure depends on.
 /// `page_ok`: the caller found a VMA at `address` in the VA space's mm that allows the access (`nv_rs_hmm_vma_check`,
 /// not an I/O or PFN mapping, writable for a write), the page's block, whose notifier reports that VMA's unmap
-/// ([`nv_rs_uvm_hmm_mapping_gone`]), is there, and `hmm_range_fault` found the page just now. The rest is
-/// [`nv_rs_uvm_hmm_next`]'s decision again: the GPU still services pageable faults, the VA space's tree and owner are
-/// live, and the address is pageable there (`service_fault_batch_dispatch`, uvm_gpu_replayable_faults.c:1961-1974). A
-/// page that is serviceable now is queued and resolved again; any other failure is confirmed until
+/// ([`nv_rs_uvm_hmm_mapping_gone`]), is there, and `hmm_range_fault` found the page just now; or the address was not
+/// pageable when [`nv_rs_uvm_hmm_next_denied`] gave it, so only [`hmm_pageable`] decides here. A page that is
+/// serviceable now, or pageable since, is queued and resolved again; any other failure is confirmed until
 /// [`nv_rs_uvm_hmm_cancel_denied`]. Returns whether it is.
 ///
 /// # Safety
@@ -8505,16 +8528,8 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_recheck(gpu_id: u32, va_space: u64, addre
         va_space,
         page: address & !0xfff,
     };
-    // SAFETY: the caller holds `nv_rs_uvm_lock`, under which an active tree's owner is a live file (see
-    // `nv_rs_uvm_hmm_next`).
-    let file = unsafe { hmm_tree(gpu_id, va_space) }.map(|(_, file)| file);
-    let serviceable = page_ok
-        && crate::uvm_r620::gpu_hmm(gpu_id)
-        && file.is_some_and(|file| {
-            // SAFETY: as above, a live file.
-            let owner = unsafe { &*file };
-            owner.pageable_fault(&environment(owner), key.page)
-        });
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let serviceable = page_ok && unsafe { hmm_pageable(&key) };
     with_hmm_deferred(|deferred| deferred.recheck(key, serviceable))
 }
 
@@ -12045,8 +12060,14 @@ mod tests {
         assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Read), Serviced::Deferred);
         assert_eq!(state(), Some(State::Failed));
         // the denial stage confirms it under the locks it depends on (no tree: not serviceable whatever the VMA)
-        with_hmm_deferred(|deferred| assert_eq!(deferred.next_denied(), Some((key, false))));
+        let mut pageable = true;
         // SAFETY: the test thread is the only user of the deferred pages and holds no tree of this GPU.
+        assert!(unsafe {
+            nv_rs_uvm_hmm_next_denied(&mut file, &mut gpu, &mut va, &mut addr, &mut write, &mut pageable)
+        });
+        assert_eq!((file, gpu, va, addr, write), (ptr::null_mut(), GPU, VA_SPACE, PAGE, false));
+        assert!(!pageable, "no block is made for a page the recheck refuses anyway");
+        // SAFETY: as above.
         assert!(unsafe { nv_rs_uvm_hmm_recheck(GPU, VA_SPACE, PAGE, true) });
         assert_eq!(r620_hmm_fault(GPU, VA_SPACE, PAGE, Access::Read), Serviced::NotManaged);
         // the failed answer stays for every fault while it is confirmed, until its cancel's pass ended or its VA space

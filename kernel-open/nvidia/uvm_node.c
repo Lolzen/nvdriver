@@ -3084,8 +3084,8 @@ static void nv_rs_uvm_hmm_pass(void)
     }
 }
 /* One failed page whose failure the HMM pass confirms (nv_rs_uvm_hmm_deny): its VA-space file with the mm retained
- * (none when the VA space has no live mm), the GPU, the VA space's key, the address and whether it failed for a
- * write. */
+ * (none when the VA space has no live mm), the GPU, the VA space's key, the address, whether it failed for a write, and
+ * whether the address is pageable: no VA range covers it, say. */
 struct nv_rs_uvm_denial {
     struct nv_rs_uvm_handle *va;
     struct mm_struct *mm;
@@ -3097,10 +3097,12 @@ struct nv_rs_uvm_denial {
     u64 va_space;
     u64 addr;
     bool write;
+    bool pageable;
 };
 static struct nv_rs_uvm_denial nv_rs_uvm_hmm_denials[NV_RS_UVM_HMM_PASS_MAX];
 
-extern bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write);
+extern bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write,
+                                      bool *pageable);
 extern bool nv_rs_uvm_hmm_recheck(u32 gpu_id, u64 va_space, u64 address, bool page_ok);
 extern void nv_rs_uvm_hmm_cancel_denied(u32 gpu_id);
 
@@ -3114,7 +3116,9 @@ extern void nv_rs_uvm_hmm_cancel_denied(u32 gpu_id);
  * VMA cannot change. A file's size may change all the same between this and the cancel; stock's cancel holds the same
  * locks and has the same window. The denial's other locks come after this, as the worker's own lookup does without
  * them: no allocation that may reclaim into the invalidation callback under them, no page's I/O. False: a UVM_MIGRATE
- * is adding a block now, or the page changes under hmm_range_fault; it stays unconfirmed. */
+ * is adding a block now, or the page changes under hmm_range_fault; it stays unconfirmed. An address that was not
+ * pageable gets no block and no look at its page: nv_rs_uvm_hmm_recheck confirms its failure, or has the page resolved
+ * again when it is pageable by then. */
 static bool nv_rs_uvm_hmm_denial_check(struct nv_rs_uvm_denial *d)
 {
     u64 vm_start = 0, vm_end = 0, pfn;
@@ -3122,6 +3126,10 @@ static bool nv_rs_uvm_hmm_denial_check(struct nv_rs_uvm_denial *d)
     bool writable;
     int err;
 
+    if (!d->pageable) {
+        d->page_ok = true;
+        return true;
+    }
     if (nv_rs_uvm_hmm_vma(d->mm, d->addr, d->write, &vm_start, &vm_end, &writable))
         return true;
     if (!mutex_trylock(&nv_rs_uvm_hmm_block_mutex))
@@ -3158,7 +3166,7 @@ static void nv_rs_uvm_hmm_deny(void)
         void *state = NULL;
 
         memset(d, 0, sizeof(*d));
-        if (!nv_rs_uvm_hmm_next_denied(&state, &d->gpu_id, &d->va_space, &d->addr, &d->write))
+        if (!nv_rs_uvm_hmm_next_denied(&state, &d->gpu_id, &d->va_space, &d->addr, &d->write, &d->pageable))
             break;
         if (state) {
             list_for_each_entry(handle, &nv_rs_uvm_handles, link) {

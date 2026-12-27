@@ -566,10 +566,11 @@ static int nv_rs_hmm_range_fault(void *notifier, u64 addr, u64 n, bool write, u6
 }
 
 /* one failed page to confirm; what the recheck was told, and the cancels */
-static bool denied, write_failed;
+static bool denied, write_failed, in_va_range;
 static unsigned rechecks, cancels;
 static bool told_ok;
-static bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write)
+static bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write,
+                                      bool *pageable)
 {
     if (!denied)
         return false;
@@ -579,6 +580,7 @@ static bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, 
     *va_space = 0x7000;
     *address = 0x40001000;
     *write = write_failed;
+    *pageable = !in_va_range;
     return true;
 }
 static bool nv_rs_uvm_hmm_recheck(u32 gpu_id, u64 va_space, u64 address, bool page_ok)
@@ -586,7 +588,7 @@ static bool nv_rs_uvm_hmm_recheck(u32 gpu_id, u64 va_space, u64 address, bool pa
     assert(node_locked && mm.locked && nv_rs_uvm_lock.locked && gpu_id == 3 && address == 0x40001000);
     rechecks++;
     told_ok = page_ok;
-    return !page_ok;
+    return !page_ok || in_va_range;
 }
 static void nv_rs_uvm_hmm_cancel_denied(u32 gpu_id) { assert(node_locked && mm.locked); cancels++; }
 """
@@ -683,6 +685,12 @@ int main(void)
     mm.busy = true;
     deny(false);
     assert(!rechecks && !cancels);
+    mm.busy = false;
+    /* a VA range covers the address: neither a block nor a look at the page, the recheck decides alone */
+    made = NULL;
+    in_va_range = true;
+    deny(false);
+    assert(!blocks_tried && !lookups && !made && rechecks == 1 && told_ok && cancels == 1);
     return 0;
 }
 """
