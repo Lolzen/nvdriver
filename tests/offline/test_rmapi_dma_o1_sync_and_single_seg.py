@@ -314,6 +314,8 @@ struct nv_rs_rmapi_dma_map {
     u64 mapped_pfn_charge;
     struct nv_rs_rmapi_alloc *pending_owner_alloc;
     struct list_head pending_unmap_node;
+    bool pending_copies_back;
+    u32 pending_wait_end;
     u64 encoded[];
 };
 
@@ -610,6 +612,8 @@ static struct list_head nv_rs_rmapi_pending_unmap_list = {
 };
 static u32 nv_rs_rmapi_total_pending_dma_unmaps;
 static bool nv_rs_rmapi_pending_unmap_had_busy;
+static const unsigned long jiffies = 1000;
+#define NV_RS_UNMAP_COPY_WAIT 100UL
 #define WARN_ON_ONCE(cond) assert(!(cond))
 
 static void dma_unmap_sgtable(struct device *dev, struct sg_table *sgt, int dir, unsigned long attrs)
@@ -1894,6 +1898,7 @@ class TestRmapiDmaO1SyncAndSingleSeg(unittest.TestCase):
             "nv_rs_rmapi_dma_map_has_mappings",
             "nv_rs_rmapi_dma_map_unmap_hw",
             "nv_rs_rmapi_dma_map_free_unmapped",
+            "nv_rs_rmapi_pending_unmap_add_locked",
             "nv_rs_rmapi_dma_map_unmap_pending_unlock",
             "nv_rs_rmapi_dma_unmap_whole_discard",
         )

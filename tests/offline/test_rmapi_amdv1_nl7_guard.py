@@ -613,6 +613,8 @@ static struct list_head nv_rs_rmapi_pending_unmap_list = {
 };
 static u32 nv_rs_rmapi_total_pending_dma_unmaps;
 static bool nv_rs_rmapi_pending_unmap_had_busy;
+static const unsigned long jiffies = 1000;
+#define NV_RS_UNMAP_COPY_WAIT 100UL
 static u64 nv_rs_rmapi_extra_charge_need;
 static bool nv_rs_rmapi_extra_charge_user_pinned;
 
@@ -1938,6 +1940,7 @@ class TestRmapiAmdv1Nl7Guard(unittest.TestCase):
             "nv_rs_rmapi_dma_map_free_locked",
             "nv_rs_rmapi_dma_map_has_mappings",
             "nv_rs_rmapi_dma_map_unmap_hw",
+            "nv_rs_rmapi_pending_unmap_add_locked",
             "nv_rs_rmapi_dma_map_unmap_pending_unlock",
             "nv_rs_rmapi_dma_copy_encoded",
             "nv_rs_rmapi_dma_fill_contiguous",

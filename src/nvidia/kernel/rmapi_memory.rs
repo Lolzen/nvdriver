@@ -203,10 +203,11 @@ unsafe extern "C" {
     fn nv_rs_rmapi_os_wait_pending_unmap(ends: core::ffi::c_long);
 }
 
-/// Makes `access`, a kernel access to client memory that answers `BUSY_RETRY` while an overlapping DMA unmap is in
-/// flight (before it touched any byte), and makes it again after each such unmap has ended
+/// Makes `access`, a kernel access to client memory that answers `BUSY_RETRY` while an overlapping DMA unmap copies
+/// data back into it (before it touched any byte), and makes it again after each such unmap has ended
 /// (`nv_rs_rmapi_os_wait_pending_unmap`): stock's CPU-RM accesses memory it has mapped and never finds it busy.
-/// Process context; the wait needs none of the caller's locks to end.
+/// Process context; the wait needs none of the caller's locks to end, and an unmap that hangs is waited for at most
+/// `NV_RS_UNMAP_COPY_WAIT` (rmapi_node.c), after which it no longer makes the access busy.
 pub(crate) fn wait_out_unmaps(mut access: impl FnMut() -> u32) -> u32 {
     loop {
         // SAFETY: reads an atomic counter.

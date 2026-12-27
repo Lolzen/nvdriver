@@ -467,8 +467,11 @@ Existing entries keep their original numbers.
 - **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`), `src/nvidia/kernel/rmapi_memory.rs` (`wait_out_unmaps`), `kernel-open/nvidia/rmapi_node.c` (`nv_rs_rmapi_os_wait_pending_unmap`).
 - **Status**: **Closed** by the commit that makes the RC notifier writes wait out the unmap. The only part of an unmap
   that runs without `nv_rs_rmapi_alloc_lock` is its `dma_unmap_*` call (`nv_rs_rmapi_dma_map_unmap_hw`), which takes
-  none of the driver's locks and waits for nothing of it, so a write that finds its memory busy now sleeps until that
-  call ends (`wait_out_unmaps`) and is then made. Every record is handled in one go, in order, as in stock; the Xid
+  none of the driver's locks and waits for nothing of it. A write waits only for an unmap that still copies the device's
+  data into the pages (a bounce buffer, a device that is not cache-coherent), which would undo the write; any other
+  unmap leaves the memory as it is, and the write is made at once. The wait (`wait_out_unmaps`) ends with that call, or
+  100 ms after its start (`NV_RS_UNMAP_COPY_WAIT`) for all accesses together, so an unmap that hangs does not hold up
+  the other GPUs; then the write is made, as in stock. Every record is handled in one go, in order, as in stock; the Xid
   lines follow the writes without a hold, and the work-submit token and `SET_ERROR_NOTIFIER` writes, which share the
   writer, no longer answer `BUSY_RETRY` either. The other kernel writes and compare-and-swaps into client memory
   (`alloc_locked_kernel_write`, `alloc_locked_cmpxchg_u64`/`_u32`, used by the `0x00da` fast path and the GSP-RM
@@ -2203,7 +2206,7 @@ Existing entries keep their original numbers.
 - **nvdriver**: a full teardown. Every program's channel gets `ROBUST_CHANNEL_PREEMPTIVE_REMOVAL` (45) in its error
   notifier and its listeners are woken, then GSP-RM's clients are freed, then GSP-RM is unloaded with `bInPMTransition`
   0. After the resume GSP-RM boots anew: OpenGL reports a guilty reset, CUDA returns an error, programs must start over.
-  A notifier busy with an overlapping DMA unmap is waited for, then written.
+  A notifier into which an overlapping DMA unmap still copies is waited for as in SD-32, then written.
   When such a program exits, UVM gives its memory back without an unmap or an `UNSET_PAGE_DIRECTORY`, which the new
   GSP-RM could not confirm (`SysmemPageTree::lost_and_stopped`); after a stop that was not confirmed it stays held.
 - **Why**: nothing saves GSP-RM's state or the video memory yet.
@@ -2304,7 +2307,7 @@ Existing entries keep their original numbers.
   - the driver's own copy channels (`uvm_kchan`, `ga10x_scrub`) get no code: nothing reads their notifiers, and a
     quarantined GPU takes no more work;
   - callbacks of kernel clients are queued, and normally dropped with the GPU's event state before they run;
-  - a notifier busy with an overlapping DMA unmap is waited for as in SD-48, with no time limit, then written; the
+  - a notifier into which an overlapping DMA unmap still copies is waited for as in SD-32, then written; the
     listeners of a notifier that cannot be written are woken all the same, without an error code.
 - **Why**: the quarantine is the one place that knows of the loss and may not touch the GPU; callbacks cannot run under
   the RM API node lock, which it holds.
