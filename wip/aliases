@@ -35,7 +35,10 @@ nvpull() {
         echo "nvpull: lokale Änderungen in $NVR/wip; erst sichern oder verwerfen"; return 1
     fi
     git -C "$NVR" rm -r -q --cached --ignore-unmatch -- wip || return 1
-    grep -qx '/wip/' "$gd/info/exclude" 2>/dev/null || { mkdir -p "$gd/info" && echo '/wip/' >> "$gd/info/exclude"; }
+    mkdir -p "$gd/info"
+    for idx in /wip/ /captures/; do   # captures/: new files of capture_stock.sh; tracked ones stay visible
+        grep -qx "$idx" "$gd/info/exclude" 2>/dev/null || echo "$idx" >> "$gd/info/exclude"
+    done
     git -C "$NVR" archive origin/wip-tools wip | tar -x -C "$NVR" || return 1
     git -C "$NVR" rev-parse origin/wip-tools > "$gd/nvpull"
     . "$NVR/wip/aliases" && echo "wip/ auf $(git -C "$NVR" rev-parse --short origin/wip-tools)"
@@ -46,7 +49,7 @@ nvtests() {
     mkdir -p "$NVR/target/hardware-hello" || return 1
     local t
     for t in uvm_prefetch_advise_test cuda_rc_recovery_parity; do
-        git -C "$NVR" show "origin/wip-tools:tools/$t.c" | cc -O2 -Wall -Wextra -x c - -ldl \
+        git -C "$NVR" show "origin/wip-tools:tools/$t.c" | cc -O2 -Wall -Wextra -I "$NVR/tools" -x c - -ldl \
             -o "$NVR/target/hardware-hello/$(echo "$t" | tr _ -)" || return 1
     done
     ls -l "$NVR/target/hardware-hello"
