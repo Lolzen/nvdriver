@@ -469,7 +469,7 @@ Damit ist an Stage 2 offline nichts mehr offen. Als Nächstes braucht es die Kar
 
 | # | Punkt | Stand |
 |---|---|---|
-| 11 | HMM-Faults waren langsam: Der Worker schlief nach jedem Durchgang einen Timer-Takt, gemessen 2,0 ms zwischen zwei Paketen. Der Migrationstest brauchte 4,1 s, mit Migration 8,8 s, unter Stock 1,7 s | umgesetzt in 6336cc6c (Follow-up nach #2975), in `staging`. Der Worker läuft sofort weiter, solange Faults beantwortet werden, danach bis 2 ms lang alle 20–30 µs, sonst je Jiffy. Eine Ablehnung verfällt nach Zeit (2 ms) statt nach Durchgängen. Offen: Kartenlauf `nvttempo` |
+| 11 | HMM-Faults waren langsam: Der Worker schlief nach jedem Durchgang einen Timer-Takt, gemessen 2,0 ms zwischen zwei Paketen. Der Migrationstest brauchte 4,1 s, mit Migration 8,8 s, unter Stock 1,7 s | umgesetzt in 6336cc6c (Follow-up nach #2975), in `staging`. Der Worker läuft sofort weiter, solange Faults beantwortet werden, danach bis 2 ms lang alle 20–30 µs, sonst je Jiffy. Eine Ablehnung verfällt nach Zeit (2 ms) statt nach Durchgängen. Kartenlauf auf bd9125cc bestanden: 1,7 s ohne Migration (gleich schnell wie Stock), 3,7 s mit Migration (vorher 8,8 s). Für den Lauf mit Migration gibt es keine Stock-Messung |
 | 12 | S3 mit AD10x (`sleep_supported`) | offen, Vorbedingung E16 erfüllt |
 | 13 | `0x90e70113` (`BBX_GET_LAST_FLUSH_TIME`): nvidia_rs antwortet 0x55, Stock 615 auf AD102 0x56 | offen, erst REA |
 
