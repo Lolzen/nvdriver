@@ -94,7 +94,7 @@ MODULE_PARM_DESC(s2idle_keep_gpu, "Leave the GPU powered during suspend-to-idle,
 /* stock divergence SD-190 */
 static bool sleep_save_vram = false;
 module_param(sleep_save_vram, bool, 0644);
-MODULE_PARM_DESC(sleep_save_vram, "Save the video memory and the GSP-RM state of a GPU that a CUDA program uses to system memory during suspend and hibernation, so the program survives (GB20x, 580; experimental; default: 0)");
+MODULE_PARM_DESC(sleep_save_vram, "Save the video memory and the GSP-RM state of a GPU that a CUDA program uses to system memory during suspend and hibernation, so the program survives (GB20x with 580, AD10x with 615; experimental; default: 0)");
 
 static inline bool nv_rs_rtd3_active(void)
 {
