@@ -26597,22 +26597,26 @@ mod pr10_tests {
                 &mut [],
             );
             assert_eq!(st == status::NOT_SUPPORTED.0, kept, "map status {st:#x}");
+            // a UVM pin (`nvUvmInterfaceDupMemory`) outlives the handle: the surface goes at the unpin
+            let pin = node.classes.memory.pin_object(cl, handle).unwrap();
             let mut free = [0u8; 16];
             free[0..4].copy_from_slice(&cl.to_le_bytes());
             free[4..8].copy_from_slice(&dev.to_le_bytes());
             free[8..12].copy_from_slice(&handle.to_le_bytes());
-            assert_eq!(
-                run_escape(
-                    &mut node,
-                    &mut os,
-                    &mut eng,
-                    who,
-                    escape::RM_FREE,
-                    &mut free,
-                    &mut []
-                ),
-                0
+            let escape = escape::RM_FREE;
+            let st = run_escape(
+                &mut node,
+                &mut os,
+                &mut eng,
+                who,
+                escape,
+                &mut free,
+                &mut [],
             );
+            assert_eq!(st, 0);
+            let live: &[(u32, bool)] = if kept { &[(gpu_id, true)] } else { &[] };
+            assert_eq!(eng.raw_compr_surfaces, live);
+            node.classes.memory.unpin_object(pin, &mut os, &mut eng);
             let expect: &[(u32, bool)] = if kept {
                 &[(gpu_id, true), (gpu_id, false)]
             } else {

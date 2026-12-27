@@ -1016,11 +1016,12 @@ Existing entries keep their original numbers.
   the client's own device with its failure returned, copies of compressible memory, compressible kinds of the
   `gsp_bringup` route, the GV100 bridge's external PTEs (`external_ptes.rs`, refused), `nvidia_p2p_get_pages`
   (BAR1 offsets, kind not known), and kernel reads of client memory (USERD, notifiers) placed in a compressible
-  allocation.
+  allocation (a USERD orphan dropped after its channel, `drop_video_orphan`, also leaves the surface count and with it
+  the sleep refusal up).
 - **Code:** `src/nvidia/src/gpu/raw_compr.rs`, `src/nvidia/src/rmapi/gpu.rs` (`Bound::video_memory`,
   `clean_grant_compr`, `downgrade_compressible`, `GpuFacts::raw_compr`), `src/nvidia/src/rmapi/channel.rs`
-  (`Engine::raw_compr_grant_ok`, `Engine::raw_compr_surface`, `release_video_final`), `src/nvidia/src/rmapi/memory.rs`
-  (`raw_compr_no_cpu_view`), `src/nvidia/src/rmapi/node.rs` (`map_memory_580`), `src/nvidia/src/uvm/mmu_v2.rs`
+  (`Engine::raw_compr_grant_ok`, `Engine::raw_compr_surface`, `release_video_final`, `video_released`),
+  `src/nvidia/src/rmapi/memory.rs` (`raw_compr_no_cpu_view`, `Table::unpin_object`), `src/nvidia/src/rmapi/node.rs` (`map_memory_580`), `src/nvidia/src/uvm/mmu_v2.rs`
   (`make_pte_4k_kind`), `src/nvidia/kernel/rmapi_engine.rs` (`scrub_video_memory_for_kind`), `src/nvidia/kernel/ga10x.rs`
   (`RawCompr`, `probe_raw_compr`, `raw_compr_surface`), `src/nvidia/kernel/ga10x_scrub.rs` (`cpu_zero`),
   `src/nvidia/kernel/ga10x_scrub/sleep_copy.rs` (`sleep`), `src/nvidia/kernel/ga10x_mem.rs`

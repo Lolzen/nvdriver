@@ -1741,7 +1741,6 @@ pub fn release_video_final<A: RmAlloc>(
         offset,
         bytes,
         scatter_id,
-        pte_kind,
         ..
     } = backing
     else {
@@ -1749,8 +1748,16 @@ pub fn release_video_final<A: RmAlloc>(
     };
     scrub_freed_video(memory, engine, gpu, offset, bytes, scatter_id);
     memory.release_video_scatter(backing);
-    // `memmgrFreeHal_GM107` (`mem_mgr_gm107.c:521-532`); the engine counts only the surfaces it counted at the grant.
-    if crate::gpu::raw_compr::compressible(pte_kind) {
+    video_released(engine, gpu, backing);
+}
+
+/// The last reference of the video memory `backing` went (`memmgrFreeHal_GM107`, `mem_mgr_gm107.c:521-532`): a
+/// compressible surface leaves the engine's count of raw-mode surfaces (`Engine::raw_compr_surface`), which counts only
+/// those it counted at the grant.
+pub fn video_released(engine: &mut dyn Engine, gpu: u32, backing: Backing) {
+    if let Backing::Video { pte_kind, .. } = backing
+        && crate::gpu::raw_compr::compressible(pte_kind)
+    {
         engine.raw_compr_surface(gpu, false);
     }
 }

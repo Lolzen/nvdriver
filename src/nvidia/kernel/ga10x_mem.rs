@@ -4868,12 +4868,26 @@ mod tests {
     fn raw_mode_comptagline_is_in_every_page_size_and_survives_a_split_v2() {
         use nv_rs_core::gpu::raw_compr::{PTE_V2_COMPTAGLINE_MASK, RAW_COMPTAGLINE};
         with_v2_space(|mem, root| {
-            let pte_of = |mem: &Ga10xMem, va: u64| mem.probe4k(root, va).1;
-            let check = |pte: u64, pa: u64| {
-                assert_eq!(pte & 1, 1);
-                assert_eq!(pte >> 56, 0x08);
-                assert_eq!(pte & PTE_V2_COMPTAGLINE_MASK, RAW_COMPTAGLINE);
-                assert_eq!(((pte & !PTE_V2_COMPTAGLINE_MASK) >> 8) & ((1 << 46) - 1), pa >> 12);
+            // The leaf entry that maps `va` (a 4 KiB, 64 KiB or 2 MiB PTE) and the address its page starts at.
+            let leaf = |mem: &Ga10xMem, va: u64| {
+                let (_, small, pd0_low) = mem.probe4k(root, va);
+                if small & 1 != 0 {
+                    return (small, va & !0xfff);
+                }
+                if pd0_low & 1 != 0 {
+                    return (pd0_low, va & !0x1f_ffff);
+                }
+                let big_pt = mem.pde_target(pd0_low).expect("a 64 KiB table");
+                (mem.rd64(big_pt + ((va >> 16) & 0x1f) * 8), va & !0xffff)
+            };
+            // what `va` maps to, from `va0` mapped at `pa0`
+            let check = |mem: &Ga10xMem, va: u64, va0: u64, pa0: u64| {
+                let (pte, page_va) = leaf(mem, va);
+                assert_eq!(pte & 1, 1, "{va:#x}");
+                assert_eq!(pte >> 56, 0x08, "{va:#x}");
+                assert_eq!(pte & PTE_V2_COMPTAGLINE_MASK, RAW_COMPTAGLINE, "{va:#x}");
+                let pa = ((pte & !PTE_V2_COMPTAGLINE_MASK) >> 8 & ((1 << 46) - 1)) << 12;
+                assert_eq!(pa, pa0 + (page_va - va0), "{va:#x}");
             };
             let (huge, big, small) = (0x1_0000_0000u64, 0x1_0040_0000u64, 0x1_0080_3000u64);
             mem.map4k_range_vram_ctl_tracked(root, huge, 0x2000_0000, 512, 0x08, false, false, RAW_COMPTAGLINE)
@@ -4882,15 +4896,18 @@ mod tests {
                 .unwrap();
             mem.map4k_range_vram_ctl_tracked(root, small, 0x2080_3000, 3, 0x08, false, false, RAW_COMPTAGLINE)
                 .unwrap();
-            check(pte_of(mem, huge + 0x5_4000), 0x2005_4000);
-            check(pte_of(mem, big + 0xf000), 0x2040_f000);
-            check(pte_of(mem, small + 0x2000), 0x2080_5000);
+            assert_eq!(leaf(mem, huge + 0x5_4000).1, huge, "one 2 MiB entry");
+            assert_eq!(leaf(mem, big + 0xf000).1, big, "one 64 KiB entry");
+            check(mem, huge + 0x5_4000, huge, 0x2000_0000);
+            check(mem, big + 0xf000, big, 0x2040_0000);
+            check(mem, small + 0x2000, small, 0x2080_3000);
             // an uncompressed 4 KiB page inside the 2 MiB entry demotes it; the rest keeps kind and comptagline
             mem.map4k_range_vram_flags_tracked(root, huge + 0x1000, 0x3000_0000, 1, 0x06, false, false).unwrap();
-            let split = pte_of(mem, huge + 0x1000);
+            let split = leaf(mem, huge + 0x1000).0;
             assert_eq!((split >> 56, split & PTE_V2_COMPTAGLINE_MASK), (0x06, 0));
-            check(pte_of(mem, huge), 0x2000_0000);
-            check(pte_of(mem, huge + 0x1f_f000), 0x201f_f000);
+            check(mem, huge, huge, 0x2000_0000);
+            check(mem, huge + 0x2000, huge, 0x2000_0000);
+            check(mem, huge + 0x1f_f000, huge, 0x2000_0000);
             // bits outside COMPTAGLINE, and any comptagline on MMU version 3, write nothing
             assert_eq!(
                 mem.map4k_range_vram_ctl_tracked(root, small, 0x2080_3000, 1, 0x08, false, false, 1 << 56),
@@ -4900,7 +4917,7 @@ mod tests {
             let r = mem.map4k_range_vram_ctl_tracked(root, small, 0x2080_3000, 1, 0x08, false, false, RAW_COMPTAGLINE);
             mem.v3 = false;
             assert_eq!(r, Err((EINVAL, 0)));
-            check(pte_of(mem, small), 0x2080_3000);
+            check(mem, small, small, 0x2080_3000);
         });
     }
 
