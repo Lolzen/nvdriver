@@ -88,12 +88,12 @@ struct Entry {
     /// its DMA mapping keeps failing on is not resolved again for ever. A new entry starts without it, and so does the
     /// first resolution under a mapping the process changed since ([`Entry::by_mapping`], [`Entry::unmapped`]).
     retried: bool,
-    /// [`State::Failed`]: the failure was resolved under a mapping that did not allow the access
-    /// ([`DeferredPages::failed_by_mapping`]). A confirmation that finds the access allowed sees a mapping the process
-    /// changed since, and the page is resolved again under it whatever [`Entry::retried`] says: a retry spent under
-    /// one mapping does not cancel a fault the current one allows. Such rounds are bounded by the process's own
-    /// mapping changes, each followed by a new resolution; one that fails under a mapping allowing the access is
-    /// bounded by `retried`.
+    /// [`State::Failed`]: the failure was resolved under a mapping that did not allow the access, or without the block
+    /// that reports the mapping's unmap ([`DeferredPages::failed_by_mapping`]). A confirmation that finds the access
+    /// allowed sees a mapping the process changed since, and the page is resolved again under it whatever
+    /// [`Entry::retried`] says: a retry spent under one mapping does not cancel a fault the current one allows. Such
+    /// rounds are bounded by the process's own mapping changes and by the block made once, each followed by a new
+    /// resolution; one that fails under a mapping allowing the access is bounded by `retried`.
     by_mapping: bool,
     /// The process unmapped the page's address since the driver took the page ([`DeferredPages::mapping_gone`]): a
     /// mapping a confirmation finds there now is not the one the last resolution looked at, even when both allow the
@@ -256,7 +256,9 @@ impl DeferredPages {
 
     /// [`Self::resolved`] for a page that failed because its mapping did not allow the access when the driver resolved
     /// it: no VMA there, or one that does not allow it, or a VA range or no pageable access for the address
-    /// ([`Entry::by_mapping`]).
+    /// ([`Entry::by_mapping`]). Also for one whose block could not be made: nothing would report the mapping's unmap
+    /// ([`Self::mapping_gone`]), so the failure is not held against the mapping a confirmation finds. The confirmation
+    /// makes the block first: the page is then resolved again, or is confirmed for want of it.
     pub fn failed_by_mapping(&mut self, key: PageKey, write: bool) {
         self.record(key, write, false, true);
     }

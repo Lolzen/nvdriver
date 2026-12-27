@@ -16,6 +16,9 @@ attempts failed:
 
 The notifier itself (nv_rs_hmm_invalidate, hmm_adapter.c) reports an unmap of the block's pages to the deferred faults
 (nv_rs_uvm_hmm_vma_unmapped) before it retires them, clamped to the block, and reports no other event.
+
+A page that failed because its block could not be made (no notifier then) is not held against the mapping a denial finds
+(nv_rs_uvm_hmm_deny): the denial makes the block first, and confirms the failure only when that fails again.
 """
 
 import os
@@ -451,8 +454,205 @@ int main(void)
 }
 """
 
+DENY_FIXTURE = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, v) ((x) = (v))
+#define NV_RS_UVM_HMM_PASS_MAX 4
+#define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
+struct list_head { struct list_head *next, *prev; };
+#define list_for_each_entry(pos, head, member)                                                                       \
+    for (pos = container_of((head)->next, __typeof__(*pos), member); &pos->member != (head);                         \
+         pos = container_of(pos->member.next, __typeof__(*pos), member))
+struct mm_struct { bool busy, locked; };
+struct nv_rs_hmm_block { void *notifier; };
+struct nv_rs_hmm_devmem;
+struct nv_rs_hmm_migration;
+struct nv_rs_uvm_handle { struct list_head link; void *state; struct mm_struct *mm; bool mm_notifier; };
+
+/* the VMA at the page, the memory for its block, and the block once made */
+static bool vma_there, vma_writable, vma_io, no_memory;
+static struct nv_rs_hmm_block the_block, *made;
+static unsigned blocks_tried;
+/* a VMA that comes between the denial's try for the block and its other locks */
+static bool vma_comes;
+
+static struct mm_struct mm;
+static struct nv_rs_uvm_handle file = { .mm = &mm, .mm_notifier = true };
+static struct list_head nv_rs_uvm_handles = { &file.link, &file.link };
+
+struct mutex { bool locked; };
+static struct mutex nv_rs_uvm_lock;
+static bool node_locked;
+static bool mutex_trylock(struct mutex *m) { assert(!m->locked); m->locked = true; return true; }
+static void mutex_unlock(struct mutex *m) { assert(m->locked); m->locked = false; }
+static bool nv_rs_rmapi_node_trylock(void)
+{
+    assert(!node_locked && !mm.locked && !nv_rs_uvm_lock.locked);
+    vma_there |= vma_comes;
+    node_locked = true;
+    return true;
+}
+static void nv_rs_rmapi_node_unlock(void) { assert(node_locked); node_locked = false; }
+static bool mmap_read_trylock(struct mm_struct *m) { assert(!m->locked); m->locked = !m->busy; return m->locked; }
+static void mmap_read_unlock(struct mm_struct *m) { assert(m->locked); m->locked = false; }
+static struct mm_struct *nv_rs_uvm_mm_retain(struct nv_rs_uvm_handle *h) { return h->mm; }
+static void nv_rs_uvm_mm_release(struct nv_rs_uvm_handle *h) { assert(h == &file); }
+
+static int nv_rs_hmm_vma_check(struct mm_struct *m, u64 addr, u64 *start, u64 *end, bool *writable, bool *io_pfnmap)
+{
+    assert(m->locked);
+    if (!vma_there)
+        return -EFAULT;
+    *start = 0x40000000;
+    *end = 0x40200000;
+    *writable = vma_writable;
+    *io_pfnmap = vma_io;
+    return 0;
+}
+/* the block is made with the mmap_lock alone held: its allocation may reclaim */
+static struct nv_rs_hmm_block *nv_rs_uvm_hmm_block(struct nv_rs_uvm_handle *va, struct mm_struct *m, u32 gpu_id,
+                                                   u64 va_space, u64 addr, u64 vm_start, u64 vm_end)
+{
+    assert(va == &file && m->locked && !node_locked && !nv_rs_uvm_lock.locked && vm_start && vm_end);
+    blocks_tried++;
+    if (!made && !no_memory)
+        made = &the_block;
+    return made;
+}
+
+static bool nv_rs_uvm_hmm_migration;
+static int nv_rs_hmm_register_mm_try(struct mm_struct *m) { assert(false); return -EBUSY; }
+static void nv_rs_uvm_refuse_pageable(struct nv_rs_uvm_handle *va) { assert(false); }
+static bool nv_rs_hmm_must_use_sysmem(struct mm_struct *m, u64 addr) { return true; }
+static void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 vid) { assert(false); }
+static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { }
+static int nv_rs_hmm_range_fault(void *notifier, u64 addr, u64 n, bool write, u64 *pfn, unsigned long *seq)
+{
+    return -EFAULT;
+}
+
+/* one failed page to confirm; what the recheck was told, and the cancels */
+static bool denied, write_failed;
+static unsigned rechecks, cancels;
+static bool told_ok;
+static bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write)
+{
+    if (!denied)
+        return false;
+    denied = false;
+    *state = file.state;
+    *gpu_id = 3;
+    *va_space = 0x7000;
+    *address = 0x40001000;
+    *write = write_failed;
+    return true;
+}
+static bool nv_rs_uvm_hmm_recheck(u32 gpu_id, u64 va_space, u64 address, bool vma_ok)
+{
+    assert(node_locked && mm.locked && nv_rs_uvm_lock.locked && gpu_id == 3 && address == 0x40001000);
+    rechecks++;
+    told_ok = vma_ok;
+    return !vma_ok;
+}
+static void nv_rs_uvm_hmm_cancel_denied(u32 gpu_id) { assert(node_locked && mm.locked); cancels++; }
+"""
+
+DENY_STUBS = r"""
+static void nv_rs_uvm_hmm_prealloc(struct nv_rs_uvm_deferred *d) { assert(false); }
+static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable) { assert(false); }
+static struct nv_rs_uvm_denial nv_rs_uvm_hmm_denials[NV_RS_UVM_HMM_PASS_MAX];
+"""
+
+DENY_CHECKS = r"""
+static struct nv_rs_uvm_deferred fault(bool write)
+{
+    struct nv_rs_uvm_deferred d = { .va = &file, .mm = &mm, .gpu_id = 3, .va_space = 0x7000, .addr = 0x40001000,
+                                    .write = write };
+
+    nv_rs_uvm_hmm_fault(&d);
+    assert(!mm.locked);
+    return d;
+}
+
+static void deny(bool write)
+{
+    rechecks = cancels = blocks_tried = 0;
+    denied = true;
+    write_failed = write;
+    nv_rs_uvm_hmm_deny();
+    assert(!node_locked && !mm.locked && !nv_rs_uvm_lock.locked);
+}
+
+int main(void)
+{
+    struct nv_rs_uvm_deferred d;
+
+    file.link.next = file.link.prev = &nv_rs_uvm_handles;
+    file.state = &file;
+
+    /* no memory for the block: the failure is not one of an allowing mapping */
+    vma_there = no_memory = true;
+    d = fault(false);
+    assert(d.err == -ENOMEM && !d.vma_ok && !d.block);
+    /* still none at the denial: confirmed for that, tried once */
+    deny(false);
+    assert(blocks_tried == 1 && rechecks == 1 && !told_ok && cancels == 1);
+    /* memory again: the denial makes the block, and the page is resolved again */
+    no_memory = false;
+    deny(false);
+    assert(blocks_tried == 1 && made && rechecks == 1 && told_ok && !cancels);
+    /* with the block a failure is one under the mapping, whose unmap the block reports */
+    d = fault(false);
+    assert(d.err == -EFAULT && d.vma_ok && d.block == made);
+
+    /* a mapping that does not allow the access: no block is made for it, and the failure is confirmed */
+    made = NULL;
+    blocks_tried = 0;
+    d = fault(true);
+    assert(d.err == -EFAULT && !d.vma_ok && !blocks_tried);
+    deny(true);
+    assert(!blocks_tried && rechecks == 1 && !told_ok && cancels == 1);
+    vma_there = false;
+    deny(false);
+    assert(!blocks_tried && rechecks == 1 && !told_ok && cancels == 1);
+    /* one that allows it comes after the try for the block: nothing is confirmed, the next fault asks again */
+    vma_comes = true;
+    deny(false);
+    assert(!blocks_tried && !rechecks && !cancels);
+    vma_comes = false;
+    deny(false);
+    assert(blocks_tried == 1 && rechecks == 1 && told_ok && !cancels);
+    /* the mmap_lock busy: the same */
+    mm.busy = true;
+    deny(false);
+    assert(!rechecks && !cancels);
+    return 0;
+}
+"""
+
 
 class HmmEndInvalidateTest(unittest.TestCase):
+    def test_a_failure_without_a_block_is_not_held_against_a_later_mapping(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        structs = (definition(source, rf"(?m)^struct {s} \{{[\s\S]*?\n\}};", s)
+                   for s in ("nv_rs_uvm_deferred", "nv_rs_uvm_denial"))
+        helpers = ("vma", "fault", "denial_block", "deny")
+        self.run_fixture((
+            DENY_FIXTURE,
+            *structs,
+            DENY_STUBS,
+            *(function(source, "nv_rs_uvm_hmm_" + h) for h in helpers),
+            DENY_CHECKS,
+        ))
+
     def test_the_notifier_reports_an_unmap_and_no_other_event(self):
         self.run_fixture((
             UNMAP_FIXTURE,

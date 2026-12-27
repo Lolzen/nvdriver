@@ -1455,10 +1455,11 @@ Existing entries keep their original numbers.
   now: the notifier of the page's block reports every `MMU_NOTIFY_UNMAP` (`munmap`, `mremap`, a `MAP_FIXED` mapping)
   before the address can be mapped again (`nv_rs_uvm_hmm_mapping_gone`). Each such mapping starts with a retry of its
   own, so a retry used under one mapping does not cancel a fault the current one allows; such rounds follow the
-  process's own mapping changes. A page whose block could not be made (no memory) has no notifier: the replacement of
-  its mapping by one that allows the access too is not seen, and its failure is confirmed after the one retry. UVM
-  ioctls wait for that pass. The failed answer stays until the end of the first pass without an error in or after which
-  a precise cancel of one of its faults completed, so the fault the cancel fetches again, and another engine's fault on
+  process's own mapping changes. A page whose block could not be made (no memory) has no notifier, so its failure is not
+  held against the mapping a check finds: the check first tries to make the block (`nv_rs_uvm_hmm_denial_block`),
+  resolves the page again when it can, and confirms the failure only when there is still no memory for it. UVM ioctls
+  wait for that pass. The failed answer stays until the end of the first pass without an error in or after which a
+  precise cancel of one of its faults completed, so the fault the cancel fetches again, and another engine's fault on
   the page (a cancel names one engine), find it too; then a later fault there is decided again. It covers the access it
   was resolved for: a failed read every access, a failed write (a read-only mapping, say) only writes and atomics, while
   a read of the page waits for the write's cancel or the answer's expiry and is then decided on its own: until then each

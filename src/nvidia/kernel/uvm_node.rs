@@ -8369,7 +8369,8 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_next_denied(
 
 /// HMM: a page [`nv_rs_uvm_hmm_next_denied`] gave the HMM pass, checked again under the locks its failure depends on.
 /// `vma_ok`: the caller found a VMA at `address` in the VA space's mm that allows the access (`nv_rs_hmm_vma_check`,
-/// not an I/O or PFN mapping, writable for a write). The rest is [`nv_rs_uvm_hmm_next`]'s decision again: the GPU
+/// not an I/O or PFN mapping, writable for a write), and the page's block, whose notifier reports that VMA's unmap
+/// ([`nv_rs_uvm_hmm_mapping_gone`]), is there. The rest is [`nv_rs_uvm_hmm_next`]'s decision again: the GPU
 /// still services pageable faults, the VA space's tree and owner are live, and the address is pageable there
 /// (`service_fault_batch_dispatch`, uvm_gpu_replayable_faults.c:1961-1974). A page that is serviceable now is queued
 /// and resolved again; any other failure is confirmed until [`nv_rs_uvm_hmm_cancel_denied`]. Returns whether it is.
@@ -8425,7 +8426,8 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_cancel_denied(gpu_id: u32) {
 /// tree's TLB invalidated, and the GPU's next fault there replayed. A write fault on a page that is not writable
 /// fails, as stock's write `hmm_range_fault` would. `requeue`: the worker could not finish the page now (the
 /// notifier's sequence moved): queued again. `vma_ok`: the worker found a VMA at `address` that allows the access
-/// (the check [`nv_rs_uvm_hmm_recheck`] repeats); a failure without one is a failure its mapping caused
+/// and the page's block (the check [`nv_rs_uvm_hmm_recheck`] repeats); a failure without them is one no later mapping
+/// is held to
 /// ([`nv_rs_core::uvm::hmm_faults::DeferredPages::failed_by_mapping`]). Returns whether the page is mapped; then
 /// `slot` (if not null) holds where its PTE is, for the invalidation callback (HMM H3c).
 ///

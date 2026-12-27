@@ -2118,8 +2118,9 @@ struct nv_rs_uvm_deferred {
     bool migrations;
     /* 0: pfn and seq hold the page; -EBUSY: queued again; other: the page fails */
     int err;
-    /* the page's VMA allowed the access when the worker looked (nv_rs_uvm_hmm_fault): a failure under it is one the
-     * mapping did not cause (nv_rs_uvm_hmm_resolved) */
+    /* the page's VMA allowed the access when the worker looked, and the page's block, whose notifier reports the
+     * unmap of that VMA, was there (nv_rs_uvm_hmm_fault): a failure is then one the mapping did not cause
+     * (nv_rs_uvm_hmm_resolved) */
     bool vma_ok;
     u64 pfn;
     unsigned long seq;
@@ -2720,6 +2721,20 @@ finalize:
         nv_rs_hmm_dma_unmap(block->dev, stale);
 }
 
+/* Whether the VMA at addr allows a GPU access there: 0 for one that is not an I/O or PFN mapping, and writable for a
+ * write. The caller holds the mmap_lock. */
+static int nv_rs_uvm_hmm_vma(struct mm_struct *mm, u64 addr, bool write, u64 *vm_start, u64 *vm_end, bool *writable)
+{
+    bool io_pfnmap = false;
+    int err;
+
+    *writable = false;
+    err = nv_rs_hmm_vma_check(mm, addr, vm_start, vm_end, writable, &io_pfnmap);
+    if (!err && (io_pfnmap || (write && !*writable)))
+        err = -EFAULT;
+    return err;
+}
+
 /* Without the UVM and RM API locks: hmm_range_fault on the page (hmm_make_resident_cpu, uvm_hmm.c), under the mm's
  * mmap_lock taken first (uvm_va_space_mm.h's lock order); with migration on, a page that may move goes to the GPU
  * first (H4c, residency as block_select_processor_residency without policy: the faulting GPU unless
@@ -2727,7 +2742,7 @@ finalize:
 static void nv_rs_uvm_hmm_fault(struct nv_rs_uvm_deferred *d)
 {
     u64 vm_start = 0, vm_end = 0;
-    bool writable = false, io_pfnmap = false;
+    bool writable = false;
 
     d->vma_ok = false;
     if (!d->va) {
@@ -2763,15 +2778,14 @@ static void nv_rs_uvm_hmm_fault(struct nv_rs_uvm_deferred *d)
         d->err = -EBUSY;
         goto release;
     }
-    d->err = nv_rs_hmm_vma_check(d->mm, d->addr, &vm_start, &vm_end, &writable, &io_pfnmap);
-    if (!d->err && (io_pfnmap || (d->write && !writable)))
-        d->err = -EFAULT;
     /* the same check as the denial stage's (nv_rs_uvm_hmm_deny) */
-    d->vma_ok = !d->err;
+    d->err = nv_rs_uvm_hmm_vma(d->mm, d->addr, d->write, &vm_start, &vm_end, &writable);
     if (!d->err) {
         d->block = nv_rs_uvm_hmm_block(d->va, d->mm, d->gpu_id, d->va_space, d->addr, vm_start, vm_end);
         if (!d->block)
             d->err = -ENOMEM;
+        /* without a block nothing reports that the VMA goes: the failure is not held against the one there later */
+        d->vma_ok = d->block;
     }
     if (!d->err && d->vid_held && !nv_rs_hmm_must_use_sysmem(d->mm, d->addr))
         nv_rs_uvm_hmm_migrate(d, writable);
@@ -2923,6 +2937,9 @@ static void nv_rs_uvm_hmm_pass(void)
 struct nv_rs_uvm_denial {
     struct nv_rs_uvm_handle *va;
     struct mm_struct *mm;
+    /* nv_rs_uvm_hmm_denial_block: the page's block, or that there is no memory for one */
+    struct nv_rs_hmm_block *block;
+    bool no_block;
     u32 gpu_id;
     u64 va_space;
     u64 addr;
@@ -2934,6 +2951,27 @@ extern bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, 
 extern bool nv_rs_uvm_hmm_recheck(u32 gpu_id, u64 va_space, u64 address, bool vma_ok);
 extern void nv_rs_uvm_hmm_cancel_denied(u32 gpu_id);
 
+/* The block of a failed page whose VMA allows the access now, made when there is none: a page that failed because its
+ * block could not be made is resolved again once it can be, and from then on the block's notifier reports the VMA's
+ * unmap. Before the denial's other locks, as the worker's own lookup (nv_rs_uvm_hmm_fault): no allocation that may
+ * reclaim into the invalidation callback under them. False: the mmap_lock is busy. */
+static bool nv_rs_uvm_hmm_denial_block(struct nv_rs_uvm_denial *d)
+{
+    u64 vm_start = 0, vm_end = 0;
+    bool writable;
+
+    if (!d->mm)
+        return true;
+    if (!mmap_read_trylock(d->mm))
+        return false;
+    if (!nv_rs_uvm_hmm_vma(d->mm, d->addr, d->write, &vm_start, &vm_end, &writable)) {
+        d->block = nv_rs_uvm_hmm_block(d->va, d->mm, d->gpu_id, d->va_space, d->addr, vm_start, vm_end);
+        d->no_block = !d->block;
+    }
+    mmap_read_unlock(d->mm);
+    return true;
+}
+
 /* The failed pages a fault came back for are cancelled only under the locks their failure depends on, held from a last
  * check of the page to the end of the cancel, as stock's service_fault_batch_for_cancel flushes, refetches and cancels
  * under the mmap_lock and the VA space lock (uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04): the RM API node
@@ -2941,7 +2979,9 @@ extern void nv_rs_uvm_hmm_cancel_denied(u32 gpu_id);
  * wait for this worker). Each page is checked again under them (its VMA here, its VA range in nv_rs_uvm_hmm_recheck); a
  * page that is serviceable now is resolved again instead, so a mapping or permission change since the failure does not
  * cancel its fault. A confirmed one is cancelled by its GPU's R620 pass run under the same locks, no other GPU's
- * (nv_rs_uvm_hmm_cancel_denied). A page whose locks are busy stays unconfirmed: its next fault asks again. */
+ * (nv_rs_uvm_hmm_cancel_denied). A page whose VMA allows the access is confirmed for want of a block only when making
+ * one failed just now (nv_rs_uvm_hmm_denial_block), whatever VMA it failed under before. A page whose locks are busy,
+ * or whose VMA came after that try, stays unconfirmed: its next fault asks again. */
 static void nv_rs_uvm_hmm_deny(void)
 {
     u32 i, n = 0;
@@ -2973,23 +3013,22 @@ static void nv_rs_uvm_hmm_deny(void)
         struct nv_rs_uvm_denial *d = &nv_rs_uvm_hmm_denials[i];
         bool vma_ok = false;
 
-        if (!nv_rs_rmapi_node_trylock())
+        if (!nv_rs_uvm_hmm_denial_block(d) || !nv_rs_rmapi_node_trylock())
             continue;
         if (d->mm && !mmap_read_trylock(d->mm)) {
             nv_rs_rmapi_node_unlock();
             continue;
         }
         if (mutex_trylock(&nv_rs_uvm_lock)) {
-            /* nv_rs_uvm_hmm_fault's failures, checked again: a VMA there, not an I/O or PFN mapping, writable for a
-             * write */
+            /* nv_rs_uvm_hmm_fault's failures, checked again */
             if (d->mm) {
                 u64 vm_start = 0, vm_end = 0;
-                bool writable = false, io_pfnmap = false;
+                bool writable;
 
-                vma_ok = !nv_rs_hmm_vma_check(d->mm, d->addr, &vm_start, &vm_end, &writable, &io_pfnmap) &&
-                         !io_pfnmap && (writable || !d->write);
+                vma_ok = !nv_rs_uvm_hmm_vma(d->mm, d->addr, d->write, &vm_start, &vm_end, &writable);
             }
-            if (nv_rs_uvm_hmm_recheck(d->gpu_id, d->va_space, d->addr, vma_ok))
+            if ((!vma_ok || d->block || d->no_block) &&
+                nv_rs_uvm_hmm_recheck(d->gpu_id, d->va_space, d->addr, vma_ok && d->block))
                 nv_rs_uvm_hmm_cancel_denied(d->gpu_id);
             mutex_unlock(&nv_rs_uvm_lock);
         }
