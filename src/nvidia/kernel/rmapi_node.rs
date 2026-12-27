@@ -853,6 +853,26 @@ pub(crate) unsafe fn ga10x_zero_client_heap(
     }
 }
 
+/// The used runs of the client heap `[base, last]` (`channel::used_video_runs`). False: no node, `visit` returned
+/// false, or the used memory is not known.
+///
+/// # Safety
+/// The caller holds the RM API node's lock, and no reference to the node.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn ga10x_used_video_runs(
+    gpu_id: u32,
+    base: u64,
+    last: u64,
+    visit: &mut dyn FnMut(nv_rs_core::rmapi::memory::Extent) -> bool,
+) -> bool {
+    // SAFETY: the node stays while the lock is held, and the caller has no other reference to it.
+    let Some(node) = (unsafe { RMAPI_NODE_PTR.as_mut() }) else {
+        return false;
+    };
+    let heap = nv_rs_core::rmapi::memory::VideoRegion { base, last };
+    nv_rs_core::rmapi::channel::used_video_runs(&mut node.classes.memory, gpu_id, heap, visit)
+}
+
 /// The caller holds the RM API node's lock. False when the node is missing or the hold list is full.
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn ga10x_hold_video(gpu_id: u32) -> bool {
