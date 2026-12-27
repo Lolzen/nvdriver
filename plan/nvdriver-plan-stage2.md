@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 27.12.2026, master 37a310e8"
+subtitle: "Stand 27.12.2026, master dcbbc22d"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -84,8 +84,8 @@ flowchart TD
 | #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | Head 78f041fd, Gate grün. Der letzte Befund (6519434761, zwei Lesezugriffe auf den Service-Zustand) ist behoben und beantwortet; CodeRabbit hatte den Stand davor approved. Offen: neue Prüfung durch CodeRabbit und randomchaos7800-hub, Änderungswunsch von JoshyDo |
 | #3150 | `pr/uvm-fault-take-owed`: #2714 BB2–BB4, beim Take durch Stock bleibt nichts geschuldet | CodeRabbit APPROVED (6518022870). Hardware-Hold von JoshyDo (Beleg E14) |
 | #3151 | `pr/rc-notifier-wait`: SD-32 geschlossen, RC-Notifier und Kernel-Zugriffe auf Client-Speicher warten ein überlappendes DMA-Unmap ab | CodeRabbit APPROVED (6516621013). Hardware-Hold von JoshyDo |
-| #3536 | `pr/nvkms-client-615`: Stage 2, nvkms für 615- und 621-Clients, Display-Events für jedes Release | Head d6bd1d37, Gate grün. CodeRabbits Befunde (6519448652: FLIP prüft jeden Head, Events wie Stock, SD-3536) sind behoben, neue Prüfung steht aus |
-| #3537 | `pr/drm-prime-after-removal`: #2020-10, PRIME-Export von Systemspeicher nach dem GPU-Removal | Head 08a63f02, Gate grün. CodeRabbits Befunde (6519443680: gemeinsames Kernel-Mapping, Test) sind behoben, neue Prüfung steht aus |
+| #3536 | `pr/nvkms-client-615`: Stage 2, nvkms für 615- und 621-Clients, Display-Events für jedes Release | Head 30865bd0, Gate grün. CodeRabbits Befunde (6519448652: FLIP prüft jeden Head, Events wie Stock, SD-3536; 6519558468: DPMS-Tabelle) sind behoben, kein Thread offen, neue Prüfung steht aus |
+| #3537 | `pr/drm-prime-after-removal`: #2020-10, PRIME-Export von Systemspeicher nach dem GPU-Removal | Head e40a440f, Gate grün. CodeRabbits Befunde (6519443680, 6519519480: gemeinsames Kernel-Mapping, Test) sind behoben; die Freigabe wartet auf das Auflösen des erledigten Threads 5064680607 |
 | #3538 | `pr/tsg-internal-flags-615`: `internalFlags` der Kanalgruppe auch unter 615 löschen | Head 00e46ac7, Gate grün. CodeRabbit APPROVED (6519442731), keine Befunde |
 | (PR nach #2975) | `pr/uvm-hmm-deferred-fairness`: Follow-up mit den Punkten aus 2.3 | fertig, mit den Fixes aus #2975 gemergt, Gate grün (b103a583); dazu 062ea506, nur Doku (Hinweis aus CodeRabbits Review 6519230908 zu #2975) |
 | (PR nach #2978) | `pr/uvm-hmm-policy`: H4f-3a, Policy-Ioctls auf pageable Speicher (Abschnitt 3) | fertig, Gate grün (bf28a2db) |
@@ -258,8 +258,17 @@ Alle Läufe auf einem **reinen master-Build**, jeweils mit Stock 615 als Verglei
 | E13 | **jetzt** (#2708, #2713, #2974 gemergt); nach #2975 nochmal mit `uvm_r620_faults=3` | R620-Faults unter Last: CUDA mit Managed Memory und HMM, dazu Desktop; danach GPU entladen. Im Log: kein `push timed out` (SD-173), kein `REGISTER … not answered` (SD-174). Mit 2c: pageable Faults auch während UVM-Ioctls bedient | Fault-Service ohne RM-API-Lock | nvdiag 12, `gsp_route_trace=1` |
 | E14 | **jetzt** (#2714, #2986 gemergt) | V100 (VFIO-VM): Stock-`nvidia-uvm.ko` über die Bridge laden und wieder entladen, danach Managed-Faults auf dem nativen Legacy-Ring | #2071-4 | `tools/vm/run_vfio_guest.py --bdf <bdf>` |
 
-E1 bis E6, E12 und E13 können in einem Lauf zusammengefasst werden: ein master-Build, erst der Trial, dann der
-Desktop, dann HMM und der Reload.
+**Reihenfolge mit einem `staging`-Build** (Werkzeuge: `nvpull`, `nvtests` von `wip-tools`):
+
+1. Stock-Referenzen S2, S4 und S8 (`nvd24`, `nvd26`, `nvd27`; `nvd18`, `nvd19`, `nvd23`; `e4-rc`), S6 zuletzt.
+2. `ada_single_gpu_trial.sh prepare`, dann im Test-Boot der Trial (E1, E7) und in einem zweiten Test-Boot der
+   Sleep-Selbsttest (E16) über `EXTRA_INSMOD="gsp_sleep_selftest=1"`. Bis dahin nichts pullen oder bauen: `run` verlangt
+   genau den vorbereiteten Stand.
+3. Stage-1-Desktop (E2, E3, E5, E12): `nvbuild`, `stage1`, `nvsuite`, danach `nvd18`, `nvd19`, `nvd23`.
+4. HMM (E6, E13): `nvthmm` ohne Migration (#2975), `nvthmmmig` mit `uvm_hmm_migration=1` (#2978).
+5. Advise-Läufe (Gegenstück zu S7, H4f-3) und Kanal-Fault (E4, #3151) mit HMM geladen, ohne Desktop.
+6. Stage 2 (E10): zuerst `nvt29` auf der Konsole. Der Stage-2-Desktop braucht Wayland oder Xorgs `modesetting`-Treiber;
+   mit `nvidia_drv.so` endet Xorg mit `No valid modes` (`docs/DESKTOP.md`).
 
 ### 5.1 Stock-Referenzläufe (jetzt, unter Stock 615.71.09)
 
@@ -276,7 +285,7 @@ gehalten. Evidenzkategorie [O] (Stock beobachtet, nur Userspace), getrennt von d
 | S5 | E3, E5 | UUID CUDA = Vulkan, NVDEC/NVENC | `nvd17` | `nvrs-diag17-stock` |
 | S6 | E8 | Suspend mit Desktop | `nvd22` (zuletzt, Desktop geht weg) | `nvrs-diag22-stock` |
 | S7 ✓ | E15 | `cuMemAdvise` mit und ohne folgendes Prefetch, auf `malloc`- und Managed-Speicher: UVM-Ioctl-Folge, Status, Attribute | `capture_stock.sh run e15-<mem>-<mode> -- …/uvm-prefetch-advise-test 0000:0d:00.0 --memory <mem> --mode <mode>` je `malloc`/`managed` × `full`/`advise-only` | `captures/e15-*.jsonl`, JSON-Zeile mit `failed_calls` |
-| S8 | E4, #3151 | provozierter Kanal-Fault: Fehlercode, Xid, Erholung im selben Prozess | `capture_stock.sh run e4-rc -- …/cuda-rc-recovery-parity 0000:0d:00.0`; dazu `dmesg \| grep Xid` | `captures/e4-rc.jsonl`, Xid-Zeilen |
+| S8 | E4, #3151 | provozierter Kanal-Fault: Fehlercode, Xid, Erholung im selben Prozess | `capture_stock.sh run e4-rc -- …/cuda-rc-recovery-parity` (ohne weiteres Argument); dazu `dmesg \| grep Xid` | `captures/e4-rc.jsonl`, Xid-Zeilen |
 
 - **Reihenfolge:** S1 zuerst (fasst S2 bis S5 teils schon ab), S6 zuletzt.
 - **S7:** `tools/uvm_prefetch_advise_test.c` (`wip-tools`) kann `--memory malloc` und `--mode advise-only`. Auf
@@ -351,8 +360,9 @@ die Arbeit weiter, bis die offenen PRs (Abschnitt 2.2) gemergt sind. Der Branch 
 
 ### 9.1 Inhalt
 
-Basis: upstream/master 37a310e8 (27.12.2026). `staging` steht auf 5cfcbcab; Build-Gate, Kernel-Unit-Tests und QEMU-Gäste
-waren dafür grün. Alle Branches unten liegen auf `origin`.
+Basis: upstream/master dcbbc22d (27.12.2026). `staging` steht auf 1a9a3a41; Build-Gate, Kernel-Unit-Tests und QEMU-Gäste
+waren dafür grün. Alle Branches unten liegen auf `origin`. Direkt auf `staging` liegt 0405482e: `reload_stage1.sh`
+nimmt `uvm_r620_faults=3` und `uvm_hmm_migration` an (gehört später zum HMM-Follow-up).
 
 | Reihenfolge | PR | Branch | Stand in `staging` | Inhalt |
 |---|---|---|---|---|
@@ -368,9 +378,9 @@ waren dafür grün. Alle Branches unten liegen auf `origin`.
 | 6 | noch keiner (nach #2978) | `review/uvm-service-lost` | c7db633e | #2978 LL2 (SD-92) und #2994 |
 | 7 | #3538 | `pr/tsg-internal-flags-615` | 00e46ac7 | `internalFlags` der Kanalgruppe auch unter 615 löschen |
 | 8 | noch keiner | `review/gsp-sleep-gmc` | 74cc91b5 | GSP-RM 615 sichert sich auf GA10x und AD10x (Selbsttest) |
-| 9 | #3536 | `pr/nvkms-client-615` | d6bd1d37 | Stage 2: 615- und 621-Clients, Display-Events für jedes Release |
+| 9 | #3536 | `pr/nvkms-client-615` | d6bd1d37 (30865bd0 folgt mit dem nächsten Merge) | Stage 2: 615- und 621-Clients, Display-Events für jedes Release |
 | 10 | noch keiner (nach #3536) | `pr/desktop-stage2-profiles` | a75fd5eb | Stage 2 in Installer und Reload für jedes Treiberprofil |
-| 11 | #3537 | `pr/drm-prime-after-removal` | 08a63f02 | #2020-10: PRIME-Export von Systemspeicher nach dem GPU-Removal |
+| 11 | #3537 | `pr/drm-prime-after-removal` | e40a440f | #2020-10: PRIME-Export von Systemspeicher nach dem GPU-Removal |
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase; wird getrennt geholt), `general/plan` (dieser Plan) und
 `pr/rc-busy-head-divergence` (durch #3151 überholt). Alle anderen `pr/*`-Branches sind schon in master.
