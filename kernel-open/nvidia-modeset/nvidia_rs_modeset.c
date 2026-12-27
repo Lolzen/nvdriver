@@ -13561,27 +13561,40 @@ static long nv_rs_modeset_set_mode(struct nv_rs_modeset_file *f,
 }
 
 /*
- * Stock's ValidateFlipHeads: every entry of pFlipHead names subdevice 0 (the only one here) and a head of its own.
- * 620 dropped the leading sd. The heads are returned as a mask, for the caller to compare with the device's.
+ * The heads that a client's pFlipHead array names, as a mask. FlipPrepUser copies the complete array, so all entries
+ * come from one snapshot; the layer and LUT payload of an entry stays opaque until FLIP can commit. ValidateFlipHeads
+ * (_nv000399kms) rejects repeated (sd, head) pairs even on a validation-only flip. Only subdevice 0 exists here, and
+ * 620 dropped the leading sd. An entry that names no such head leaves the mask empty: the caller refuses it when it
+ * compares the mask with the device's heads.
  */
 static int nv_rs_modeset_read_flip_heads(u64 p_flip_head, u32 num_flip_heads, u32 entry_size, bool has_sd,
 					 u32 *out_heads)
 {
-	u32 i;
+	size_t bytes = (size_t)num_flip_heads * entry_size;
+	u32 i, heads = 0;
+	u8 *entries;
 
 	*out_heads = 0;
+	entries = kvzalloc(bytes, GFP_KERNEL);
+	if (!entries)
+		return -ENOMEM;
+	if (copy_from_user(entries, (const void __user *)(uintptr_t)p_flip_head, bytes)) {
+		kvfree(entries);
+		return -EFAULT;
+	}
 	for (i = 0; i < num_flip_heads; i++) {
 		u32 hdr[2]; /* NvKmsFlipRequestOneHead: sd, head; since 620: head, padding */
 		u32 head;
 
-		if (copy_from_user(hdr, (const void __user *)(uintptr_t)(p_flip_head + (u64)i * entry_size),
-				   sizeof(hdr)))
-			return -EFAULT;
+		memcpy(hdr, entries + (size_t)i * entry_size, sizeof(hdr));
 		head = has_sd ? hdr[1] : hdr[0];
-		if ((has_sd && hdr[0] != 0) || head >= NV_RS_KMS_MAX_HEADS || (*out_heads & (1u << head)))
-			return -EINVAL;
-		*out_heads |= 1u << head;
+		if ((has_sd && hdr[0] != 0) || head >= NV_RS_KMS_MAX_HEADS || (heads & (1u << head)))
+			break;
+		heads |= 1u << head;
 	}
+	kvfree(entries);
+	if (i == num_flip_heads)
+		*out_heads = heads;
 	return 0;
 }
 
@@ -13642,9 +13655,10 @@ static long nv_rs_modeset_flip(struct nv_rs_modeset_file *f,
 			return rc;
 		if (!nv_rs_modeset_get_device_info(f, req.device_handle, NULL, NULL, &num_heads,
 						   &kms_dev) ||
-		    !kms_dev)
+		    !kms_dev) {
 			return -ENODEV;
-		if (flip_heads >> num_heads) {
+		}
+		if (!flip_heads || flip_heads >> num_heads) {
 			kms_close_device(kms_dev);
 			return -EINVAL;
 		}
