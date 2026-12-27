@@ -2257,8 +2257,9 @@ Existing entries keep their original numbers.
   memory, and GSP-RM saves itself. Free memory is left out, as in stock. The driver hands free memory out as zeroed, so
   it queues the zero of the free heap again after the sleep. The system memory is reserved before the programs are
   frozen, with room for 256 MiB that they allocate until then. When they allocate more, the sleep is refused with
-  `EBUSY` before any device suspends; the next one has room for it. If any step fails the GPU is torn down as before.
-  A hibernation does the same, whatever `s2idle_keep_gpu` says, so its image has the saved memory in it: it needs that
+  `EBUSY` before any device suspends; the next one has room for it. That holds also when `s2idle_keep_gpu=1` would
+  leave the GPU on, as AC power can go before the GPU's turn. If any step fails the GPU is torn down as before. A
+  hibernation does the same, whatever `s2idle_keep_gpu` says, so its image has the saved memory in it: it needs that
   much more swap space and time. One GPU at a time is saved, the first that gets the memory for it before the programs
   are frozen. The GPUs with a CUDA program come first there, so with `2` a desktop's GPU does not take the place of
   one that computes.

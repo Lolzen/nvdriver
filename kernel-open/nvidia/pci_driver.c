@@ -984,19 +984,6 @@ static suspend_state_t nv_rs_pm_target(void)
 #endif
 }
 
-/* Whether this suspend leaves the GPU running (s2idle_keep_gpu): suspend-to-idle does not cut its power, and a
- * teardown would end the programs that use it. */
-static bool nv_rs_pm_stays_on(struct pci_dev *pdev, struct nv_rs_gpu_owner *owner)
-{
-    int keep = READ_ONCE(s2idle_keep_gpu);
-
-    return keep && nv_rs_pm_target() == PM_SUSPEND_TO_IDLE && nv_rs_pm_running(pdev, owner) &&
-           (keep == 2 ||
-            (power_supply_is_system_supplied() > 0 && /* a desktop has no AC adapter device and counts as supplied */
-             nv_rs_uvm_gpu_in_use(nv_rs_pdev_gpu_id(pdev)))) &&
-           nv_rs_pm_session_alive(pdev, owner);
-}
-
 /* Not while video memory is exported to another device, which could use its addresses during the sleep: only the teardown
  * takes them back. */
 static bool nv_rs_pm_can_save(struct pci_dev *pdev, struct nv_rs_gpu_owner *owner)
@@ -1025,7 +1012,10 @@ static int nv_rs_pmops_prepare(struct device *dev)
         dev_warn(dev, "s2idle_keep_gpu=2: only suspend-to-idle keeps the programs on this GPU; sleep refused\n");
         return -EBUSY;
     }
-    if (nv_rs_pm_can_save(pdev, owner) && !nv_rs_pm_stays_on(pdev, owner) &&
+    /* Also when s2idle_keep_gpu=1 would leave the GPU on now: unplugged before .suspend, it is saved after all. With 2
+     * it stays on in any case. */
+    if (nv_rs_pm_can_save(pdev, owner) &&
+        !(READ_ONCE(s2idle_keep_gpu) == 2 && nv_rs_pm_target() == PM_SUSPEND_TO_IDLE) &&
         nv_rs_ga10x_sleep_outgrown(nv_rs_pdev_gpu_id(pdev))) {
         dev_warn(dev, "sleep_save_vram: the programs took more video memory than there is room for; sleep refused, try again\n");
         return -EBUSY;
@@ -1051,6 +1041,19 @@ static int nv_rs_pmops_prepare(struct device *dev)
     return 1;
 }
 #endif
+
+/* Whether this suspend leaves the GPU running (s2idle_keep_gpu): suspend-to-idle does not cut its power, and a
+ * teardown would end the programs that use it. */
+static bool nv_rs_pm_stays_on(struct pci_dev *pdev, struct nv_rs_gpu_owner *owner)
+{
+    int keep = READ_ONCE(s2idle_keep_gpu);
+
+    return keep && nv_rs_pm_target() == PM_SUSPEND_TO_IDLE && nv_rs_pm_running(pdev, owner) &&
+           (keep == 2 ||
+            (power_supply_is_system_supplied() > 0 && /* a desktop has no AC adapter device and counts as supplied */
+             nv_rs_uvm_gpu_in_use(nv_rs_pdev_gpu_id(pdev)))) &&
+           nv_rs_pm_session_alive(pdev, owner);
+}
 
 /* Saves the video memory and the GSP-RM state of a GPU (sleep_save_vram). When this fails the GPU is torn down as in
  * every other suspend. */

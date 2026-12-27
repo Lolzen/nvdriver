@@ -357,7 +357,9 @@ int main(void) {
     /* programs that took more memory than the reservation has room for: refused before any device suspends */
     reset(); sleep_save_vram = 1; outgrown = true; supplied = 0;
     assert(nv_rs_pmops_prepare(&pdev.dev) == -EBUSY && teardowns == 0 && !asleep);
-    supplied = 1; /* the GPU stays on in suspend-to-idle: nothing is saved */
+    supplied = 1; /* on AC the GPU would stay on, but it can be unplugged before .suspend */
+    assert(nv_rs_pmops_prepare(&pdev.dev) == -EBUSY);
+    s2idle_keep_gpu = 2; /* stays on whatever the power source is */
     assert(nv_rs_pmops_prepare(&pdev.dev) == 1);
     pm_suspend_target_state = PM_SUSPEND_ON; /* a hibernation */
     assert(nv_rs_pmops_prepare(&pdev.dev) == -EBUSY);
@@ -449,7 +451,7 @@ class S2idleKeepGpu(unittest.TestCase):
             for name in (
                 "nv_rs_sleep_save_vram_set",
                 "nv_rs_pm_running", "nv_rs_pm_session_alive", "nv_rs_pm_save_state", "nv_rs_pm_target",
-                "nv_rs_pm_stays_on", "nv_rs_pm_can_save", "nv_rs_pmops_prepare", "nv_rs_pm_saved",
+                "nv_rs_pm_can_save", "nv_rs_pmops_prepare", "nv_rs_pm_stays_on", "nv_rs_pm_saved",
                 "nv_rs_pm_power_on_saved", "nv_rs_pm_restore_saved", "nv_rs_pm_resume_saved",
                 "nv_rs_pm_restart_later", "nv_rs_pm_resume_last", "nv_rs_pmops_complete", "nv_rs_pm_restart_blocked", "nv_rs_pm_restart_asleep",
                 "nv_rs_pm_restart_one", "nv_rs_pm_turn", "nv_rs_pm_quiesce", "nv_rs_pm_system_suspend", "nv_rs_pm_system_resume",
