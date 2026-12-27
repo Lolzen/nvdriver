@@ -6903,6 +6903,14 @@ pub extern "C" fn nv_rs_ga10x_sleep_reserve(gpu_id: u32, reserve: bool) {
     if reserve { sleep_copy::reserve(gpu_id) } else { sleep_copy::unreserve(gpu_id) }
 }
 
+/// Whether the programs took more video memory since [`nv_rs_ga10x_sleep_reserve`] than it left room for, so that a sleep
+/// has to be refused, or it would end them. They are frozen.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_ga10x_sleep_outgrown(gpu_id: u32) -> bool {
+    crate::ga10x_scrub::sleep_copy::outgrown(gpu_id)
+}
+
 /// Transitions `gpu_id`'s slot `ACTIVE -> SLEEPING` with `SeqCst` and drains all in-flight
 /// lockless `with_active_events_irq` readers before sleep save touches interrupts or powers
 /// down the GPU. Caller holds the RM API node lock.

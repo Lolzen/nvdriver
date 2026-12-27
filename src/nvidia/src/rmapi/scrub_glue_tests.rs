@@ -1860,6 +1860,41 @@ fn a_sleep_saves_the_used_runs_only() {
     assert_eq!(calls, 1, "memory that is not taken ends the walk");
 }
 
+/// Memory that many objects, exports and CPU maps share is visited once: a sleep does not take longer for each of them.
+#[test]
+fn a_sleep_visits_shared_memory_once() {
+    let mut table = memory::Table::new();
+    let visits = |table: &memory::Table| {
+        let mut seen = Vec::new();
+        assert!(table.visit_used_video(7, &mut |used| {
+            seen.push(used.base);
+            true
+        }));
+        seen.sort_unstable();
+        seen
+    };
+    let backing = |offset| memory::Backing::Video {
+        offset,
+        bytes: PAGE_64K,
+        page: PAGE_64K,
+        pte_kind: 0,
+        scatter_id: 0,
+    };
+    for handle in 1..=100 {
+        use_video(&mut table, handle, 7, 0x40_0000, PAGE_64K);
+        use_video(&mut table, 100 + handle, 7, 0x51_0000, PAGE_64K);
+        // the same place on another GPU
+        use_video(&mut table, 200 + handle, 8, 0x40_0000, PAGE_64K);
+    }
+    assert_eq!(visits(&table), [0x40_0000, 0x51_0000]);
+    // exports of memory that objects hold, and of memory whose objects are gone
+    for _ in 0..10 {
+        assert!(table.pin_export(7, backing(0x40_0000)));
+        assert!(table.pin_export(7, backing(0x60_0000)));
+    }
+    assert_eq!(visits(&table), [0x40_0000, 0x51_0000, 0x60_0000]);
+}
+
 /// From each place the next free gap is the one that a look at every frame finds.
 #[test]
 fn the_next_free_gap_is_found_from_any_place() {

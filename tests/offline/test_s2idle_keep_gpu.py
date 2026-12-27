@@ -33,6 +33,7 @@ typedef int suspend_state_t;
 #define PM_SUSPEND_MEM 3
 #define NV_RS_PM_ACTION_STANDBY 1u
 #define READ_ONCE(x) (x)
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 #define WRITE_ONCE(x, v) ((x) = (v))
 struct kernel_param { void *arg; };
 /* as the kernel's: only the first letters count */
@@ -81,6 +82,7 @@ static void nv_rs_modeset_notify_suspend(u32 id) { (void)id; --displays; }
 static void nv_rs_modeset_notify_resume(u32 id) { (void)id; ++displays; }
 static bool saved_for_hibernation, nv_rs_pm_image_made; static int reserved;
 static void nv_rs_ga10x_sleep_reserve(u32 id, bool reserve) { (void)id; reserved = reserve; }
+static bool outgrown; static bool nv_rs_ga10x_sleep_outgrown(u32 id) { (void)id; return outgrown; }
 static bool gets_idle, mappings_away, channels_off, diagnostic_held, late_save, kept, gone; static int quiesces;
 /* the save stops the channels; only a restore or a teardown lets them run again */
 static int nv_rs_ga10x_sleep_save(u32 id, bool hibernate)
@@ -151,14 +153,17 @@ static void reset(void) {
 #define TORN_DOWN(change) do { reset(); change; assert(nv_rs_pmops_suspend(&pdev.dev) == 0); \
     assert(teardowns == 1 && gate_closed && !slept); assert(nv_rs_pmops_resume(&pdev.dev) == 0 && !gate_closed); \
     assert(boost_calls == 0 && slept == 1); } while (0)
-/* what the notifier does before a sleep: first the GPUs with a CUDA program */
+/* what the notifier does before a sleep; a program may start to use the GPU between the two passes */
+static bool starts_between;
 static int prepare_sleep_of(struct pci_dev *pdev)
 {
-    bool cuda = true, others = false;
-    int before = quiesces, error = nv_rs_pm_quiesce(&pdev->dev, &cuda);
+    struct nv_rs_pm_passes passes = { 0 };
+    int before = quiesces, error = nv_rs_pm_quiesce(&pdev->dev, &passes);
 
     assert(!sleep_save_vram || unsupported || quiesces == before + in_use);
-    return error ? error : nv_rs_pm_quiesce(&pdev->dev, &others);
+    in_use |= starts_between;
+    passes.second = true;
+    return error ? error : nv_rs_pm_quiesce(&pdev->dev, &passes);
 }
 #define prepare_sleep() prepare_sleep_of(&pdev)
 /* the numbers, and what a bool parameter took before */
@@ -336,6 +341,29 @@ int main(void) {
     /* a GPU that does not get idle keeps its programs running and does not stop the suspend */
     gets_idle = false;
     assert(prepare_sleep() == 0 && quiesces == 2 && !mappings_away && !reserved);
+    /* one that a program starts to use between the passes is prepared, and once */
+    for (int mode = 1; mode <= 2; ++mode) {
+        reset(); quiesces = 0; gets_idle = starts_between = true; sleep_save_vram = mode; in_use = false;
+        assert(prepare_sleep() == 0 && quiesces == 1 && reserved);
+        assert(nv_rs_pm_quiesce(&pdev.dev, NULL) == 0 && !reserved);
+        starts_between = false;
+    }
+    /* the first pass has room for 32 GPUs; the second takes the rest */
+    { struct nv_rs_pm_passes passes = { .taken = 32 };
+      reset(); sleep_save_vram = 1;
+      assert(!nv_rs_pm_turn(&passes, 0x100) && passes.taken == 32);
+      passes.second = true;
+      assert(nv_rs_pm_turn(&passes, 0x100)); }
+    /* programs that took more memory than the reservation has room for: refused before any device suspends */
+    reset(); sleep_save_vram = 1; outgrown = true; supplied = 0;
+    assert(nv_rs_pmops_prepare(&pdev.dev) == -EBUSY && teardowns == 0 && !asleep);
+    supplied = 1; /* the GPU stays on in suspend-to-idle: nothing is saved */
+    assert(nv_rs_pmops_prepare(&pdev.dev) == 1);
+    pm_suspend_target_state = PM_SUSPEND_ON; /* a hibernation */
+    assert(nv_rs_pmops_prepare(&pdev.dev) == -EBUSY);
+    sleep_save_vram = 0;
+    assert(nv_rs_pmops_prepare(&pdev.dev) == 1);
+    outgrown = false;
     /* a desktop's GPU has its turn after those with a CUDA program */
     reset(); quiesces = 0; gets_idle = true; sleep_save_vram = 2; in_use = false;
     assert(prepare_sleep() == 0 && quiesces == 1 && reserved);
@@ -421,13 +449,14 @@ class S2idleKeepGpu(unittest.TestCase):
             for name in (
                 "nv_rs_sleep_save_vram_set",
                 "nv_rs_pm_running", "nv_rs_pm_session_alive", "nv_rs_pm_save_state", "nv_rs_pm_target",
-                "nv_rs_pmops_prepare", "nv_rs_pm_stays_on", "nv_rs_pm_can_save", "nv_rs_pm_saved",
+                "nv_rs_pm_stays_on", "nv_rs_pm_can_save", "nv_rs_pmops_prepare", "nv_rs_pm_saved",
                 "nv_rs_pm_power_on_saved", "nv_rs_pm_restore_saved", "nv_rs_pm_resume_saved",
                 "nv_rs_pm_restart_later", "nv_rs_pm_resume_last", "nv_rs_pmops_complete", "nv_rs_pm_restart_blocked", "nv_rs_pm_restart_asleep",
-                "nv_rs_pm_restart_one", "nv_rs_pm_quiesce", "nv_rs_pm_system_suspend", "nv_rs_pm_system_resume",
+                "nv_rs_pm_restart_one", "nv_rs_pm_turn", "nv_rs_pm_quiesce", "nv_rs_pm_system_suspend", "nv_rs_pm_system_resume",
                 "nv_rs_pmops_freeze", "nv_rs_pmops_thaw", "nv_rs_pmops_restore", "nv_rs_pmops_suspend",
                 "nv_rs_pmops_suspend_noirq", "nv_rs_pmops_resume_noirq", "nv_rs_pmops_resume")
         ]
+        passes = re.search(r"^struct nv_rs_pm_passes \{.*?^\};\n", source, re.S | re.M).group(0)
         ops = re.search(r"kernel_param_ops nv_rs_sleep_save_vram_ops = \{.*?^\};", source, re.S | re.M).group(0)
         self.assertIn(".flags = KERNEL_PARAM_OPS_FL_NOARG,", ops, "without it the bare name never reaches the setter")
         table = re.search(r"dev_pm_ops nv_rs_pm_ops = \{.*?^\};", source, re.S | re.M).group(0)
@@ -436,7 +465,7 @@ class S2idleKeepGpu(unittest.TestCase):
             self.assertRegex(table, rf"\.{phase}\s*= nv_rs_pmops_{phase},")
         with tempfile.TemporaryDirectory() as directory:
             program = Path(directory, "test")
-            Path(directory, "test.c").write_text(PRELUDE + "\n".join(functions) + MAIN)
+            Path(directory, "test.c").write_text(PRELUDE + passes + "\n".join(functions) + MAIN)
             subprocess.run(
                 [*cc_cmd(), "-std=c2x", "-Wall", "-Wextra", "-Werror",
                  f"{directory}/test.c", "-o", program], check=True)

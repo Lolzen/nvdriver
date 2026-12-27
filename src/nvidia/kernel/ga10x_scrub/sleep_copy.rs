@@ -265,6 +265,17 @@ pub(crate) fn reserve(gpu_id: u32) {
     }
 }
 
+/// Whether the programs, now frozen, use more than [`reserve`] left room for: [`save`] would fail.
+#[cfg(not(test))]
+pub(crate) fn outgrown(gpu_id: u32) -> bool {
+    let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
+    // SAFETY: the lock is held.
+    match unsafe { &mut *RESERVED.0.get() } {
+        Some((id, saved)) if *id == gpu_id => saved.used.fill(gpu_id).is_some_and(|bytes| bytes > saved.client.bytes),
+        _ => false,
+    }
+}
+
 /// Gives back what [`reserve`] allocated and no sleep used.
 #[cfg(not(test))]
 pub(crate) fn unreserve(gpu_id: u32) {

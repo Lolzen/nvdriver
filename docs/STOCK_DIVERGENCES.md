@@ -2256,11 +2256,12 @@ Existing entries keep their original numbers.
   with the 615 one) the programs are paused, their video memory and all of the kernel side's area are copied to system
   memory, and GSP-RM saves itself. Free memory is left out, as in stock. The driver hands free memory out as zeroed, so
   it queues the zero of the free heap again after the sleep. The system memory is reserved before the programs are
-  frozen, with room for 256 MiB that they allocate until then; when they allocate more, the save fails. If any step
-  fails the GPU is torn down as before. A hibernation does the same, whatever `s2idle_keep_gpu` says, so its image has
-  the saved memory in it: it needs that much more swap space and time. One GPU at a time is saved, the first that gets
-  the memory for it before the programs are frozen. The GPUs with a CUDA program come first there, so with `2` a
-  desktop's GPU does not take the place of one that computes.
+  frozen, with room for 256 MiB that they allocate until then. When they allocate more, the sleep is refused with
+  `EBUSY` before any device suspends; the next one has room for it. If any step fails the GPU is torn down as before.
+  A hibernation does the same, whatever `s2idle_keep_gpu` says, so its image has the saved memory in it: it needs that
+  much more swap space and time. One GPU at a time is saved, the first that gets the memory for it before the programs
+  are frozen. The GPUs with a CUDA program come first there, so with `2` a desktop's GPU does not take the place of
+  one that computes.
   With `1`, a GPU without a CUDA program is torn down as before, also when a graphics program uses it; with `2` it is
   saved whatever uses it. With either, a GPU is torn down while
   video memory is exported to another device as a dma-buf (RM exports; not the PRIME path of the DRM driver). A GPU
