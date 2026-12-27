@@ -4484,6 +4484,10 @@ fn alloc_tree(
     token: u64,
     gpu_id: u32,
 ) -> Result<nv_rs_core::uvm::va_space::CreatedGpuVaSpace, NvStatus> {
+    // not before RM's checks of the caller: one that RM refuses learns nothing about the GPU
+    if r620_service_lost(gpu_id) {
+        return Err(LOST_SERVICE_REFUSAL);
+    }
     let client = (token >> 32) as u32;
     let handle = token as u32;
     // SAFETY: a GPU VA space is registered under the RM API node lock, which guards the node read here.
@@ -5357,16 +5361,12 @@ impl Backend for KernelUvmBackend {
         gpu: u8,
         rm: &RmUserObject,
     ) -> Result<Result<nv_rs_core::uvm::va_space::CreatedGpuVaSpace, NvStatus>, Unavailable> {
-        // SAFETY: the caller holds the RM API node lock and `nv_rs_uvm_lock`.
-        let gpu_id = unsafe { rmapi_node::gpu_id_of_minor(gpu) }.unwrap_or(0);
-        if r620_service_lost(gpu_id) {
-            return Ok(Err(LOST_SERVICE_REFUSAL));
-        }
         let st = unsafe { rmapi_node::uvm_may_use_rm_object(rm.control_fd, rm.client, rm.object) };
         if st != status::OK {
             return Ok(Err(st));
         }
         let token = (u64::from(rm.client) << 32) | u64::from(rm.object);
+        let gpu_id = unsafe { rmapi_node::gpu_id_of_minor(gpu) }.unwrap_or(0);
         // The RM VA space must be on this GPU (stock OTHER_DEVICE_FOUND)
         let st = unsafe { rmapi_node::uvm_space_on_gpu(rm.client, rm.object, gpu_id) };
         if st != status::OK {
@@ -8720,7 +8720,8 @@ fn r620_service_lost(_gpu_id: u32) -> bool {
 const LOST_SERVICE_REFUSAL: NvStatus = status::RC_ERROR;
 
 /// Whether the file at `owner` (or `other_owner`, if non-zero) has a GPU VA space on a GPU that lost its fault service
-/// ([`r620_service_lost`]). One the program has unregistered does not count: only its removal is still retried.
+/// ([`r620_service_lost`]). One the program has unregistered does not count: only its removal is still retried, or its
+/// tree is kept because a channel's stop was not confirmed.
 ///
 /// # Safety
 /// The caller holds `nv_rs_uvm_lock`.
@@ -8731,7 +8732,7 @@ unsafe fn owner_lost_service(owner: usize, other_owner: usize) -> bool {
         t.active
             && t.closed_owner == 0
             && (t.owner == owner || (other_owner != 0 && t.owner == other_owner))
-            && !t.removal_pending()
+            && t.hold.takes_new_mappings()
             && r620_service_lost(t.gpu_id)
     })
 }
@@ -13287,24 +13288,30 @@ mod tests {
     }
 
     /// SD-92: a file with a GPU VA space on a GPU that lost its fault service gets `RC_ERROR` for every command except
-    /// teardown and for a mapping, and no GPU VA space is registered there. A file without one there goes on, and so
-    /// does one whose GPU VA space is only being removed. The refusal ends with the loss.
+    /// teardown and for a mapping, also when a channel's stop was not confirmed. A file without one there goes on, and
+    /// so does one that has unregistered it, whether its tree is being removed or kept. The refusal ends with the loss.
     #[test]
     fn a_lost_fault_service_lets_only_teardown_through() {
         const UNSET: u32 = 0xdead_beef;
         const TEARDOWN: [u32; 8] = [0x18, 0x1a, 0x1c, 0x1e, 0x22, 0x26, 0x42, 0x45];
         let _guard = RealFlushGuard;
-        let files = [alloc_uvm_file(), alloc_uvm_file(), alloc_uvm_file()];
-        for file in &files {
+        // the GPU and the state of each file's tree, and whether the file is refused
+        let cases = [
+            (3, TreeHold::Normal, true),
+            (3, TreeHold::Unstopped, true),
+            (4, TreeHold::Normal, false),
+            (3, TreeHold::PendingUnset, false),
+            (3, TreeHold::Kept, false),
+        ];
+        let files = cases.map(|(gpu_id, hold, _)| {
+            let file = alloc_uvm_file();
             assert_eq!(
-                file_ioctl(file, ioctl::UVM_INITIALIZE, [0; 0x10], 8, ptr::null_mut(), true),
+                file_ioctl(&file, ioctl::UVM_INITIALIZE, [0; 0x10], 8, ptr::null_mut(), true),
                 (0, 0)
             );
-        }
-        let [lost, other, leaving] = &files;
-        push_tree(lost.0 as usize, 3, TreeHold::Normal);
-        push_tree(other.0 as usize, 4, TreeHold::Normal);
-        push_tree(leaving.0 as usize, 3, TreeHold::PendingUnset);
+            push_tree(file.0 as usize, gpu_id, hold);
+            file
+        });
         let call = |file: &FreeUvmFile, route: &ioctl::Route| {
             let mut block = std::vec![0u8; route.size];
             nv_rs_core::le::idx::put_u32(&mut block, route.status, UNSET);
@@ -13327,26 +13334,24 @@ mod tests {
                 )
             }
         };
-        assert_eq!(files.each_ref().map(map), [-22; 3]);
+        assert_eq!(files.each_ref().map(map), [-22; 5]);
         LOST_GPU.with(|gpu| gpu.set(Some(3)));
         for route in &ioctl::ROUTES {
-            for file in [other, leaving] {
+            for (file, (gpu_id, hold, refused)) in files.iter().zip(cases) {
                 let (rc, answer) = call(file, route);
-                assert_eq!(rc, 0, "{}", route.name);
-                assert_ne!(answer, LOST_SERVICE_REFUSAL.0, "{}", route.name);
+                let case = std::format!("{} on GPU {gpu_id}, {hold:?}: {answer:#x}", route.name);
+                assert_eq!(rc, 0, "{case}");
+                assert!(!refused || answer != UNSET, "{case}");
+                assert_eq!(
+                    answer == LOST_SERVICE_REFUSAL.0,
+                    refused && !TEARDOWN.contains(&route.command),
+                    "{case}"
+                );
             }
-            let (rc, answer) = call(lost, route);
-            assert_eq!(rc, 0, "{}", route.name);
-            assert_ne!(answer, UNSET, "{}", route.name);
-            assert_eq!(
-                answer != LOST_SERVICE_REFUSAL.0,
-                TEARDOWN.contains(&route.command),
-                "{}: {answer:#x}",
-                route.name
-            );
         }
-        assert_eq!(files.each_ref().map(map), [-5, -22, -22]);
-        // a minor without a GPU stands for GPU 0 here
+        assert_eq!(files.each_ref().map(map), [-5, -5, -22, -22, -22]);
+        assert!(matches!(alloc_tree(0x1_0000_0002, 3), Err(LOST_SERVICE_REFUSAL)));
+        // a minor without a GPU stands for GPU 0 here; RM's refusal of the object comes first
         LOST_GPU.with(|gpu| gpu.set(Some(0)));
         let rm = RmUserObject {
             control_fd: 0,
@@ -13355,9 +13360,9 @@ mod tests {
             kernel_pin: false,
         };
         let created = KernelUvmBackend::default().create_gpu_va_space(31, &rm);
-        assert!(matches!(created, Ok(Err(LOST_SERVICE_REFUSAL))));
+        assert!(matches!(created, Ok(Err(st)) if st != LOST_SERVICE_REFUSAL));
         LOST_GPU.with(|gpu| gpu.set(None));
-        assert_eq!(map(lost), -22);
+        assert_eq!(files.each_ref().map(map), [-22; 5]);
     }
 
     /// SD-92: while a file's flush fails in both passes, the second one refuses every command with `TIMEOUT`

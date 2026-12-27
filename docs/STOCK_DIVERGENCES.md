@@ -1233,7 +1233,9 @@ Existing entries keep their original numbers.
   call broke the channel, instead of from an accepted request whose pages nobody moves. Only that GPU's users are
   refused, where stock refuses every process: the other GPUs' channels and fault services go on, and the GPU gets its
   own back at its next boot, where stock needs the module reloaded. Teardown goes on for that reason: a boot needs the
-  GPU's users gone. Only a GPU that serviced pageable faults counts (`uvm_r620_faults=3`); one without that service, or
+  GPU's users gone. A file that has unregistered its GPU VA space there is refused nothing, even while the page tree is
+  kept because a channel's stop was not confirmed. `NV_RS_UVM_EXPORT_DMABUF` is not refused here either: it needs no
+  fault service, and RM checks the caller's right to the memory. Only a GPU that serviced pageable faults counts (`uvm_r620_faults=3`); one without that service, or
   whose service ended with the GPU, refuses nothing.
 - **Why**: a failed invalidate here is a timeout of one GPU and is retried, so it need not end UVM for every program. As
   it is not final, the program must be able to clean up. The status is the one of an invalidate that timed out and not
