@@ -2265,6 +2265,8 @@ Existing entries keep their original numbers.
   running kernel is interrupted, not even one that spins until its program's CPU side writes a flag.
   A restore that fails restarts the GPU without its programs. While an open of the diagnostic node holds the GPU
   that is refused, so it is tried again every 5 s and the programs stay blocked until then.
+  A GPU whose context buffers have outgrown the kernel side's area, so that it borrows memory of the client heap
+  (SD-102), is torn down instead of saved.
   A GPU that does not get quiet before the freeze, or is busy again after it, is torn down instead of saved. The page list of GSP-RM's own video memory
   has to fit four RPC records (about 127 MiB); a GPU with more is torn down too.
 - **Stock's likely reason** (a guess): a sleep must never cost a program its state.
