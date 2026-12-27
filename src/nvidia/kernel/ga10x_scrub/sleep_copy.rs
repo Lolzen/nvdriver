@@ -181,7 +181,7 @@ const MORE_BYTES: u64 = 256 << 20;
 #[cfg(not(test))]
 pub(crate) fn reserve(gpu_id: u32) {
     let sizes = {
-        let _guard = crate::gsp_bringup::NodeLockGuard::acquire();
+        let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
         if reserved_for_other(gpu_id) {
             return;
         }
@@ -215,7 +215,7 @@ pub(crate) fn reserve(gpu_id: u32) {
     };
     // not under the lock, which the programs still need: the caller keeps the GPU bound
     if let (Ok(client), Ok(area)) = (SleepBuffer::new(pci, client), SleepBuffer::new(pci, area)) {
-        let _guard = crate::gsp_bringup::NodeLockGuard::acquire();
+        let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
         // SAFETY: the lock is held.
         unsafe {
             *RESERVED.0.get() =
@@ -229,7 +229,7 @@ pub(crate) fn reserve(gpu_id: u32) {
 /// Gives back what [`reserve`] allocated and no sleep used.
 #[cfg(not(test))]
 pub(crate) fn unreserve(gpu_id: u32) {
-    let _guard = crate::gsp_bringup::NodeLockGuard::acquire();
+    let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
     drop(take_reserved(gpu_id));
     if let Some(g) = crate::ga10x::get(gpu_id) {
         g.sleep_release_gsp();
