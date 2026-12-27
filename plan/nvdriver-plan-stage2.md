@@ -377,11 +377,11 @@ Auf der Karte gemessen sind 1a9a3a41 (alles) und bd9125cc (Tempo der HMM-Faults)
 | 5 | noch keiner | `pr/uvm-hmm-preferred-unmap` | f5229f12 | H4f-3c-1 |
 | 5 | noch keiner | `pr/uvm-hmm-accessed-map` | f81ed672 | H4f-3c-2 (enthält 3a bis 3c-1) |
 | 6 | noch keiner (nach #2978) | `review/uvm-service-lost` | c7db633e | #2978 LL2 (SD-92) und #2994 |
-| 8 | noch keiner | `review/gsp-sleep-gmc` | 74cc91b5 | GSP-RM 615 sichert sich auf GA10x und AD10x (Selbsttest) |
+| 8 | noch keiner, kann geöffnet werden | `pr/gsp-sleep-615` (neu auf master, 3f38ecdd); in `staging` als `review/gsp-sleep-gmc` | 74cc91b5 | GSP-RM 615 sichert sich auf GA10x und AD10x (Selbsttest) |
 | 9 | #3536 | `pr/nvkms-client-615` | 537e500a | Stage 2: 615- und 621-Clients, Display-Events für jedes Release |
 | 10 | noch keiner (nach #3536) | `pr/desktop-stage2-profiles` | a75fd5eb | Stage 2 in Installer und Reload für jedes Treiberprofil |
 | 11 | #3537 | `pr/drm-prime-after-removal` | 762af302 | #2020-10: PRIME-Export von Systemspeicher nach dem GPU-Removal |
-| 12 | noch keiner | `s3-ad10x` (nur in `staging`) | b7aa0f55 | S3 für AD10x mit 615 (`sleep_save_vram`): CUDA, HMM, Desktop; nur belegter Speicher; baut auf 8 auf |
+| 12 | noch keiner (nach 8) | `pr/s3-ad10x-615` (neu auf master, 5774c794), ohne den HMM-Teil; in `staging` als `s3-ad10x` | 4e6c6cc2 | S3 für AD10x mit 615 (`sleep_save_vram` 1 und 2), nur belegter Speicher |
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase; wird getrennt geholt), `general/plan` (dieser Plan) und
 `pr/rc-busy-head-divergence` (durch #3151 überholt). Alle anderen `pr/*`-Branches sind schon in master.
@@ -474,7 +474,7 @@ Damit ist an Stage 2 offline nichts mehr offen. Als Nächstes braucht es die Kar
 | 13 | `0x90e70113` (`BBX_GET_LAST_FLUSH_TIME`): nvidia_rs antwortet 0x55, Stock 615 auf AD102 0x56 | offen, erst REA |
 | 14 | HMM-Migration in größeren Blöcken. Stock 615 auf der 4090: Test 26 mit Migration 2,3 s, wir 3,7 s (je 1 s davon ist eine feste Pause im Test, also 1,3 s gegen 2,7 s). 16 MiB auf der CPU zurücklesen: Stock 17 ms, wir 71 ms mit 4097 Faults | offen, reines Tempo, Ergebnisse sind gleich. Wir verschieben je Fault eine 4-KiB-Seite (`migrate_vma` über eine Seite in `hmm_adapter.c`); Stock nimmt bei Faults über seine Prefetch-Heuristik Nachbarseiten im 2-MiB-Block mit (`uvm_perf_prefetch_get_hint_va_block`, nur anonymer Speicher) |
 | 15 | S3 nur mit Desktop: `sleep_save_vram=2` sichert die GPU, egal wer sie nutzt (`1`: nur mit CUDA-Programm) | umgesetzt in 5b518125, bestanden mit dem X-Server des Login-Bildschirms (`nvts3`): Xorg und `glxgears` laufen weiter (143 FPS), Monitore unverändert. **Offen: `nvd22`** in der angemeldeten Sitzung |
-| 16 | S3 mit HMM (`uvm_r620_faults`) | umgesetzt in b7aa0f55, bestanden (`nvts3`): alle 32768 Seiten blieben im Videospeicher, neue Faults nach dem Aufwachen gehen. Wie `uvm_suspend`/`uvm_resume`: Kanäle anhalten, Fault-Puffer leeren, Dienst anhalten; danach GET/PUT neu lesen und weiter. Der Puffer bleibt angemeldet, GSP-RM schaltet ihn selbst ab und an (`kgmmuStateUnload_IMPL`, `kgmmuStateLoad_IMPL`). Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
+| 16 | S3 mit HMM (`uvm_r620_faults`) | umgesetzt in b7aa0f55, bestanden (`nvts3`): alle 32768 Seiten blieben im Videospeicher, neue Faults nach dem Aufwachen gehen. Wie `uvm_suspend`/`uvm_resume`: Kanäle anhalten, Fault-Puffer leeren, Dienst anhalten; danach GET/PUT neu lesen und weiter. Der Puffer bleibt angemeldet, GSP-RM schaltet ihn selbst ab und an (`kgmmuStateUnload_IMPL`, `kgmmuStateLoad_IMPL`). Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme. Eigener PR erst nach #2975 (braucht `r620_hmm_gpu_skipped`) und Punkt 12: der HMM-Teil von b7aa0f55 |
 | 17 | Beim Schlaf nur belegten Videospeicher sichern (Stock: `memmgrSavePowerMgmtState_KERNEL`) | umgesetzt in b7aa0f55, bestanden (`nvts3`), neuer Speicher ist nach dem Aufwachen genullt. Freie Lücken ab 2 MiB bleiben weg und werden nach dem Aufwachen neu genullt. Nötig ist freier RAM in Höhe des belegten Speichers plus einige hundert MiB |
 
 Zu 6, Ergebnis des Vergleichs (580.178.04, 615.71.09, 620.70.06):
