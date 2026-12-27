@@ -381,7 +381,7 @@ Auf der Karte gemessen sind 1a9a3a41 (alles) und bd9125cc (Tempo der HMM-Faults)
 | 9 | #3536 | `pr/nvkms-client-615` | 537e500a | Stage 2: 615- und 621-Clients, Display-Events für jedes Release |
 | 10 | noch keiner (nach #3536) | `pr/desktop-stage2-profiles` | a75fd5eb | Stage 2 in Installer und Reload für jedes Treiberprofil |
 | 11 | #3537 | `pr/drm-prime-after-removal` | 762af302 | #2020-10: PRIME-Export von Systemspeicher nach dem GPU-Removal |
-| 12 | noch keiner (nach #3594) | `pr/s3-ad10x-615` (neu auf master, 5774c794), ohne den HMM-Teil; in `staging` als `s3-ad10x` | 4e6c6cc2 | S3 für AD10x mit 615 (`sleep_save_vram` 1 und 2), nur belegter Speicher |
+| 12 | noch keiner (nach #3594) | `pr/s3-ad10x-615` (neu auf master, 44d39811), ohne den HMM-Teil; in `staging` als `s3-ad10x` | 4e6c6cc2 | S3 für AD10x mit 615 (`sleep_save_vram` 1 und 2), nur belegter Speicher |
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase; wird getrennt geholt), `general/plan` (dieser Plan) und
 `pr/rc-busy-head-divergence` (durch #3151 überholt). Alle anderen `pr/*`-Branches sind schon in master.
