@@ -1372,21 +1372,10 @@ pub fn zero_client_heap<A: RmAlloc>(
     }
     let mut from = heap.base;
     let queued = loop {
-        let gap = match memory.free_video_gap(gpu, heap, from) {
-            Ok(Some(gap)) => gap,
+        let run = match next_free_run(memory, gpu, heap, from) {
+            Ok(Some(run)) => run,
             Ok(None) => break true,
             Err(_) => break false,
-        };
-        // A frame a dynamic BAR1 translation still reaches is left for its own release.
-        let run = match memory.clip_pinned(gpu, gap) {
-            Some(run) => run,
-            None => match gap.last.checked_add(1) {
-                Some(next) if gap.last < heap.last => {
-                    from = next;
-                    continue;
-                }
-                _ => break true,
-            },
         };
         let len = run.last - run.base + 1;
         if !submit(run.base, len, &mut |base, len, seq| {
@@ -1404,6 +1393,72 @@ pub fn zero_client_heap<A: RmAlloc>(
     }
     memory.disarm_scrub(gpu);
     false
+}
+
+/// The first free run of `heap` at or above `from`. A frame a dynamic BAR1 translation still reaches is not free: it is
+/// left for its own release.
+fn next_free_run<A: RmAlloc>(
+    memory: &mut memory::Table<A>,
+    gpu: u32,
+    heap: memory::VideoRegion,
+    mut from: u64,
+) -> Result<Option<memory::Extent>, NvStatus> {
+    while let Some(gap) = memory.free_video_gap(gpu, heap, from)? {
+        if let Some(run) = memory.clip_pinned(gpu, gap) {
+            return Ok(Some(run));
+        }
+        match gap.last.checked_add(1) {
+            Some(next) if gap.last < heap.last => from = next,
+            _ => break,
+        }
+    }
+    Ok(None)
+}
+
+/// A free run shorter than this counts as used in [`used_video_runs`], so that small holes do not make a long list.
+pub const SHORT_FREE_RUN: u64 = 2 << 20;
+
+/// Passes every used run of `gpu`'s client heap to `visit`, in address order, as a system sleep has to save them
+/// (`memmgrSavePowerMgmtState_KERNEL` saves allocated memory only, too). What lies between them is free. False when
+/// `visit` returned false or the used memory is not known.
+#[inline(never)]
+pub fn used_video_runs<A: RmAlloc>(
+    memory: &mut memory::Table<A>,
+    gpu: u32,
+    heap: memory::VideoRegion,
+    visit: &mut dyn FnMut(memory::Extent) -> bool,
+) -> bool {
+    let (mut used, mut from) = (heap.base, heap.base);
+    loop {
+        let free = match next_free_run(memory, gpu, heap, from) {
+            Ok(Some(free)) => free,
+            Ok(None) => break,
+            Err(_) => return false,
+        };
+        let next = free.last.checked_add(1).filter(|_| free.last < heap.last);
+        if free.last - free.base >= SHORT_FREE_RUN - 1 {
+            if free.base > used
+                && !visit(memory::Extent {
+                    base: used,
+                    last: free.base - 1,
+                })
+            {
+                return false;
+            }
+            match next {
+                Some(next) => used = next,
+                None => return true,
+            }
+        }
+        match next {
+            Some(next) => from = next,
+            None => break,
+        }
+    }
+    visit(memory::Extent {
+        base: used,
+        last: heap.last,
+    })
 }
 
 /// What [`settle_scrub_fault`] did with a stopped scrubber.

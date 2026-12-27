@@ -1773,3 +1773,101 @@ fn vas_retire_pending_keeps_scrub_unclosed_until_rearm_succeeds() {
     assert!(!table.scrub_closed(7));
     assert!(table.scrub_armed(7));
 }
+
+/// 8 MiB of client heap.
+const SLEEP_HEAP: VideoRegion = VideoRegion {
+    base: 0x10_0000,
+    last: 0x8f_ffff,
+};
+
+/// Its used runs, as a system sleep saves them.
+fn used_runs(table: &mut memory::Table) -> Vec<(u64, u64)> {
+    let mut runs = Vec::new();
+    assert!(channel::used_video_runs(table, 7, SLEEP_HEAP, &mut |run| {
+        runs.push((run.base, run.last));
+        true
+    }));
+    runs
+}
+
+/// A sleep saves what is in use: allocated memory, also of another process, and freed frames that a BAR1 translation
+/// still reaches. Holes under 2 MiB go with their neighbours, and memory that is being scrubbed is free.
+#[test]
+fn a_sleep_saves_the_used_runs_only() {
+    let mut table = memory::Table::new();
+    assert!(table.arm_scrub(7));
+    assert!(used_runs(&mut table).is_empty());
+    let used = |table: &mut memory::Table, handle, gpu, offset, bytes| {
+        let backing = memory::Backing::Video {
+            offset,
+            bytes,
+            page: PAGE_64K,
+            pte_kind: 0,
+            scatter_id: 0,
+        };
+        table
+            .insert(memory::Object {
+                client: handle,
+                handle,
+                gpu,
+                size: bytes,
+                backing,
+                p2p: 0,
+                device_read_only: false,
+                duped: false,
+            })
+            .unwrap();
+    };
+    // 3 MiB free, two frames 1 MiB apart, 3.75 MiB free
+    used(&mut table, 1, 7, 0x40_0000, PAGE_64K);
+    used(&mut table, 2, 7, 0x51_0000, PAGE_64K);
+    // another GPU's
+    used(&mut table, 3, 8, 0x20_0000, PAGE_64K);
+    assert_eq!(used_runs(&mut table), [(0x40_0000, 0x51_ffff)]);
+    // a pinned frame is saved, a frame that is being zeroed is not
+    assert!(table.mark_pinned(7, 0x80_0000, PAGE_64K));
+    assert!(table.mark_scrubbing(7, 0x10_0000, PAGE_64K, 1));
+    assert_eq!(
+        used_runs(&mut table),
+        [(0x40_0000, 0x51_ffff), (0x80_0000, 0x8f_ffff)],
+        "the hole up to the end is under 2 MiB"
+    );
+    // at the start of the heap
+    used(&mut table, 4, 7, 0x10_0000, PAGE_64K);
+    assert_eq!(used_runs(&mut table)[0], (0x10_0000, 0x10_ffff));
+    // all of it
+    let mut full = memory::Table::new();
+    used(&mut full, 1, 7, 0x10_0000, 0x80_0000);
+    assert_eq!(used_runs(&mut full), [(0x10_0000, 0x8f_ffff)]);
+    let mut calls = 0;
+    assert!(!channel::used_video_runs(
+        &mut table,
+        7,
+        SLEEP_HEAP,
+        &mut |_| {
+            calls += 1;
+            false
+        }
+    ));
+    assert_eq!(calls, 1, "a run that is not taken ends the list");
+}
+
+/// After a sleep that restored only the used memory the free frames are zeroed again: none is granted Clean before the
+/// scrub that a sleep queues has reached it.
+#[test]
+fn a_sleep_zeroes_the_free_heap_again() {
+    let mut table = memory::Table::new();
+    let mut engine = Scripted::live();
+    assert!(rev10_boot(&mut table, &mut engine));
+    let g = grant(&mut table, &mut engine).unwrap();
+    assert_clean_at(g, 0);
+    let before = engine.submitted.len();
+    table.forget_heap_zeroed(7);
+    assert!(heap_zero(&mut table, &mut engine));
+    assert_eq!(engine.submitted.len(), before + 1);
+    let last = engine.submitted[before].2;
+    let waits = engine.waits.len();
+    let g = grant(&mut table, &mut engine).unwrap();
+    assert_clean_at(g, 0);
+    assert_eq!(engine.waits[waits..], [last]);
+}

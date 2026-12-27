@@ -2321,22 +2321,27 @@ Existing entries keep their original numbers.
   `src/nvidia/kernel/gsp_route.rs` (`pause_perf_boosts`, `resume_perf_boosts`).
 - **Status**: Open.
 
-### SD-190: `sleep_save_vram` saves all video memory during a suspend, with `1` only for a GPU that a CUDA program uses
+### SD-190: `sleep_save_vram` saves a GPU during a suspend only when it is set, with `1` only if a CUDA program uses it
 
 - **Stock**: 580.178.04 always keeps the programs' objects in a suspend. What of their video memory is saved follows
   `NVreg_PreserveVideoMemoryAllocations` (`kernel-open/nvidia/nv-reg.h`); only allocated memory is copied
   (`memmgrSavePowerMgmtState_KERNEL` in `mem_mgr_pwr_mgmt.c`). `nv_preempt_user_channels` in `kernel-open/nvidia/nv.c`
   revokes the programs' mappings and stops their channels at once, without a wait for running kernels.
 - **nvdriver**: by default a sleep ends the programs (SD-48). With `sleep_save_vram=1` (GB20x with the 580 GSP-RM, AD10x
-  with the 615 one) the programs are paused, all video memory is copied to system memory, allocated or not, and GSP-RM
-  saves itself. If any step fails the GPU is torn down as before. A hibernation does the same, so its image has the
-  saved memory in it: it needs that much more swap space and time. One GPU at a time is saved, the first that
-  gets the memory for it before the programs are frozen.
+  with the 615 one) the programs are paused, their video memory and all of the kernel side's area are copied to system
+  memory, and GSP-RM saves itself. Free runs of 2 MiB or more are left out, as stock leaves out all free memory. The
+  driver hands free memory out as zeroed, so it queues the zero of the free heap again after the sleep. The system
+  memory is reserved before the programs are frozen, with room for 256 MiB that they allocate until then; when they
+  allocate more, the save fails. If any step fails the GPU is torn down as before. A hibernation does the same, so its
+  image has the saved memory in it: it needs that much more swap space and time. One GPU at a time is saved, the first
+  that gets the memory for it before the programs are frozen.
   With `1`, a GPU without a CUDA program is torn down as before, also when a graphics program uses it; with `2` it is
   saved whatever uses it (not run on hardware yet). With either, a GPU is torn down while
   video memory is exported to another device as a dma-buf (RM exports; not the PRIME path of the DRM driver). A GPU
-  with the replayable fault service (`uvm_r620_faults`) is not saved either: unless `s2idle_keep_gpu` keeps it powered, it
-  is torn down. On resume or restore the driver opens the entry gate (SD-39) before user tasks run again.
+  with the replayable fault service (`uvm_r620_faults`) is saved too (not run on hardware yet): the buffer is flushed
+  and the service pauses, as in `uvm_suspend`. When the kernel takes a page back from the GPU during the sleep, after
+  the programs are frozen, and the page's table is in video memory, the restored table would still map it: the restore
+  fails then. On resume or restore the driver opens the entry gate (SD-39) before user tasks run again.
   If hibernation stops after the snapshot, the saved GPU stays off until the post-hibernation notifier runs.
   User tasks can already be running then, so calls to other GPUs can wait at the same gate while the notifier
   tries to power on the saved GPU. After two failed attempts the driver gives up the programs' state and opens
@@ -2348,10 +2353,9 @@ Existing entries keep their original numbers.
   that is refused, so it is tried again every 5 s and the programs stay blocked until then.
   A GPU that does not get quiet before the freeze, or is busy again after it, is torn down instead of saved. The page list of GSP-RM's own video memory
   has to fit four RPC records (about 127 MiB); a GPU with more is torn down too.
-- **Stock's likely reason** (a guess): it tracks every allocation, so it can copy less, and it has to serve systems with
-  less free memory than video memory.
+- **Stock's likely reason** (a guess): a sleep must never cost a program its state.
 - **Why**: a program with a GPU VA space in UVM is what cannot start over by itself. A desktop session cannot either,
-  but the save needs as much free system memory as the GPU has video memory, so it is a value of its own.
+  but its save is less tested, so it is a value of its own.
 - **Suspect it when**: a suspend fails or takes long with little free system memory, or a program computes wrong results
   after a sleep. A kernel of about 5 ms that the pause does interrupt never ends, with stock 580.196.07 neither.
 - **Code**: `kernel-open/nvidia/pci_driver.c` (`nv_rs_pm_saved`), `src/nvidia/kernel/ga10x_scrub/sleep_copy.rs`.
