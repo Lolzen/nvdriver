@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 27.12.2026, master 26eb1ace"
+subtitle: "Stand 27.12.2026, master 37a310e8"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -24,7 +24,7 @@ timeline
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 27.12.** Vier PRs sind offen: #2975, #2978, #3150, #3151 (Abschnitt 2.2). Das Follow-up zu #2975 und
+> **Stand 27.12.** Sieben PRs sind offen: #2975, #2978, #3150, #3151, #3536, #3537, #3538 (Abschnitt 2.2). Das Follow-up zu #2975 und
 > H4f-3 (3a bis 3c-2) sind fertig, aber noch ohne PR. Weil die Merges upstream dauern, geht die Arbeit auf dem Branch
 > **`staging`** weiter: aktueller master plus alles Fertige, samt gelöster Konflikte (**Abschnitt 9**). Der nächste
 > Hardware-Schritt bleibt **M4** auf der RTX 4090: die master-Form lief dort noch nie
@@ -39,7 +39,7 @@ flowchart TD
     subgraph P2a["Phase 2a · Stage-1-PRs (fertig bis auf Follow-ups)"]
         direction LR
         DONE["Warteschlange, Serie A, RC-Folgen,<br/>rm-share, Reload-Paar, Installer,<br/>#3047 GPU-Ende ✓"]
-        OPEN["#2975 2c · #2978 H4f-2<br/>#3150 Take · #3151 RC-Notifier"]
+        OPEN["#2975 2c · #2978 H4f-2<br/>#3150 Take · #3151 RC-Notifier<br/>#3536 · #3537 · #3538"]
         FU["offene Follow-ups<br/>(Abschnitt 2.3)"]
         DONE ~~~ OPEN ~~~ FU
     end
@@ -81,9 +81,12 @@ flowchart TD
 | PR | Inhalt | Stand |
 |---|---|---|
 | #2975 | #2071-2c: Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock`, aus HMMs Deferred-Tabelle unter eigenem Leaf-Mutex (`Lock::HmmDeferred`); Schreib-Cancel nur für Writes/Atomics (SD-175) | Head 18fb3844, Gate grün. CodeRabbit APPROVED (6519231361), keine offenen Threads. Offen: Änderungswunsch von JoshyDo (6514536578) |
-| #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | CodeRabbit APPROVED (6519382313) auf 43253c22, keine offenen Threads. Die Befunde aus dem Cross-Family-Review vom 27.12. sind behoben und beantwortet; dieses Review und das von JoshyDo stehen formal noch auf „Changes requested“ |
+| #2978 | H4f-2: GPU-Ziel von `UVM_MIGRATE` direkt migriert und gemappt (SD-172 Punkt 1) | Head 78f041fd, Gate grün. Der letzte Befund (6519434761, zwei Lesezugriffe auf den Service-Zustand) ist behoben und beantwortet; CodeRabbit hatte den Stand davor approved. Offen: neue Prüfung durch CodeRabbit und randomchaos7800-hub, Änderungswunsch von JoshyDo |
 | #3150 | `pr/uvm-fault-take-owed`: #2714 BB2–BB4, beim Take durch Stock bleibt nichts geschuldet | CodeRabbit APPROVED (6518022870). Hardware-Hold von JoshyDo (Beleg E14) |
 | #3151 | `pr/rc-notifier-wait`: SD-32 geschlossen, RC-Notifier und Kernel-Zugriffe auf Client-Speicher warten ein überlappendes DMA-Unmap ab | CodeRabbit APPROVED (6516621013). Hardware-Hold von JoshyDo |
+| #3536 | `pr/nvkms-client-615`: Stage 2, nvkms für 615- und 621-Clients, Display-Events für jedes Release | Head d6bd1d37, Gate grün. CodeRabbits Befunde (6519448652: FLIP prüft jeden Head, Events wie Stock, SD-3536) sind behoben, neue Prüfung steht aus |
+| #3537 | `pr/drm-prime-after-removal`: #2020-10, PRIME-Export von Systemspeicher nach dem GPU-Removal | Head 08a63f02, Gate grün. CodeRabbits Befunde (6519443680: gemeinsames Kernel-Mapping, Test) sind behoben, neue Prüfung steht aus |
+| #3538 | `pr/tsg-internal-flags-615`: `internalFlags` der Kanalgruppe auch unter 615 löschen | Head 00e46ac7, Gate grün. CodeRabbit APPROVED (6519442731), keine Befunde |
 | (PR nach #2975) | `pr/uvm-hmm-deferred-fairness`: Follow-up mit den Punkten aus 2.3 | fertig, mit den Fixes aus #2975 gemergt, Gate grün (b103a583); dazu 062ea506, nur Doku (Hinweis aus CodeRabbits Review 6519230908 zu #2975) |
 | (PR nach #2978) | `pr/uvm-hmm-policy`: H4f-3a, Policy-Ioctls auf pageable Speicher (Abschnitt 3) | fertig, Gate grün (bf28a2db) |
 | (PR danach) | `pr/uvm-hmm-residency`: H4f-3b, Residenz eines GPU-Faults nach der Policy | baut auf 3a auf, Gate grün (c4c9f4dc) |
@@ -105,7 +108,7 @@ Offen:
 
 | Quelle | Punkt | Vorgehen |
 |---|---|---|
-| #2020-10 | PRIME-Export bei nativem DRM: Systemspeicher eines entfernten GPUs über die Host-Seiten bedienen | gebaut: `pr/drm-prime-after-removal` (Abschnitt 9) |
+| #2020-10 | PRIME-Export bei nativem DRM: Systemspeicher eines entfernten GPUs über die Host-Seiten bedienen | im Review: #3537 |
 | #2140 | Native (V100-)Retain ohne VA-Space-Prüfung (`rmapi_node::lookup_channel`), Retain ohne Instanz-Eintrag, Link-Reihenfolge | zurückgestellt: ohne Hardware nicht belegbar |
 
 Seit dem letzten Stand erledigt (auf `staging`, Abschnitt 9.4): #2975 RR4 bis RR6, #2978 LL2 und #2994. #2020-2 entfällt:
@@ -344,11 +347,11 @@ Stock 621.73.03 installieren, Ada-Trial `GSP_RM=621.73.03`, nvsuite für Stage 1
 ## 9. Branch `staging`: Arbeitsstand, solange die PRs offen sind
 
 `staging` (auf `origin`, Fork Lolzen/nvdriver) ist der aktuelle upstream-master plus alles, was fertig ist. Dort geht
-die Arbeit weiter, bis #2975, #2978, #3150 und #3151 gemergt sind. Der Branch ist selbst kein PR.
+die Arbeit weiter, bis die offenen PRs (Abschnitt 2.2) gemergt sind. Der Branch ist selbst kein PR.
 
 ### 9.1 Inhalt
 
-Basis: upstream/master 26eb1ace (27.12.2026). `staging` steht auf af40f0a1; Build-Gate, Kernel-Unit-Tests und QEMU-Gäste
+Basis: upstream/master 37a310e8 (27.12.2026). `staging` steht auf 5cfcbcab; Build-Gate, Kernel-Unit-Tests und QEMU-Gäste
 waren dafür grün. Alle Branches unten liegen auf `origin`.
 
 | Reihenfolge | PR | Branch | Stand in `staging` | Inhalt |
@@ -357,17 +360,17 @@ waren dafür grün. Alle Branches unten liegen auf `origin`.
 | 1 | noch keiner (nach #2975) | `pr/uvm-hmm-deferred-fairness` | 062ea506 | Follow-up zu #2975 und #3047 |
 | 2 | #3150 | `pr/uvm-fault-take-owed` | fca099b2 | Take durch Stock, nichts geschuldet |
 | 3 | #3151 | `pr/rc-notifier-wait` | 985be474 | RC-Notifier wartet DMA-Unmap ab (SD-32) |
-| 4 | #2978 | `pr/uvm-hmm-migrate-gpu` | 43253c22 | H4f-2 |
+| 4 | #2978 | `pr/uvm-hmm-migrate-gpu` | 78f041fd | H4f-2 |
 | 5 | noch keiner (nach #2978) | `pr/uvm-hmm-policy` | bf28a2db | H4f-3a |
 | 5 | noch keiner | `pr/uvm-hmm-residency` | c4c9f4dc | H4f-3b |
 | 5 | noch keiner | `pr/uvm-hmm-preferred-unmap` | f5229f12 | H4f-3c-1 |
 | 5 | noch keiner | `pr/uvm-hmm-accessed-map` | f81ed672 | H4f-3c-2 (enthält 3a bis 3c-1) |
 | 6 | noch keiner (nach #2978) | `review/uvm-service-lost` | c7db633e | #2978 LL2 (SD-92) und #2994 |
-| 7 | noch keiner (eigener PR auf master möglich) | `pr/tsg-internal-flags-615` | 00e46ac7 | `internalFlags` der Kanalgruppe auch unter 615 löschen |
+| 7 | #3538 | `pr/tsg-internal-flags-615` | 00e46ac7 | `internalFlags` der Kanalgruppe auch unter 615 löschen |
 | 8 | noch keiner | `review/gsp-sleep-gmc` | 74cc91b5 | GSP-RM 615 sichert sich auf GA10x und AD10x (Selbsttest) |
-| 9 | noch keiner (eigener PR auf master möglich) | `pr/nvkms-client-615` | 884f1b04 | Stage 2: 615- und 621-Clients, Display-Events für jedes Release |
-| 10 | noch keiner (nach `nvkms-client-615`) | `pr/desktop-stage2-profiles` | a75fd5eb | Stage 2 in Installer und Reload für jedes Treiberprofil |
-| 11 | noch keiner (eigener PR auf master möglich) | `pr/drm-prime-after-removal` | 93391586 | #2020-10: PRIME-Export von Systemspeicher nach dem GPU-Removal |
+| 9 | #3536 | `pr/nvkms-client-615` | d6bd1d37 | Stage 2: 615- und 621-Clients, Display-Events für jedes Release |
+| 10 | noch keiner (nach #3536) | `pr/desktop-stage2-profiles` | a75fd5eb | Stage 2 in Installer und Reload für jedes Treiberprofil |
+| 11 | #3537 | `pr/drm-prime-after-removal` | 08a63f02 | #2020-10: PRIME-Export von Systemspeicher nach dem GPU-Removal |
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase; wird getrennt geholt), `general/plan` (dieser Plan) und
 `pr/rc-busy-head-divergence` (durch #3151 überholt). Alle anderen `pr/*`-Branches sind schon in master.
@@ -381,7 +384,7 @@ Dieselben Konflikte kommen beim Merge der PRs in master wieder; `staging` ist da
 | alle | `src/nvidia/Makefile`, `-u nv_rs_*`-Liste | Liste der Zielseite plus die neuen Namen des Branches |
 | #2978 auf #2975 | Block anlegen (`uvm_node.c`) | Fault-Worker und Ablehnung nehmen `nv_rs_uvm_hmm_block_mutex` nur per Trylock; belegt heißt: nächster Durchgang |
 | #2978 auf #2975 | `nv_rs_uvm_hmm_resolved` (`uvm_node.rs`) | `vma_ok` aus #2975 und `write_hmm_pte` aus #2978 zusammen |
-| H4f-3 auf #2978 | Zielbaum (`hmm_migrate_tree`, `nv_rs_uvm_hmm_policy_target`) | `UVM_MIGRATE` nimmt auch eine GPU mit zurückgezogenem Fault-Service als Ziel, egal in welchem Zustand ihr Baum ist (der Aufruf scheitert dann); ein Accessed-By-Mapping nicht. Gemeinsame Regel: `SysmemPageTree::takes_hmm_maps` |
+| H4f-3 auf #2978 | Zielbaum (`hmm_migrate_tree`, `nv_rs_uvm_hmm_policy_target`) | `UVM_MIGRATE` nimmt auch eine GPU mit zurückgezogenem Fault-Service als Ziel, egal in welchem Zustand ihr Baum ist (der Aufruf scheitert dann); ein Accessed-By-Mapping nicht. Der Service-Zustand wird je Entscheidung einmal gelesen (`PageableService`), `SysmemPageTree::takes_hmm_maps` sagt nur etwas über den Baum |
 | H4f-3 auf #2978 | `UVM_MIGRATE` in `va_space.rs` | Die Prüfungen bleiben einzeln, damit der Status bei zurückgezogenem Service stimmt; die Policy-Ioctls nehmen `pageable_span` |
 | H4f-3 auf #2978 | `nv_rs_uvm_hmm_migrate_api` | Accessed-By-Mappings nach einer Migration zur CPU, hinter #2978s Fehlerbehandlung |
 | H4f-3 auf #3047 | Retire-Funktionen | CPU-Invalidation über `retire_unmap`/`retire_release`, Policy-Unmap über `retire_mask` |
@@ -423,7 +426,7 @@ Zu 5: MemoryMapper (`cl00fe.h`, `ctrl00fe.h`, `mem_mapper.c`) und Display-Instme
 verhalten sich in 580 und 615 gleich. Die GPU-Nice-Kommandos (`ctrla06c.h`) sind identisch; `PREEMPT` geht in 615 nicht
 mehr über das Routing-Flag, sondern über einen eigenen Handler, der dasselbe Kommando an GSP-RM schickt. Dabei fiel auf:
 `NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS` hat in 615 28 Byte mit `internalFlags` an +24. nvdriver löschte das Feld nur
-in der 32-Byte-Form von 620, ein 615-Client konnte GSP-RM also eine Gruppen-ID vorgeben. Fix: 00e46ac7.
+in der 32-Byte-Form von 620, ein 615-Client konnte GSP-RM also eine Gruppen-ID vorgeben. Fix: 00e46ac7 (#3538).
 
 Vor dem PR für H4f-3: Der REA-Abschnitt 15 in `reports/hmm-rea/README.md` muss aus den Branches heraus. AGENTS.md §3
 verbietet Handänderungen unter `reports/`, und das Review zu #2978 hat genau das beanstandet.
@@ -462,7 +465,7 @@ Zu 6, Ergebnis des Vergleichs (580.178.04, 615.71.09, 620.70.06):
 Zu 7: Der Client wird jetzt nach Release geführt (580, 615, 620, 621). Größen und Offsets stammen aus den kompilierten
 Headern jedes Releases; 620.73.04, 620.85.02 und 621.73.03 sind gleich. Dazu kommen Events, `SET_MODE` und `FLIP`, die
 auch 620-Clients bisher fehlten. 3DVISION bleibt abgelehnt. Nicht umgesetzt: `dpyOutputColor` in `VALIDATE_MODE(_INDEX)`
-wird ignoriert, Stock prüft den Modus dagegen.
+wird ignoriert, Stock prüft den Modus dagegen (SD-3536).
 
 Zu 8: Die Ioctls 0x19 bis 0x1e sind in 615 neu, davon bedient Stock nvidia-drm nur 0x1d und 0x1e; beide gibt es bei uns
 schon. Stock 615 legt zusätzliche DRM-Properties an, `nvidia_rs_drm` legt auch für 580 keine `NV_*`-Properties an.
