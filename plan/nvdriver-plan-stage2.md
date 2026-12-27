@@ -361,7 +361,7 @@ die Arbeit weiter, bis die offenen PRs (Abschnitt 2.2) gemergt sind. Der Branch 
 
 ### 9.1 Inhalt
 
-Basis: upstream/master 4b7278a5 (27.12.2026). `staging` steht auf 85cd6c42 (debd941e plus Doku), alle drei Gates grün.
+Basis: upstream/master 4b7278a5 (27.12.2026). `staging` steht auf 54f94b51 (debd941e plus Doku), alle drei Gates grün.
 Auf der Karte gemessen sind 1a9a3a41 (alles) und bd9125cc (Tempo der HMM-Faults). Alle Branches unten liegen auf `origin`. Direkt auf `staging` liegt 0405482e:
 `reload_stage1.sh` nimmt `uvm_r620_faults=3` und `uvm_hmm_migration` an (gehört später zum HMM-Follow-up).
 
