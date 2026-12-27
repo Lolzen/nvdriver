@@ -589,6 +589,8 @@ struct SysmemPageTree {
     /// managed range), or PTEs were removed from it for a range that stays held: the drain
     /// flushes the trees that owe one, not every tree ([`Self::owes_tlb_flush`]).
     tlb_flush_needed: bool,
+    /// Fault poll passes until [`Self::recover_for_take`] tries again.
+    take_recovery_wait: u16,
 }
 
 impl SysmemPageTree {
@@ -633,6 +635,7 @@ impl SysmemPageTree {
             flush_failure_known: false,
             managed_unmap_skipped: false,
             tlb_flush_needed: false,
+            take_recovery_wait: 0,
         }
     }
 
@@ -1153,6 +1156,7 @@ impl SysmemPageTree {
         self.pdb_detached = false;
         self.quarantine_unset_pending = false;
         self.clear_refused = false;
+        self.take_recovery_wait = 0;
         if !dev.is_null() {
             // SAFETY: the reference `init` took, given back once: the pointer is cleared next.
             unsafe { nv_rs_uvm_dev_put(dev) };
@@ -3317,6 +3321,20 @@ impl SysmemPageTree {
         self.flush_tlb_checked()
     }
 
+    /// A pass of [`map_managed_for_take`]'s retry tries [`Self::ensure_tlb_clean`] when it is due. False when that
+    /// failed.
+    fn recover_for_take(&mut self) -> bool {
+        if self.take_recovery_wait > 0 {
+            self.take_recovery_wait -= 1;
+            return true;
+        }
+        let recovered = self.ensure_tlb_clean().is_ok();
+        if !recovered {
+            self.take_recovery_wait = TAKE_RECOVERY_PASSES;
+        }
+        recovered
+    }
+
     fn ensure_ready(&mut self) -> Result<(), NvStatus> {
         self.ensure_tlb_clean()?;
         if self.refuses_maps() {
@@ -3656,6 +3674,10 @@ static mut PENDING_TREE_RETRY_CURSOR: usize = 0;
 /// Pages per `nv_rs_uvm_alloc_insert_pages` call (`NV_RS_UVM_INSERT_BATCH` in uvm_node.c).
 const MANAGED_INSERT_BATCH: usize = 64;
 const PENDING_TREE_RETRY_BATCH: usize = 8;
+/// Fault poll passes ([`map_managed_for_take`]) between two tries to recover a tree that failed one: a GPU that does
+/// not complete an invalidate costs a whole wait under the RM API node lock each time. At a pass per tick, 1 s at
+/// 250 Hz.
+const TAKE_RECOVERY_PASSES: u16 = 250;
 
 /// Owner of a kept page tree or semaphore pool once its file is gone (`nv_rs_uvm_file_release`): no file has this
 /// address, so nothing a later file does finds or reuses them.
@@ -3752,14 +3774,26 @@ pub(crate) enum TakeBackfill {
 /// quarantined tree and the pages a deferred unmap still owes are left out, as the fault service leaves them, and the
 /// answer is [`TakeBackfill::Partial`]: stock refuses a GPU whose take fails for good
 /// (`uvm_gpu_replayable_faults.c:188-193` of 580.178.04), so the take goes ahead and the fault poll worker calls again
-/// with `retry`, which maps nothing until nothing is left out any more. [`TakeBackfill::Failed`] refuses the take; the
-/// pages mapped stay mapped (the range's free unmaps every tree). Caller holds the RM API node lock and
-/// `nv_rs_uvm_lock`.
+/// with `retry`, which maps nothing until nothing is left out any more. A retry also makes up what a quarantined tree
+/// owes, as a request of its VA space would: a program that only runs kernels makes none. [`TakeBackfill::Failed`]
+/// refuses the take; the pages mapped stay mapped (the range's free unmaps every tree). Caller holds the RM API node
+/// lock and `nv_rs_uvm_lock`.
 pub(crate) fn map_managed_for_take(gpu_id: u32, retry: bool) -> TakeBackfill {
     // SAFETY: caller holds `nv_rs_uvm_lock`, which serializes both tables; `PAGE_TREES` and `MANAGED_RANGES` are
     // disjoint.
     let trees = unsafe { &mut *ptr::addr_of_mut!(PAGE_TREES) };
     let table = unsafe { &*ptr::addr_of!(MANAGED_RANGES) };
+    if retry {
+        // the first that fails ends the round: the GPU's other invalidates would each wait as long
+        let _ = trees
+            .iter_mut()
+            .filter(|tree| {
+                tree.gpu_id == gpu_id
+                    && tree.rollback_pending()
+                    && table.iter().any(|range| range.active && takes_owner_mappings(tree, range.owner))
+            })
+            .all(SysmemPageTree::recover_for_take);
+    }
     let left_out = trees.iter().enumerate().any(|(tree_idx, tree)| {
         tree.gpu_id == gpu_id
             && table.iter().any(|range| {
@@ -17296,7 +17330,8 @@ mod tests {
     /// A managed range mapped while nvidia_rs services the GPU's replayable faults is left to that service; before
     /// stock nvidia-uvm.ko takes the interrupt, every page of it is mapped into that GPU's trees of the owner, and
     /// only those (#2714 BB2). A quarantined tree is left out and mapped by a retry once it can be, and a retry maps
-    /// nothing while it cannot. Its unmap removes them again.
+    /// nothing while it cannot. The retry itself makes up the invalidate that the tree owes, after a pause when the GPU
+    /// did not complete it. Its unmap removes the pages again.
     #[test]
     fn a_take_maps_the_managed_pages_left_to_the_fault_service() {
         let page_trees = PageTreesTestGuard::lock();
@@ -17346,14 +17381,19 @@ mod tests {
         }
 
         // SAFETY: serialized under `PageTreesTestGuard`.
-        let quarantine =
-            |on: bool| unsafe { (*ptr::addr_of_mut!(PAGE_TREES)).as_mut_slice()[0].tlb_rollback_pending = on };
-        quarantine(true);
+        unsafe { (*ptr::addr_of_mut!(PAGE_TREES)).as_mut_slice()[0].tlb_rollback_pending = true };
         assert_eq!(map_managed_for_take(GPU, false), TakeBackfill::Partial);
         assert_eq!(pte(0, base), 0, "a quarantined tree is left out");
-        assert_eq!(map_managed_for_take(GPU, true), TakeBackfill::Partial);
+        {
+            let _tlb = TlbInvalidateGuard::fails();
+            assert_eq!(map_managed_for_take(GPU, true), TakeBackfill::Partial);
+        }
+        let _tlb = TlbInvalidateGuard::completes();
+        for pass in 0..TAKE_RECOVERY_PASSES {
+            assert_eq!(map_managed_for_take(GPU, true), TakeBackfill::Partial, "pass {pass} of the pause");
+        }
         assert_eq!(pte(0, base), 0);
-        quarantine(false);
+        // no other request of the VA space came
         assert_eq!(map_managed_for_take(GPU, true), TakeBackfill::Complete);
         for i in 0..PAGES {
             assert_ne!(pte(0, base + i * PAGE_4K) & mmu_v2::PTE_VALID_TRUE, 0, "page {i}");
