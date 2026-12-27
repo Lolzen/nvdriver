@@ -3761,7 +3761,19 @@ static u8 nv_rs_nvkms_perm_has_head(u64 file_id, u32 r, u32 disp_idx, u32 head, 
     if ((mf->perm_head_mask & (1U << head)) == 0U) return 0U;
     return (dpy_mask != 0U && (mf->perm_dpy_mask & dpy_mask) != 0U) ? 1U : 0U;
 }}
-static int nv_rs_nvkms_dpy_attr_set(u32 r, u32 dpy, u32 attr, s64 val) {{ (void)r;(void)dpy;(void)attr;(void)val; return 0; }}
+static s64 mock_dpms;
+static bool mock_attrs_full;
+static int nv_rs_nvkms_dpy_attr_get(u32 r, u32 dpy, u32 attr, s64 *val) {{
+    (void)r;(void)dpy; assert(attr == 29U);
+    *val = mock_dpms;
+    return 0;
+}}
+static int nv_rs_nvkms_dpy_attr_set(u32 r, u32 dpy, u32 attr, s64 val) {{
+    (void)r;(void)dpy; assert(attr == 29U);
+    if (mock_attrs_full) return -ENOSPC;
+    mock_dpms = val;
+    return 0;
+}}
 static u32 kms_dp_pending_dsc_mask_locked(const struct nv_rs_kms_device *d) {{ return d->dsc_teardown_sink_mask; }}
 static u32 kms_dp_pending_dsc_mask(const struct nv_rs_kms_device *d) {{ return kms_dp_pending_dsc_mask_locked(d); }}
 static void kms_dp_mark_dsc_cleanup(struct nv_rs_kms_device *d, u32 s, u32 f, u32 r) {{ d->dsc_teardown_sink_mask |= s | f | r; }}
@@ -4106,14 +4118,22 @@ int main(void) {{
             pwr_set_last_dpy = 0U;
             pwr_set_last_on = false;
             mock_pwr_set_rc = -EIO;
+            mock_dpms = 2;
             assert(nv_rs_modeset_set_dpy_attribute(&mf, &ip) == -EIO);
+            assert(mock_dpms == 2); /* the readable value stays with the monitor's state */
             assert(pwr_set_calls == 1U && pwr_set_last_dpy == 0x0800U && pwr_set_last_on);
             assert(live30->dsc_teardown_sink_mask == 0x0800U);
             assert(live30->heads[0].hw_pending_cleanup_dpy_mask == 0x0800U);
 
             mock_pwr_set_rc = 0;
             assert(nv_rs_modeset_set_dpy_attribute(&mf, &ip) == 0);
+            assert(mock_dpms == 0);
             assert(pwr_set_calls == 2U && pwr_set_last_dpy == 0x0800U && pwr_set_last_on);
+
+            /* No room for the readable value: refused, with the monitor's power unchanged. */
+            mock_attrs_full = true;
+            assert(nv_rs_modeset_set_dpy_attribute(&mf, &ip) == -ENOSPC && pwr_set_calls == 2U);
+            mock_attrs_full = false;
             assert(live30->dsc_teardown_sink_mask == 0x0800U);
             assert(live30->heads[0].hw_pending_cleanup_dpy_mask == 0x0800U); /* DSC still pending! */
 
@@ -5545,6 +5565,7 @@ int main(void) {{
             + extract_function(src, "static int kms_resolve_rm_device_instance(")
         )
         reply_failed = extract_function(src, "static void kms_alloc_reply_failed_locked(")
+        queue_event = extract_function(src, "static void nv_rs_modeset_queue_dpy_changed(")
         broadcast = extract_function(src, "static void nv_rs_modeset_broadcast_hotplug_event(")
         alloc_dev = extract_function(src, "static long nv_rs_modeset_alloc_device(")
         client_abi = extract_function(src, "static u32 nv_rs_kms_client_abi(")
@@ -5619,7 +5640,7 @@ struct nv_rs_kms_device_slot {{
     bool in_use; bool has_ownership; bool conns_valid;
     u32 handle; u32 rm_device_id; u32 gpu_id; u32 mig_device;
     u32 num_disps; u32 num_heads; u32 num_conns;
-    u32 dynamic_dpy_interest_mask;
+    bool handle_returned; u32 early_dpy_mask;
     struct nv_rs_kms_device *kms_dev;
     struct nv_rs_kms_connector_info conns[NV_RS_KMS_MAX_CONNECTORS];
 }};
@@ -5784,6 +5805,7 @@ static void kms_cancel_vblank_waiters(struct nv_rs_kms_device *d, struct nv_rs_m
 static int nv_rs_nvkms_validate_get_next_event(u64 a, u32 s) {{ (void)a; return s == NV_RS_KMS_GET_NEXT_EVENT_SIZE ? 0 : -EINVAL; }}
 {client_abi}
 {reply_failed}
+{queue_event}
 {alloc_dev}
 {broadcast}
 {next_event}
@@ -5805,6 +5827,12 @@ static void race_free_and_alloc(void) {{
     fail_copy_to_user = race_copy_fails;
     race_rc = nv_rs_modeset_alloc_device(race_file, &p);
     fail_copy_to_user = outer;
+}}
+/* Two hotplugs on the device's GPU while an ALLOC_DEVICE copies its reply. */
+static void hotplug_during_reply(void) {{
+    nv_rs_modeset_broadcast_hotplug_event(0x10U, 4U);
+    nv_rs_modeset_broadcast_hotplug_event(0x10U, 8U);
+    assert(race_file->ev_head == race_file->ev_tail);
 }}
 /* A failed 620 call, then a 580 one, while the first 620 reply is still being copied. */
 static void race_failed_620_then_580(void) {{
@@ -5970,6 +5998,22 @@ int main(void) {{
             assert(ev[8] == 1U && memcmp(ev + 16, releases[r].event, 32) == 0);
             assert(f.ev_head == f.ev_tail);
             assert(nv_rs_modeset_get_next_event(&f, &e) == 0 && ev[8] == 0U);
+        }}
+
+        /* A hotplug before the reply has reached the client is queued with the reply, and not at all when the
+         * reply fails: no event names a handle that the client never got. */
+        for (r = 0; r < 2U; r++) {{
+            memset(&f, 0, sizeof(f));
+            f.next_handle = 1U;
+            f.event_interest_mask = 1U;
+            memset(buf, 0, sizeof(buf));
+            strcpy(req->version_string, "620.73.04");
+            during_copy_to_user = hotplug_during_reply;
+            fail_copy_to_user = r != 0U;
+            assert(nv_rs_modeset_alloc_device(&f, &p) == (r ? -EFAULT : 0));
+            fail_copy_to_user = 0;
+            assert(f.ev_tail == (r ? 0U : 1U));
+            assert(r || (f.events[0].device_handle == 1U && f.events[0].dpy_id == 12U));
         }}
     }}
 

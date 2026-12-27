@@ -3,7 +3,7 @@
 The GPU's removal waits for every reference of the KMS device. A user copy made while one is held can wait on a
 page fault that never resolves, and the removal then waits with it. The ioctls that copy something besides
 their request header (the EDID override of the dynamic display query, the zero reply of NOTIFY_VBLANK, the
-per-head header of FLIP, and the ENABLE_VBLANK_SEM_CONTROL handle) must therefore do that copy before
+per-head headers of FLIP, and the ENABLE_VBLANK_SEM_CONTROL handle) must therefore do that copy before
 nv_rs_modeset_get_device_info() or kms_dev_get(), or after they dropped the reference. ENABLE also drops
 nv_rs_modeset_owner_lock and f->lock around that copy.
 """
@@ -38,10 +38,10 @@ class UserCopyBeforeKmsRefTests(unittest.TestCase):
         self.assertLess(reply, body.index("list_add_tail(&waiter->link"))
         self.assertEqual(body.count("copy_to_user("), 1)
 
-    def test_flip_reads_the_head_header_before_the_reference(self) -> None:
+    def test_flip_reads_the_head_headers_before_the_reference(self) -> None:
         body = function_body(self.source, "static long nv_rs_modeset_flip(")
-        header = body.index("copy_from_user(fh_hdr,")
-        self.assertLess(header, body.index("nv_rs_modeset_get_device_info("))
+        headers = body.index("nv_rs_modeset_read_flip_heads(")
+        self.assertLess(headers, body.index("nv_rs_modeset_get_device_info("))
 
     def test_enable_vblank_sem_copies_the_handle_outside_the_modeset_locks(self) -> None:
         body = function_body(self.source, "static long nv_rs_modeset_enable_vblank_sem_control(")

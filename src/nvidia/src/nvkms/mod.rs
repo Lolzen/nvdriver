@@ -90,6 +90,24 @@ impl ClientRelease {
             Self::R620 => 190_880,
         }
     }
+
+    /// `sizeof(struct NvKmsFlipParams)`.
+    pub const fn flip_size(self) -> u32 {
+        match self {
+            Self::R580 => 3_112,
+            Self::R615 | Self::R620 => 3_104,
+        }
+    }
+
+    /// `sizeof(struct NvKmsFlipRequestOneHead)`: `sd`, `head` and the 8-byte aligned `flip`. 620 dropped `sd`, which
+    /// leaves 4 bytes of padding behind `head`.
+    pub const fn flip_head_size(self) -> u32 {
+        match self {
+            Self::R580 => 4_488,
+            Self::R615 => 4_984,
+            Self::R620 => 5_064,
+        }
+    }
 }
 
 /// `enum NvKmsDpyAttribute` of 615.71.09 (and 620, 621) without 580's three IMAGE_SHARPENING values
@@ -1135,22 +1153,10 @@ pub const fn validate_idle_base_channel(
     Ok(())
 }
 
-/// Validates `NVKMS_IOCTL_DECLARE_DYNAMIC_DPY_INTEREST` (`cmd = 16`, 20 bytes).
-pub const fn validate_declare_dynamic_dpy_interest(
-    address: u64,
-    size: u32,
-    device_handle: u32,
-    disp_handle: u32,
-    dpy_id: u32,
-) -> Result<(), i32> {
-    if check_addr_and_size(address, size, 20).is_err()
-        || device_handle == 0
-        || disp_handle == 0
-        || dpy_id == 0
-    {
-        return Err(EINVAL);
-    }
-    Ok(())
+/// Validates `NVKMS_IOCTL_DECLARE_DYNAMIC_DPY_INTEREST` (`cmd = 16`, 20 bytes). Stock's handler looks at none of the
+/// parameters.
+pub const fn validate_declare_dynamic_dpy_interest(address: u64, size: u32) -> Result<(), i32> {
+    check_addr_and_size(address, size, 20)
 }
 
 /// Validates `NVKMS_IOCTL_GRANT_PERMISSIONS` (`cmd = 40`, 144 bytes on 580, 32 since 615).
@@ -1466,17 +1472,17 @@ pub const fn validate_set_mode(
 }
 
 /// Validates `NVKMS_IOCTL_FLIP` (`cmd = 15`, 3,112 bytes on 580, REA `_nv000399kms`; 3,104 since 615):
-/// `+0x00 deviceHandle`, `+0x08 pFlipHead`, `+0x10 numFlipHeads`, `+0x14 commit`.
+/// `+0x00 deviceHandle`, `+0x08 pFlipHead`, `+0x10 numFlipHeads`, `+0x14 commit`. Returns the size of one entry of
+/// `pFlipHead`.
 pub const fn validate_flip(
     address: u64,
     size: u32,
-    since_615: bool,
+    release: ClientRelease,
     device_handle: u32,
     p_flip_head: u64,
     num_flip_heads: u32,
-) -> Result<(), i32> {
-    let expected = if since_615 { 3_104 } else { 3_112 };
-    if check_addr_and_size(address, size, expected).is_err()
+) -> Result<u32, i32> {
+    if check_addr_and_size(address, size, release.flip_size()).is_err()
         || device_handle == 0
         || p_flip_head == 0
         || num_flip_heads == 0
@@ -1484,7 +1490,7 @@ pub const fn validate_flip(
     {
         return Err(EINVAL);
     }
-    Ok(())
+    Ok(release.flip_head_size())
 }
 
 /// Validates `NVKMS_IOCTL_SET_DPY_ATTRIBUTE` (`cmd = 22`, 32 bytes).
@@ -2180,16 +2186,9 @@ mod tests {
 
     #[test]
     fn test_declare_dynamic_dpy_interest() {
+        assert_eq!(validate_declare_dynamic_dpy_interest(0x1000, 20), Ok(()));
         assert_eq!(
-            validate_declare_dynamic_dpy_interest(0x1000, 20, 1, 1, 1),
-            Ok(())
-        );
-        assert_eq!(
-            validate_declare_dynamic_dpy_interest(0x1000, 20, 1, 1, 0),
-            Err(EINVAL)
-        );
-        assert_eq!(
-            validate_declare_dynamic_dpy_interest(0x1000, 16, 1, 1, 1),
+            validate_declare_dynamic_dpy_interest(0x1000, 16),
             Err(EINVAL)
         );
     }
@@ -2408,7 +2407,7 @@ mod tests {
                 assert_eq!(validate_mode(0x1000, size(8), release, 1, 1, 1), want);
                 assert_eq!(validate_set_mode(0x1000, size(9), release, 1, 1), want);
                 assert_eq!(
-                    validate_flip(0x1000, size(15), since_615, 1, 0x2000, 1),
+                    validate_flip(0x1000, size(15), release, 1, 0x2000, 1).map(|_| ()),
                     want
                 );
                 assert_eq!(
@@ -2609,17 +2608,26 @@ mod tests {
 
     #[test]
     fn test_flip() {
-        assert_eq!(validate_flip(0x1000, 3_112, false, 1, 0x2000, 1), Ok(()));
-        assert_eq!(validate_flip(0x1000, 3_104, true, 1, 0x2000, 1), Ok(()));
-        assert_eq!(validate_flip(0x1000, 3_112, false, 1, 0, 1), Err(EINVAL));
-        assert_eq!(
-            validate_flip(0x1000, 3_112, false, 1, 0x2000, 0),
-            Err(EINVAL)
-        );
-        assert_eq!(
-            validate_flip(0x1000, 3_108, false, 1, 0x2000, 1),
-            Err(EINVAL)
-        );
+        use ClientRelease::{R580, R615, R620};
+        for (release, size, entry_size) in [
+            (R580, 3_112, 4_488),
+            (R615, 3_104, 4_984),
+            (R620, 3_104, 5_064),
+        ] {
+            assert_eq!(
+                validate_flip(0x1000, size, release, 1, 0x2000, 1),
+                Ok(entry_size)
+            );
+            assert_eq!(validate_flip(0x1000, size, release, 1, 0, 1), Err(EINVAL));
+            assert_eq!(
+                validate_flip(0x1000, size, release, 1, 0x2000, 0),
+                Err(EINVAL)
+            );
+            assert_eq!(
+                validate_flip(0x1000, 3_108, release, 1, 0x2000, 1),
+                Err(EINVAL)
+            );
+        }
     }
 
     #[test]
