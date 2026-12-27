@@ -419,3 +419,49 @@ fn end_of_push_release_uses_a_sys_membar() {
     );
     assert_eq!(sys[5] & ce::LAUNCH_DMA_FLUSH_TYPE_GL, 0);
 }
+
+/// A run of page copies is one memcopy per run contiguous at both ends, as `block_copy_push` pushes them: the first not
+/// pipelined, the others pipelined, none with a membar; a push without room for them all takes what fits.
+#[test]
+fn page_copies_are_one_pipelined_memcopy_per_contiguous_run() {
+    let sys = [0x10_0000u64, 0x10_1000, 0x20_0000, 0x30_0000];
+    let vid = [0x4000u64, 0x5000, 0x6000, 0x7000];
+    let page = |i: usize| {
+        (
+            Address::Physical(Aperture::Sys, sys[i]),
+            Address::Physical(Aperture::Vid, vid[i]),
+        )
+    };
+    let (got, flags) = run(0, |p| {
+        assert_eq!(p.copy_pages(0, 4, 0x1000, page), Ok(4));
+        Ok(())
+    });
+    assert_eq!(flags, 0);
+    let (want, _) = run(0, |p| {
+        p.set_flag(flag::NEXT_MEMBAR_NONE);
+        p.memcopy(page(0).0, page(0).1, 0x2000)?;
+        for i in 2..4 {
+            p.set_flag(flag::CE_NEXT_PIPELINED | flag::NEXT_MEMBAR_NONE);
+            p.memcopy(page(i).0, page(i).1, 0x1000)?;
+        }
+        Ok(())
+    });
+    assert_eq!(got, want);
+
+    // room for two of the three copies: the third starts the next push, not pipelined
+    let one = (want.len() / 3) as u32;
+    let mut buf = vec![0u32; want.len()];
+    let mut p = Push::new(&mut buf[..], 2 * one + 1, stock::CE_CLASS);
+    assert_eq!(p.copy_pages(0, 4, 0x1000, page), Ok(3));
+    assert_eq!((p.dwords(), p.flags()), (2 * one, 0));
+    // no room for one, and a copy stock only asserts on
+    let mut p = Push::new(&mut buf[..], one - 1, stock::CE_CLASS);
+    assert_eq!(p.copy_pages(0, 4, 0x1000, page), Err(PushError::Full));
+    assert_eq!((p.dwords(), p.flags()), (0, 0));
+    let far = |_| (Address::Virtual(1 << 49), Address::Virtual(0));
+    let mut p = Push::new(&mut buf[..], 3 * one, stock::CE_CLASS);
+    assert_eq!(p.copy_pages(0, 1, 0x1000, far), Err(PushError::Invalid));
+    // nothing to copy pushes nothing
+    assert_eq!(p.copy_pages(2, 2, 0x1000, page), Ok(2));
+    assert_eq!(p.dwords(), 0);
+}

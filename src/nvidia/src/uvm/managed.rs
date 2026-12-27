@@ -1139,7 +1139,7 @@ pub fn lazy_chunk_order(block: &Block, live: &PageMask) -> u32 {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The stock prefetch heuristic (uvm_perf_prefetch.c), for stage S5. Not called by the driver yet; checked against
+// The stock prefetch heuristic (uvm_perf_prefetch.c), for stage S5 and HMM (`hmm_service_pages`); checked against
 // vectors the stock functions computed (tools/gen_uvm_prefetch_vectors.c, prefetch_vectors.rs).
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1342,18 +1342,13 @@ pub fn big_page_region_subset(block: &Block, region: BlockRegion) -> BlockRegion
 /// `should_apply_prefetch_logic` (uvm_perf_prefetch.c:324-357, with confidential computing disabled): prefetch is
 /// allowed when no preferred location is set, or when migrating toward the preferred location.
 pub const fn should_apply_prefetch_logic(
-    policy: &ManagedPolicy,
+    preferred: Option<ProcessorId>,
     new_residency: ProcessorId,
 ) -> bool {
-    match policy.preferred_location {
-        None => true,
-        Some(pref) => {
-            matches!((pref, new_residency), (ProcessorId::Cpu, ProcessorId::Cpu))
-                || matches!(
-                    (pref, new_residency),
-                    (ProcessorId::Gpu(a), ProcessorId::Gpu(b)) if a == b
-                )
-        }
+    match (preferred, new_residency) {
+        (None, _) | (Some(ProcessorId::Cpu), ProcessorId::Cpu) => true,
+        (Some(ProcessorId::Gpu(a)), ProcessorId::Gpu(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -1436,6 +1431,120 @@ fn grow_fault_granularity_win(
     }
 }
 
+/// The tree walk of `uvm_perf_prefetch_prenotify_fault_migrations` (uvm_perf_prefetch.c:409-430: the bitmap tree over
+/// `max_region` of `block` from the pages resident at the destination and the faulted ones, grown to big pages, then
+/// `compute_prefetch_mask`): the window-relative pages of the regions the faults grow to, the faulted ones among them,
+/// are added to `out_win`. `resident_win`, `faulted_win` and `thrashing_win` are window-relative too.
+fn prefetch_tree_pages(
+    threshold: u32,
+    block: &Block,
+    max_region: BlockRegion,
+    resident_win: &PageMask,
+    faulted_win: &PageMask,
+    thrashing_win: Option<&PageMask>,
+    out_win: &mut PageMask,
+) {
+    let win_off = block.window_page(0);
+    let big_pages = big_page_region_subset(block, max_region);
+    let offset = if big_pages.outer != 0 && big_pages.first > max_region.first {
+        (PAGES_PER_BIG_PAGE as u16) - (big_pages.first - max_region.first)
+    } else {
+        0
+    };
+    let leaf_count = (max_region.num_pages() as u16) + offset;
+    let mut tree = BitmapTree {
+        pages: PageMask::empty(),
+        offset,
+        leaf_count,
+        level_count: tree_levels(leaf_count),
+    };
+    // the resident and the faulted pages, relative to max_region, plus the offset
+    for blk_p in max_region.pages() {
+        let win_p = blk_p + win_off;
+        if resident_win.test(win_p) || faulted_win.test(win_p) {
+            tree.pages
+                .set(blk_p - usize::from(max_region.first) + usize::from(offset));
+        }
+    }
+    grow_fault_granularity_win(
+        &mut tree,
+        big_pages,
+        max_region,
+        win_off,
+        faulted_win,
+        thrashing_win,
+    );
+    for blk_p in max_region.pages() {
+        let win_p = blk_p + win_off;
+        if !faulted_win.test(win_p) || thrashing_win.is_some_and(|t| t.test(win_p)) {
+            continue;
+        }
+        let (first, outer) = compute_prefetch_region(blk_p as u16, &tree, max_region, threshold);
+        if first < outer {
+            out_win.region_fill(BlockRegion::new(
+                usize::from(first) + win_off,
+                usize::from(outer) + win_off,
+            ));
+        }
+        if outer == max_region.outer {
+            break;
+        }
+    }
+}
+
+/// What [`hmm_service_pages`] decides from: a fault service of an HMM block's pages to one processor.
+#[derive(Clone, Copy, Debug)]
+pub struct HmmService<'a> {
+    /// The 2 MiB-aligned address of the block.
+    pub window: u64,
+    /// The pages prefetching may cover (`uvm_hmm_get_prefetch_region`, uvm_hmm.c:1545-1577 [OGKM 615]): the block
+    /// within its VMA and within the policy range of the fault.
+    pub max_region: BlockRegion,
+    pub preferred: Option<ProcessorId>,
+    pub new_residency: ProcessorId,
+    /// Some page of the block is resident on some processor.
+    pub resident_anywhere: bool,
+    /// The block's pages resident on `new_residency`.
+    pub resident: &'a PageMask,
+    pub faulted: &'a PageMask,
+}
+
+/// `uvm_va_block_get_prefetch_hint` (uvm_va_block.c:11551-11615 [OGKM 615]) for an HMM block of an anonymous VMA: the
+/// pages the service moves, `faulted` and the ones prefetched with them, into `out`. As for a managed block
+/// ([`prefetch_get_hint_va_block`]) with the default tunables, except that pages the CPU maps already are not left out:
+/// HMM does not know them (uvm_perf_prefetch.c, "Prefetch pages will only be opportunistically migrated"). With
+/// `min_faults` 1 a fault always reaches the count, so no history is kept. nvidia_rs detects no thrashing, so no page
+/// is left out for it (stock divergence SD-279).
+pub fn hmm_service_pages(q: &HmmService<'_>, out: &mut PageMask) {
+    out.clear_all_in_place();
+    for (o, f) in out.words.iter_mut().zip(q.faulted.words.iter()) {
+        *o |= *f;
+    }
+    let block = Block {
+        start: q.window,
+        end: q.window + (VA_BLOCK_SIZE - 1),
+    };
+    if q.window != block_align_down(q.window)
+        || usize::from(q.max_region.outer) > PAGES_PER_BLOCK
+        || q.faulted.region_empty(q.max_region)
+    {
+        return;
+    }
+    if !q.resident_anywhere && q.preferred == Some(q.new_residency) {
+        out.region_fill(q.max_region);
+    } else if should_apply_prefetch_logic(q.preferred, q.new_residency) {
+        prefetch_tree_pages(
+            PREFETCH_THRESHOLD_DEFAULT,
+            &block,
+            q.max_region,
+            q.resident,
+            q.faulted,
+            None,
+            out,
+        );
+    }
+}
+
 /// `uvm_perf_prefetch_get_hint_va_block` + `uvm_perf_prefetch_prenotify_fault_migrations`
 /// (uvm_perf_prefetch.c:365-454, 488-522) over a managed block with window-relative masks (`faulted_win`, `state`,
 /// `thrashing_win`). Writes the window-relative pages to prefetch (excluding `faulted_win`, already CPU-mapped pages
@@ -1477,52 +1586,16 @@ pub fn prefetch_get_hint_va_block(
     // First-touch preferred-location fast path (uvm_perf_prefetch.c:404-407): populate the whole block.
     if !state.is_resident_anywhere() && policy.preferred_location == Some(new_residency) {
         out_prefetch.region_fill(max_win);
-    } else if should_apply_prefetch_logic(policy, new_residency) {
-        let big_pages = big_page_region_subset(block, max_region);
-        let offset = if big_pages.outer != 0 && big_pages.first > max_region.first {
-            (PAGES_PER_BIG_PAGE as u16) - (big_pages.first - max_region.first)
-        } else {
-            0
-        };
-        let leaf_count = (max_region.num_pages() as u16) + offset;
-        let mut tree = BitmapTree {
-            pages: PageMask::empty(),
-            offset,
-            leaf_count,
-            level_count: tree_levels(leaf_count),
-        };
-        // Populate tree.pages with (dest_resident | faulted_win) shifted to block-relative + offset.
-        for blk_p in max_region.pages() {
-            let win_p = blk_p + win_off;
-            if dest_resident.test(win_p) || faulted_win.test(win_p) {
-                tree.pages.set(blk_p + usize::from(offset));
-            }
-        }
-        grow_fault_granularity_win(
-            &mut tree,
-            big_pages,
+    } else if should_apply_prefetch_logic(policy.preferred_location, new_residency) {
+        prefetch_tree_pages(
+            config.threshold,
+            block,
             max_region,
-            win_off,
+            dest_resident,
             faulted_win,
             thrashing_win,
+            out_prefetch,
         );
-        for blk_p in max_region.pages() {
-            let win_p = blk_p + win_off;
-            if !faulted_win.test(win_p) || thrashing_win.is_some_and(|t| t.test(win_p)) {
-                continue;
-            }
-            let (first, outer) =
-                compute_prefetch_region(blk_p as u16, &tree, max_region, config.threshold);
-            if first < outer {
-                out_prefetch.region_fill(BlockRegion::new(
-                    usize::from(first) + win_off,
-                    usize::from(outer) + win_off,
-                ));
-            }
-            if outer == max_region.outer {
-                break;
-            }
-        }
     }
 
     // Exclude pages already being migrated/populated due to the fault itself (:433).

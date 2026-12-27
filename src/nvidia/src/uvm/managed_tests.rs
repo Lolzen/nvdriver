@@ -5441,3 +5441,80 @@ fn uvm_pmm_pool_reallocation_gets_the_same_chunks_back() {
         (0..VRAM_POOL_HIGH_WATER).map(chunk).collect::<Vec<_>>()
     );
 }
+
+/// Pages a service of an HMM block moves for faults on `faulted`, with `resident` at the destination already.
+fn hmm_pages(
+    max_region: BlockRegion,
+    preferred: Option<ProcessorId>,
+    new_residency: ProcessorId,
+    resident_anywhere: bool,
+    resident: &PageMask,
+    faulted: &[usize],
+) -> PageMask {
+    let mut f = PageMask::empty();
+    for p in faulted {
+        f.set(*p);
+    }
+    let mut out = PageMask::empty();
+    hmm_service_pages(
+        &HmmService {
+            window: 0x7f00_0020_0000,
+            max_region,
+            preferred,
+            new_residency,
+            resident_anywhere,
+            resident,
+            faulted: &f,
+        },
+        &mut out,
+    );
+    out
+}
+
+/// A sequential read of a block in video memory takes 6 CPU faults, each moving twice what the last one did
+/// (uvm_perf_prefetch.c's 51% of the next larger subtree), where a fault a page would take 512.
+#[test]
+fn hmm_sequential_faults_grow_to_the_block() {
+    let block = BlockRegion::new(0, PAGES_PER_BLOCK);
+    let mut resident = PageMask::empty();
+    let mut faults = vec![];
+    while let Some(p) = (0..PAGES_PER_BLOCK).find(|p| !resident.test(*p)) {
+        let moved = hmm_pages(block, None, CPU, true, &resident, &[p]);
+        assert!(moved.test(p));
+        faults.push((p, moved.weight()));
+        resident = resident.or(&moved);
+    }
+    assert_eq!(faults[0], (0, 16));
+    assert_eq!(faults.len(), 6, "{faults:?}");
+}
+
+#[test]
+fn hmm_service_keeps_to_its_region_and_policy() {
+    let none = PageMask::empty();
+    let block = BlockRegion::new(0, PAGES_PER_BLOCK);
+    // prefetched toward the preferred location, not away from it
+    let away = hmm_pages(block, Some(GPU0), CPU, true, &none, &[100]);
+    assert_eq!((away.weight(), away.test(100)), (1, true));
+    assert_eq!(
+        hmm_pages(block, Some(CPU), CPU, true, &none, &[100]).weight(),
+        16
+    );
+    // first touch at the preferred location: all of the region
+    let region = BlockRegion::new(3, 200);
+    let first = hmm_pages(region, Some(GPU0), GPU0, false, &none, &[100]);
+    assert_eq!(first, PageMask::of_region(region));
+    // a VMA of a few pages without a whole big page goes at once, and nothing outside it
+    let small = BlockRegion::new(18, 25);
+    assert_eq!(
+        hmm_pages(small, None, CPU, true, &none, &[20]),
+        PageMask::of_region(small)
+    );
+    // the big page around the fault, where the region starts inside another one
+    let late = BlockRegion::new(37, 300);
+    assert_eq!(
+        hmm_pages(late, None, CPU, true, &none, &[50]),
+        PageMask::of_region(BlockRegion::new(48, 64))
+    );
+    // a fault outside the region is serviced alone
+    assert_eq!(hmm_pages(small, None, CPU, true, &none, &[40]).weight(), 1);
+}
