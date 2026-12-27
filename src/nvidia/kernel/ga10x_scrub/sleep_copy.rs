@@ -1,6 +1,8 @@
 //! Copies between video memory and the system memory that keeps it during a sleep, on the scrubber's channel.
 use super::*;
+use crate::kernel_vec::AutoKernelVec;
 use core::ffi::c_void;
+use nv_rs_core::rmapi::memory::Extent;
 
 unsafe extern "C" {
     fn nv_rs_sleep_buffer_alloc(pci: *mut c_void, bytes: u64, out: *mut *mut c_void) -> i32;
@@ -78,36 +80,50 @@ pub(crate) fn abandon_pci(gpu_id: u32) {
 /// them would need more than 4 GB/s.
 const COPIES_IN_FLIGHT: u32 = 480;
 
-/// Copies the whole of `buffer` from (`save`) or to the video memory at `vram`, and waits for the end. On an error
-/// copies may still be under way.
-#[inline(never)]
+/// Copies the whole of `buffer` from (`save`) or to the video memory at `vram`, as [`copy_runs`] does.
 pub(crate) fn copy(g: &mut Ga10xGpu, vram: u64, buffer: &SleepBuffer, save: bool) -> Result<(), i32> {
+    let last = vram.checked_add(buffer.bytes).and_then(|end| end.checked_sub(1)).ok_or(EINVAL)?;
+    copy_runs(g, &[Extent { base: vram, last }], buffer, save)
+}
+
+/// Copies `runs` of video memory to `buffer` (`save`), where they lie one after the other, or back, and waits for the
+/// end. On an error copies may still be under way.
+#[inline(never)]
+pub(crate) fn copy_runs(g: &mut Ga10xGpu, runs: &[Extent], buffer: &SleepBuffer, save: bool) -> Result<(), i32> {
     if !is_active(g) {
         return Err(EINVAL);
     }
     // SAFETY: a live buffer; no copy uses it yet.
     unsafe { nv_rs_sleep_buffer_sync(buffer.handle, false) };
-    let (mut done, mut index) = (0u64, 0usize);
-    while done < buffer.bytes {
-        let mut dma = 0u64;
-        // SAFETY: as above
-        let chunk = unsafe { nv_rs_sleep_buffer_chunk(buffer.handle, index, &mut dma) };
-        let chunk = chunk.min(buffer.bytes - done);
-        if chunk == 0 {
-            return Err(EINVAL);
+    // the chunk of the buffer that is next, and how much of it is taken
+    let (mut index, mut taken) = (0usize, 0u64);
+    for run in runs {
+        let mut vram = run.base;
+        while vram <= run.last {
+            let mut dma = 0u64;
+            // SAFETY: as above
+            let chunk = unsafe { nv_rs_sleep_buffer_chunk(buffer.handle, index, &mut dma) };
+            // no chunk left: the buffer is too small
+            let bytes = chunk.saturating_sub(taken).min(run.last - vram + 1);
+            if bytes == 0 {
+                return Err(EINVAL);
+            }
+            drain_for(g, 1, COPIES_IN_FLIGHT)?;
+            let seq = g.scrub.last_submit.wrapping_add(1).max(1);
+            // SAFETY: `&mut Ga10xGpu` under the RM API lock serializes `SCRUB_PB_WORDS`.
+            let words = unsafe { slot_scratch() };
+            let push = ce::encode_vram_sysmem_copy_push(vram, dma + taken, save, bytes, SCRUB_SEM_VA, seq, words);
+            let (dwords, covered) = push.ok_or(EINVAL)?;
+            if covered != bytes {
+                return Err(EINVAL);
+            }
+            submit_push(g, dwords, seq)?;
+            vram += bytes;
+            taken += bytes;
+            if taken == chunk {
+                (index, taken) = (index + 1, 0);
+            }
         }
-        drain_for(g, 1, COPIES_IN_FLIGHT)?;
-        let seq = g.scrub.last_submit.wrapping_add(1).max(1);
-        // SAFETY: `&mut Ga10xGpu` under the RM API lock serializes `SCRUB_PB_WORDS`.
-        let words = unsafe { slot_scratch() };
-        let push = ce::encode_vram_sysmem_copy_push(vram + done, dma, save, chunk, SCRUB_SEM_VA, seq, words);
-        let (dwords, covered) = push.ok_or(EINVAL)?;
-        if covered != chunk {
-            return Err(EINVAL);
-        }
-        submit_push(g, dwords, seq)?;
-        done += chunk;
-        index += 1;
     }
     wait_seq(g, g.scrub.last_submit, SCRUB_TIMEOUT_US)?;
     // SAFETY: the copies have ended.
@@ -115,9 +131,13 @@ pub(crate) fn copy(g: &mut Ga10xGpu, vram: u64, buffer: &SleepBuffer, save: bool
     Ok(())
 }
 
-/// All video memory of a GPU whose GSP-RM has saved itself and stopped.
+/// The used video memory of a GPU whose GSP-RM has saved itself and stopped.
 struct Saved {
     client: SleepBuffer,
+    /// What `client` holds, one run after the other.
+    runs: AutoKernelVec<Extent>,
+    /// The UVM kernel channel took pushes before.
+    kchan: bool,
     /// The kernel side's area.
     area: SleepBuffer,
     /// Used up by the save.
@@ -134,13 +154,29 @@ static ASLEEP: Asleep = Asleep(core::cell::UnsafeCell::new(None));
 /// The memory for it, from [`reserve`].
 static RESERVED: Asleep = Asleep(core::cell::UnsafeCell::new(None));
 
-/// The bytes of the programs' memory and of the kernel side's area; `None` when they cannot be saved.
-fn save_sizes(g: &Ga10xGpu) -> Option<(u64, u64)> {
-    let (base, last) = (g.mem.client_base, g.mem.client_last);
+/// The bytes of the kernel side's area; `None` when the video memory cannot be saved.
+fn area_bytes(g: &Ga10xGpu) -> Option<u64> {
     let area = g.mem.int_top.saturating_sub(g.mem.int_floor);
-    (last >= base && is_active(g) && !g.mem.zero_fb && area != 0 && !g.mem.any_lent())
-        .then(|| ((last - base + 1) & !0xfff, area))
+    (g.mem.client_last >= g.mem.client_base && is_active(g) && !g.mem.zero_fb && area != 0 && !g.mem.any_lent())
+        .then_some(area)
 }
+
+/// The used runs of the programs' memory and their bytes. The caller holds the RM API node's lock.
+fn used_runs(g: &Ga10xGpu) -> Option<(AutoKernelVec<Extent>, u64)> {
+    let (mut runs, mut bytes) = (AutoKernelVec::new(), 0u64);
+    // SAFETY: the caller's lock; nothing here refers to the node.
+    let listed = unsafe {
+        crate::rmapi_node::ga10x_used_video_runs(g.gpu_id, g.mem.client_base, g.mem.client_last, &mut |run| {
+            bytes += run.last - run.base + 1;
+            runs.0.push(run).is_some()
+        })
+    };
+    listed.then_some((runs, bytes))
+}
+
+/// What the programs may still allocate between [`reserve`] and their freeze.
+#[cfg(not(test))]
+const MORE_BYTES: u64 = 256 << 20;
 
 /// Allocates the memory for a [`sleep`] ahead of it, while the kernel can still make room, and before a hibernation
 /// counts the pages of its image. Without it the GPU is not saved.
@@ -152,7 +188,11 @@ pub(crate) fn reserve(gpu_id: u32) {
             return;
         }
         crate::ga10x::get(gpu_id).and_then(|g| {
-            let Some(sizes) = save_sizes(g) else {
+            let sizes = area_bytes(g).and_then(|area| {
+                let heap = g.mem.client_last - g.mem.client_base + 1;
+                used_runs(g).map(|(_, used)| ((used + MORE_BYTES).min(heap).next_multiple_of(0x1000), area))
+            });
+            let Some(sizes) = sizes else {
                 ga10x_gsp::error(
                     g.pci,
                     b"sleep: this video memory cannot be saved (scrubber active, zero FB, memory lent by the heap)\0",
@@ -179,7 +219,10 @@ pub(crate) fn reserve(gpu_id: u32) {
     if let (Ok(client), Ok(area)) = (SleepBuffer::new(pci, client), SleepBuffer::new(pci, area)) {
         let _guard = crate::gsp_bringup::NodeLockGuard::acquire();
         // SAFETY: the lock is held.
-        unsafe { *RESERVED.0.get() = Some((gpu_id, Saved { client, area, request, pte_clears: 0 })) };
+        unsafe {
+            *RESERVED.0.get() =
+                Some((gpu_id, Saved { client, runs: AutoKernelVec::new(), kchan: false, area, request, pte_clears: 0 }))
+        };
     } else {
         ga10x_gsp::error(pci, b"sleep: too little free system memory for the save (bytes)\0", client, area, 0, 0);
     }
@@ -208,33 +251,57 @@ fn take_reserved(gpu_id: u32) -> Option<Saved> {
     unsafe { &mut *RESERVED.0.get() }.take_if(|(id, _)| *id == gpu_id).map(|(_, saved)| saved)
 }
 
-/// Pauses the programs, saves all video memory and lets GSP-RM save itself. After an error the GPU has to be torn down,
-/// which ends the programs.
+/// Lets the programs of a GPU go on that was not saved. The teardown that follows can still copy pages out of its video
+/// memory.
+fn go_on(g: &mut Ga10xGpu, kchan: bool) {
+    if kchan {
+        crate::uvm_kchan::wake(g.gpu_id);
+    }
+    crate::uvm_r620::wake(g);
+    let _ = g.pause_user_channels(false);
+}
+
+/// Pauses the programs, saves the used video memory and lets GSP-RM save itself. After an error the GPU has to be torn
+/// down, which ends the programs.
 #[inline(never)]
 fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
-    let (base, floor) = (g.mem.client_base, g.mem.int_floor);
-    let (bytes, area_bytes) = save_sizes(g).ok_or(EINVAL)?;
+    let floor = g.mem.int_floor;
+    let area_bytes = area_bytes(g).ok_or(EINVAL)?;
     if !g.sleep_ready {
         return Err(ga10x_gsp::EBUSY); // it did not get quiet before the freeze, or a program came later
     }
-    let reserved = take_reserved(g.gpu_id).filter(|s| s.client.bytes == bytes && s.area.bytes == area_bytes);
+    let reserved = take_reserved(g.gpu_id).filter(|s| s.area.bytes == area_bytes);
     let Saved { client, mut area, mut request, .. } = reserved.ok_or(ENOMEM)?;
+    let (runs, used) = used_runs(g).ok_or(ENOMEM)?;
+    ga10x_gsp::note(
+        g.pci,
+        b"sleep: used memory of the programs (bytes, runs, bytes reserved, bytes of the kernel side)\0",
+        used,
+        runs.0.len() as u64,
+        client.bytes,
+        area_bytes,
+    );
+    if used > client.bytes {
+        return Err(ENOMEM); // the programs took more after the reservation than it allows for
+    }
     g.pause_user_channels(true)?;
+    crate::uvm_r620::sleep(g);
     if let Err(e) = g.sleep_register_now(&mut request) {
-        let _ = g.pause_user_channels(false);
+        go_on(g, false);
         return Err(e);
     }
     let pte_clears = pte_clears(g.gpu_id);
     if pte_clears & 1 != 0 {
         // a PTE is being cleared right now: the copy could miss it, and the count would not change again
-        let _ = g.pause_user_channels(false);
+        go_on(g, false);
         return Err(ga10x_gsp::EBUSY);
     }
-    let saved = copy(g, base, &client, true).and_then(|()| copy(g, floor, &area, true));
+    let kchan = crate::uvm_kchan::sleep(g.gpu_id);
+    let saved = copy_runs(g, runs.0.as_slice(), &client, true).and_then(|()| copy(g, floor, &area, true));
     if let Err(e) = saved {
         client.abandon(g.gpu_id);
         area.abandon(g.gpu_id);
-        let _ = g.pause_user_channels(false);
+        go_on(g, kchan);
         return Err(e);
     }
     let stopped = crate::ga10x_events::sleep(g, true)
@@ -251,11 +318,11 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
     if let Err(e) = stopped {
         let _ = g.sleep_kernel_channels(false);
         let _ = crate::ga10x_events::sleep(g, false);
-        let _ = g.pause_user_channels(false);
+        go_on(g, kchan);
         return Err(e);
     }
     g.sleep_gsp(true)?;
-    Ok(Saved { client, area, request, pte_clears })
+    Ok(Saved { client, runs, kchan, area, request, pte_clears })
 }
 
 /// Puts the pages in use of the kernel side's area back. The BAR0 window takes 0.4 ms for a page, so only the top of the
@@ -301,8 +368,8 @@ fn restore_kernel_side(g: &mut Ga10xGpu, area: &mut SleepBuffer) -> Result<u64, 
     Ok(pages)
 }
 
-/// Boots GSP-RM from where it saved itself, puts all video memory back and lets the programs go on. The kernel side's
-/// area returns through the BAR0 window first: the page tables of BAR1 and the copy engine's channel are in it.
+/// Boots GSP-RM from where it saved itself, puts the used video memory back and lets the programs go on. The kernel
+/// side's area returns through the BAR0 window first: the page tables of BAR1 and the copy engine's channel are in it.
 #[inline(never)]
 fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
     let t0 = ga10x_gsp::now_ns();
@@ -312,10 +379,12 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
     let t2 = ga10x_gsp::now_ns();
     crate::ga10x_events::sleep(g, false)?;
     g.sleep_kernel_channels(false)?;
-    let base = g.mem.client_base;
-    if let Err(e) = copy(g, base, &saved.client, false) {
+    if let Err(e) = copy_runs(g, saved.runs.0.as_slice(), &saved.client, false) {
         saved.client.abandon(g.gpu_id);
         return Err(e);
+    }
+    if saved.kchan {
+        crate::uvm_kchan::wake(g.gpu_id);
     }
     let t3 = ga10x_gsp::now_ns();
     ga10x_gsp::note(
@@ -329,6 +398,8 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
     if saved.pte_clears != pte_clears(g.gpu_id) {
         return Err(crate::pci::ESTALE); // a restored table may map a page that the kernel has taken back
     }
+    crate::ga10x::zero_heap_after_sleep(g);
+    crate::uvm_r620::wake(g);
     g.pause_user_channels(false)
 }
 
