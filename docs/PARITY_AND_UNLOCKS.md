@@ -33,9 +33,10 @@ the CUDA parity suite with every digest equal to the stock 615 reference (differ
 `total_mem` 414 MiB smaller; the total has since been measured equal to stock's, 24,739,904 KiB). On the RTX 4090
 (2026-12-28, built from `4d7c1036`) these also answered as stock's reference: the totals and reservations of
 `FB_STATS_GET` (`0x2080132f`; not the use by owner, SD-177), the region of `0x20801320` with the end stock's CPU-RM
-cuts it to, and `0x90e70113` (0x56) on the InfoROM object `0x90e7` in GSP-RM. Known gaps: display class `0x73`, `MEMACCT_GET_IMPL`, the hwmon
-mirror (off in 615 mode; the live hwmon poll now reads temperature, power, power limit, clocks and P-state from the
-RUSD buffer, offline only, not yet run on hardware). RUSD (`0xde`: one per-GPU buffer GSP-RM writes, poll mask union,
+cuts it to, and `0x90e70113` (0x56) on the InfoROM object `0x90e7` in GSP-RM. Computed offline, not yet run
+on hardware: the BAR1 use of a GPU with a resizable BAR (SD-161). Known gaps: display class `0x73`,
+`MEMACCT_GET_IMPL`, the hwmon mirror (off in 615 mode; the live hwmon poll now reads temperature, power, power
+limit, clocks and P-state from the RUSD buffer, offline only, not yet run on hardware). RUSD (`0xde`: one per-GPU buffer GSP-RM writes, poll mask union,
 `rmapi::rusd`; in 615 mode, 580 mode keeps the zeroed per-object `0xde` buffer) and HOST_GET_CAPS_V2 from the CPU-RM side were added after trial 615-9 and ran
 in trial 615-12 below: the RUSD buffer linked to GSP-RM and its objects and `0xde0001` control answered with status
 0 (`nvidia-smi -q` reports the power draw from it), and HOST_GET_CAPS_V2 (`0x00801402`) returned stock's reply
