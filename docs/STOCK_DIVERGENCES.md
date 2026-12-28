@@ -3187,6 +3187,24 @@ Existing entries keep their original numbers.
   and `src/nvidia/src/rmapi/server.rs` (`finish_pid_query`).
 - **Status:** open for namespace duplicate handling.
 
+### SD-293: the video memory limits of cgroups have the fallback mode only
+
+- **Stock:** `memacct.c` (615.71.09, 620.85.02 and 621.73.03 alike) charges video memory to the kernel's `dmem`
+  controller where there is one (`CGROUP_IMPL_OS`, Linux 6.14), else keeps limits of its own for `misc` cgroups
+  (`CGROUP_IMPL_FALLBACK`). `RmMemacctMode` selects a lower mode. An allocation is charged to the cgroup of the process
+  that made the RM client. Its notification of the soft limit is posted before the allocation can still fail.
+- **nvdriver:** has the fallback mode only, also on a kernel with `dmem`, and no `RmMemacctMode`. An allocation is
+  charged to the cgroup of the process that asks for it. Notifications are posted when the RM call has ended, for a
+  successful allocation only, and only on GPUs with GSP-RM; at most 64 wait. With the 580 interface, which has neither
+  `SET_LIMITS` nor `GET_LIMITS`, `GET_IMPL` answers NONE to R620 userspace.
+- **Why:** `NV0000_CTRL_OS_UNIX_CMD_MEMACCT_SET_LIMITS` and its two companions work in this mode and are what NVML uses.
+  The `dmem` limits are set through cgroupfs, not through the driver, and need the region charged on every path.
+- **Stock's likely reason:** Guess: `dmem` lets an administrator limit all GPU drivers in one place.
+- **Suspect it when:** `dmem.max` of a cgroup has no effect on NVIDIA video memory, or a process that uses the RM client
+  of another one is limited by its own cgroup.
+- **Code:** `src/nvidia/src/rmapi/memacct.rs`, `kernel-open/nvidia/cgroup_adapter.c`, comment `stock divergence SD-293`.
+- **Status:** open.
+
 ## Failed teardown
 
 ### SD-49: memory kept after an unconfirmed GSP-RM stop, freed only by a requested reset

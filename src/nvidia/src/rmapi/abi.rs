@@ -305,6 +305,7 @@ pub fn native_body_applies(abi: Abi, cmd: u32, size: u32) -> bool {
         // matches both.
         // `0x0041_0103` (`GET_SURFACE_PHYS_ATTR`, CPU-RM local) is not in 580's table; nvdriver's body is the
         // 620.85.02 one (`gpu::surface_phys_attr`).
+        // the memory limits' bodies (`memacct`) are 615.71.09's; 580 has no such commands.
         Abi::Gmc => {
             !gss_legacy(abi, cmd)
                 && if cmd == crate::rmapi::gpu::CMD_GPU_GET_FABRIC_PROBE_STATE {
@@ -312,7 +313,12 @@ pub fn native_body_applies(abi: Abi, cmd: u32, size: u32) -> bool {
                 } else if cmd == crate::rmapi::memory::CMD_MEM_SURFACE_PHYS_ATTR {
                     size == crate::rmapi::memory::SURFACE_PHYS_ATTR_PARAMS
                 } else {
-                    crate::rmapi::server::control_info_in(Abi::R580, cmd)
+                    let of = if crate::rmapi::memacct::is_control(cmd) {
+                        abi
+                    } else {
+                        Abi::R580
+                    };
+                    crate::rmapi::server::control_info_in(of, cmd)
                         .is_some_and(|m| m.param_size == size)
                 }
         }

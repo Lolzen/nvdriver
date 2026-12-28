@@ -3134,6 +3134,23 @@ pub trait OsMemory {
         crate::rmapi::server::NO_EUID
     }
 
+    /// The process of the caller (`osGetCurrentProcess`), 0 when not known.
+    fn current_process(&self) -> u32 {
+        0
+    }
+
+    /// The id of the `misc` cgroup `up` levels above that of the calling process
+    /// ([`super::memacct::CURRENT_PROCESS`]) or above the one the descriptor `fd` names; 0 above the root, for a
+    /// descriptor of something else, and without that controller.
+    fn cgroup_id(&self, _fd: i32, _up: u32) -> u64 {
+        0
+    }
+
+    /// `os_cgroup_implementation`, as far as it is used here: whether the kernel has the `misc` controller on.
+    fn cgroups_enabled(&self) -> bool {
+        false
+    }
+
     /// Physical CE migration cannot transfer ownership of bounce buffers.
     fn gtt_coherent(&self, _gpu: u32, _pages: OsToken) -> bool {
         false
@@ -4158,6 +4175,8 @@ pub struct Table<A: RmAlloc = DefaultAlloc> {
     video_use: DynVec<u64, A>,
     // Only displaced grants that have never been exposed through their host token.
     promotions: DynVec<(usize, OsToken, Backing), A>,
+    /// The cgroups' limits on video memory, and what each object is charged with.
+    pub memacct: super::memacct::Table<A>,
     /// Per-`objects`-slot count of live `dma_mappings` referencing that object (as `dma` or
     /// `memory`), allowing `remove()` to skip scanning `dma_mappings` when zero.
     dma_refs: DynVec<u32, A>,
@@ -4393,6 +4412,7 @@ impl<A: RmAlloc> Table<A> {
             video_clock: 0,
             video_use: DynVec::new(),
             promotions: DynVec::new(),
+            memacct: super::memacct::Table::new(),
             dma_refs: DynVec::new(),
             dma_refs_disabled: false,
             virt_stamps: DynVec::new(),
@@ -8917,6 +8937,13 @@ impl<A: RmAlloc> Table<A> {
         // belongs to the original handle, never to a new handle on the same backing.
         self.objects[slot] = Some(Object { p2p: 0, ..object });
         self.obj_index.insert(object.client, object.handle, slot);
+        if object.duped && self.memacct.in_use() {
+            // a duplicate shares the charge of its memory (`vidmemCopyConstruct`)
+            let charged = |of: usize| self.memacct.charged(of);
+            if let Some(of) = self.object_holding(object.gpu, object.backing, charged) {
+                self.memacct.duplicate(of, slot);
+            }
+        }
         if let Some((k0, k1)) = backing_index_key(object.gpu, object.backing) {
             self.backing_index.insert(k0, k1, slot);
             self.backing_objects_live += 1;
@@ -9029,6 +9056,7 @@ impl<A: RmAlloc> Table<A> {
         let slot = obj_slot?;
         self.unlink_p2p_slot(slot);
         let removed = self.objects.clear_slot(slot)?;
+        self.memacct.release(slot);
         self.forget_promotion(|i, _| i == slot);
         self.obj_index.remove(client, handle, slot);
         if let Some((k0, k1)) = backing_index_key(removed.gpu, removed.backing) {
@@ -9125,6 +9153,33 @@ impl<A: RmAlloc> Table<A> {
             index.find(k0, k1, holds).is_some()
         } else {
             (0..self.objects.len()).any(holds)
+        }
+    }
+    /// The slot of an object that holds the memory of `backing` on `gpu` and that `wanted` accepts.
+    fn object_holding(
+        &self,
+        gpu: u32,
+        backing: Backing,
+        wanted: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let (k0, k1) = backing_index_key(gpu, backing)?;
+        let holds = |slot: usize| {
+            wanted(slot)
+                && self.objects[slot]
+                    .is_some_and(|obj| backing_shares_resource(obj.gpu, obj.backing, gpu, backing))
+        };
+        if self.backing_index.is_active() {
+            self.backing_index.find(k0, k1, holds)
+        } else {
+            (0..self.objects.len()).find(|&slot| holds(slot))
+        }
+    }
+    /// Ends a charge of [`super::memacct::Table::charge`]: `object` is the memory it paid for, `None` when that
+    /// allocation failed.
+    pub fn settle_charge(&mut self, charge: usize, object: Option<(u32, u32)>) {
+        match object.and_then(|(client, handle)| self.obj_slot(client, handle)) {
+            Some(slot) => self.memacct.attach(charge, slot),
+            None => self.memacct.abandon(charge),
         }
     }
     /// Returns `Some((other.client, other.handle))` for another live (non-orphan) memory handle

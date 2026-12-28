@@ -1154,6 +1154,9 @@ CURRENT_TASK_STUB(u64, nv_rs_current_start_time, start_time)
 CURRENT_TASK_STUB(u32, nv_rs_current_uid, uid)
 /* no task set up: a client gets no OS security token (NO_EUID) */
 u32 nv_rs_current_euid(void) { return test_current_task.active ? test_current_task.uid : (u32)-1; }
+/* no misc controller: no memory limits */
+bool nv_rs_cgroups_enabled(void) { return false; }
+u64 nv_rs_cgroup_id(int fd, u32 up) { (void)fd; (void)up; return 0; }
 CURRENT_TASK_STUB(int, nv_rs_current_nice, nice)
 CURRENT_TASK_STUB(bool, nv_rs_current_has_desktop_cap, has_desktop_cap)
 void nv_rs_current_comm(uint8_t *out, size_t len) { if (len) out[0] = 0; }

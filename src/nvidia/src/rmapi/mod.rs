@@ -46,6 +46,7 @@ mod kepler470_tables;
 pub mod l2_layout;
 pub mod maxwell_therm;
 pub mod mem_mapper;
+pub mod memacct;
 pub mod memory;
 pub mod node;
 pub mod nvml_ctrl;

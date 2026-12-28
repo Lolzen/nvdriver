@@ -9992,6 +9992,19 @@ pub(crate) fn post_nvpcf_events(node: &Node) {
     );
 }
 
+/// Posts what the video memory limits have to say (`memacctTryCharge` and `memacctReleaseCharge`): with the process
+/// charged as info32, to the subdevices of the GPU. The caller holds the RM API node's lock.
+pub(crate) fn post_memacct_events(node: &mut Node) {
+    while let Some(note) = node.classes.memory.memacct.take_note() {
+        let Some(g) = ga10x::get(note.gpu) else {
+            continue;
+        };
+        let d = Delivery::list(note.pid, 0);
+        let mut kcb_ring_full = false;
+        notify_subdevices(g, note.gpu, &node.classes, note.index, &d, &mut kcb_ring_full, u64::MAX);
+    }
+}
+
 /// Drops the nonstall action records of `client`, but only on the GPUs this session was authorized
 /// on. The handle alone is not an identity: after it is reused by a session on another GPU, clearing
 /// by number would wipe that session's records while leaving its firmware state untouched.
@@ -23138,6 +23151,65 @@ mod tests {
                 resource_locks: [0; 3],
             })
             .unwrap();
+    }
+
+    /// The memory limits' notifications go to the armed subdevices of their GPU, with the process as info32, and are
+    /// taken once; those of a GPU that is gone are dropped.
+    #[test]
+    fn memory_limit_notifications_reach_the_armed_subdevice() {
+        use nv_rs_core::rmapi::event::{Request, Source, CLASS_OS_EVENT};
+        use nv_rs_core::rmapi::memacct::{NOTIFIER_RETURNED_BELOW_SOFT_LIMIT, NOTIFIER_SOFT_LIMIT_EXCEEDED};
+
+        let (gpu, client, sub, file) = (0x2_9400u32, 0xc1d0_9401u32, 0x9401_0002u32, 0xbbbb_0003u64);
+        let mut node = Node::new();
+        insert_test_entry(&mut node.classes, client, gpu, sub, nv_rs_core::rmapi::gpu::Kind::Subdevice, 0);
+        let mut esc = [0u8; 16];
+        wr(&mut esc, 0, client);
+        wr(&mut esc, 4, 0x0080_0001);
+        wr(&mut esc, 8, 20);
+        node.classes.events.alloc_os_event(file, &mut esc).unwrap();
+        let lookup = |_src: u32| Some((Source::Subdevice, gpu));
+        let armed = [(0x6001_0001u32, NOTIFIER_SOFT_LIMIT_EXCEEDED), (0x6001_0002, NOTIFIER_RETURNED_BELOW_SOFT_LIMIT)];
+        for (handle, index) in armed {
+            let mut p = [0u8; 24];
+            wr(&mut p, 0, client);
+            wr(&mut p, 4, sub);
+            wr(&mut p, 8, CLASS_OS_EVENT);
+            wr(&mut p, 12, index);
+            wr(&mut p, 16, 20);
+            let mut req = Request {
+                client,
+                handle,
+                class: CLASS_OS_EVENT,
+                kernel: false,
+                kernel_cb_ex: None,
+                params: &mut p,
+            };
+            assert_eq!(node.classes.events.construct(&mut req, &lookup).0, 0);
+            assert_eq!(record_notify_action(gpu, client, sub, index, 2, true), 0);
+        }
+        let exceed = |node: &mut Node, gpu: u32| {
+            let memacct = &mut node.classes.memory.memacct;
+            assert_eq!(memacct.set(gpu, 30, 10, 100).0, 0);
+            let charge = memacct.charge(gpu, 4711, 50, 1, [30].into_iter()).unwrap().unwrap();
+            memacct.attach(charge, 0);
+            memacct.release(0);
+        };
+        let _ = take_posted_event_data();
+        crate::ga10x_gsp::with_test_enodev_transport(false, |gsp| {
+            ga10x::with_test_control_gpu(gpu, gsp, || {
+                exceed(&mut node, gpu + 1);
+                exceed(&mut node, gpu);
+                post_memacct_events(&mut node);
+                assert_eq!(
+                    take_posted_event_data(),
+                    armed.map(|(handle, index)| (file, handle, index, 4711, 0)).to_vec()
+                );
+                post_memacct_events(&mut node);
+                assert!(take_posted_event_data().is_empty());
+                forget_gpu(gpu, Some(&mut nv_rs_core::gpu_nice::GpuNiceTable::new()));
+            });
+        });
     }
 
     #[test]
