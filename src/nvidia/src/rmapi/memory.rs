@@ -4818,8 +4818,9 @@ impl<A: RmAlloc> Table<A> {
         self.objects.len() + self.export_pins.len() + self.cpu_map_pins.len()
     }
 
-    /// Passes the used video memory of `gpu` to `visit`: what [`Self::collect_video_extents`] finds, and the pinned
-    /// spans, whose frames a BAR1 translation still reaches. In no order, and it can overlap, but the memory that
+    /// Passes the used video memory of `gpu` to `visit`: what [`Self::collect_video_extents`] finds for objects and
+    /// pins, and the pinned spans, whose frames a BAR1 translation still reaches. Not the retired pages: nobody gets
+    /// them, and a copy of a bad page can fault. In no order, and it can overlap, but the memory that
     /// objects, export pins and CPU map pins share comes once: `seen`, empty, is for that. It allocates nothing and
     /// leaves the cache alone, for a system sleep that must not fail once the programs are frozen. False when `visit`
     /// returned false, `seen` has too little room or a scatter chain is broken.
@@ -4830,12 +4831,6 @@ impl<A: RmAlloc> Table<A> {
         seen: &mut BackingSet<'_>,
         visit: &mut dyn FnMut(Extent) -> bool,
     ) -> bool {
-        for &(rgpu, base) in self.retired_pages.as_slice() {
-            let last = base.saturating_add(0xfff);
-            if rgpu == gpu && !visit(Extent { base, last }) {
-                return false;
-            }
-        }
         let objects = self.objects.iter().flatten().map(|o| (o.gpu, o.backing));
         let exports = self.export_pins.iter().flatten().copied();
         let maps = self.cpu_map_pins.iter().flatten();

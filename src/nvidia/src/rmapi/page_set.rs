@@ -9,7 +9,7 @@ pub const fn words(bytes: u64) -> u64 {
     bytes.div_ceil(PAGE).div_ceil(64)
 }
 
-/// Takes all pages out.
+/// Takes all pages out. [`super::backing_set`] empties its slots with it too.
 pub fn clear(set: &mut [u64]) {
     for word in set {
         // opaque, as in `insert`
