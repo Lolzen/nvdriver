@@ -175,7 +175,7 @@ E10 braucht Wayland oder Xorgs `modesetting`-Treiber; mit `nvidia_drv.so` endet 
 | E2, E3, E5 | nvsuite 25/25, Login-Bildschirm, DPMS, Monitor aus und an |
 | E4 | Kanalfehler: 1162 ioctls wie Stock |
 | E6 | HMM ohne und mit Migration, Prefetch |
-| E7 | Compute 615-2: Heap, FB-Region, `FB_STATS_GET`, `0x90e70113` wie Stock (`nv615`) |
+| E7 | Compute 615-2: Heap, FB-Region, `FB_STATS_GET`, `0x90e70113`, belegtes BAR1 wie Stock (`nv615`) |
 | E8, E16 | S3 mit Desktop, Sleep-Selbsttest |
 | E15 | Advise und Prefetch: ioctl-Zahl und Ergebnis wie Stock |
 
@@ -202,7 +202,7 @@ Diese Arbeit hängt an keinem PR und keinem Meilenstein und kann jederzeit begin
 | Klasse `0xc640` (SMC-Monitor) | legt `nvidia-smi -q` an | wird nicht angelegt |
 | Klasse `0x402c` (I2C) | Objekt auch in GSP-RM | nur bei uns; braucht ein Gegenstück in GSP-RM (FINN-Serialisierung) |
 | `0x0202`, `0x0205`: `gpuFlags` | 9 | erst 8, dann 9 (Bit 0: in Benutzung); bei Stock lief der Desktop, nachmessen |
-| `nvidia-smi -q`: BAR1 belegt | 524 MiB mit Desktop | auf `staging` wie Stock bis auf höchstens 4,6 MiB (SD-161); auf der Karte prüfen |
+| `nvidia-smi -q`: BAR1 belegt | 524 MiB mit Desktop | auf der Karte wie Stock bis auf rund 5 MiB eigene Abbildungen (SD-161) |
 | S3 mit mehreren GPUs (#3712) | sichert jede | sichert eine; mit `s2idle_keep_gpu=1` kann eine GPU, die an bleibt, den Platz belegen |
 | `FB_STATS_GET`: Besitzer | einzeln | ein Block (SD-177) |
 
