@@ -193,9 +193,9 @@ Diese Arbeit hängt an keinem PR und keinem Meilenstein und kann jederzeit begin
 
 | Punkt | Stock | nvdriver |
 |---|---|---|
-| `0x3d0f`, Speicher je cgroup | 1, danach `0x3d0e` mit 0x56 | 0 (kein Dienst) |
-| Klasse `0xc640` (SMC-Monitor) | legt `nvidia-smi -q` an | wird nicht angelegt |
-| Klasse `0x402c` (I2C) | Objekt auch in GSP-RM | nur bei uns; braucht ein Gegenstück in GSP-RM (FINN-Serialisierung) |
+| `0x3d0f`, Speicher je cgroup | 1, danach `0x3d0e` mit 0x56 | fertig: `review/memacct` |
+| Klasse `0xc640` (SMC-Monitor) | legt `nvidia-smi -q` an | fertig: `review/boot-caps-nodes` |
+| Klasse `0x402c` (I2C) | Objekt auch in GSP-RM | fertig: `review/i2c-gsp` |
 | `0x0202`, `0x0205`: `gpuFlags` | 9 | erst 8, dann 9 (Bit 0: in Benutzung); bei Stock lief der Desktop, nachmessen |
 | `nvidia-smi -q`: BAR1 belegt | 524 MiB mit Desktop | auf der Karte wie Stock bis auf rund 5 MiB eigene Abbildungen (SD-161) |
 | S3 mit mehreren GPUs (#3712) | sichert jede | sichert eine; mit `s2idle_keep_gpu=1` kann eine GPU, die an bleibt, den Platz belegen |

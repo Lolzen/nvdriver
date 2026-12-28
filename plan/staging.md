@@ -31,14 +31,25 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
 | S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
-| Reload nimmt ohne `NV_RS_PCI_TARGET` die GPU `0000:01:00.0`, auch wenn der Boot-Hook eine andere gespeichert hat (#3833, Review 6526735153) | offen: laufendes Ziel übernehmen oder vor dem Abbau ablehnen. Der Default gilt schon auf master |
-| Reload veröffentlicht den neuen Kern, bevor der Kernel ihn geladen hat (#3833, Review 6526594476) | offen: scheitert das Laden, booten beide nvidia_rs-Einträge den abgelehnten Kern. Den alten Kern bis zum erfolgreichen Laden behalten. Gilt für Stage 1 schon auf master |
-| Bei Compute 615-2 nicht dabei: `0x3d0f`, `0xc640`, `0x402c`, `gpuFlags` | offen, Tabelle im Hauptplan, Abschnitt 6 |
-| Follow-up zu #2975: abgelehnte Faults altern je Durchgang statt nach Zeit | offen (Review 6525010827) |
-| Follow-up zu #2975: die zweite Prüfung vor dem Ablehnen kann auf Datenträger warten und hält den Worker aller GPUs auf | offen (Review 6525185451) |
-| Follow-up zu #2975: `test_uvm_hmm_end_invalidate.py` soll das echte `nv_rs_uvm_hmm_cleared` prüfen, die mm-Referenzen zählen und die Intervall-Sequenz prüfen | offen (Reviews 6525185451, 6525487831, 6527535530) |
 | Dokumentierte und undokumentierte Abweichungen von Stock prüfen | offen, unabhängig von den PRs (Hauptplan, Abschnitt 6) |
 | Stage-2-Desktop (E10) | braucht die Karte |
+
+### Fertig, noch nicht auf `staging`
+
+Jeder Branch hat für sich ein grünes Gate, wo nichts anderes steht. Auf Hardware lief davon noch nichts.
+
+| Thema | Branch | Stand | PR |
+|---|---|---|---|
+| Follow-up zu #2975: Wartezeit nach Zeit, letzte Prüfung ohne Warten auf Datenträger, Test mit dem echten `nv_rs_uvm_hmm_cleared` | `pr/uvm-hmm-deferred-fairness` | 998b14b5 | nach #2975 |
+| HMM wie Stock: Seiten bleiben, wo sie sind, `UVM_MIGRATE` in Blöcken (SD-172, SD-279) | `review/uvm-hmm-stock-residency` | 9caedc46 | zuletzt, nach den anderen HMM-PRs |
+| Reload: neue Module erst einbauen, wenn sie laufen, und für die GPU, die nvidia_rs betreibt | `pr/reload-core-target` | 3c6e2309 | jederzeit |
+| Kompression mit 615 (SD-109) | `review/ga10x-compression-615` | a3a2b9f9 | nach der Messung `nvtneu` |
+| Kompression über S3 | `review/ga10x-compression-sleep` | b0d6e878 | mit der Kompression |
+| Speichergrenzen je cgroup (`0x3d0f`) | `review/memacct` | 16355733 | jederzeit |
+| `/dev/nvidia-caps` schon beim Boot (für `0xc640`) | `review/boot-caps-nodes` | 1fc96d25 | jederzeit |
+| I2C-Objekt in GSP-RM (`0x402c`) | `review/i2c-gsp` | 8e4270aa | jederzeit |
+| `/dev/nvidia-uvm-tools` (SD-252) | `review/uvm-tools-node` | aa901b5c | jederzeit |
+| RC-Watchdog (SD-196) | `review/rc-watchdog` | im Gate | jederzeit |
 
 ## 3. Erledigt
 
@@ -103,9 +114,9 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 
 - Review-Fixes kommen in den PR-Branch, dann per Merge ins Follow-up; in `staging` erst mit dem Neuaufbau. Kein
   Cherry-Pick. Der Neuaufbau ersetzt `staging` erst, wenn der alte Stand als `staging-<master-Hash>` gesichert ist.
-- Vor dem Vorspulen laufen auf `review/staging` Build-Gate, Unit-Tests und die QEMU-Gäste ohne und mit `--iommu`.
+- Vor dem Vorspulen laufen auf einem eigenen `review/`-Branch Build-Gate, Unit-Tests und die QEMU-Gäste ohne und mit `--iommu`.
 - Neue Arbeit entsteht auf einem eigenen Branch, damit sie später ein einzelner PR werden kann.
-- S3 mit HMM und die Blockmigration liegen nur auf `staging`: ihre Commits (Abschnitt 1) beim Neuaufbau mitnehmen.
+- Beim Neuaufbau kommen die Branches aus Abschnitt 1 und aus „Fertig, noch nicht auf `staging`“ dazu.
 - H4f-3 als PR, sobald #2975 gemergt ist: master mergen, Konflikte in `uvm_node.c`, `hmm_adapter.c` und im Makefile wie auf
   `staging` lösen, `test_hmm_adapter.py` anpassen, Gate. Es darf keine Änderung unter `reports/` dabei sein.
 
