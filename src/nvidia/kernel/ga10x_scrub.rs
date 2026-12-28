@@ -298,16 +298,16 @@ fn retire(g: &mut Ga10xGpu) -> bool {
     clean
 }
 
-/// Writes `put` to the channel's `GP_PUT` (USERD) after its GPFIFO entry, as stock `channelFillGpFifo` does
-/// (580.178.04 `channel_utils.c:523-531`, 620.85.02 `:519-527`): one `MEM_WR32` through the CPU's persistent BAR1
-/// mapping of the video-memory USERD (`_memUtilsMapUserd_GM107`) and `osFlushCpuWriteCombineBuffer`, with no read
-/// back and no FB flush. Each read over Thunderbolt costs about 3 us, and this runs on every video-memory free. Done so
-/// on Turing, Ampere and Ada only: before a BAR0 doorbell 580.178.04 also flushes video memory on Hopper and later
-/// (`kbusFlushPcieForBar0Doorbell_GH100`, `channel_utils.c:537`; a stub on the earlier chips). Those chips, and a
-/// USERD page outside the BAR1 window, go through the BAR0 window with a read back and an FB flush:
-/// stock divergence SD-160.
-fn publish_gp_put(g: &mut Ga10xGpu, put: u32) -> Result<(), i32> {
-    let at = g.scrub.userd_pa + USERD_GPPUT_OFF;
+/// Writes `put` to the `GP_PUT` of the channel with its USERD at `userd_pa`, after its GPFIFO entry, as stock
+/// `channelFillGpFifo` does (580.178.04 `channel_utils.c:523-531`, 620.85.02 `:519-527`): one `MEM_WR32` through
+/// the CPU's persistent BAR1 mapping of the video-memory USERD (`_memUtilsMapUserd_GM107`) and
+/// `osFlushCpuWriteCombineBuffer`, with no read back and no FB flush. Each read over Thunderbolt costs about 3 us,
+/// and this runs on every video-memory free. Done so on Turing, Ampere and Ada only: before a BAR0 doorbell
+/// 580.178.04 also flushes video memory on Hopper and later (`kbusFlushPcieForBar0Doorbell_GH100`,
+/// `channel_utils.c:537`; a stub on the earlier chips). Those chips, and a USERD page outside the BAR1 window, go
+/// through the BAR0 window with a read back and an FB flush: stock divergence SD-160.
+pub(crate) fn publish_gp_put(g: &mut Ga10xGpu, userd_pa: u64, put: u32) -> Result<(), i32> {
+    let at = userd_pa + USERD_GPPUT_OFF;
     if g.mem.flush_mode == fw::SysmembarFlush::LegacyUflush && g.mem.wc_wr32(at, put) {
         return Ok(());
     }
@@ -362,7 +362,7 @@ fn submit_push(g: &mut Ga10xGpu, dwords: usize, seq: u32) -> Result<(), i32> {
     fence(Ordering::SeqCst);
 
     let next_put = (g.scrub.gp_put + 1) & (GPFIFO_ENTRIES - 1);
-    publish_gp_put(g, next_put)?;
+    publish_gp_put(g, g.scrub.userd_pa, next_put)?;
     // `kfifoUpdateUsermodeDoorbell` flushes the write-combine buffer again before the doorbell write (620.85.02
     // `kernel_fifo.c:4187`).
     fence(Ordering::SeqCst);
@@ -2180,5 +2180,5 @@ pub(crate) mod tests {
 
     /// `NV_PRAMIN`, the BAR0 window into video memory.
     const PRAMIN_TEST: u64 = 0x70_0000;
-    const RING_TEST_AREA: u64 = 0x0100_0000;
+    pub(crate) const RING_TEST_AREA: u64 = 0x0100_0000;
 }

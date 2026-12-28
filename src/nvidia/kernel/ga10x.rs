@@ -1095,6 +1095,8 @@ pub(crate) struct Ga10xGpu {
     pub golden_held: GoldenTemps,
     /// The TU10x GR scrubber channel is up in GSP-RM (`ga10x_objects::gr_scrubber_start`).
     pub gr_scrubber: bool,
+    /// The RC watchdog's channel.
+    pub(crate) watchdog: crate::ga10x_objects::watchdog::Watchdog,
     /// Runlist of each RM engine type (`NV2080_ENGINE_TYPE`: GR0 1, COPY0.. 9..), from GSP-RM's device info.
     pub runlist: [u8; 0x40],
     pub runlist_valid: [bool; 0x40],
@@ -2310,6 +2312,27 @@ impl Ga10xGpu {
             // flags are plain data read by value.
             unsafe { (*self.gsp).recovery.flags.action() }
         }
+    }
+
+    /// Records `chid` as the RC watchdog's channel, 0 for none. A later RC event for it is
+    /// [`Self::watchdog_rc_pending`].
+    pub(crate) fn watch_watchdog(&mut self, chid: u32) {
+        if !self.gsp.is_null() {
+            // SAFETY: the GSP lives as long as `self`; no other reference to it is held here.
+            let gsp = unsafe { &mut *self.gsp };
+            (gsp.watchdog_chid, gsp.watchdog_rc) = (chid, false);
+        }
+    }
+
+    pub(crate) fn watchdog_rc_pending(&self) -> bool {
+        // SAFETY: the GSP lives as long as `self`; one plain field is read, and no reference outlives the expression.
+        !self.gsp.is_null() && unsafe { (*self.gsp).watchdog_rc }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_watchdog_rc_for_test(&mut self) {
+        // SAFETY: the test's GSP lives as long as `self`; no other reference to it is held here.
+        unsafe { (*self.gsp).watchdog_rc = true };
     }
 
     pub(crate) fn scrub_rc_pending(&self) -> bool {
@@ -5010,6 +5033,14 @@ impl Ga10xGpu {
         unsafe { (*self.gsp).sleep_adopt_dma_generation() };
     }
 
+    /// Frees the RC watchdog's channel before a sleep or the teardown. After a sleep the next second's look makes a new
+    /// one. The caller holds `nv_rs_rmapi_node_lock` and no reference to the node.
+    pub(crate) fn stop_watchdog(&mut self) {
+        crate::ga10x_objects::watchdog::stop(self);
+        // SAFETY: the caller's contract
+        unsafe { crate::rmapi_node::set_watchdog_initialized(self.gpu_id, false) };
+    }
+
     /// The pages in the kernel side's area that a copy engine changes when its channel leaves the engine: the instance
     /// blocks and USERD of the kernel side's own channels, 0 for none.
     pub(crate) fn sleep_channel_pages(&self) -> [u64; 4] {
@@ -6579,6 +6610,7 @@ impl Ga10xGpu {
         self.hwmon_i2c_alloc_uncertain = false;
         crate::uvm_r620::unlink(self);
         crate::uvm_kchan::tear_down(self);
+        self.stop_watchdog();
         crate::ga10x_objects::gr_scrubber_stop(self);
         crate::ga10x_events::stop(self, true);
         let down = crate::ga10x_scrub::teardown(self);
@@ -7409,6 +7441,27 @@ pub extern "C" fn nv_rs_sample_channels() -> bool {
         any |= crate::ga10x_objects::sample_channels(g, asleep);
     });
     any
+}
+
+/// The RC watchdog's look at every GPU, once a second while a client has it enabled on one; whether that is still so.
+/// It does nothing at less than full power or without a running GSP-RM (`krcWatchdogTimerProc`). The caller holds the
+/// RM API node's lock.
+#[unsafe(no_mangle)]
+#[cfg(not(nv_rs_edu_guest))]
+pub extern "C" fn nv_rs_rc_watchdog_tick() -> bool {
+    each_active(|g| {
+        // SAFETY: the adapter handle of a published GPU is live.
+        let asleep = unsafe { nv_rs_pci_is_suspended(g.pci) };
+        // SAFETY: the caller's lock; no reference to the node is held here.
+        let checks = unsafe { crate::rmapi_node::watchdog_checks(g.gpu_id) };
+        if checks && !asleep && g.transport_running() {
+            let up = crate::ga10x_objects::watchdog::tick(g);
+            // SAFETY: as above
+            unsafe { crate::rmapi_node::set_watchdog_initialized(g.gpu_id, up) };
+        }
+    });
+    // SAFETY: as above
+    unsafe { crate::rmapi_node::any_watchdog_enabled() }
 }
 
 /// `f` with the id of every GPU that does not sleep. The caller holds the RM API node's lock.

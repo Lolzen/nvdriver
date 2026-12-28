@@ -599,6 +599,29 @@ static void nv_rs_channel_sample_work_fn(struct work_struct *work)
     if (any)
         nv_rs_channel_sample_schedule();
 }
+
+/* The RC watchdog looks at its GPUs once a second (stock: osSchedule1HzCallback) while a client has it enabled. It
+ * rests during a system suspend, too. */
+extern bool nv_rs_rc_watchdog_tick(void);
+static void nv_rs_rc_watchdog_work_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(nv_rs_rc_watchdog_work, nv_rs_rc_watchdog_work_fn);
+
+void nv_rs_rc_watchdog_schedule(void);
+void nv_rs_rc_watchdog_schedule(void)
+{
+    queue_delayed_work(system_freezable_wq, &nv_rs_rc_watchdog_work, HZ);
+}
+
+static void nv_rs_rc_watchdog_work_fn(struct work_struct *work)
+{
+    bool enabled;
+
+    nv_rs_rmapi_lock_acquire();
+    enabled = nv_rs_rmapi_state && nv_rs_rc_watchdog_tick();
+    mutex_unlock(&nv_rs_rmapi_lock);
+    if (enabled)
+        nv_rs_rc_watchdog_schedule();
+}
 #endif
 
 static int gpu_nice_auto = 1;
@@ -16717,6 +16740,7 @@ void nv_rs_rmapi_node_exit(void)
     atomic_set(&nv_rs_rusd_stopping, 1);
     cancel_delayed_work_sync(&nv_rs_rusd_work);
     cancel_delayed_work_sync(&nv_rs_channel_sample_work);
+    cancel_delayed_work_sync(&nv_rs_rc_watchdog_work);
 #endif
     nv_rs_rmapi_stop_backing_reclaim();
 #ifndef NV_RS_PCI_TEST_EDU

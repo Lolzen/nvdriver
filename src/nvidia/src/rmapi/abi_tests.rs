@@ -252,6 +252,9 @@ fn native_bodies_only_on_unchanged_blocks() {
     // with `NvU8 state` at offset 0 (`0 = UNSUPPORTED`), so nvdriver's body (`state` only) matches both layouts
     assert!(abi::native_body_applies(Abi::Gmc, 0x2080_01a3, 320));
     assert!(!abi::native_body_applies(Abi::Gmc, 0x2080_01a3, 56));
+    // RC_PAUSE_WATCHDOG: new in 615, with a body of its own
+    assert!(abi::native_body_applies(Abi::Gmc, 0x2080_2216, 0));
+    assert!(!abi::native_body_applies(Abi::Gmc, 0x2080_2216, 4));
     // the 580 interface is not affected
     assert!(abi::native_body_applies(Abi::R580, 0x2080_0110, 132));
 }

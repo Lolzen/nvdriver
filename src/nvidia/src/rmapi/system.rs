@@ -490,6 +490,15 @@ impl GpuTable {
             .find(|gpu| gpu.card.gpu_id == gpu_id)
             .and_then(|gpu| gpu.facts.as_ref())
     }
+    /// Whether a client has the RC watchdog enabled on any GPU, paused or not.
+    pub fn any_watchdog_enabled(&self) -> bool {
+        let facts = |gpu: &Gpu| {
+            gpu.facts
+                .as_ref()
+                .is_some_and(|f| f.props.watchdog.enabled())
+        };
+        self.gpus.iter().flatten().any(facts)
+    }
     pub fn facts_mut(&mut self, gpu_id: u32) -> Option<&mut GpuFacts> {
         self.gpus
             .iter_mut()

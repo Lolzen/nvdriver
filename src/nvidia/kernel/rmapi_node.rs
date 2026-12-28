@@ -1912,6 +1912,42 @@ pub(crate) unsafe fn fail_channels_locked(
     crate::gsp_route::fail_channels(g, node.map(|n| &n.classes), why);
 }
 
+/// Whether the RC watchdog is to check the GPU.
+///
+/// # Safety
+/// The caller holds `nv_rs_rmapi_node_lock` and no reference to the node.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn watchdog_checks(gpu_id: u32) -> bool {
+    // SAFETY: the caller's contract
+    let node = unsafe { live_rmapi_node_mut() };
+    node.and_then(|node| node.gpus.facts(gpu_id))
+        .is_some_and(|gpu| gpu.props.watchdog.checks())
+}
+
+/// Whether a client has the RC watchdog enabled on any GPU, paused or not.
+///
+/// # Safety
+/// As [`watchdog_checks`].
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn any_watchdog_enabled() -> bool {
+    // SAFETY: the caller's contract
+    let node = unsafe { live_rmapi_node_mut() };
+    node.is_some_and(|node| node.gpus.any_watchdog_enabled())
+}
+
+/// Notes whether the RC watchdog's channel is up on the GPU, for `NV2080_CTRL_CMD_RC_GET_WATCHDOG_INFO`.
+///
+/// # Safety
+/// As [`watchdog_checks`].
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn set_watchdog_initialized(gpu_id: u32, up: bool) {
+    // SAFETY: the caller's contract
+    let node = unsafe { live_rmapi_node_mut() };
+    if let Some(gpu) = node.and_then(|node| node.gpus.facts_mut(gpu_id)) {
+        gpu.props.watchdog.set_initialized(up);
+    }
+}
+
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) fn bar1_dynamic_stats(gpu_id: u32) -> Option<(u64, u64)> {
     unsafe {
@@ -11942,9 +11978,6 @@ unsafe fn rc_recover_fault_inner(
             ptr::write(diag_out.add(2), eng_st);
         }
         if let Some((chid, tsg_id, _rl, notified)) = res {
-            static mut RC_WD: nv_rs_core::gpu::rc_watchdog::RcWatchdog =
-                nv_rs_core::gpu::rc_watchdog::RcWatchdog::new();
-            let _ = (&mut *ptr::addr_of_mut!(RC_WD)).poll_channel(0, chid, xid_code, false);
             if !ch_out.is_null() {
                 ptr::write(ch_out, chid);
             }
