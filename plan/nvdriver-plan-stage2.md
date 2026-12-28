@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master d9b86eb6"
+subtitle: "Stand 28.12.2026, master 6c04c9fe"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -55,16 +55,16 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 </div>
 <div class="spalte">
 
-### Fertig, noch kein PR
+### Nächste PRs, in dieser Reihenfolge
 
-| Branch | Inhalt | Vorher |
-|---|---|---|
-| `pr/uvm-hmm-deferred-fairness` | Follow-up zu #2975 und #3047, schneller Fault-Takt | #2975 |
-| `pr/uvm-service-lost-2` | RC-Fix für abgebrochene Faults (d9487ecf) | #3741 |
-| `review/uvm-hmm-pageable-policy` | H4f-3: Policy-Ioctls | master mergen |
-| auf `staging` | S3 mit HMM | #2975 |
-| auf `staging` | HMM-Migration in Blöcken | H4f-3 |
-| `pr/desktop-stage2-profiles` | Stage 2 in Installer und Reload | – (#3536 gemergt) |
+| # | Inhalt | Branch | Wann |
+|---|---|---|---|
+| 1 | Stage 2 in Installer und Reload für 615, 620, 621 | `pr/desktop-stage2-profiles` (a75fd5eb) | jetzt, neu auf master setzen |
+| 2 | RC-Fix: ein abgebrochener Fault meldet nur einen Xid | `pr/uvm-service-lost-2` (d9487ecf) | jetzt, neu auf master setzen |
+| 3 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | `review/uvm-hmm-pageable-policy` | nach #3709 und #2975 (gleiche Dateien) |
+| 4 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | nach #2975 |
+| 5 | S3 mit HMM | auf `staging` | nach #2975 |
+| 6 | HMM-Migration in Blöcken | auf `staging` | nach H4f-3 |
 
 </div>
 </div>
