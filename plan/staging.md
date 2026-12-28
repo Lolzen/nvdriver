@@ -4,8 +4,8 @@ subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 28.12.2026"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf 4d7c1036, Basis ist master 079ecea5, alle drei Gates sind grün. Er wurde am 28.12. aus den aktuellen PR-Ständen neu
-gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief der neue Stand noch nicht. Der Hauptplan ist
+auf 89160e02, Basis ist master 27c112b0, alle drei Gates sind grün. Er wurde am 28.12. aus den aktuellen PR-Ständen neu
+gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief davon erst Compute 615-2 (mit 4d7c1036). Der Hauptplan ist
 `nvdriver-plan-stage2.md`.
 
 ## 1. Inhalt
@@ -15,11 +15,10 @@ gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief der neue Sta
 
 | Offener PR | Branch | Stand |
 |---|---|---|
-| #2975 | `pr/uvm-r620-mode3-lock` | aae0981d |
-| #3150 | `pr/uvm-fault-take-owed` | 516444b5 |
-| #3536 | `pr/nvkms-client-615` | 099777f2 |
+| #2975 | `pr/uvm-r620-mode3-lock` | 0ba1a6de |
+| #3150 | `pr/uvm-fault-take-owed` | 0ea7b9dd |
+| #3536 | `pr/nvkms-client-615` | 3a672204 |
 | #3709 | `pr/uvm-hmm-migrate-invalidate` | a42d3570 |
-| #3712 | `review/s3-ad10x-615` | b32b4485 |
 | #3741 | `pr/uvm-lost-service` | 9b8b6f3b |
 
 </div>
@@ -33,7 +32,7 @@ gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief der neue Sta
 | RC-Fix für abgebrochene Faults | `pr/uvm-service-lost-2` | d9487ecf |
 | S3 mit HMM | direkt auf `staging` | a476b285, c5bc3d6a |
 | HMM-Migration in Blöcken | direkt auf `staging` | c39438dc, 3a3cc05f |
-| Compute-Reste 615-2 | `review/compute-615-rest` | c3bb120c |
+| Compute-Reste 615-2 | `review/compute-615-rest` | 6705549e |
 
 </div>
 </div>
@@ -46,8 +45,9 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 |---|---|
 | Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
-| S3 mit HMM als eigener PR | erst nach #2975 und #3712. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
-| Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf `staging`, Gates grün. Auf der Karte prüfen mit `nv615` |
+| S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
+| Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf der 4090 bestanden (28.12., `nv615`), es fehlt der PR |
+| Belegtes BAR1 bei ReBAR (SD-161), im selben Branch | auf `staging`; auf der Karte mit `nvidia-smi -q` prüfen |
 | Bei Compute 615-2 nicht dabei: `0x3d0f`, `0xc640`, `0x402c`, `gpuFlags` | offen, Tabelle im Hauptplan, Abschnitt 6 |
 | Dokumentierte und undokumentierte Abweichungen von Stock prüfen | offen, unabhängig von den PRs (Hauptplan, Abschnitt 6) |
 | Stage-2-Desktop (E10) | braucht die Karte |

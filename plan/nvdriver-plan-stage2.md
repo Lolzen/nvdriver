@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master f90b1ac6"
+subtitle: "Stand 28.12.2026, master 27c112b0"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -24,9 +24,9 @@ timeline
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 28.12.** Sechs PRs sind offen (Abschnitt 1). Stage 1 und S3 sind auf der RTX 4090 mit dem alten Stand von
-> `staging` bestanden, der neue lief dort noch nicht (eigene Datei: `staging.md`). Es fehlen derselbe Lauf mit einem reinen master-Build (**M4**) und Stage 2
-> mit Desktop (**E10**).
+> **Stand 28.12.** Fünf PRs sind offen (Abschnitt 1), S3 für AD10x ist in master (#3712). Stage 1 und S3 sind auf der
+> RTX 4090 mit dem alten Stand von `staging` bestanden, vom neuen erst Compute 615-2 (eigene Datei: `staging.md`). Es
+> fehlen derselbe Lauf mit einem reinen master-Build (**M4**) und Stage 2 mit Desktop (**E10**).
 
 <div class="seite">
 
@@ -49,10 +49,9 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | PR | Inhalt | Es fehlt |
 |---|---|---|
 | #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | JoshyDo |
-| #3150 | Beim Take durch Stock bleibt nichts geschuldet | randomchaos7800-hub (Wiederholung neben einem offenen Unmap, Fix fertig); JoshyDo: Lauf auf einer V100 (E14) |
-| #3536 | 615- und 621-Clients in `nvidia_rs_modeset` | randomchaos7800-hub (Größenprüfung, 6-Bit-Displays, Fix fertig) |
+| #3150 | Beim Take durch Stock bleibt nichts geschuldet | randomchaos7800-hub (Fix gepusht); JoshyDo: Lauf auf einer V100 (E14) |
+| #3536 | 615- und 621-Clients in `nvidia_rs_modeset` | randomchaos7800-hub (Fix gepusht) |
 | #3709 | Race zwischen Migration und CPU-Invalidation | Merge |
-| #3712 | S3 für AD10x mit 615 | randomchaos7800-hub (ausgemusterte Seiten, Fix fertig) |
 | #3741 | verlorener Fault-Service (#2978 LL2, SD-92), #2994 | Merge |
 
 </div>
@@ -65,7 +64,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | `pr/uvm-hmm-deferred-fairness` | Follow-up zu #2975 und #3047, schneller Fault-Takt | #2975 |
 | `pr/uvm-service-lost-2` | RC-Fix für abgebrochene Faults (d9487ecf) | #3741 |
 | `review/uvm-hmm-pageable-policy` | H4f-3: Policy-Ioctls | master mergen |
-| auf `staging` | S3 mit HMM | #2975, #3712 |
+| auf `staging` | S3 mit HMM | #2975 |
 | auf `staging` | HMM-Migration in Blöcken | H4f-3 |
 | `pr/desktop-stage2-profiles` | Stage 2 in Installer und Reload | #3536 |
 
@@ -81,7 +80,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 |---|---|
 | Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017 |
 | HMM | #2243, #2364, #2517, #2537, #2704, #2978, #3047 |
-| 615, S3, Doku | #3538, #3594, #3574 |
+| 615, S3, Doku | #3538, #3594, #3574, #3712 |
 | RC-Notifier, PRIME-Export | #3151, #3537 |
 
 **Zurückgestellt:** der Rest von #2140 (natives V100-Retain ohne VA-Space-Prüfung), ohne Hardware nicht belegbar.
@@ -121,8 +120,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 ### Suspend/S3
 
 - **Bestanden auf der 4090** (`staging`): mit CUDA-Programm, mit HMM, mit Desktop, auch in der angemeldeten Sitzung.
-- **In master:** GSP-RM 615 sichert sich selbst (#3594). **Offen:** S3 für AD10x (#3712), danach der HMM-Teil (nach
-  #2975).
+- **In master:** GSP-RM 615 sichert sich selbst (#3594), S3 für AD10x (#3712). **Offen:** der HMM-Teil (nach #2975).
 - **Offen:** ein Lauf mit Hibernation.
 
 ### Compute 615-2
@@ -130,7 +128,8 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 - **Heap wie Stock:** 24 739 904 KiB auf beiden Seiten, kein Abstand mehr.
 - **Auf `staging`, ohne PR** (`review/compute-615-rest`): `FB_STATS_GET` (`0x2080132f`), Ende des nutzbaren
   Speichers in `0x20801320` wie Stock, `0x90e70113` antwortet 0x56.
-- **Offen:** Prüfung auf der Karte mit `nv615` (E7). Kleinere Unterschiede zu Stock: Abschnitt 6.
+- **Auf der 4090 bestanden** (28.12., `nv615`): alle vier Werte wie Stock. **Offen:** der PR. Kleinere Unterschiede zu
+  Stock: Abschnitt 6.
 
 </div>
 </div>
@@ -157,7 +156,6 @@ installieren, Trial mit `GSP_RM=621.73.03`, nvsuite für Stage 1 und Stage 2, PA
 | # | Was | Werkzeug |
 |---|---|---|
 | E1, E2 | Trial und nvsuite mit einem **reinen master-Build** (M4) | `ada_single_gpu_trial.sh`, `nvsuite` |
-| E7 | Compute 615-2 gegen Stock: Heap, FB-Region, `FB_STATS_GET`, `0x90e70113` | `nv615` (holt, baut, lädt, prüft), `nvd25` |
 | E9 | Spiele-Benchmarks (Vulkan/Proton) | `ada_gaming_bench.py` |
 | E10 | Stage-2-Desktop: Login, Modi, DPMS, Hotplug, vblank, Video, Entladen, zurück auf Stage 1 | `install_desktop_boot.sh`, nvsuite |
 | E12 | Live-Reload: Abbruch zwischen den Kopien, Rollback | `reload_stage1.sh` |
@@ -169,7 +167,7 @@ E10 braucht Wayland oder Xorgs `modesetting`-Treiber; mit `nvidia_drv.so` endet 
 </div>
 <div class="spalte">
 
-### Bestanden auf der 4090 (`staging`, 27.12.)
+### Bestanden auf der 4090 (`staging`, 27. und 28.12.)
 
 | # | Was |
 |---|---|
@@ -177,6 +175,7 @@ E10 braucht Wayland oder Xorgs `modesetting`-Treiber; mit `nvidia_drv.so` endet 
 | E2, E3, E5 | nvsuite 25/25, Login-Bildschirm, DPMS, Monitor aus und an |
 | E4 | Kanalfehler: 1162 ioctls wie Stock |
 | E6 | HMM ohne und mit Migration, Prefetch |
+| E7 | Compute 615-2: Heap, FB-Region, `FB_STATS_GET`, `0x90e70113` wie Stock (`nv615`) |
 | E8, E16 | S3 mit Desktop, Sleep-Selbsttest |
 | E15 | Advise und Prefetch: ioctl-Zahl und Ergebnis wie Stock |
 
@@ -203,6 +202,8 @@ Diese Arbeit hängt an keinem PR und keinem Meilenstein und kann jederzeit begin
 | Klasse `0xc640` (SMC-Monitor) | legt `nvidia-smi -q` an | wird nicht angelegt |
 | Klasse `0x402c` (I2C) | Objekt auch in GSP-RM | nur bei uns; braucht ein Gegenstück in GSP-RM (FINN-Serialisierung) |
 | `0x0202`, `0x0205`: `gpuFlags` | 9 | erst 8, dann 9 (Bit 0: in Benutzung); bei Stock lief der Desktop, nachmessen |
+| `nvidia-smi -q`: BAR1 belegt | 524 MiB mit Desktop | auf `staging` wie Stock bis auf höchstens 4,6 MiB (SD-161); auf der Karte prüfen |
+| S3 mit mehreren GPUs (#3712) | sichert jede | sichert eine; mit `s2idle_keep_gpu=1` kann eine GPU, die an bleibt, den Platz belegen |
 | `FB_STATS_GET`: Besitzer | einzeln | ein Block (SD-177) |
 
 </div>
