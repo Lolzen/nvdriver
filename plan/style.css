@@ -16,6 +16,7 @@ pre.mermaid { background: #ffffff; text-align: center; page-break-inside: avoid;
 hr { border: none; border-top: 1px solid #d0d7de; margin: 22px 0; }
 pre.mermaid svg[aria-roledescription="timeline"] { max-height: 72mm; }
 .seite { page-break-before: always; page-break-after: always; }
+.neueseite { page-break-before: always; }
 .seite figure { margin: 6px 0; }
 .seite figcaption { display: none; }
 .seite h2 { margin-top: 0; }

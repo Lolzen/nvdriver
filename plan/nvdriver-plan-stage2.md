@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master 079ecea5"
+subtitle: "Stand 28.12.2026, master f90b1ac6"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -49,10 +49,10 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | PR | Inhalt | Es fehlt |
 |---|---|---|
 | #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | JoshyDo |
-| #3150 | Beim Take durch Stock bleibt nichts geschuldet | randomchaos7800-hub; JoshyDo: Lauf auf einer V100 (E14) |
-| #3536 | 615- und 621-Clients in `nvidia_rs_modeset` | randomchaos7800-hub |
+| #3150 | Beim Take durch Stock bleibt nichts geschuldet | randomchaos7800-hub (Wiederholung neben einem offenen Unmap, Fix fertig); JoshyDo: Lauf auf einer V100 (E14) |
+| #3536 | 615- und 621-Clients in `nvidia_rs_modeset` | randomchaos7800-hub (Größenprüfung, 6-Bit-Displays, Fix fertig) |
 | #3709 | Race zwischen Migration und CPU-Invalidation | Merge |
-| #3712 | S3 für AD10x mit 615 | Merge |
+| #3712 | S3 für AD10x mit 615 | randomchaos7800-hub (ausgemusterte Seiten, Fix fertig) |
 | #3741 | verlorener Fault-Service (#2978 LL2, SD-92), #2994 | Merge |
 
 </div>
@@ -130,7 +130,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 - **Heap wie Stock:** 24 739 904 KiB auf beiden Seiten, kein Abstand mehr.
 - **Auf `staging`, ohne PR** (`review/compute-615-rest`): `FB_STATS_GET` (`0x2080132f`), Ende des nutzbaren
   Speichers in `0x20801320` wie Stock, `0x90e70113` antwortet 0x56.
-- **Offen:** ein Compute-Trial (E1) mit diesem Stand. Der Schritt `fb_stats` muss jetzt bestehen.
+- **Offen:** Prüfung auf der Karte mit `nv615` (E7). Kleinere Unterschiede zu Stock: Abschnitt 6.
 
 </div>
 </div>
@@ -157,7 +157,7 @@ installieren, Trial mit `GSP_RM=621.73.03`, nvsuite für Stage 1 und Stage 2, PA
 | # | Was | Werkzeug |
 |---|---|---|
 | E1, E2 | Trial und nvsuite mit einem **reinen master-Build** (M4) | `ada_single_gpu_trial.sh`, `nvsuite` |
-| E7 | Heap-Abstand gegen Stock | nvsuite `fb_stats`, `nvd25` |
+| E7 | Compute 615-2 gegen Stock: Heap, FB-Region, `FB_STATS_GET`, `0x90e70113` | `nv615` (holt, baut, lädt, prüft), `nvd25` |
 | E9 | Spiele-Benchmarks (Vulkan/Proton) | `ada_gaming_bench.py` |
 | E10 | Stage-2-Desktop: Login, Modi, DPMS, Hotplug, vblank, Video, Entladen, zurück auf Stage 1 | `install_desktop_boot.sh`, nvsuite |
 | E12 | Live-Reload: Abbruch zwischen den Kopien, Rollback | `reload_stage1.sh` |
@@ -186,7 +186,52 @@ Einzelheiten im Field Report (#3574). Die Vergleichsläufe unter Stock 615.71.09
 </div>
 </div>
 
-## 6. Arbeitsweise
+<div class="neueseite"></div>
+
+## 6. Abweichungen von Stock
+
+<div class="spalten">
+<div class="spalte">
+
+Diese Arbeit hängt an keinem PR und keinem Meilenstein und kann jederzeit beginnen, auch in Teilen.
+
+### Bekannt, noch offen
+
+| Punkt | Stock | nvdriver |
+|---|---|---|
+| `0x3d0f`, Speicher je cgroup | 1, danach `0x3d0e` mit 0x56 | 0 (kein Dienst) |
+| Klasse `0xc640` (SMC-Monitor) | legt `nvidia-smi -q` an | wird nicht angelegt |
+| Klasse `0x402c` (I2C) | Objekt auch in GSP-RM | nur bei uns; braucht ein Gegenstück in GSP-RM (FINN-Serialisierung) |
+| `0x0202`, `0x0205`: `gpuFlags` | 9 | erst 8, dann 9 (Bit 0: in Benutzung); bei Stock lief der Desktop, nachmessen |
+| `FB_STATS_GET`: Besitzer | einzeln | ein Block (SD-177) |
+
+</div>
+<div class="spalte">
+
+### Dokumentierte Abweichungen prüfen
+
+`docs/STOCK_DIVERGENCES.md` auf `staging` hat 232 Einträge. Je Eintrag: Stimmt er noch, ist der Grund noch gültig, geht
+es heute wie Stock? Was wegfällt, wird mit dem Commit als **Closed** markiert.
+
+### Undokumentierte Abweichungen suchen
+
+Von A bis Z, ein Bereich nach dem anderen, jeweils Funktion für Funktion gegen die Quellen von 580 und 615 und gegen die
+Mitschnitte des Stock-Treibers:
+
+1. RM API: Klassen, Controls, Statuscodes, Reihenfolge der Fehler
+2. Speicher, BAR1, MMU
+3. UVM und HMM
+4. FIFO, Kanäle, RC
+5. GSP-RM: Transport, Events, Klassen mit Gegenstück
+6. Display: nvkms, DRM
+7. Takt, Leistung, Lüfter, Suspend
+
+Ergebnis je Fund: angleichen, als SD-Eintrag begründen oder den Teil umbauen, wenn der Aufbau selbst die Ursache ist.
+
+</div>
+</div>
+
+## 7. Arbeitsweise
 
 <div class="zweispaltig">
 

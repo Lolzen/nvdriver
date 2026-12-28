@@ -47,8 +47,9 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
 | S3 mit HMM als eigener PR | erst nach #2975 und #3712. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
-| Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf `staging`, Gates grün. Auf der Karte: Compute-Trial, Schritt `fb_stats`, und `nvidia-smi -q` |
-| Kleine Unterschiede bei `nvidia-smi -q` | `0x3d0f` (Speicher je cgroup): Stock 1, wir 0. Klasse `0xc640` legt nur Stock an |
+| Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf `staging`, Gates grün. Auf der Karte prüfen mit `nv615` |
+| Bei Compute 615-2 nicht dabei: `0x3d0f`, `0xc640`, `0x402c`, `gpuFlags` | offen, Tabelle im Hauptplan, Abschnitt 6 |
+| Dokumentierte und undokumentierte Abweichungen von Stock prüfen | offen, unabhängig von den PRs (Hauptplan, Abschnitt 6) |
 | Stage-2-Desktop (E10) | braucht die Karte |
 
 ## 3. Erledigt
@@ -78,7 +79,7 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 - **Nur in 615:** `ALLOC_DEVICE`-Antwort, alle Events (mit `dispHandle`), `QUERY_DPY_DYNAMIC_DATA`, `VALIDATE_MODE`,
   `SET_MODE`, `FLIP`. Größen und Offsets kommen aus dem 615-Header.
 - **`open_gpu`/`close_gpu`** haben ab 615 den Parameter `reset_aware`; die Bridge kann das.
-- **Nicht umgesetzt:** 3DVISION; `dpyOutputColor` in `VALIDATE_MODE` wird ignoriert (SD-3536).
+- **Nicht umgesetzt:** 3DVISION; als Ausgabefarbe gibt es nur RGB mit 8 oder 10 Bit (SD-3536).
 
 ### Sonst
 
