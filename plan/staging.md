@@ -36,7 +36,7 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 
 ### Fertig, noch nicht auf `staging`
 
-Jeder Branch hat für sich ein grünes Gate, wo nichts anderes steht. Auf Hardware lief davon noch nichts.
+Jeder Branch hat für sich ein grünes Gate. Auf Hardware lief davon noch nichts.
 
 | Thema | Branch | Stand | PR |
 |---|---|---|---|
@@ -49,7 +49,7 @@ Jeder Branch hat für sich ein grünes Gate, wo nichts anderes steht. Auf Hardwa
 | `/dev/nvidia-caps` schon beim Boot (für `0xc640`) | `review/boot-caps-nodes` | 1fc96d25 | jederzeit |
 | I2C-Objekt in GSP-RM (`0x402c`) | `review/i2c-gsp` | 8e4270aa | jederzeit |
 | `/dev/nvidia-uvm-tools` (SD-252) | `review/uvm-tools-node` | aa901b5c | jederzeit |
-| RC-Watchdog (SD-196) | `review/rc-watchdog` | im Gate | jederzeit |
+| RC-Watchdog (SD-196) | `review/rc-watchdog` | 908e33d6 | jederzeit |
 
 ## 3. Erledigt
 
