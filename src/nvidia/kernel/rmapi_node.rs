@@ -16883,9 +16883,14 @@ pub unsafe extern "C" fn nv_rs_rmapi_execute(
     // SAFETY: The caller holds the node mutex and supplies live kernel buffers as documented.
     unsafe {
         let run = || {
-            execute(
+            let result = execute(
                 node, owner, file_owner, admin, control_node, gpu_access, escape, top, top_length, params, params_length, nested, nested_length, writes, write_count, os_desc, build_major,
-            )
+            );
+            #[cfg(not(nv_rs_edu_guest))]
+            if valid(node) {
+                crate::gsp_route::post_memacct_events(&mut *node);
+            }
+            result
         };
         #[cfg(not(nv_rs_edu_guest))]
         if matches!(escape, 0x2a | 0x2b | 0x4a) && nv_rs_rmapi_evict_mapped_enabled() {
@@ -18324,6 +18329,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_close(node: *mut Node, owner: u64) -> i32 {
             // show what their memory gave back
             crate::gsp_route::rusd_reconcile(&mut *node);
             crate::gsp_route::rusd_mem_refresh(&mut *node);
+            crate::gsp_route::post_memacct_events(&mut *node);
             drop(fast_sync_guard);
             #[cfg(not(feature = "host"))]
             crate::uvm_interface_ffi::notify_backing_retirement();

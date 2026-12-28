@@ -71,6 +71,7 @@ use crate::rmapi::ctrl_ext7;
 use crate::rmapi::ctrl_ext8;
 use crate::rmapi::ctrl_ext9;
 use crate::rmapi::event;
+use crate::rmapi::memacct;
 use crate::rmapi::memory::{self, Backing, OsMemory, Stay, VideoRegion};
 use crate::rmapi::providers::bif::{self, Atomics};
 use crate::rmapi::providers::class_db::{self, DisplayFuse, Stage};
@@ -13485,8 +13486,111 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         )
     }
 
-    /// 0x40 (`memory::video`): frames of the GPU's physical memory allocator.
+    /// `cliresCtrlCmdOsUnixMemacctGetImpl`. The 580 interface has no such control; R620 userspace asks it all the
+    /// same and gets the answer of a kernel without the controller, as the limits have no control there either.
+    fn memacct_get_impl(&self, params: &mut [u8]) -> NvStatus {
+        if params.len() < 4 {
+            return status::INVALID_PARAM_STRUCT;
+        }
+        let limits = crate::rmapi::abi::current() != crate::rmapi::abi::Abi::R580;
+        let mode = if limits && self.os.cgroups_enabled() {
+            memacct::IMPL_FALLBACK
+        } else {
+            memacct::IMPL_NONE
+        };
+        put(params, 0, mode);
+        status::OK
+    }
+
+    /// `cliresCtrlCmdOsUnixMemacctSetLimits`, then `memacctSetLimits`.
+    fn memacct_set_limits(&mut self, params: &[u8]) -> NvStatus {
+        if params.len() < memacct::SET_LIMITS_PARAMS {
+            return status::INVALID_PARAM_STRUCT;
+        }
+        let (fd, gpu_id) = (get(params, 0) as i32, get(params, 4));
+        let cgroup = self.os.cgroup_id(fd, 0);
+        if cgroup == 0 {
+            return status::INVALID_ARGUMENT;
+        }
+        if !self.os.cgroups_enabled() {
+            return status::NOT_SUPPORTED;
+        }
+        if !self.accounted_gpus().any(|gpu| gpu == gpu_id) {
+            return status::OBJECT_NOT_FOUND;
+        }
+        // the root group has no limits
+        if self.os.cgroup_id(fd, 1) == 0 {
+            return status::NOT_SUPPORTED;
+        }
+        let limit = |at| crate::le::idx::u64(params, at);
+        let memacct = &mut self.classes.memory.memacct;
+        memacct.set(gpu_id, cgroup, limit(8), limit(16))
+    }
+
+    /// `cliresCtrlCmdOsUnixMemacctGetLimits`: a GPU without limits for the group is left out.
+    fn memacct_get_limits(&self, params: &mut [u8]) -> NvStatus {
+        if params.len() < memacct::GET_LIMITS_PARAMS {
+            return status::INVALID_PARAM_STRUCT;
+        }
+        let fd = get(params, 0) as i32;
+        put(params, 4, 0);
+        if self.os.cgroup_id(fd, 0) == 0 {
+            return status::INVALID_ARGUMENT;
+        }
+        let mut count = 0;
+        for gpu_id in self.accounted_gpus().take(memacct::MAX_LIMITS) {
+            let path = memacct::path(&*self.os, fd);
+            let Some(limits) = self.classes.memory.memacct.get(gpu_id, path) else {
+                continue;
+            };
+            let at = 8 + 32 * count;
+            put(params, at, gpu_id);
+            crate::le::idx::put_u64(params, at + 8, limits.soft);
+            crate::le::idx::put_u64(params, at + 16, limits.hard);
+            crate::le::idx::put_u64(params, at + 24, limits.current);
+            count += 1;
+        }
+        put(params, 4, count as u32);
+        if count == 0 {
+            return status::NOT_SUPPORTED;
+        }
+        status::OK
+    }
+
+    /// The attached GPUs in instance order. Each one with video memory has an accounting region
+    /// (`memacctInitGpuInfo`).
+    fn accounted_gpus(&self) -> impl Iterator<Item = u32> + '_ {
+        use crate::rmapi::client::SystemView;
+        (0..)
+            .map_while(|index| self.gpus.attached(index))
+            .map(|gpu| gpu.gpu_id)
+    }
+
+    /// 0x40 (`memory::video`), charged to the caller's cgroup when that has limits (`vidmemConstruct_IMPL`).
     fn video_memory(&mut self, object: &ObjectRef, params: &mut [u8]) -> NvStatus {
+        let charge = match self.device_above(object) {
+            Some(device) => {
+                let memory = &mut self.classes.memory;
+                let (slots, size) = (memory.objects.len() + 1, memory::Params::read(params).size);
+                let path = memacct::path(&*self.os, memacct::CURRENT_PROCESS);
+                let pid = self.os.current_process();
+                match memory.memacct.charge(device.gpu_id, pid, size, slots, path) {
+                    Ok(charge) => charge,
+                    Err(st) => return st,
+                }
+            }
+            None => None,
+        };
+        let rc = self.uncharged_video_memory(object, params);
+        if let Some(charge) = charge {
+            let paid = (rc == status::OK).then_some((object.client, object.handle));
+            self.classes.memory.settle_charge(charge, paid);
+        }
+        rc
+    }
+
+    /// 0x40 (`memory::video`): frames of the GPU's physical memory allocator.
+    fn uncharged_video_memory(&mut self, object: &ObjectRef, params: &mut [u8]) -> NvStatus {
         let Some(device) = self.device_above(object) else {
             return status::INVALID_OBJECT_PARENT;
         };
@@ -16520,6 +16624,9 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             crate::rmapi::client::CMD_NVD_GET_TIMESTAMP => {
                 crate::rmapi::client::nvd_timestamp(params, |clock| self.engine.cpu_clock(clock))
             }
+            memacct::CMD_SET_LIMITS => self.memacct_set_limits(params),
+            memacct::CMD_GET_LIMITS => self.memacct_get_limits(params),
+            memacct::CMD_GET_IMPL => self.memacct_get_impl(params),
             _ => status::NOT_SUPPORTED,
         }
     }

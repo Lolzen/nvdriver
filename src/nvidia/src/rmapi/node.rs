@@ -5703,6 +5703,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             && request.cmd != 0x275
             // NVD_GET_TIMESTAMP reads the engine's CPU clocks
             && request.cmd != client::CMD_NVD_GET_TIMESTAMP
+            // the limits live with the memory objects they count
+            && !crate::rmapi::memacct::is_control(request.cmd)
         {
             if matches!(
                 request.cmd,
@@ -7782,6 +7784,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             nested: &mut [],
         };
         bound.drain_pending_unmap_cleanups();
+        self.classes.memory.memacct.forget_gpu(gpu_id);
         freed
     }
 }

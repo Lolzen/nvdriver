@@ -3709,15 +3709,6 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                         || right.iter().flatten().any(|c| c.handle == handle)
                 })
             }
-            // R620 OS-Unix client control `NV0000_CTRL_CMD_OS_UNIX_MEMACCT_GET_IMPL` (4 bytes):
-            // explicitly report `NV0000_CTRL_OS_UNIX_MEMACCT_IMPL_NONE` (0).
-            0x0000_3d0f => {
-                if params.len() < 4 {
-                    return status::INVALID_PARAM_STRUCT;
-                }
-                crate::le::idx::put_u32(params, 0, 0);
-                status::OK
-            }
             client::CMD_PRIVILEGED_STATUS => self.privileged_status(caller, request.client, params),
             client::CMD_CLIENT_GET_HANDLE_INFO => self.handle_info(request.client, params),
             client::CMD_CLIENT_GET_CHILD_HANDLE => self.child_handle(request.client, params),

@@ -22476,9 +22476,24 @@ mod pr10_tests {
         cap_fds: Vec<(i32, u32)>,
         acquired_caps: Vec<(u32, i32, u64)>,
         released_caps: Vec<u64>,
+        pid: u32,
+        cgroups_on: bool,
+        /// Per descriptor (-1: the calling process), its cgroup and that one's ancestors.
+        cgroups: Vec<(i32, Vec<u64>)>,
     }
 
     impl OsMemory for TestOs {
+        fn current_process(&self) -> u32 {
+            self.pid
+        }
+        fn cgroups_enabled(&self) -> bool {
+            self.cgroups_on
+        }
+        fn cgroup_id(&self, fd: i32, up: u32) -> u64 {
+            let path = self.cgroups.iter().find(|(of, _)| *of == fd);
+            path.and_then(|(_, ids)| ids.get(up as usize).copied())
+                .unwrap_or(0)
+        }
         fn page_dma(&mut self, _: u32, _: OsToken, index: u64) -> Result<u64, nv_rs_abi::NvStatus> {
             if self.fail_dma_at == Some(index) || !self.gtt {
                 return Err(status::NOT_SUPPORTED);
@@ -37590,6 +37605,205 @@ mod pr10_tests {
             fb_info_v1_with_usable(&bars, 0, 0, &make_v1(1, 0), &mut fb_nested),
             status::INVALID_ARGUMENT
         );
+    }
+
+    /// The memory limits of a cgroup through the node: the controls' statuses, the charge of a class 0x40 allocation
+    /// and of its duplicate, and the limits' end with the GPU.
+    #[test]
+    fn a_cgroup_limit_holds_for_its_video_memory() {
+        use crate::rmapi::abi::{set_thread_override, Abi};
+        use crate::rmapi::memacct::{
+            Note, CMD_GET_IMPL, CMD_GET_LIMITS, CMD_SET_LIMITS, HARD_LIMIT_EXCEEDED,
+            NOTIFIER_RETURNED_BELOW_SOFT_LIMIT, NOTIFIER_SOFT_LIMIT_EXCEEDED,
+        };
+        use nv_rs_abi::NvStatus;
+
+        const MB: u64 = 1 << 20;
+        let gpu_id = 0x1060u32;
+        let mut node = Box::new(Node::new());
+        node.gpus.add(ga106(0, gpu_id)).unwrap();
+        node.gpu_open(0).unwrap();
+        let (who, admin) = (caller(1, false, 1), caller(1, true, 1));
+        // the process is in cgroup 30, below 20, below the root 1; descriptor 5 names 20, 6 the root
+        let mut os = TestOs {
+            pid: 77,
+            cgroups: vec![(-1, vec![30, 20, 1]), (5, vec![20, 1]), (6, vec![1])],
+            ..TestOs::default()
+        };
+        let mut eng = TestEngine::active();
+        let cl = root(&mut node, &who);
+        let (st, dev) = alloc(&mut node, &who, cl, CLASS_DEVICE, &device_block(cl));
+        assert_eq!(st, 0);
+
+        fn control(
+            node: &mut Node,
+            os: &mut TestOs,
+            who: Caller,
+            (client, cmd): (u32, u32),
+            params: &mut [u8],
+        ) -> u32 {
+            let mut top = [0u8; 32];
+            for (at, word) in [
+                (0, client),
+                (4, client),
+                (8, cmd),
+                (24, params.len() as u32),
+            ] {
+                top[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            }
+            top[16..24].copy_from_slice(&0x7ffe_1000u64.to_le_bytes());
+            let mut eng = TestEngine::active();
+            set_thread_override(Some(Abi::Gmc));
+            let st = run_escape(
+                node,
+                os,
+                &mut eng,
+                who,
+                escape::RM_CONTROL,
+                &mut top,
+                params,
+            );
+            set_thread_override(None);
+            st
+        }
+        let set =
+            |node: &mut Node, os: &mut TestOs, who, fd: i32, gpu: u32, soft: u64, hard: u64| {
+                let mut p = [0u8; 24];
+                p[0..4].copy_from_slice(&fd.to_le_bytes());
+                p[4..8].copy_from_slice(&gpu.to_le_bytes());
+                p[8..16].copy_from_slice(&soft.to_le_bytes());
+                p[16..24].copy_from_slice(&hard.to_le_bytes());
+                NvStatus(control(node, os, who, (cl, CMD_SET_LIMITS), &mut p))
+            };
+        // the only entry's (GPU, soft, hard, current)
+        let get = |node: &mut Node, os: &mut TestOs, fd: i32| {
+            let mut p = vec![0u8; 1032];
+            p[0..4].copy_from_slice(&fd.to_le_bytes());
+            p[4..8].copy_from_slice(&9u32.to_le_bytes());
+            let st = control(node, os, who, (cl, CMD_GET_LIMITS), &mut p);
+            let quad = |at: usize| u64::from_le_bytes(p[at..at + 8].try_into().unwrap());
+            assert_eq!(word(&p, 4), u32::from(st == 0));
+            assert!(p[40..].iter().all(|&b| b == 0));
+            if st != 0 {
+                return Err(NvStatus(st));
+            }
+            Ok((word(&p, 8), quad(16), quad(24), quad(32)))
+        };
+        let video =
+            |node: &mut Node, os: &mut TestOs, eng: &mut TestEngine, handle: u32, size: u64| {
+                let mut p = [0u8; memory::PARAMS];
+                p[0..4].copy_from_slice(&1u32.to_le_bytes());
+                p[24..28].copy_from_slice(&0x0002_0000u32.to_le_bytes());
+                p[64..72].copy_from_slice(&size.to_le_bytes());
+                let class = memory::CLASS_VIDEO;
+                NvStatus(alloc_with(
+                    node, os, eng, who, cl, dev, handle, class, &mut p,
+                ))
+            };
+        let free = |node: &mut Node, os: &mut TestOs, eng: &mut TestEngine, handle: u32| {
+            let mut top = [0u8; 16];
+            for (at, word) in [(0, cl), (4, dev), (8, handle)] {
+                top[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            }
+            run_escape(node, os, eng, who, escape::RM_FREE, &mut top, &mut [])
+        };
+
+        // Without the controller nothing can be limited.
+        let mut mode = [0xffu8; 4];
+        assert_eq!(
+            control(&mut node, &mut os, who, (cl, CMD_GET_IMPL), &mut mode),
+            0
+        );
+        assert_eq!(word(&mode, 0), 0);
+        let st = set(&mut node, &mut os, admin, 5, gpu_id, 0, 0);
+        assert_eq!(st, status::NOT_SUPPORTED);
+        os.cgroups_on = true;
+        assert_eq!(
+            control(&mut node, &mut os, who, (cl, CMD_GET_IMPL), &mut mode),
+            0
+        );
+        assert_eq!(word(&mode, 0), 1);
+
+        // SET_LIMITS is for administrators, for a cgroup below the root and for an attached GPU.
+        assert_ne!(set(&mut node, &mut os, who, 5, gpu_id, 0, 0), status::OK);
+        for (fd, gpu, want) in [
+            (7, gpu_id, status::INVALID_ARGUMENT),
+            (5, gpu_id + 1, status::OBJECT_NOT_FOUND),
+            (6, gpu_id, status::NOT_SUPPORTED),
+        ] {
+            assert_eq!(set(&mut node, &mut os, admin, fd, gpu, 0, 0), want);
+        }
+        assert_eq!(get(&mut node, &mut os, 7), Err(status::INVALID_ARGUMENT));
+        assert_eq!(get(&mut node, &mut os, -1), Err(status::NOT_SUPPORTED));
+        assert_eq!(
+            video(&mut node, &mut os, &mut eng, 0x4000, 32 * MB),
+            status::OK
+        );
+
+        // The limit of the parent holds for the process, from now on.
+        let st = set(&mut node, &mut os, admin, 5, gpu_id, 4 * MB, 8 * MB);
+        assert_eq!(st, status::OK);
+        assert_eq!(get(&mut node, &mut os, -1), Ok((gpu_id, 4 * MB, 8 * MB, 0)));
+        let st = video(&mut node, &mut os, &mut eng, 0x4001, 16 * MB);
+        assert_eq!(st, HARD_LIMIT_EXCEEDED);
+        assert_eq!(
+            video(&mut node, &mut os, &mut eng, 0x4001, 6 * MB),
+            status::OK
+        );
+        assert_eq!(
+            get(&mut node, &mut os, 5),
+            Ok((gpu_id, 4 * MB, 8 * MB, 6 * MB))
+        );
+        // an allocation that fails behind its charge gives it back
+        let st = video(&mut node, &mut os, &mut eng, 0x4001, MB);
+        assert_ne!(st, status::OK);
+        assert_eq!(
+            get(&mut node, &mut os, 5),
+            Ok((gpu_id, 4 * MB, 8 * MB, 6 * MB))
+        );
+
+        // A duplicate is the same memory: the charge ends with the last of the two.
+        let mut dup = [0u8; 28];
+        for (at, word) in [(0, cl), (4, dev), (8, 0x4002u32), (12, cl), (16, 0x4001)] {
+            dup[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let st = run_escape(
+            &mut node,
+            &mut os,
+            &mut eng,
+            who,
+            escape::RM_DUP_OBJECT,
+            &mut dup,
+            &mut [],
+        );
+        assert_eq!(st, 0);
+        assert_eq!(free(&mut node, &mut os, &mut eng, 0x4001), 0);
+        assert_eq!(
+            get(&mut node, &mut os, 5),
+            Ok((gpu_id, 4 * MB, 8 * MB, 6 * MB))
+        );
+        assert_eq!(free(&mut node, &mut os, &mut eng, 0x4002), 0);
+        assert_eq!(get(&mut node, &mut os, 5), Ok((gpu_id, 4 * MB, 8 * MB, 0)));
+        // what was there before the limit is not counted
+        assert_eq!(free(&mut node, &mut os, &mut eng, 0x4000), 0);
+        assert_eq!(get(&mut node, &mut os, 5), Ok((gpu_id, 4 * MB, 8 * MB, 0)));
+        for index in [
+            NOTIFIER_SOFT_LIMIT_EXCEEDED,
+            NOTIFIER_RETURNED_BELOW_SOFT_LIMIT,
+        ] {
+            let note = Note {
+                gpu: gpu_id,
+                index,
+                pid: 77,
+            };
+            assert_eq!(node.classes.memory.memacct.take_note(), Some(note));
+        }
+        assert_eq!(node.classes.memory.memacct.take_note(), None);
+
+        // The limits go with the GPU.
+        node.gpu_release_full(&mut os, &mut eng, 0);
+        node.gpu_open(0).unwrap();
+        assert_eq!(get(&mut node, &mut os, 5), Err(status::NOT_SUPPORTED));
     }
 }
 
