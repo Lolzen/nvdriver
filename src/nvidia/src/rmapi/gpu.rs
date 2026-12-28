@@ -3184,6 +3184,9 @@ pub struct GpuFacts {
     pub vbios_thermal_channel: Option<
         crate::rmapi::nvml_ctrl::VbiosTableRef<crate::rmapi::nvml_ctrl::VbiosThermalChannel>,
     >,
+    /// VBIOS Voltage Device Table 1.0 (`BIT 'P'` slot `0x6c`) for `0x2080b205`.
+    pub vbios_volt_devices:
+        Option<crate::rmapi::nvml_ctrl::VbiosTableRef<crate::rmapi::nvml_ctrl::VbiosVoltDevices>>,
     /// Tesla P100 PCIe 16 GB (10de:15f8), GP102 and GP104 (the name is historical): the GPU
     /// PDI from the fuse words at
     /// `pdi_fuse_offsets` (`gp100_pdi_from_fuses`), read by the Maxwell/Pascal activation.
@@ -3611,6 +3614,7 @@ impl GpuFacts {
             vbios_thermal_device: None,
             vbios_thermal_policy: None,
             vbios_thermal_channel: None,
+            vbios_volt_devices: None,
             gp100_pdi: None,
             vbios_chip_sku: [0; 4],
             vbios_boost_caps: None,
@@ -12230,8 +12234,9 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
         if self.p2p_live > 0 {
             for idx in 0..self.p2p.len() {
                 if self.p2p[idx].is_some_and(|entry| entry.client == client)
-                    && self.p2p.clear_slot(idx).is_some()
+                    && let Some(entry) = self.p2p.clear_slot(idx)
                 {
+                    self.memory.end_p2p_registrations(client, entry.handle);
                     self.p2p_live = self.p2p_live.saturating_sub(1);
                 }
             }
@@ -13649,6 +13654,21 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         if !self.classes.memory.has_room() {
             return status::INSUFFICIENT_RESOURCES;
         }
+        // R580 os_desc_mem.c selects the layout from the OS descriptor before
+        // publishing it. NVOS32 function 27 supplies the type and attributes.
+        // Ordinary NVOS02 imports and external DMA-BUFs keep the default kind.
+        let alloc_type = get(params, 0);
+        let pte_kind = if matches!(alloc_type, 1 | 16)
+            && attr >> 12 & 3 == 0
+            && self
+                .gpus
+                .facts(device.gpu_id)
+                .is_some_and(|gpu| matches!(gpu.arch()[0], 0x160 | 0x170 | 0x190))
+        {
+            choose_turing_vram_kind(alloc_type, attr)
+        } else {
+            0
+        };
         let count = 1 + limit / 0x1000;
         let pages =
             match self
@@ -13670,6 +13690,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                     pages,
                     writable: attr2 & 0x40_0000 == 0,
                     gpu_cacheable: memory::attr2_gpu_cacheable(attr2),
+                    pte_kind,
                 },
                 p2p: 0,
                 device_read_only: attr2 & memory::ATTR2_PROTECTION_DEVICE_READ_ONLY != 0,
@@ -13815,13 +13836,14 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             Backing::UserPages {
                 pages,
                 gpu_cacheable,
+                pte_kind,
                 ..
             } => match self.system_page_dma_at(mem.gpu, pages, offset) {
                 Ok((base, address)) => (
                     base,
                     address,
                     1,
-                    0,
+                    u32::from(pte_kind),
                     if gpu_cacheable { 1 } else { 2 },
                     false,
                 ),
@@ -13860,22 +13882,41 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         Ok((base, page.wrapping_add(offset & 0xfff)))
     }
 
-    /// 0x503c0104 and 0x503c0105 on a ThirdPartyP2P object: the registration of a video
-    /// memory object. Only the workload's form is established: a video memory object of
-    /// the client, registered once, then unregistered.
+    /// ThirdPartyP2P registration (0x503c0104) and removal (0x503c0105).
     fn p2p_video_memory(
         &mut self,
         object: &ObjectRef,
         register: bool,
         params: &mut [u8],
     ) -> NvStatus {
+        let client = object.client;
         let handle = get(params, 0);
-        let Some(entry) = self.classes.memory.find_mut(object.client, handle) else {
-            return if register {
-                status::NOT_SUPPORTED
-            } else {
-                status::OBJECT_NOT_FOUND
-            };
+        let Some(device) = self.device_above(object) else {
+            return status::INVALID_OBJECT_PARENT;
+        };
+        if !register {
+            return self
+                .classes
+                .memory
+                .unregister_p2p_range(client, object.handle, handle);
+        }
+
+        // memGetByHandleAndDevice compares device handles, even on the same GPU.
+        let Some(resource) = self.classes.find(client, handle) else {
+            return status::OBJECT_NOT_FOUND;
+        };
+        if resource.kind != Kind::Memory {
+            return status::INVALID_OBJECT_HANDLE;
+        }
+        let owner = self
+            .classes
+            .find(client, resource.parent)
+            .and_then(|parent| self.classes.device_of(&parent));
+        if owner.is_none_or(|d| d.handle != device.handle) {
+            return status::OBJECT_NOT_FOUND;
+        }
+        let Some(entry) = self.classes.memory.find_mut(client, handle) else {
+            return status::INVALID_OBJECT;
         };
         // A spilled class 0x40 object is video memory to the client.
         if !matches!(
@@ -13884,22 +13925,25 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         ) {
             return status::NOT_SUPPORTED;
         }
-        if register {
-            if entry.p2p != 0
-                || quad(params, 24)
-                    .checked_add(quad(params, 16))
-                    .is_none_or(|end| end > entry.size)
-            {
-                return status::NOT_SUPPORTED;
-            }
-            entry.p2p = object.handle;
-            status::OK
-        } else if entry.p2p == object.handle {
-            entry.p2p = 0;
-            status::OK
-        } else {
-            status::OBJECT_NOT_FOUND
+
+        // R580 third_party_p2p_ctrl.c validates the range before inserting the handle.
+        let (address, size, offset) = (quad(params, 8), quad(params, 16), quad(params, 24));
+        if size == 0
+            || !(address | size | offset).is_multiple_of(memory::PAGE_64K)
+            || address.checked_add(size).is_none()
+            || offset.checked_add(size).is_none_or(|end| end > entry.size)
+        {
+            return status::INVALID_ARGUMENT;
         }
+        self.classes.memory.register_p2p_range(
+            client,
+            object.handle,
+            handle,
+            memory::Extent {
+                base: address,
+                last: address + size - 1,
+            },
+        )
     }
 
     /// The device above the parent of a channel-class object, when its GPU is one the
@@ -16864,6 +16908,19 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                     status::INVALID_PARAM_STRUCT
                 }
             }
+            ctrl_ext4::CMD_CLK_90A0
+                if gpu.is_physical()
+                    && let Some(clocks) = gpu
+                        .tesla_clocks()
+                        .filter(|c| c.adc_count > 0 && c.nafll_read) =>
+            {
+                crate::rmapi::nvml_ctrl::clk_adc_devices_info_tesla(
+                    clocks,
+                    gpu.tesla_gpc_mask(),
+                    |reg| self.engine.read_bar0(entry.gpu_id, reg),
+                    params,
+                )
+            }
             ctrl_ext4::CMD_CLK_90B0
                 if let Some(clocks) = gpu.tesla_clocks().filter(|c| c.nafll_read) =>
             {
@@ -19174,6 +19231,13 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 gpu.vbios_volt3x_built,
                 gpu.volt_legacy_block.as_ref(),
             ),
+            // `_nv058682rm` (`0x2080b205`, 1800 B): VOLT 3.x Voltage Device Table 1.0 info.
+            ctrl_ext2::CMD_VOLT_B2_B205 => match gpu.vbios_volt_devices {
+                Some(h) => {
+                    h.with_table(|t| crate::rmapi::nvml_ctrl::volt_devices_get_info(t, params))
+                }
+                None => crate::rmapi::nvml_ctrl::volt_devices_get_info(None, params),
+            },
             // `_nv017863rm` and `_nv017864rm`: is a virtual head active, and is there one. Only a vGPU makes a head
             // active, and nvdriver runs none.
             ctrl_ext8::CMD_SUBBIN_0110 if gpu.has_virtual_heads() && params.len() == 1 => {

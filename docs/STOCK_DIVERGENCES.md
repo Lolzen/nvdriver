@@ -803,7 +803,7 @@ Existing entries keep their original numbers.
   external mapping gets the kind of its memory object, also through a peer aperture (`nvGpuOpsBuildExternalAllocPtes`,
   `nv_gpu_ops.c:3934-3956`), and only the default kind is translated for the mapping GPU
   (`memmgrGetHwPteKindFromSwPteKind_TU102`, `mem_mgr_tu102.c:524-536`). Pinned user memory records the kind of its
-  layout (`os_desc_mem.c:257-270`). Channel resources (graphics context buffers) get the kind of their memory
+  layout (`os_desc_mem.c`, `memdescSetPteKind`). Channel resources (graphics context buffers) get the kind of their memory
   descriptor, only the default kind translated (`nvGpuOpsGetChannelResourcePtes`, `nv_gpu_ops.c:10818`). Nothing found
   in the source sets one for these buffers, so stock probably writes 0 there (read, not observed). An MMU version 3
   entry (Hopper and later) has four bits for the kind. For a larger one stock writes a valid entry with the low four
@@ -815,16 +815,18 @@ Existing entries keep their original numbers.
     GPU.
   - Integrated UVM writes 6 for channel resources from Turing on. The bridge writes 0 on every GPU, as stock probably
     does.
-  - Pinned user memory records no kind: a block linear (before Turing) or depth/stencil layout gets the default kind.
+  - NVOS32 function 27 now records the uncompressed depth/stencil kind for pinned user pages on Turing,
+    Ampere and Ada. The mapping GPU still supplies the default for earlier block-linear layouts, other
+    architectures and requests with compression. NVOS02 imports and PRIME DMA-BUFs have no explicit layout.
   - Integrated UVM turns the 0xfe of a block linear object of a GPU before Turing into 6 when a Turing or later GPU
     maps it. Stock, and the bridge for the stock `nvidia-uvm.ko`, leave 0xfe.
   - Integrated UVM writes an empty entry for a kind above 0xf (most depth/stencil kinds from before Turing, such as
     0x11) when a GPU with MMU version 3 maps the object. The map call still returns OK, and access faults as unmapped.
 - **No longer different**: integrated UVM's own entries (managed memory, semaphore pools) had kind 0 also from Turing
   on. `ga10x_kind` now writes 6 there, in MMU versions 2 and 3.
-- **Why**: peer mappings and pinned user memory are older than the change that made external mappings use the object's
-  kind, which left them alone. The others come from the leaf writers, which translate kind 0 and Volta's kinds for all
-  entries; `from_v2_pte` drops an entry whose kind does not fit, so that access faults instead of using another kind
+- **Why**: peer mappings predate the change that made external mappings use the object's kind. Imported pages
+  only use the uncompressed Turing selector where the layout is known. The leaf writers translate kind 0 and Volta's kinds
+  for all entries. `from_v2_pte` drops an entry whose kind does not fit, so access faults instead of using another kind
   (0x11 would become 1, Z16).
 - **Stock's likely reason**: "NV_MMU_PTE_KIND_PITCH no longer exists" from Turing on (comment in `uvm_turing_mmu.c`).
 - **Suspect it when**: a kind violation (Xid 13 "2D KIND Violation") or wrong contents show up for block linear or
@@ -3141,29 +3143,27 @@ Existing entries keep their original numbers.
   (`dup_object`, `import_slot`, the import batch).
 - **Status:** open.
 
-### SD-273: a ThirdPartyP2P object does not check the address range or the device of the memory registered with it
-- **Stock:** by the open source (580.178.04, `third_party_p2p_ctrl.c`, `third_party_p2p.c`), `0x503c0104` finds the
-  memory with `memGetByHandleAndDevice`: memory of another device object than the ThirdPartyP2P object's own is
-  OBJECT_NOT_FOUND. The object keeps its registrations by memory handle and in a tree of their address ranges
-  (`btreeInsert`): a range that overlaps another one is INSERT_DUPLICATE_NAME.
-- **nvdriver:** the memory object keeps the handle of the one ThirdPartyP2P object it is registered with, and no
-  address. An overlapping range and memory of another device of the client are accepted. A second ThirdPartyP2P object
-  gets NOT_SUPPORTED for memory that is registered with the first, not OBJECT_NOT_FOUND. The numbers of the request are
-  hardly checked either: a size of 0, a range that is not on 64 KiB and a virtual address that wraps when the size is
-  added are accepted (stock: INVALID_ARGUMENT). An unknown memory handle, an offset plus size that wraps or lies behind
-  the end of the memory, and a second registration with the same object get NOT_SUPPORTED (stock: OBJECT_NOT_FOUND,
-  INVALID_ARGUMENT and INSERT_DUPLICATE_NAME).
-- **Why:** nothing in nvdriver uses the virtual address: `nv_rs_p2p_get_pages` takes a BAR1 offset. The offset and the
-  size are compared with the size of the memory and not kept. One registration for each memory object is enough,
-  because stock has no second one either: a memory object has one device, and a subdevice has at most one ThirdPartyP2P
-  object, which cannot be copied.
-- **Stock's likely reason:** `nvidia_p2p_get_pages` finds the memory by its address in that tree, so an address must
-  lead to one object.
-- **Suspect it when:** a program that registers a wrong range, or memory of another GPU, gets an error with stock and
-  none here.
-- **Code:** `src/nvidia/src/rmapi/gpu.rs` (`p2p_video_memory`), `src/nvidia/src/rmapi/memory.rs` (`Object::p2p`,
-  comment `stock divergence SD-273`).
-- **Status:** open.
+### SD-273: ThirdPartyP2P registration used to accept overlapping ranges on different handles
+- **Stock:** 580.178.04 `third_party_p2p_ctrl.c` and `third_party_p2p.c` keep registrations by memory handle and in
+  a tree of their virtual address ranges per ThirdPartyP2P object. Siblings on the same device can register
+  the same memory handle and VA. Overlap within one owner gives INSERT_DUPLICATE_NAME
+  (`src/nvidia/src/libraries/containers/btree/btree.c:403-421`).
+- **nvdriver:** `0x503c0104` checks the device, backing, 64 KiB alignment, nonzero size, both sums and allocation
+  bounds before checking duplicates. Each client stores its registrations in a separate slab. The memory
+  handle links its registrations, and each ThirdPartyP2P object has a separate index sorted by inclusive last
+  address. Unregister and owner destruction affect only that owner. Memory destruction removes all its
+  registrations before the slot can be reused. The last removal drops the owner's index and, when the client
+  has no other registrations, its range storage even if other clients are still active.
+- **Why:** the old implementation discarded the range because `nv_rs_p2p_get_pages` takes a BAR1 offset. That
+  interface is unchanged. A sorted vector permits binary search without adding a tree allocator. Under the
+  RM API lock an update can still scan this client's owners or move later slot numbers in this owner's index.
+  The shared client directory retains capacity for reuse. There is no fixed per-client registration quota.
+- **Stock's likely reason (guess):** a lookup by virtual address needs to identify a unique registration.
+- **Suspect it when:** two aliases can register overlapping ranges, adjacent ranges conflict, or a sibling
+  registration hides a malformed request or prevents a valid registration.
+- **Code:** `src/nvidia/src/rmapi/gpu.rs` (`p2p_video_memory`), `src/nvidia/src/rmapi/memory.rs`
+  (`Table::register_p2p_range`, `Table::end_p2p_registrations`).
+- **Status:** **Closed** for per-owner handle and virtual range checks, including sibling registrations.
 
 ### SD-121: a scheduled channel stays on the runlist while its timeslice is written
 - **Stock:** `0x0080170f` disables and preempts a scheduled channel, takes it off the runlist and unbinds it. Then it
