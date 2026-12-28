@@ -6148,7 +6148,8 @@ fn gpumon_samples_reply(gpu: u32, userspace_major: impl FnOnce() -> Option<u32>,
 
 /// `NV2080_CTRL_CMD_GPU_GET_PIDS`: the processes whose clients hold the asked object on this GPU
 /// (`gpuGetProcWithObject_IMPL`). The mirrors are the objects user clients have on it: a subdevice for
-/// `NV20_SUBDEVICE_0`, else an object of the asked class under one of the GPU's channels (a `ChannelDescendant`).
+/// `NV20_SUBDEVICE_0`, a device for a client with `MPS_COMPUTE`, or an object of the requested class under one of
+/// the GPU's channels (a `ChannelDescendant`).
 /// The processes come in the order of the mirrors, not of the clients (stock divergence SD-253).
 #[inline(never)]
 fn get_pids(node: &Node, gpu: u32, params: &mut [u8]) -> u32 {
@@ -6168,13 +6169,7 @@ fn get_pids(node: &Node, gpu: u32, params: &mut [u8]) -> u32 {
                 m.class == class
                     && find_slot_of(mirrors, m.client, m.parent, is_gsp_channel_class).is_some()
             }
-            pi::PidQuery::MpsCompute => {
-                m.class == 0x2080
-                    && node.classes.entries().any(|e| {
-                        e.client == m.client
-                            && e.kind == nv_rs_core::rmapi::gpu::Kind::MpsCompute
-                    })
-            }
+            pi::PidQuery::MpsCompute => m.is_device() && node.classes.client_has_mps_compute(m.client),
             pi::PidQuery::Nothing => false,
         };
         if holds {
@@ -7132,13 +7127,19 @@ fn gpu_pte_kind(g: &Ga10xGpu, kind: u8) -> u8 {
     }
 }
 
+/// A peer already owns the layout. Reject a depth/stencil kind that the mapping GPU
+/// would have replaced at allocation time. Relabeling it could change how the bytes are read (SD-52).
+pub(crate) fn uvm_peer_kind_supported(target: u32, kind: u8) -> bool {
+    ga10x::get(target).is_none_or(|g| gpu_pte_kind(g, kind) == kind)
+}
+
 /// The PTE kind for mapping on `target` a memory object of `owner` whose allocation recorded `kind`: what
 /// `memdescSetPteKind` for the owner and then `memdescGetPteKindForGpu` for the mapping GPU make of it. Only the default
 /// kind is translated between GPUs (`RM_DEFAULT_PTE_KIND`): PITCH before Turing (580.178.04 `_nv043961rm`,
 /// `_nv043922rm`), GENERIC_MEMORY from Turing on (`memmgrGetHwPteKindFromSwPteKind_TU102`). As in stock every other kind
-/// passes unchanged, also one the mapping GPU does not have (a depth kind of a Turing on a GB20x), which faults on
-/// access. For a kind above 0xf (most depth kinds from before Turing) integrated UVM writes an empty entry on MMU
-/// version 3: the map call returns OK and access faults as unmapped (stock divergence SD-52).
+/// passes unchanged, including a Turing depth kind on GB20x. Integrated UVM checks peer video mappings separately
+/// for GB20x depth/stencil kinds and kinds too wide for MMU version 3. Other external mappings with an oversized
+/// kind still get an empty entry and fault as unmapped (stock divergence SD-52).
 /// `target` 0: the mapping GPU is not known, the owner's kind.
 pub(crate) fn uvm_memory_kind(owner: u32, target: u32, kind: u8) -> u8 {
     // Not `ga10x_gpu`: with an active GSP-RM session it is true for GPU id 0 whatever GPU that is.
@@ -7610,6 +7611,45 @@ fn post_map_memory_dma(
             Some(st)
         }
     }
+}
+
+/// Writes the page table entries of every RM API mapping of `client`'s memory `handle` again, for the backing that it has
+/// now. The caller has stopped the channels of the space and holds both backings. After false some of them may still
+/// point to the other backing, or to nothing.
+#[inline(never)]
+pub(crate) fn rewrite_dma_maps(node: &Node, gpu: u32, client: u32, handle: u32) -> bool {
+    let (Some(g), Some(mem)) = (ga10x::get(gpu), node.classes.memory.find(client, handle)) else {
+        return false;
+    };
+    node.classes.dma_maps_of(&mem).all(|rec| {
+        let Some(made) = rec.made else {
+            return false;
+        };
+        if !objs::has_vas_root_for_space(g, rec.space_pdb, rec.space_id) {
+            return false;
+        }
+        let Ok(access_ro) = nv_rs_core::rmapi::memory::dma_map_read_only(&mem.backing, made.flags) else {
+            return false;
+        };
+        // Alive as long as the mapping: a free of the virtual object unmaps it.
+        let dma_pte_kind = match node.classes.memory.find(client, rec.dma).map(|virt| virt.backing) {
+            Some(Backing::Virtual { pte_kind, .. }) => pte_kind,
+            _ => 0,
+        };
+        let map = Ga10xDmaMap {
+            binding: (rec.space_pdb, rec.space_id, None),
+            mem,
+            va: rec.va,
+            aligned_off: u64::from(made.page) << 12,
+            map_len: rec.size,
+            span: rec.size,
+            dma_pte_kind,
+            dma_sparse: rec.dma_sparse,
+            space: 0,
+            access_ro,
+        };
+        matches!(map_dma_ga10x(node, g, &map, handle, made.flags, 0), Ok(true))
+    })
 }
 
 struct Ga10xDmaUnmap {
@@ -14565,6 +14605,33 @@ pub(crate) fn scrub_copy_retired(gpu: u32) -> Option<bool> {
     ga10x::get(gpu).map(|g| crate::ga10x_scrub::copy_retired(g))
 }
 
+/// Answers a program's control that would start a channel of a space whose page table entries may point to a copy that is
+/// no longer the memory's (stock divergence SD-243). False: not such a control.
+#[inline(never)]
+pub(crate) fn refuse_uncertain_start(node: &Node, owner: u64, escape: u32, top: &mut [u8], params: &[u8]) -> bool {
+    if escape != 0x2a || top.len() < 32 {
+        return false;
+    }
+    let (client, object, cmd) = (rd(top, 0), rd(top, 4), rd(top, 8));
+    let Some(m) = find(client, object).filter(|m| find_root(m.gpu, client).is_some_and(|r| r.owner == owner)) else {
+        return false;
+    };
+    let stopped = |client, vas, channel| {
+        let classes = &node.classes;
+        classes.must_stay_stopped(m.gpu, classes.resolve_space_id(client, vas, vas, channel))
+    };
+    // Not the wrong kind of object: the usual answer to that comes later.
+    if cmd == nv_rs_core::rmapi::channel::CMD_SCHEDULE && m.class != 0xa06c {
+        return false;
+    }
+    let refused =
+        ga10x::get(m.gpu).is_some_and(|g| objs::starts_channel(g, (client, object), cmd, params, stopped));
+    if refused {
+        wr(top, 28, ST_INVALID_STATE);
+    }
+    refused
+}
+
 /// [`crate::ga10x_scrub::set_space_running`]. False when it failed, and on a gpu without GSP-RM.
 pub(crate) fn set_space_running(gpu: u32, space: u64, run: bool, space_of: &dyn Fn(u32, u32, u32) -> u64) -> bool {
     ga10x::get(gpu).is_some_and(|g| crate::ga10x_scrub::set_space_running(g, space, run, space_of).is_ok())
@@ -16887,6 +16954,35 @@ mod tests {
         assert_eq!(got[0], [4100, 4400, 4300]);
         assert_eq!(got[1], [4100, 4400, 4300]);
         assert!(got[2].is_empty() && got[3].is_empty());
+    }
+
+    #[test]
+    fn mps_compute_get_pids_needs_a_device_on_the_queried_gpu() {
+        use nv_rs_core::rmapi::gpu::{Kind, CLASS_MPS_COMPUTE};
+        let mut node = std::boxed::Box::new(Node::new());
+        let mps = client_of(&mut node, 4242);
+        let other = client_of(&mut node, 4343);
+        // MpsApi is a CPU-side root child without a GPU. Its client's device supplies the GPU.
+        insert_test_entry(&mut node.classes, mps, 0, 0x5c00_9001, Kind::MpsCompute, 0);
+        let (gpu, other_gpu) = (0x70010, 0x70011);
+        let device = |gpu, client| {
+            let owner = node.server.client_owner(client).unwrap();
+            assert!(add(Mirror { gpu, owner, client, parent: client, object: 0x5c00_0001, class: 0x80, ..EMPTY }));
+        };
+        device(gpu, other);
+        device(other_gpu, mps);
+        let query = |gpu| {
+            let mut p = std::vec![0u8; pi::GET_PIDS_PARAMS];
+            wr(&mut p, 4, CLASS_MPS_COMPUTE);
+            assert_eq!(get_pids(&node, gpu, &mut p), 0);
+            (rd(&p, 8), rd(&p, 12))
+        };
+        let wrong_gpu = query(gpu);
+        let matching = query(other_gpu);
+        drop_client(gpu, other);
+        drop_client(other_gpu, mps);
+        assert_eq!(wrong_gpu.0, 0);
+        assert_eq!(matching, (1, 4242));
     }
 
     /// Video memory the kernel side takes for itself outside any escape (an HMM root, a modeset scanout buffer)
@@ -22790,6 +22886,7 @@ mod tests {
                     hw_mapped: true,
                     mem_mapper_cleanup: false,
                     dma_sparse: false,
+                    made: None,
                 };
                 node.classes.record_dma_map(unconfirmed).unwrap();
                 nv_rs_core::rmapi::gpu::Bound {
@@ -27298,6 +27395,7 @@ mod tests {
                         hw_mapped: true,
                         mem_mapper_cleanup: false,
                         dma_sparse: true,
+                        made: None,
                     })
                     .expect("record active dma map");
                 assert_eq!(
