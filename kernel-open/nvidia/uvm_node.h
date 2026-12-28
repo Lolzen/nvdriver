@@ -2,6 +2,7 @@
 #ifndef NV_RS_UVM_NODE_H
 #define NV_RS_UVM_NODE_H
 struct device;
+struct file;
 struct mm_struct;
 struct vm_area_struct;
 struct nv_rs_uvm_handle;
@@ -20,6 +21,12 @@ bool nv_rs_uvm_dma_maps_directly(struct device *dev, u64 phys);
 struct mm_struct *nv_rs_uvm_mm_retain(struct nv_rs_uvm_handle *va);
 void nv_rs_uvm_mm_release(struct nv_rs_uvm_handle *va);
 bool nv_rs_uvm_vma_is_managed(struct vm_area_struct *vma);
+/* For the tools node (uvm_tools_adapter.c): whether `file` is a UVM file, the state of one that is a VA space (NULL:
+ * it is none; takes nv_rs_uvm_lock), whether its VA space is bound to `mm`, and errno_to_nv_status */
+bool nv_rs_uvm_file_is_uvm(const struct file *file);
+const void *nv_rs_uvm_file_va_space(const struct file *file);
+bool nv_rs_uvm_file_has_mm(const struct file *file, const struct mm_struct *mm);
+u32 nv_rs_uvm_errno_status(int err);
 /* HMM H3c (uvm_node.c): the GPU side of an HMM block's invalidation, for the notifier (hmm_adapter.c), which holds
  * nv_rs_hmm_lock: cookie is the block nv_rs_hmm_notifier_insert was given. */
 void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end);

@@ -19,6 +19,7 @@
 #endif
 
 #include "hmm_adapter.h"
+#include "uvm_tools_adapter.h"
 #include "uvm_node.h"
 
 void *nv_rs_uvm_dev_get(u32 gpu_id);
@@ -664,6 +665,7 @@ static vm_fault_t nv_rs_hmm_devmem_migrate_to_ram(struct vm_fault *vmf)
         .fault_page = vmf->page,
     };
     struct nv_rs_hmm_kept *kept = NULL, *kept_src = NULL;
+    struct nv_rs_uvm_copy_times times = {};
     struct page *dpage;
     vm_fault_t ret = 0;
     void *dev = NULL;
@@ -725,7 +727,8 @@ static vm_fault_t nv_rs_hmm_devmem_migrate_to_ram(struct vm_fault *vmf)
         ret = VM_FAULT_SIGBUS;
         goto unmap;
     }
-    err = nv_rs_uvm_hmm_copy(devmem->gpu_id, dma, false, offset, true, PAGE_SIZE);
+    nv_rs_uvm_tools_cpu_fault(vmf->vma->vm_mm, addr, vmf->flags & FAULT_FLAG_WRITE);
+    err = nv_rs_uvm_tools_copy(&times, devmem->gpu_id, dma, false, offset, true, PAGE_SIZE);
     if (err == -ETIMEDOUT) {
         /* the GPU may still write the new page and read the device page: the new one stays referenced and mapped, and
          * is not installed, and the device page referenced, so that its video memory is not handed out again (kept
@@ -746,6 +749,9 @@ static vm_fault_t nv_rs_hmm_devmem_migrate_to_ram(struct vm_fault *vmf)
         goto unmap;
     }
     migrate_vma_pages(&args);
+    if (src & MIGRATE_PFN_MIGRATE)
+        nv_rs_uvm_tools_migrated(&times, vmf->vma->vm_mm, devmem->gpu_id, false, page_to_nid(dpage),
+                                 NV_RS_UVM_CAUSE_COHERENCE, addr, PAGE_SIZE);
     nv_rs_hmm_dma_unmap(dev, dma);
     goto finalize;
 unmap:
@@ -1087,6 +1093,14 @@ u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, v
     if (!page)
         page = ZERO_PAGE(0);
     return nv_rs_hmm_dma_map(gpu_id, (u64)(page_to_pfn(page) | HMM_PFN_VALID), dev_out);
+}
+
+/* The NUMA node of the system page a _COPY migration reads, NUMA_NO_NODE for an empty anonymous page. */
+int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m)
+{
+    struct page *page = migrate_pfn_to_page(m->src);
+
+    return page ? page_to_nid(page) : NUMA_NO_NODE;
 }
 
 /* The copy from nv_rs_hmm_migrate_src_dma at `dma` on `dev` into the destination device page was not confirmed
@@ -1482,6 +1496,11 @@ bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m)
 u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, void **dev_out)
 {
     return 0;
+}
+
+int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m)
+{
+    return NUMA_NO_NODE;
 }
 
 void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset)

@@ -1635,23 +1635,30 @@ Existing entries keep their original numbers.
   `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_fault_work_fn`, `nv_rs_uvm_r620_fault_mutex`).
 - **Status:** open.
 
-### SD-252: the UVM device has no `nvidia-uvm-tools` minor, and a failure to make it does not stop the load
+### SD-252: the `nvidia-uvm-tools` events cover less than stock's, and a failure to make the node does not stop the load
 
 - **Stock:** `uvm_init` takes one major for minor 0 (`nvidia-uvm`) and minor 1 (`nvidia-uvm-tools`, own file
   operations) and fails the module load when either cannot be made (580.178.04 `uvm.c` `uvm_chardev_create`,
-  `uvm_tools.c` `uvm_tools_init`; the same in 620.73.04).
-- **nvdriver:** reserves both minors under stock's name and serves only minor 0. The commands of the tools node are
-  answered on the UVM file (`TOOLS_NODE_COMMANDS`). When a step fails, `/dev/nvidia-rs-uvm` is a misc device and the
-  load goes on.
-- **Why:** NVML and CUDA only compare the numbers of both nodes with the major in `/proc/devices`; they do not need a
-  tools node that opens. The misc device worked before; the right number saves them a run of `nvidia-modprobe` at every
-  start.
+  `uvm_tools.c` `uvm_tools_init`; the same in 620.73.04). The tools node hands out every event of `uvm_types.h`. A
+  migration event covers one copy push, up to a whole 2 MiB block, and its GPU times are the time stamps the copy
+  engine writes.
+- **nvdriver:** serves both minors with stock's commands, checks and entry formats (`uvm/tools_events.rs`). When a step
+  fails, `/dev/nvidia-rs-uvm` is a misc device, or the tools node is missing, and the load goes on. It records CPU
+  faults, migrations (one for each page), GPU faults, their replays and fatal faults. The other events (fault
+  buffer overflow, read duplication, page size change, thrashing, throttling, map remote, eviction) can be enabled and
+  never come. The faults and migrations are those of pageable (HMM) memory; managed ranges do not move. GPU faults and
+  replays need `uvm_r620_faults` 2 or 3. The GPU times of a migration are the GPU's timer read before and after the
+  copy.
+- **Why:** NVML and CUDA only compare the numbers of both nodes with the major in `/proc/devices`; they do not need
+  them to exist at module load. nvdriver has none of the mechanisms behind the missing events, and its copy pushes ask
+  for no time stamps.
 - **Stock's likely reason:** Guess: a profiler or debugger opens the tools node and passes the UVM file of the process
   it watches (`uvmFd`), so the two need different file operations.
-- **Suspect it when:** a profiler or debugger gets `ENXIO` from `/dev/nvidia-uvm-tools`, or every start of an NVML or
-  CUDA program runs `nvidia-modprobe` and klog has "no nvidia-uvm character device".
+- **Suspect it when:** a profiler shows no UVM events for `cudaMallocManaged` memory, many 4 KiB migrations where stock
+  shows few large ones, or copies that look slower than they are; klog has "no nvidia-uvm-tools character device" or
+  "no nvidia-uvm character device".
 - **Code:** `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_chardev_create`, comment `stock divergence SD-252`),
-  `src/nvidia/src/uvm/ioctl.rs` (`TOOLS_NODE_COMMANDS`).
+  `kernel-open/nvidia/uvm_tools_adapter.c`, `src/nvidia/kernel/uvm_tools.rs`, `src/nvidia/src/uvm/tools_events.rs`.
 - **Status:** open.
 
 ## GSP

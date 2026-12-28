@@ -487,6 +487,8 @@ MOCK_HEADERS: dict[str, str] = {
             struct class dev_class;
             bool owns_standard_nodes;
             bool devnode_class_null;
+            bool tools_node;
+            int tools_node_add_rc;
             int chrdev_add_rc;
             int device_create_rc;
             int misc_register_rc;
@@ -1787,6 +1789,7 @@ MOCK_SUPPORT_C = textwrap.dedent(
     bool nv_rs_uvm_file_mm_enabled(void *file) { (void)file; return M.file_mm_enabled; }
     bool nv_rs_uvm_file_pageable_access(void *file) { (void)file; return M.file_pageable_access; }
     bool nv_rs_uvm_file_is_mm(void *file) { (void)file; return M.file_is_mm; }
+    bool nv_rs_uvm_file_is_va_space(const void *file) { (void)file; return !M.file_is_mm; }
     void nv_rs_uvm_file_mm_shutdown(void *file) { (void)file; M.file_mm_shutdown_calls++; }
     void nv_rs_uvm_file_refuse_pageable(void *file) { (void)file; M.file_refuse_pageable_calls++; }
     int nv_rs_uvm_file_external_object(void *file, u64 va, u64 len, u32 *client, u32 *object, u64 *offset)
@@ -2259,6 +2262,7 @@ MOCK_SUPPORT_C = textwrap.dedent(
     {
         (void)m; (void)devmem; (void)offset;
     }
+    int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m) { (void)m; return NUMA_NO_NODE; }
     bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m) { (void)m; return false; }
     void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m) { (void)m; }
     u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem)
@@ -2302,6 +2306,30 @@ MOCK_SUPPORT_C = textwrap.dedent(
     {
         (void)gpu_id; (void)dst; (void)dst_video; (void)src; (void)src_video; (void)size;
         return -EIO;
+    }
+
+    /* uvm_tools_adapter.c: tests/offline/test_uvm_tools_adapter.py covers it */
+    int nv_rs_uvm_tools_node_add(dev_t devno)
+    {
+        assert(M.chrdev_registered && devno == 0x00c30001u && !M.tools_node);
+        M.tools_node = !M.tools_node_add_rc;
+        return M.tools_node_add_rc;
+    }
+    void nv_rs_uvm_tools_node_del(void)
+    {
+        M.tools_node = false;
+    }
+    struct nv_rs_uvm_copy_times;
+    int nv_rs_uvm_tools_copy(struct nv_rs_uvm_copy_times *times, u32 gpu_id, u64 dst, bool dst_video, u64 src,
+                             bool src_video, u64 size)
+    {
+        (void)times;
+        return nv_rs_uvm_hmm_copy(gpu_id, dst, dst_video, src, src_video, size);
+    }
+    void nv_rs_uvm_tools_migrated(const struct nv_rs_uvm_copy_times *times, const struct mm_struct *mm, u32 gpu_id,
+                                  bool to_gpu, int node, u8 cause, u64 address, u64 size)
+    {
+        (void)times; (void)mm; (void)gpu_id; (void)to_gpu; (void)node; (void)cause; (void)address; (void)size;
     }
 
     /* Procfs Rust callbacks */
@@ -2409,7 +2437,7 @@ TEST_HARNESS_C = textwrap.dedent(
     {
         mock_reset();
         assert(nv_rs_uvm_node_init() == 0);
-        assert(M.chrdev_registered && M.sysfs_linked);
+        assert(M.chrdev_registered && M.sysfs_linked && M.tools_node);
         assert(M.last_module_config_bits == 0x7u); /* MMU_NOTIFIERS | CONFIG_HMM | ENABLE_VA_SPACE_MM */
 
         /* R620 refcounting: two registrations keep active until both drop */

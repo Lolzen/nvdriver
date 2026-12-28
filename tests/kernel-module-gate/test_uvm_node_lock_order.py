@@ -2710,6 +2710,15 @@ static int nv_rs_uvm_hmm_vram_root_alloc(u32 gpu_id, u64 *offset, u32 *handle) {
 }
 static void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle) { (void)gpu_id; (void)handle; }
 static bool nv_rs_uvm_hmm_vram_roots_held(u32 gpu_id) { (void)gpu_id; return false; }
+/* uvm_tools_adapter.h, without a tracker: the copy alone */
+struct nv_rs_uvm_copy_times { int unused; };
+#define NV_RS_UVM_CAUSE_USER 1
+#define NV_RS_UVM_CAUSE_COHERENCE 2
+#define nv_rs_uvm_tools_copy(times, ...) ((void)(times), nv_rs_uvm_hmm_copy(__VA_ARGS__))
+#define nv_rs_uvm_tools_migrated(...) ((void)0)
+#define NUMA_NO_NODE (-1)
+static int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m) { (void)m; return -1; }
+static bool nv_rs_uvm_file_is_va_space(const void *state) { (void)state; return true; }
 static int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_video, u64 size) {
     (void)gpu_id; (void)dst; (void)dst_video; (void)src; (void)src_video; (void)size; return -EFAULT;
 }

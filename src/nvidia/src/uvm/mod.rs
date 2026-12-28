@@ -51,6 +51,7 @@ pub mod replayable_faults;
 pub mod status;
 mod table;
 pub mod tools;
+pub mod tools_events;
 pub mod va_space;
 
 #[cfg(test)]

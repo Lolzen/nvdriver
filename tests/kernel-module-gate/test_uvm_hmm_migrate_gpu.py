@@ -27,7 +27,7 @@ DEFINES = (
 )
 
 FUNCTIONS = (
-    "static u32 nv_rs_uvm_errno_status(",
+    "u32 nv_rs_uvm_errno_status(",
     "static void nv_rs_uvm_refuse_pageable(",
     "static int nv_rs_uvm_mm_notifier_ensure(",
     "static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d",
@@ -265,6 +265,8 @@ static u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gp
     *dev_out = &m_mig;
     return 0x9000;
 }
+#define NUMA_NO_NODE (-1)
+static int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m) { (void)m; return 0; }
 static bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m) { (void)m; return true; }
 static void nv_rs_hmm_migrate_keep(struct nv_rs_hmm_migration *m, u32 gpu_id, void *dev, u64 dma)
 {
@@ -280,6 +282,12 @@ static u64 nv_rs_hmm_devmem_hmm_pfn(const struct nv_rs_hmm_devmem *devmem, u64 o
     (void)devmem;
     return offset | 1;
 }
+/* uvm_tools_adapter.h, without a tracker: the copy alone */
+struct nv_rs_uvm_copy_times { int unused; };
+#define NV_RS_UVM_CAUSE_USER 1
+#define NV_RS_UVM_CAUSE_COHERENCE 2
+#define nv_rs_uvm_tools_copy(times, ...) ((void)(times), nv_rs_uvm_hmm_copy(__VA_ARGS__))
+#define nv_rs_uvm_tools_migrated(...) ((void)0)
 static int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_video, u64 size)
 {
     (void)gpu_id; (void)dst; (void)src; (void)size;

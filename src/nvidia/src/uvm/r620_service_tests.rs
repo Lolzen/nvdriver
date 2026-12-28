@@ -560,6 +560,9 @@ struct Gpu {
     block_calls: Vec<(u64, u64, BlockPageMask, u32)>,
     /// Recorded `Event::Serviced` emissions: `(pdb, fault_address)`.
     serviced_events: Vec<(u64, u64)>,
+    /// `Some`: [`ServiceIo::records_faults`], and what came of it: `(batch, Some((pdb, address, merged)))` for an
+    /// [`Event::Fault`], `(batch, None)` for an [`Event::Replayed`].
+    tool_events: Option<Vec<(u32, Option<(u64, u64, bool)>)>>,
     /// Number of hardware `read_put` register reads (distinguishes `FlushMode::UpdatePut` vs `CachedPut`).
     read_put_calls: u32,
 }
@@ -612,6 +615,7 @@ impl Gpu {
             deferred_pages: BTreeSet::new(),
             block_calls: Vec::new(),
             serviced_events: Vec::new(),
+            tool_events: None,
             read_put_calls: 0,
         }
     }
@@ -998,6 +1002,25 @@ impl ServiceIo for Gpu {
         if let Event::Serviced(f, pdb) = e {
             self.serviced_events.push((pdb, f.fault_address));
         }
+        let event = match e {
+            Event::Fault {
+                fault,
+                pdb,
+                batch,
+                merged,
+            } => (batch, Some((pdb, fault.fault_address, merged))),
+            Event::Replayed(batch) => (batch, None),
+            _ => return,
+        };
+        if let Some(events) = &mut self.tool_events {
+            events.push(event);
+        } else {
+            assert_eq!(event.1, None, "a fault event nobody asked for");
+        }
+    }
+
+    fn records_faults(&self) -> bool {
+        self.tool_events.is_some()
     }
 }
 
@@ -1761,6 +1784,36 @@ fn a_fault_in_an_own_managed_block_is_mapped_invalidated_and_replayed() {
     );
     assert!(h.st.stats.serviced >= 2);
     assert!(h.gpu.mapped.contains(&(PDB, BLOCK)));
+}
+
+/// The events a reader of `/dev/nvidia-uvm-tools` gets: each fault before its replay with the number of its batch,
+/// the entry merged into another marked, and one of another uTLB that asks for more as a fault of its own.
+#[test]
+fn every_fault_and_replay_is_told_to_the_tools() {
+    let mut h = harness3(64, vec![entry(KNOWN, PDB)], vec![(PDB, blocks(&[BLOCK]))]);
+    h.gpu.tool_events = Some(Vec::new());
+    h.gpu.fault(pending(1, KNOWN, BLOCK + 0x3000, READ), 0);
+    h.gpu.fault(pending(2, KNOWN, BLOCK + 0x3000, READ), 0);
+    let mut other = pending(3, KNOWN, BLOCK + 0x3000, WRITE);
+    (other.client, other.gpc) = (0, 1);
+    h.gpu.fault(other, 0);
+    assert!(h.pass().result.is_ok());
+    let events = h.gpu.tool_events.replace(Vec::new()).unwrap();
+    let batch = events[0].0;
+    let fault = |merged| (batch, Some((PDB, BLOCK + 0x3000, merged)));
+    let faults: Vec<_> = events.iter().filter(|e| e.1.is_some()).copied().collect();
+    assert_eq!(
+        faults,
+        [fault(false), fault(false), fault(true)],
+        "{events:?}"
+    );
+    assert_eq!(events.last(), Some(&(batch, None)));
+
+    h.gpu.fault(pending(4, KNOWN, BLOCK + 0x5000, READ), 0);
+    assert!(h.pass().result.is_ok());
+    let events = h.gpu.tool_events.take().unwrap();
+    assert!(events.iter().all(|e| e.0 == batch + 1), "{events:?}");
+    assert_eq!(events[0].1, Some((PDB, BLOCK + 0x5000, false)));
 }
 
 #[test]

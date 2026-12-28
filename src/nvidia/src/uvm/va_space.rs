@@ -1206,10 +1206,6 @@ pub struct VaSpace<const R: usize, const C: usize> {
     channels: Table<Option<Channel>, C>,
     mps_server_id: u64,
     mps_client_server_id: u64,
-    tools_event_mask: u64,
-    tools_counter_mask: u64,
-    tools_notification_threshold: u32,
-    tools_tracker_initialized: bool,
     tools_queue_active: [bool; 8],
     /// `user_channel_stops_are_immediate` (580.178.04 `uvm_va_space.h:382`): the
     /// `bImmediate` that `uvm_user_channel_stop` passes to `nvUvmInterfaceStopChannel`
@@ -1617,10 +1613,6 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
             channels: Table::new(),
             mps_server_id: 0,
             mps_client_server_id: 0,
-            tools_event_mask: 0,
-            tools_counter_mask: 0,
-            tools_notification_threshold: 1,
-            tools_tracker_initialized: false,
             tools_queue_active: [false; 8],
             user_channel_stops_are_immediate: false,
             unstopped_gpus: 0,
@@ -4922,10 +4914,6 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
         self.range_group_counter = 0;
         self.mps_server_id = 0;
         self.mps_client_server_id = 0;
-        self.tools_event_mask = 0;
-        self.tools_counter_mask = 0;
-        self.tools_notification_threshold = 1;
-        self.tools_tracker_initialized = false;
         Ok(())
     }
 }
@@ -5947,48 +5935,11 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
                 put32(block, 0x200, count);
                 status::OK
             }
-            // UVM_TOOLS event tracker, notification threshold, event enable/disable, and counters
-            // (for Nsight Systems / CUPTI UVM profiling).
-            ioctl::UVM_TOOLS_INIT_EVENT_TRACKER | ioctl::UVM_TOOLS_INIT_EVENT_TRACKER_V2 => {
-                let queue_buf = get64(block, 0);
-                let queue_size = get64(block, 8);
-                if queue_buf == 0 || queue_size == 0 {
-                    status::INVALID_ARGUMENT
-                } else {
-                    self.tools_tracker_initialized = true;
-                    status::OK
-                }
-            }
-            ioctl::UVM_TOOLS_SET_NOTIFICATION_THRESHOLD => {
-                self.tools_notification_threshold = get32(block, 0);
-                status::OK
-            }
-            ioctl::UVM_TOOLS_EVENT_QUEUE_ENABLE_EVENTS => {
-                let mask = get64(block, 0);
-                self.tools_event_mask |= mask;
-                status::OK
-            }
-            ioctl::UVM_TOOLS_EVENT_QUEUE_DISABLE_EVENTS => {
-                let mask = get64(block, 0);
-                self.tools_event_mask &= !mask;
-                status::OK
-            }
-            ioctl::UVM_TOOLS_ENABLE_COUNTERS => {
-                let mask = get64(block, 0);
-                self.tools_counter_mask |= mask;
-                status::OK
-            }
-            ioctl::UVM_TOOLS_DISABLE_COUNTERS => {
-                let mask = get64(block, 0);
-                self.tools_counter_mask &= !mask;
-                status::OK
-            }
             ioctl::UVM_ENABLE_COUNTERS => {
                 let count = get32(block, 0x384);
                 if count > 24 {
                     status::INVALID_ARGUMENT
                 } else {
-                    self.tools_counter_mask |= 1;
                     status::OK
                 }
             }

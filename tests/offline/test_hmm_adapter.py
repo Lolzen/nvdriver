@@ -29,6 +29,7 @@ MOCK_TYPES_H = r"""
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -288,6 +289,8 @@ MOCK_MM_H = r"""
 #define VM_MIXEDMAP 0x10000000UL
 #define VM_HUGETLB 0x00400000UL
 
+#define NUMA_NO_NODE (-1)
+
 #define FAULT_FLAG_WRITE 0x01U
 #define FAULT_FLAG_REMOTE 0x80U
 #define FOLL_WRITE 0x01U
@@ -336,8 +339,11 @@ struct vm_area_struct {
     bool uvm_managed;
 };
 
+static inline int page_to_nid(const struct page *page) { (void)page; return 0; }
+
 struct vm_fault {
     struct vm_area_struct *vma;
+    unsigned int flags;
     unsigned long address;
     struct page *page;
 };
@@ -659,6 +665,7 @@ HARNESS_FULL_C = r"""
 
 #include "hmm_adapter.h"
 #include "uvm_node.h"
+#include "uvm_tools_adapter.h"
 
 void *nv_rs_uvm_dev_get(u32 gpu_id);
 int nv_rs_rmapi_node_trylock(void);
@@ -1165,6 +1172,38 @@ int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_vi
     mock_last_copy_dst_video = dst_video;
     mock_last_copy_src_video = src_video;
     return mock_copy_ret;
+}
+
+/* uvm_tools_adapter.c: the CPU fault is told before its copy, the migration after a copy that worked */
+static bool mock_tools_fault_told = false;
+static int mock_tools_migrations = 0;
+
+int nv_rs_uvm_tools_copy(struct nv_rs_uvm_copy_times *times, u32 gpu_id, u64 dst, bool dst_video, u64 src,
+                         bool src_video, u64 size)
+{
+    int err;
+
+    assert(mock_tools_fault_told);
+    mock_tools_fault_told = false;
+    err = nv_rs_uvm_hmm_copy(gpu_id, dst, dst_video, src, src_video, size);
+    times->taken = !err;
+    return err;
+}
+
+void nv_rs_uvm_tools_migrated(const struct nv_rs_uvm_copy_times *times, const struct mm_struct *mm, u32 gpu_id,
+                              bool to_gpu, int node, u8 cause, u64 address, u64 size)
+{
+    (void)mm; (void)gpu_id;
+    assert(times->taken && !to_gpu && node == 0 && cause == NV_RS_UVM_CAUSE_COHERENCE);
+    assert(size == PAGE_SIZE && !(address & (PAGE_SIZE - 1)));
+    mock_tools_migrations++;
+}
+
+void nv_rs_uvm_tools_cpu_fault(const struct mm_struct *mm, u64 address, bool write)
+{
+    (void)mm; (void)address; (void)write;
+    assert(mock_rmapi_lock_depth > 0 && !mock_tools_fault_told);
+    mock_tools_fault_told = true;
 }
 
 static int mock_migrate_setup_ret = 0;
@@ -1779,6 +1818,7 @@ static void test_migrate_to_ram_and_evict(void)
     assert(dev_pg->refcount == 1 && mock_active_dma_maps == 0);
 
     /* 5. Happy path migrate_to_ram: retires twice, copies VRAM->sysmem, migrates, frees dev_pg. */
+    assert(mock_tools_migrations == 0);
     mock_retire_calls = 0;
     mock_copy_calls = 0;
     mock_copy_ret = 0;
@@ -1786,6 +1826,7 @@ static void test_migrate_to_ram_and_evict(void)
     mock_migrate_pages_calls = 0;
     assert(ops->migrate_to_ram(&vmf) == 0);
     assert(mock_retire_calls == 2 && mock_copy_calls == 1 && mock_migrate_pages_calls == 1);
+    assert(mock_tools_migrations == 1);
     assert(!mock_last_copy_dst_video && mock_last_copy_src_video && mock_last_copy_src == off);
     assert(dev_pg->refcount == 0 && mock_this_module.refcount == 0 && mock_active_dma_maps == 0);
 
