@@ -719,15 +719,28 @@ nv_rs_hook_differs() { # nv_rs_hook_differs FORM RELEASE
     nv_rs_form_differs "${HOOK_FORM}" "${HOOK_VER}" "$1" "$2"
 }
 
+# Sets VAR to the first word of the module parameter FILE: empty for an empty parameter or for a module that does not
+# have it. 1 when the parameter is there and cannot be read.
+nv_rs_read_module_param() { # nv_rs_read_module_param VAR FILE
+    local text=""
+    if [ -e "$2" ]; then
+        text="$(cat -- "$2" 2>/dev/null)" || return 1
+    fi
+    read -r "$1" <<< "${text}"
+}
+
 # 0 when the loaded nvidia_rs runs another form or driver profile than FORM/RELEASE. Sets RUNNING_RM to what its
 # parameters selected at load, as nv_rs_ga10x_gsp_rm() (kernel-open/nvidia/ga10x_adapter.c) and profile::request()
 # read them: ga10x_gsp_rm, where empty is 580, and 580 whatever it says with ga10x_gsp=0. A core without the parameter
-# is the 580 form. A profile selected by its major or by auto names no release, so it counts as another one.
+# is the 580 form. A profile selected by its major or by auto names no release, so it counts as another one, and so
+# does a parameter that is there but cannot be read.
 nv_rs_running_core_differs() { # nv_rs_running_core_differs FORM RELEASE
     local params="${NV_RS_MODULE_PARAMS_DIR:-/sys/module/nvidia_rs/parameters}" gsp=""
-    RUNNING_RM=""
-    read -r RUNNING_RM 2>/dev/null < "${params}/ga10x_gsp_rm" || true
-    read -r gsp 2>/dev/null < "${params}/ga10x_gsp" || true
+    if ! nv_rs_read_module_param RUNNING_RM "${params}/ga10x_gsp_rm" ||
+        ! nv_rs_read_module_param gsp "${params}/ga10x_gsp"; then
+        RUNNING_RM="an unknown release (its ga10x_gsp_rm or ga10x_gsp parameter cannot be read)"
+        return 0
+    fi
     if [ -z "${RUNNING_RM}" ] || [ "${gsp}" = N ]; then
         RUNNING_RM=580
     fi
