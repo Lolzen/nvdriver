@@ -8090,20 +8090,14 @@ pub(crate) fn r620_hmm_cancelled(gpu_id: u32, va_space: u64, address: u64) {
     with_hmm_deferred(|deferred| deferred.cancelled(key));
 }
 
-/// The R620 service pass of `gpu_id` ended (`uvm_r620::poll`, under the fault service mutex). `ok`, without an error:
-/// the failed pages whose precise cancel completed since the last such pass are decided again on their next fault.
-/// Otherwise they stay for the next pass, but not for ever against the other GPUs' new pages
-/// ([`nv_rs_core::uvm::hmm_faults::FAILED_AGE_NS`]).
+/// The R620 service pass `pass` of `gpu_id` ended (`uvm_r620::poll`, under the fault service mutex). A complete one
+/// ([`nv_rs_core::uvm::r620_service::Pass::complete`]): the failed pages whose precise cancel completed since the last
+/// such pass are decided again on their next fault. Otherwise they stay for the next pass, but after passes that ended
+/// with an error not for ever against the other GPUs' new pages ([`nv_rs_core::uvm::hmm_faults::FAILED_AGE_NS`]).
 #[cfg(not(nv_rs_edu_guest))]
-pub(crate) fn r620_hmm_pass_ended(gpu_id: u32, ok: bool) {
+pub(crate) fn r620_hmm_pass_ended(gpu_id: u32, pass: &nv_rs_core::uvm::r620_service::Pass) {
     let now = crate::ga10x_gsp::now_ns();
-    with_hmm_deferred(|deferred| {
-        if ok {
-            deferred.pass_ended(gpu_id, now);
-        } else {
-            deferred.pass_failed(gpu_id, now);
-        }
-    });
+    with_hmm_deferred(|deferred| deferred.after_pass(gpu_id, now, pass));
 }
 
 /// Whether a deferred page was mapped for its fault since the last call

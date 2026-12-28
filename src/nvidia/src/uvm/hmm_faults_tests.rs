@@ -359,7 +359,7 @@ fn a_failed_write_does_not_cancel_a_read_of_the_page() {
 }
 
 /// A failed answer no fault looks up (its faults were cancelled instance-wide, or a refetch found none) goes after
-/// error-free passes of its GPU over [`FAILED_AGE_NS`], so it does not keep its slot from the table for good; one that
+/// complete passes of its GPU over [`FAILED_AGE_NS`], so it does not keep its slot from the table for good; one that
 /// a fault looks up stays for its cancel.
 #[test]
 fn a_failed_page_no_fault_looks_up_goes_after_idle_passes() {

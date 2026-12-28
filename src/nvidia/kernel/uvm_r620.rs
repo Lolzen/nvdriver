@@ -542,8 +542,8 @@ impl ServiceIo for Hw<'_> {
     /// cancel path, uvm_gpu_replayable_faults.c, logs only a failed push or wait), and a program faulting in a loop
     /// would otherwise fill the kernel log with fault addresses at info level.
     ///
-    /// A completed precise cancel also releases HMM's failed answer for its page at the end of the first pass
-    /// without an error ([`crate::uvm_node::r620_hmm_cancelled`], [`crate::uvm_node::r620_hmm_pass_ended`]).
+    /// A completed precise cancel also releases HMM's failed answer for its page at the end of the first complete pass
+    /// ([`crate::uvm_node::r620_hmm_cancelled`], [`crate::uvm_node::r620_hmm_pass_ended`]).
     fn event(&mut self, e: Event<'_>) {
         if let Event::Cancelled(f, how) = e {
             if let rs::Cancel::Va(va_space) = how {
@@ -778,9 +778,7 @@ fn poll(vram: bool, only: Option<u32>) -> u32 {
         if pass.progress() {
             PROGRESS.store(true, Ordering::Relaxed);
         }
-        // a pass that ended early may not have cancelled another engine's fault on a page whose cancel completed:
-        // that page's failed answer stays for the next pass
-        crate::uvm_node::r620_hmm_pass_ended(gpu_id, pass.result.is_ok());
+        crate::uvm_node::r620_hmm_pass_ended(gpu_id, &pass);
         if let Err(e) = pass.result {
             service_error(
                 st.pci,

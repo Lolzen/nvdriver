@@ -1717,9 +1717,10 @@ Existing entries keep their original numbers.
   that only deferred faults because a lock kept the HMM pass from them is not followed at once: it would fetch and
   replay the same faults for as long as the lock is held. A batch that also holds a fatal fault is the exception:
   as in stock its precise cancel, which flushes the buffer and replays itself, takes the place of that replay, and the
-  pass goes on with the next batch. The failed answer stays until the end of the first pass without an error in or
-  after which a precise cancel of one of its faults completed, so the fault the cancel fetches again, and another
-  engine's fault on the page (a cancel names one engine), find it too; then a later fault there is decided again. It
+  pass goes on with the next batch. The failed answer stays until the end of the first complete pass (without an error
+  and not at its work limit, `Pass::complete`) in or after which a precise cancel of one of its faults completed, so
+  the fault the cancel fetches again, and another engine's fault on the page (a cancel names one engine), find it too;
+  then a later fault there is decided again. It
   covers the access it was resolved for: a failed read every access, a failed write (a read-only mapping, say) only
   writes and atomics, while a read of the page waits for the write's cancel or the answer's expiry and is then decided
   on its own: until then each of its faults is deferred and replayed, for some 2 ms (`FAILED_AGE_NS`) when no write
@@ -1728,7 +1729,7 @@ Existing entries keep their original numbers.
   fault comes for them any more); while the VA space has another channel they stay, since an entry does not say whose
   fault it was for, and a failed answer is confirmed again, its page with a new retry, before it cancels a fault of
   that channel. It goes with its VA space, with its GPU's pass once the GPU's UVM kernel channel can no longer push,
-  or once service passes of its GPU without an error in which no fault it covers looked it up span 2 ms (a read waiting
+  or once complete service passes of its GPU in which no fault it covers looked it up span 2 ms (a read waiting
   on a failed write is deferred, not answered, and does not count; `FAILED_AGE_NS`, a time because the worker's passes
   can follow each other faster than a fault comes back: its faults were cancelled
   otherwise or did not come back, and a later one is resolved again). A new page takes its slot only in a full table

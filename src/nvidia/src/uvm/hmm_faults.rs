@@ -57,7 +57,7 @@ pub enum State {
     /// The page could not be resolved (no valid VMA, `hmm_range_fault` failed) for the access it was resolved for:
     /// every fault on it that this failure covers (any access after a failed read, a write or atomic after a failed
     /// write) is handled as one outside any VA range (stock's `NV_ERR_INVALID_ADDRESS` from
-    /// `uvm_hmm_va_block_find_create`) until the end of the first service pass without an error in or after which the
+    /// `uvm_hmm_va_block_find_create`) until the end of the first complete service pass in or after which the
     /// precise cancel of one of them completed ([`DeferredPages::cancelled`], [`DeferredPages::pass_ended`]), so every
     /// such fault on the page, of any engine, is cancelled; or until the last channel of its VA space is released
     /// ([`DeferredPages::channel_released`]) or its VA space goes, or such passes looked it up for no fault over
@@ -84,8 +84,8 @@ struct Entry {
     cancelled: bool,
     /// [`State::Failed`]: a fault found the answer in the current pass.
     looked_up: bool,
-    /// [`State::Failed`]: service passes of the GPU that ended without an error and in which no fault found the answer,
-    /// since one last did (or since it was recorded); once they span [`FAILED_AGE_NS`] the entry goes
+    /// [`State::Failed`]: complete service passes of the GPU in which no fault found the answer, since one last did
+    /// (or since it was recorded); once they span [`FAILED_AGE_NS`] the entry goes
     /// ([`DeferredPages::pass_ended`]).
     idle: PassRun,
     /// [`State::Failed`]: service passes of the GPU in a row that ended with an error ([`DeferredPages::pass_failed`]);
@@ -123,12 +123,12 @@ struct Entry {
 /// worker passes again at once or after some 20 us while faults come in ([`super::r620_poll`]), and two such passes may
 /// both end before the GPU's fault on the page is back. It is the time two passes took at the one-jiffy poll (HZ=1000).
 ///
-/// - Error-free passes that no fault looked the answer up in: its faults did not come back (an instance-wide cancel, a
-///   refetch that found none of them), so the entry goes. A fault that comes later is deferred and resolved again, one
-///   more HMM round. A cancel in progress looks the answer up in the pass that issues it, so it never loses its answer
-///   this way.
+/// - Complete passes ([`super::r620_service::Pass::complete`]) that no fault looked the answer up in: its faults did
+///   not come back (an instance-wide cancel, a refetch that found none of them), so the entry goes. A fault that comes
+///   later is deferred and resolved again, one more HMM round. A cancel in progress looks the answer up in the pass
+///   that issues it, so it never loses its answer this way.
 /// - Passes in a row that ended with an error: the answer gives its slot to any new page of a full table. No pass of
-///   that GPU completes a cancel then, nor ages the answer ([`DeferredPages::pass_ended`] runs after an error-free pass
+///   that GPU completes a cancel then, nor ages the answer ([`DeferredPages::pass_ended`] runs after a complete pass
 ///   only), so the answer would keep its slot from the other GPUs for as long as the errors last. One failed pass is
 ///   not enough: the next one may still cancel another engine's fault with the answer.
 pub const FAILED_AGE_NS: u64 = 2_000_000;
@@ -485,10 +485,28 @@ impl DeferredPages {
         core::mem::take(&mut self.progress)
     }
 
-    /// The service pass of `gpu` ended at `now_ns` without an error: the failed pages whose precise cancel completed
-    /// since the last such pass go, and so do those no fault looked up in such passes over [`FAILED_AGE_NS`]. A pass
-    /// that ended early (a cancel that failed) keeps them, so another engine's fault on the page that this pass did not
-    /// cancel still finds the failed answer in the next one.
+    /// The service pass `pass` of `gpu` ended at `now_ns`: [`Self::pass_ended`] after a complete one,
+    /// [`Self::pass_failed`] after an error. One that stopped at its work limit only ends a run of failed passes: it
+    /// may not have looked at every fault its failed answers are for, so they neither go nor age.
+    pub fn after_pass(&mut self, gpu: u32, now_ns: u64, pass: &super::r620_service::Pass) {
+        if pass.result.is_err() {
+            self.pass_failed(gpu, now_ns);
+        } else if pass.complete() {
+            self.pass_ended(gpu, now_ns);
+        } else {
+            for e in self.entries.iter_mut().flatten() {
+                if e.key.gpu == gpu {
+                    e.stuck = PassRun::NONE;
+                }
+            }
+        }
+    }
+
+    /// The service pass of `gpu` that ended at `now_ns` was complete ([`super::r620_service::Pass::complete`]): the
+    /// failed pages whose precise cancel completed since the last such pass go, and so do those no fault looked up in
+    /// such passes over [`FAILED_AGE_NS`]. A pass that ended early (a cancel that failed) or at its work limit keeps
+    /// them, so another engine's fault on the page that this pass did not cancel still finds the failed answer in the
+    /// next one.
     pub fn pass_ended(&mut self, gpu: u32, now_ns: u64) {
         for slot in self.entries.iter_mut() {
             let Some(e) = slot.as_mut() else {
