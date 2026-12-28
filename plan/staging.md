@@ -1,51 +1,51 @@
 ---
 title: "nvdriver: Branch staging"
-subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 27.12.2026"
+subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 28.12.2026"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf 54f94b51, Basis ist master 4b7278a5, alle drei Gates sind grün. Der Hauptplan ist `nvdriver-plan-stage2.md`.
+auf a2a3825d, Basis ist master 079ecea5, alle drei Gates sind grün. Er wurde am 28.12. aus den aktuellen PR-Ständen neu
+gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief der neue Stand noch nicht. Der Hauptplan ist
+`nvdriver-plan-stage2.md`.
 
 ## 1. Inhalt
 
 <div class="spalten">
 <div class="spalte">
 
-| PR | Branch | Stand |
+| Offener PR | Branch | Stand |
 |---|---|---|
-| #2975 | `pr/uvm-r620-mode3-lock` | 18fb3844 |
-| #3150 | `pr/uvm-fault-take-owed` | fca099b2 |
-| #3151 | `pr/rc-notifier-wait` | 985be474 |
-| #3536 | `pr/nvkms-client-615` | 537e500a |
-| #3537 | `pr/drm-prime-after-removal` | 762af302 |
-| #2978 (gemergt) | `pr/uvm-hmm-migrate-gpu` | 78f041fd |
-| #3594 (gemergt) | `review/gsp-sleep-gmc` | 74cc91b5 |
+| #2975 | `pr/uvm-r620-mode3-lock` | aae0981d |
+| #3150 | `pr/uvm-fault-take-owed` | 516444b5 |
+| #3536 | `pr/nvkms-client-615` | 099777f2 |
+| #3709 | `pr/uvm-hmm-migrate-invalidate` | a42d3570 |
+| #3712 | `review/s3-ad10x-615` | b32b4485 |
+| #3741 | `pr/uvm-lost-service` | 9b8b6f3b |
 
 </div>
 <div class="spalte">
 
 | Noch kein PR | Branch | Stand |
 |---|---|---|
-| Follow-up zu #2975, #3047 | `pr/uvm-hmm-deferred-fairness` | 6336cc6c |
-| H4f-3 (3a bis 3c-2) | `pr/uvm-hmm-accessed-map` | f81ed672 |
-| #2978 LL2, #2994 | `review/uvm-service-lost` | c7db633e |
-| Stage 2 in den Skripten | `pr/desktop-stage2-profiles` | a75fd5eb |
-| S3 für AD10x, mit HMM-Teil | `s3-ad10x` | 4e6c6cc2 |
-| `reload_stage1.sh` mit HMM-Parametern | direkt auf `staging` | 0405482e |
+| Follow-up zu #2975, #3047 | `pr/uvm-hmm-deferred-fairness` | 6589a4c8 |
+| H4f-3: Policy für Pageable-Speicher | `review/uvm-hmm-pageable-policy` | 06d504da |
+| Stage 2 in den Skripten | `pr/desktop-stage2-profiles` | 2ba47b3a |
+| RC-Fix für abgebrochene Faults | `pr/uvm-service-lost-2` | d9487ecf |
+| S3 mit HMM | direkt auf `staging` | a476b285, c5bc3d6a |
+| HMM-Migration in Blöcken | direkt auf `staging` | c39438dc, 3a3cc05f |
 
 </div>
 </div>
 
-Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`. Die neueren Fixes der offenen PRs und der
-aktuelle master fehlen noch.
+Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 
 ## 2. Offene Punkte
 
 | Punkt | Stand |
 |---|---|
-| master und die neuen PR-Stände hineinmergen | offen |
-| HMM-Migration in Blöcken (`review/hmm-migrate-blocks`) | Code da, zwei Testfehler offen. Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
-| S3 mit HMM als eigener PR | erst nach #2975 und S3 für AD10x. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
+| Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
+| HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
+| S3 mit HMM als eigener PR | erst nach #2975 und #3712. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
 | `0x90e70113` (`BBX_GET_LAST_FLUSH_TIME`): 0x55 statt 0x56 | erst REA |
 | Stage-2-Desktop (E10) | braucht die Karte |
 
@@ -93,6 +93,9 @@ aktuelle master fehlen noch.
 | Konflikt | Lösung |
 |---|---|
 | `src/nvidia/Makefile`, Exportliste | Liste der Zielseite plus die neuen Namen |
+| #2975 und #3741: `uvm_r620.rs`, `poll` | `hmm_lost(slot)` und danach `r620_hmm_gpu_skipped(gpu_id)` |
+| #2975-Follow-up und #3150: `test_uvm_fault_worker.py` | Stubs für das Poll-Intervall (c5bc3d6a) |
+| S3 mit HMM: `Saved` in `sleep_copy.rs` | kein weiteres Feld, sonst ruft der Rust-Teil `memcpy` auf |
 | H4f-3: Zielbaum | `UVM_MIGRATE` nimmt auch eine GPU mit zurückgezogenem Fault-Service (scheitert dann), ein Accessed-By-Mapping nicht |
 | H4f-3: `UVM_MIGRATE` in `va_space.rs` | Prüfungen einzeln lassen, damit der Status stimmt; die Policy-Ioctls nehmen `pageable_span` |
 | H4f-3: `nv_rs_uvm_hmm_migrate_api` | Accessed-By-Mappings erst nach der Fehlerbehandlung |
@@ -101,8 +104,8 @@ aktuelle master fehlen noch.
 </div>
 <div class="spalte">
 
-- Review-Fixes kommen zuerst in den PR-Branch, dann per Merge ins Follow-up und in `staging`. Kein Cherry-Pick, kein
-  Force-Push.
+- Review-Fixes kommen zuerst in den PR-Branch, dann per Merge ins Follow-up und in `staging`. Kein Cherry-Pick. Ein
+  Neuaufbau ersetzt `staging` erst, wenn der alte Stand als `staging-<master-Hash>` gesichert ist.
 - Vor dem Vorspulen laufen auf `review/staging` Build-Gate, Unit-Tests und die QEMU-Gäste ohne und mit `--iommu`.
 - Neue Arbeit entsteht auf einem eigenen Branch ab `staging`, damit sie später ein einzelner PR werden kann.
 - Vor dem PR für H4f-3: prüfen, dass keine Änderung unter `reports/` dabei ist.

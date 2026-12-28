@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 27.12.2026, master 8c766ffd"
+subtitle: "Stand 28.12.2026, master 079ecea5"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -24,8 +24,8 @@ timeline
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 27.12.** Fünf PRs sind offen (Abschnitt 1). Stage 1 und S3 sind auf der RTX 4090 mit dem Branch `staging`
-> bestanden (eigene Datei: `staging.md`). Es fehlen derselbe Lauf mit einem reinen master-Build (**M4**) und Stage 2
+> **Stand 28.12.** Sechs PRs sind offen (Abschnitt 1). Stage 1 und S3 sind auf der RTX 4090 mit dem alten Stand von
+> `staging` bestanden, der neue lief dort noch nicht (eigene Datei: `staging.md`). Es fehlen derselbe Lauf mit einem reinen master-Build (**M4**) und Stage 2
 > mit Desktop (**E10**).
 
 <div class="seite">
@@ -48,11 +48,12 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | PR | Inhalt | Es fehlt |
 |---|---|---|
-| #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | CodeRabbit auf aae0981d, JoshyDo |
-| #3150 | Beim Take durch Stock bleibt nichts geschuldet | JoshyDo: Lauf auf einer V100 (E14) |
-| #3151 | RC-Notifier wartet ein DMA-Unmap ab (SD-32) | JoshyDo |
-| #3536 | 615- und 621-Clients in `nvidia_rs_modeset` | JoshyDo |
-| #3537 | PRIME-Export nach dem GPU-Removal (#2020-10) | randomchaos7800-hub |
+| #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | JoshyDo |
+| #3150 | Beim Take durch Stock bleibt nichts geschuldet | randomchaos7800-hub; JoshyDo: Lauf auf einer V100 (E14) |
+| #3536 | 615- und 621-Clients in `nvidia_rs_modeset` | randomchaos7800-hub |
+| #3709 | Race zwischen Migration und CPU-Invalidation | Merge |
+| #3712 | S3 für AD10x mit 615 | Merge |
+| #3741 | verlorener Fault-Service (#2978 LL2, SD-92), #2994 | Merge |
 
 </div>
 <div class="spalte">
@@ -61,11 +62,11 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | Branch | Inhalt | Vorher |
 |---|---|---|
-| `pr/uvm-hmm-migrate-invalidate` | Race zwischen Migration und CPU-Invalidation | nichts, bereit |
 | `pr/uvm-hmm-deferred-fairness` | Follow-up zu #2975 und #3047, schneller Fault-Takt | #2975 |
-| `pr/uvm-service-lost-2` | verlorener Fault-Service (#2978 LL2, SD-92), #2994 | master mergen |
+| `pr/uvm-service-lost-2` | RC-Fix für abgebrochene Faults (d9487ecf) | #3741 |
 | `review/uvm-hmm-pageable-policy` | H4f-3: Policy-Ioctls | master mergen |
-| `pr/s3-ad10x-615` | S3 für AD10x mit 615 | master mergen |
+| auf `staging` | S3 mit HMM | #2975, #3712 |
+| auf `staging` | HMM-Migration in Blöcken | H4f-3 |
 | `pr/desktop-stage2-profiles` | Stage 2 in Installer und Reload | #3536 |
 
 </div>
@@ -81,6 +82,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017 |
 | HMM | #2243, #2364, #2517, #2537, #2704, #2978, #3047 |
 | 615, S3, Doku | #3538, #3594, #3574 |
+| RC-Notifier, PRIME-Export | #3151, #3537 |
 
 **Zurückgestellt:** der Rest von #2140 (natives V100-Retain ohne VA-Space-Prüfung), ohne Hardware nicht belegbar.
 
@@ -119,7 +121,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 ### Suspend/S3
 
 - **Bestanden auf der 4090** (`staging`): mit CUDA-Programm, mit HMM, mit Desktop, auch in der angemeldeten Sitzung.
-- **In master:** GSP-RM 615 sichert sich selbst (#3594). **Noch ohne PR:** S3 für AD10x, danach der HMM-Teil (nach
+- **In master:** GSP-RM 615 sichert sich selbst (#3594). **Offen:** S3 für AD10x (#3712), danach der HMM-Teil (nach
   #2975).
 - **Offen:** ein Lauf mit Hibernation.
 

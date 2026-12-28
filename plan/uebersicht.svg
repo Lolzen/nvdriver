@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 621" width="1080" height="621" font-family="DejaVu Sans, Verdana, Arial, sans-serif" role="img"><title>Geschätzter Fortschritt je Phase, Stand 27.12.2026</title><rect width="1080" height="621" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 621" width="1080" height="621" font-family="DejaVu Sans, Verdana, Arial, sans-serif" role="img"><title>Geschätzter Fortschritt je Phase, Stand 28.12.2026</title><rect width="1080" height="621" fill="#ffffff"/>
 <text x="420" y="18" font-size="12" fill="#57606a">erledigt (geschätzt)</text>
 <text x="790" y="18" font-size="12" fill="#57606a">was noch fehlt</text>
 <line x1="0" x2="1080" y1="28" y2="28" stroke="#d0d7de"/>
@@ -11,7 +11,7 @@
 <rect x="420" y="67" width="300" height="8" rx="4" fill="#4d7c00"/>
 <text x="772" y="75" font-size="12.5" fill="#191919" text-anchor="end">100 %</text>
 <text x="790" y="75" font-size="12" fill="#57606a">✓ fertig</text>
-<text x="22" y="96" font-size="12.5" fill="#191919">Offen im Review: #2975, #3150, #3151</text>
+<text x="22" y="96" font-size="12.5" fill="#191919">Offen im Review: #2975, #3150, #3709, #3741</text>
 <rect x="420" y="88" width="300" height="8" rx="4" fill="#dfeccb"/>
 <rect x="420" y="88" width="270" height="8" rx="4" fill="#4d7c00"/>
 <text x="772" y="96" font-size="12.5" fill="#191919" text-anchor="end">90 %</text>
@@ -38,14 +38,14 @@
 <text x="790" y="202" font-size="12" fill="#57606a">Code fertig; PR öffnen, Review, Merge</text>
 <text x="22" y="223" font-size="12.5" fill="#191919">HMM-Tempo: Migration in Blöcken</text>
 <rect x="420" y="215" width="300" height="8" rx="4" fill="#dfeccb"/>
-<rect x="420" y="215" width="150" height="8" rx="4" fill="#4d7c00"/>
-<text x="772" y="223" font-size="12.5" fill="#191919" text-anchor="end">50 %</text>
-<text x="790" y="223" font-size="12" fill="#57606a">Code da; Tests, Kartenlauf, PR</text>
+<rect x="420" y="215" width="195" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="223" font-size="12.5" fill="#191919" text-anchor="end">65 %</text>
+<text x="790" y="223" font-size="12" fill="#57606a">Code fertig; Kartenlauf, PR</text>
 <text x="22" y="244" font-size="12.5" fill="#191919">Suspend/S3</text>
 <rect x="420" y="236" width="300" height="8" rx="4" fill="#dfeccb"/>
 <rect x="420" y="236" width="240" height="8" rx="4" fill="#4d7c00"/>
 <text x="772" y="244" font-size="12.5" fill="#191919" text-anchor="end">80 %</text>
-<text x="790" y="244" font-size="12" fill="#57606a">auf der Karte bestanden; Rest als PRs</text>
+<text x="790" y="244" font-size="12" fill="#57606a">auf der Karte bestanden; #3712, HMM-Teil als PR</text>
 <text x="22" y="265" font-size="12.5" fill="#191919">Compute-Reste 615-2</text>
 <rect x="420" y="257" width="300" height="8" rx="4" fill="#dfeccb"/>
 <rect x="420" y="257" width="270" height="8" rx="4" fill="#4d7c00"/>
@@ -80,10 +80,10 @@
 <rect x="420" y="419" width="300" height="16" rx="4" fill="#dfeccb"/>
 <rect x="420" y="419" width="135" height="16" rx="4" fill="#4d7c00"/>
 <text x="772" y="432" font-size="15" fill="#191919" font-weight="bold" text-anchor="end">45 %</text>
-<text x="22" y="456" font-size="12.5" fill="#191919">nvkms 615/621 und PRIME: #3536, #3537</text>
+<text x="22" y="456" font-size="12.5" fill="#191919">nvkms 615/621: #3536; PRIME gemergt</text>
 <rect x="420" y="448" width="300" height="8" rx="4" fill="#dfeccb"/>
-<rect x="420" y="448" width="270" height="8" rx="4" fill="#4d7c00"/>
-<text x="772" y="456" font-size="12.5" fill="#191919" text-anchor="end">90 %</text>
+<rect x="420" y="448" width="285" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="456" font-size="12.5" fill="#191919" text-anchor="end">95 %</text>
 <text x="790" y="456" font-size="12" fill="#57606a">Freigabe der Reviewer, Merge</text>
 <text x="22" y="477" font-size="12.5" fill="#191919">Desktop-Skripte für Profile</text>
 <rect x="420" y="469" width="300" height="8" rx="4" fill="#dfeccb"/>

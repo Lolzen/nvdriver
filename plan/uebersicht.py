@@ -6,19 +6,19 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte, auf 5 % gerundet.
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-STAND = "27.12.2026"
+STAND = "28.12.2026"
 # Phase, [(Punkt, Prozent, Gewicht, was noch fehlt)]
 PHASEN = [
     ("Phase 2a · Stage-1-PRs", [
         ("Gemergte Serien (Warteschlange, Serie A, RC, Installer)", 100, 6, ""),
-        ("Offen im Review: #2975, #3150, #3151", 90, 2, "Freigabe der Reviewer, Merge"),
+        ("Offen im Review: #2975, #3150, #3709, #3741", 90, 2, "Freigabe der Reviewer, Merge"),
         ("Follow-ups", 60, 2, "Code fertig; PRs öffnen, Review, Merge"),
     ]),
     ("Phase 2b · Lücken in Stage 1", [
         ("HMM H1–H4, H4f-1, H4f-2", 100, 4, ""),
         ("HMM H4f-3: Policy-Ioctls", 75, 2, "Code fertig; PR öffnen, Review, Merge"),
-        ("HMM-Tempo: Migration in Blöcken", 50, 1, "Code da; Tests, Kartenlauf, PR"),
-        ("Suspend/S3", 80, 2, "auf der Karte bestanden; Rest als PRs"),
+        ("HMM-Tempo: Migration in Blöcken", 65, 1, "Code fertig; Kartenlauf, PR"),
+        ("Suspend/S3", 80, 2, "auf der Karte bestanden; #3712, HMM-Teil als PR"),
         ("Compute-Reste 615-2", 90, 1, "Heap-Abstand prüfen; FB_STATS_GET"),
     ]),
     ("Phase 2c · Evidenz Stage 1", [
@@ -28,7 +28,7 @@ PHASEN = [
         ("PARITY Stage 1", 25, 2, "Field Report da; PARITY-Doku"),
     ]),
     ("Phase 3 · Stage 2 für 615", [
-        ("nvkms 615/621 und PRIME: #3536, #3537", 90, 3, "Freigabe der Reviewer, Merge"),
+        ("nvkms 615/621: #3536; PRIME gemergt", 95, 3, "Freigabe der Reviewer, Merge"),
         ("Desktop-Skripte für Profile", 70, 1, "Code fertig; PR nach #3536"),
         ("Evidenz Stage 2", 15, 3, "nvt29 bestanden; Desktop-Lauf E10, nvsuite"),
         ("PARITY Stage 2, Daily Driver", 0, 2, "nach E10"),
