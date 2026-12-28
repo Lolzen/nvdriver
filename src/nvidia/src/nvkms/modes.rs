@@ -966,20 +966,21 @@ fn max_rgb_bpc(edid: &[u8], dp: bool) -> u32 {
 }
 
 /// The output depth that `struct NvKmsDpyOutputColorParams` of a 615 or later client asks for: `format` at 0,
-/// `formatSpecified` at 4, `bpc` at 8, `bpcSpecified` at 12. `Ok(None)`: it names none. An error: the output cannot
+/// `formatSpecified` at 4, `bpc` at 8, `bpcSpecified` at 12. `Ok(None)`: it names no depth. An error: the output cannot
 /// have that color (615.71.09 `GetDpyOutputColor` and `ValidateDpyOutputColor`, `nvkms-modepool.c`): the display does
 /// not take the depth, or it is not one of nvdriver's outputs, which are RGB with 8 or 10 bits (stock divergence
-/// SD-3536).
+/// SD-3536). So RGB without a depth is an error too on a display that takes 6 bits only.
 pub fn requested_output_bpc(edid: &[u8], dp: bool, color: &[u8; 16]) -> Result<Option<u32>, i32> {
     const FORMAT_RGB: u32 = 0;
-    if color[4] != 0 && crate::le::idx::u32(color, 0) != FORMAT_RGB {
+    let max = max_rgb_bpc(edid, dp);
+    if color[4] != 0 && (crate::le::idx::u32(color, 0) != FORMAT_RGB || max < 8) {
         return Err(EINVAL);
     }
     if color[12] == 0 {
         return Ok(None);
     }
     match crate::le::idx::u32(color, 8) {
-        bpc @ (8 | 10) if bpc <= max_rgb_bpc(edid, dp) => Ok(Some(bpc)),
+        bpc @ (8 | 10) if bpc <= max => Ok(Some(bpc)),
         _ => Err(EINVAL),
     }
 }
@@ -2663,6 +2664,33 @@ mod tests {
                 "{format:?} {bpc:?}"
             );
         }
+    }
+
+    /// #3536 review: a DisplayPort display that takes 6 bits only has no RGB output of nvdriver, whether or not the
+    /// request names a depth. Without a color there is nothing to refuse.
+    #[test]
+    fn a_6_bit_display_refuses_rgb_without_a_depth_too() {
+        let edid = edid_with_input(0x95, &[]);
+        assert_eq!(max_rgb_bpc(&edid, true), 6);
+        for (format, bpc, answer) in [
+            (Some(0), None, Err(EINVAL)),
+            (Some(0), Some(6), Err(EINVAL)),
+            (Some(0), Some(8), Err(EINVAL)),
+            (None, Some(8), Err(EINVAL)),
+            (None, None, Ok(None)),
+        ] {
+            assert_eq!(
+                requested_output_bpc(&edid, true, &color(format, bpc)),
+                answer,
+                "{format:?} {bpc:?}"
+            );
+        }
+        // 8 bits are enough for RGB without a depth
+        let edid = edid_with_input(0xa5, &[]);
+        assert_eq!(
+            requested_output_bpc(&edid, true, &color(Some(0), None)),
+            Ok(None)
+        );
     }
 
     /// The limits of 615.71.09 `nvDpyGetOutputColorFormatInfo` for RGB.

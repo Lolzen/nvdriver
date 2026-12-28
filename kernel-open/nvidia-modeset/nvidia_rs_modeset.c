@@ -140,6 +140,7 @@ extern int nv_rs_modeset_calc_dp_sst_watermark(const u8 *dp_caps_raw, u32 dp_cap
 					       u32 *out_tu_size, u32 *out_watermark,
 					       u32 *out_hblank_sym, u32 *out_vblank_sym);
 extern u32 nv_rs_nvkms_param_size_580(u32 cmd);
+extern u32 nv_rs_nvkms_param_size(u32 cmd, u32 abi);
 extern int nv_rs_nvkms_cmd_from_615(u32 cmd);
 extern bool nv_rs_nvkms_cmd_size_since_615(u32 cmd, u32 size);
 extern u32 nv_rs_nvkms_dpy_attr_from_615(u32 attr);
@@ -13569,19 +13570,20 @@ static long nv_rs_modeset_set_mode(struct nv_rs_modeset_file *f,
 	/* The head of NvKmsSetModeRequest in every release: +0x00 deviceHandle, +0x04 commit (u8 + pad),
 	 * +0x08 requestedDispsBitMask (nvkms-api.h:2039-2062). */
 	u32 req[3] = { 0, 0, 0 };
+	const u32 abi = READ_ONCE(f->abi);
 	struct nv_rs_kms_device_slot *dev;
 	u8 commit_flag;
 	u32 disps_mask;
 	bool authorized = false;
 	int rc;
 
-	if (!p->address || p->size < sizeof(req))
+	if (!p->address || p->size != nv_rs_nvkms_param_size(NV_RS_KMS_CMD_SET_MODE, abi))
 		return -EINVAL;
 	if (copy_from_user(req, (const void __user *)(uintptr_t)p->address, sizeof(req)))
 		return -EFAULT;
 	commit_flag = (u8)(req[1] & 0xffu);
 	disps_mask = req[2];
-	rc = nv_rs_nvkms_validate_set_mode(p->address, p->size, READ_ONCE(f->abi), req[0], disps_mask);
+	rc = nv_rs_nvkms_validate_set_mode(p->address, p->size, abi, req[0], disps_mask);
 	if (rc)
 		return rc;
 
@@ -13688,7 +13690,7 @@ static long nv_rs_modeset_flip(struct nv_rs_modeset_file *f,
 	bool authorized = false;
 	int entry_size, rc;
 
-	if (!p->address || p->size < sizeof(req))
+	if (!p->address || p->size != nv_rs_nvkms_param_size(NV_RS_KMS_CMD_FLIP, abi))
 		return -EINVAL;
 	if (copy_from_user(&req, (const void __user *)(uintptr_t)p->address, sizeof(req)))
 		return -EFAULT;

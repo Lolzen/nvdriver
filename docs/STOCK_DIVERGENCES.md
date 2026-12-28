@@ -2799,11 +2799,13 @@ Existing entries keep their original numbers.
   YCbCr 4:4:4.
 - **nvdriver:** checks a request the same way against the outputs it has: RGB with 8 or 10 bits, as far as the EDID
   says that the display takes the depth and a DisplayPort link carries the mode with it. YCbCr, 6 and 12 bits are
-  never valid. The depth comes from the EDID's base block and its HDMI vendor block, not from a DisplayID 2.0 block.
+  never valid, and on a display that takes 6 bits only neither is RGB without a depth, which stock answers with 6 bits.
+  The depth comes from the EDID's base block and its HDMI vendor block, not from a DisplayID 2.0 block.
   Whether an HDMI link carries a mode at 10 bits is not looked at, as without a color.
 - **Why:** a client that is told a mode is valid with YCbCr would get RGB.
 - **Stock's likely reason:** not applicable, the other outputs are a missing port.
-- **Suspect it when:** a 615 or later client offers no mode with YCbCr, or none with 10 bits on a monitor that has them.
+- **Suspect it when:** a 615 or later client offers no mode with YCbCr, none with 10 bits on a monitor that has them, or
+  none at all on a 6-bit DisplayPort panel.
 - **Code:** `src/nvidia/src/nvkms/modes.rs` (`requested_output_bpc`), `kernel-open/nvidia-modeset/nvidia_rs_modeset.c`
   (`nv_rs_modeset_output_color_valid`), comment `stock divergence SD-3536`.
 - **Status:** open.
