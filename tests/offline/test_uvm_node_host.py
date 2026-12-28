@@ -2125,6 +2125,11 @@ MOCK_SUPPORT_C = textwrap.dedent(
         M.hmm_vma_eligible_calls++;
         return M.hmm_vma_eligible_rc;
     }
+    int nv_rs_hmm_page_ready(struct mm_struct *mm, u64 addr, bool write)
+    {
+        (void)mm; (void)addr; (void)write;
+        return M.hmm_range_fault_rc;
+    }
     int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages,
                               bool write, u64 *pfns, unsigned long *seq)
     {

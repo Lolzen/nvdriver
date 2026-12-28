@@ -1697,12 +1697,15 @@ Existing entries keep their original numbers.
   is cancelled precisely at the GPU's next fault on it, one replay later than stock cancels it. A failure is decided
   under locks the worker drops before that fault comes back, so the fault is cancelled only once the worker has checked
   the page again, in two steps. First, under the VA space's `mmap_lock` alone, which it keeps to the end of the cancel,
-  it looks at the VMA and at the page itself with `hmm_range_fault` (`nv_rs_uvm_hmm_denial_check`; both may reclaim or
-  wait for I/O, so the other locks are not held yet). Then it takes the RM API node lock and `nv_rs_uvm_lock` too,
-  checks under all three whether the address is pageable (`nv_rs_uvm_hmm_recheck`), and cancels while it still holds
-  them. All three are only tried; while one is busy the fault is replayed and asks again. The GPU's pass that cancels
-  the fault runs under the same locks, as stock flushes, refetches and cancels under the `mmap_lock` and the VA space
-  lock it decided under (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04). An
+  it looks at the VMA and at the page itself (`nv_rs_uvm_hmm_denial_check`; both may reclaim, so the other locks are
+  not held yet). A page that has to be read first is not waited for (`nv_rs_hmm_page_ready`, `FOLL_NOWAIT`), so that
+  read does not hold up the worker, which serves every GPU: it is started, and the fault is replayed until the page is
+  there or fails. Stock's bottom half serves one GPU and waits. Then the worker takes the RM API node lock and
+  `nv_rs_uvm_lock` too, checks under all three whether the address is pageable (`nv_rs_uvm_hmm_recheck`), and cancels
+  while it still holds them. All three are only tried; while one is busy the fault is replayed and asks again. The GPU's
+  pass that cancels the fault runs under the same locks, as stock flushes, refetches and cancels under the `mmap_lock`
+  and the VA space lock it decided under (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in
+  580.178.04). An
   address that was not pageable when the check began skips the first step, so no HMM block is made for it. A page that
   is serviceable by then (a VMA there that allows the access, the page behind it, no VA range covering the address,
   which `pageable_fault` refuses and the check confirms the failure for, and the GPU still servicing pageable faults) is
@@ -1718,7 +1721,7 @@ Existing entries keep their original numbers.
   not held by these locks, so one that grows between the check and the cancel does not save the fault; stock has the
   same window. A page whose block could not be made (no memory) has no notifier, so its failure is not held against the
   mapping a check finds: the check first tries to make the block (`nv_rs_uvm_hmm_denial_check`) and confirms the failure
-  when there is still no memory for it. With the block there, `hmm_range_fault` decides: a page it finds is resolved
+  when there is still no memory for it. With the block there, the look at the page decides: a page it finds is resolved
   again, one it does not find (past the end of a mapped file, say) has its failure confirmed and its fault cancelled.
   The `mmap_lock` is held from that try to the end of the cancel, so the mapping it tried is the one it answers for. UVM
   ioctls wait

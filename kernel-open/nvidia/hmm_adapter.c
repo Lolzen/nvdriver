@@ -347,6 +347,19 @@ int nv_rs_hmm_range_snapshot(struct nv_rs_hmm_notifier *notifier, u64 start, u64
     return nv_rs_hmm_range_walk(notifier, start, npages, 0, pfns, seq);
 }
 
+int nv_rs_hmm_page_ready(struct mm_struct *mm, u64 addr, bool write)
+{
+    struct page *page;
+    long got = nv_rs_get_user_pages_remote(mm, (unsigned long)addr, 1, FOLL_NOWAIT | (write ? FOLL_WRITE : 0), &page);
+
+    if (got < 0)
+        return (int)got;
+    if (!got)
+        return -EBUSY;
+    put_page(page);
+    return 0;
+}
+
 bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned long seq)
 {
     return !notifier || mmu_interval_read_retry(&notifier->mni, seq);
@@ -477,6 +490,11 @@ int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 np
 
 int nv_rs_hmm_range_snapshot(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, u64 *pfns,
                              unsigned long *seq)
+{
+    return -EOPNOTSUPP;
+}
+
+int nv_rs_hmm_page_ready(struct mm_struct *mm, u64 addr, bool write)
 {
     return -EOPNOTSUPP;
 }
