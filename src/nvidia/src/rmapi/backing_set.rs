@@ -18,10 +18,7 @@ pub struct BackingSet<'a> {
 
 impl<'a> BackingSet<'a> {
     pub fn new(slots: &'a mut [Entry]) -> Self {
-        for word in slots.as_flattened_mut() {
-            // opaque: the loop is a call of `memset` to the compiler
-            *word = core::hint::black_box(0);
-        }
+        super::page_set::clear(slots.as_flattened_mut());
         let room = slots.len() / 2;
         Self { slots, room }
     }

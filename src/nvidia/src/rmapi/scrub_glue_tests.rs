@@ -1872,6 +1872,23 @@ fn a_sleep_saves_the_used_runs_only() {
     assert_eq!(calls, 1, "memory that is not taken ends the walk");
 }
 
+/// A sleep does not touch the retired pages, which no program gets: reading a bad page can fault the whole copy.
+#[test]
+fn a_sleep_leaves_out_the_retired_pages() {
+    let mut table = memory::Table::new();
+    // in free memory, before and behind a used frame, and one of another GPU
+    table.set_retired_pfns(7, &[0x200, 0x3ff, 0x410]).unwrap();
+    table.set_retired_pfns(8, &[0x500]).unwrap();
+    assert!(used_runs(&table).is_empty());
+    use_video(&mut table, 1, 7, 0x40_0000, PAGE_64K);
+    assert_eq!(used_runs(&table), [(0x40_0000, 0x40_ffff)]);
+    // the allocator still goes around them
+    for page in [0x20_0000, 0x3f_f000, 0x41_0000] {
+        let gap = table.free_video_gap(7, SLEEP_HEAP, page).unwrap().unwrap();
+        assert!(gap.base > page, "{page:#x}");
+    }
+}
+
 /// Memory that many objects, exports and CPU maps share is visited once: a sleep does not take longer for each of them.
 #[test]
 fn a_sleep_visits_shared_memory_once() {
