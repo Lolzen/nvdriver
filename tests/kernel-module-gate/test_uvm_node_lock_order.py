@@ -2588,6 +2588,9 @@ static int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *n, u64 addr, u32 npa
                                  u64 *pfn, unsigned long *seq) {
     (void)n; (void)addr; (void)npages; (void)write; (void)pfn; (void)seq; return -EFAULT;
 }
+static int nv_rs_hmm_page_ready(struct mm_struct *mm, u64 addr, bool write) {
+    (void)mm; (void)addr; (void)write; return -EFAULT;
+}
 static bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *n, unsigned long seq) {
     (void)n; (void)seq; return true;
 }

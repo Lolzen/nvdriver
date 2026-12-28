@@ -61,6 +61,11 @@ int nv_rs_hmm_vma_eligible_range(struct mm_struct *mm, u64 start, u64 length);
 int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, bool write, u64 *pfns,
                           unsigned long *seq);
 
+/* Whether the process can access the page at addr now, written when write, without waiting for the page's I/O: 0, or
+ * -EBUSY when the page has to be read first (the read is started, FOLL_NOWAIT), or the error an access would get. A
+ * file system's page_mkwrite may still wait for a write. Caller holds the mmap_lock for read. */
+int nv_rs_hmm_page_ready(struct mm_struct *mm, u64 addr, bool write);
+
 /* mmu_interval_read_retry under nv_rs_hmm_mutex: true when an invalidation ran since nv_rs_hmm_range_fault. */
 bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned long seq);
 

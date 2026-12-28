@@ -3234,21 +3234,22 @@ extern void nv_rs_uvm_hmm_cancel_denied(u32 gpu_id);
 
 /* nv_rs_uvm_hmm_fault's checks of a failed page, made again: whether its VMA allows the access now, then its block,
  * made when there is none: a page that failed because its block could not be made is resolved again once it can be, and
- * from then on the block's notifier reports the VMA's unmap. Then hmm_range_fault for the page itself, as stock's
+ * from then on the block's notifier reports the VMA's unmap. Then the page itself (nv_rs_hmm_page_ready), as stock's
  * service_fault_batch_for_cancel services the refetched fault once more and cancels only what fails again: a mapping
- * can get the page without any change to it, a file that grew, say. d->page_ok stays false when the VMA does not allow
- * the access, there is no memory for a block, or the page still fails. The caller holds the mmap_lock, and keeps it
- * until the page is answered: no notifier reports a mapping change without a block, so the answer holds only while the
- * VMA cannot change. A file's size may change all the same between this and the cancel; stock's cancel holds the same
- * locks and has the same window. The denial's other locks come after this, as the worker's own lookup does without
- * them: no allocation that may reclaim into the invalidation callback under them, no page's I/O. False: a UVM_MIGRATE
- * is adding a block now, the page changes under hmm_range_fault, or a tree went since the page was taken; it stays
- * unconfirmed, or is no longer deferred with its tree. An address that was not pageable gets no block and no look at
- * its page: nv_rs_uvm_hmm_recheck confirms its failure, or has the page resolved again when it is pageable by then. */
+ * can get the page without any change to it, a file that grew, say. A page that has to be read first is not waited for:
+ * this worker serves every GPU, and the next fault finds the page once the read, started here, is done. d->page_ok
+ * stays false when the VMA does not allow the access, there is no memory for a block, or the page still fails. The
+ * caller holds the mmap_lock, and keeps it until the page is answered: no notifier reports a mapping change without a
+ * block, so the answer holds only while the VMA cannot change. A file's size may change all the same between this and
+ * the cancel; stock's cancel holds the same locks and has the same window. The denial's other locks come after this, as
+ * the worker's own lookup does without them: no allocation that may reclaim into the invalidation callback under them.
+ * False: a UVM_MIGRATE is adding a block now, the page has to be read first, or a tree went since the page was taken;
+ * it stays unconfirmed, or is no longer deferred with its tree. An address that was not pageable gets no block and no
+ * look at its page: nv_rs_uvm_hmm_recheck confirms its failure, or has the page resolved again when it is pageable by
+ * then. */
 static bool nv_rs_uvm_hmm_denial_check(struct nv_rs_uvm_denial *d)
 {
-    u64 vm_start = 0, vm_end = 0, pfn;
-    unsigned long seq;
+    u64 vm_start = 0, vm_end = 0;
     bool writable;
     int err;
 
@@ -3266,7 +3267,7 @@ static bool nv_rs_uvm_hmm_denial_check(struct nv_rs_uvm_denial *d)
         return true;
     if (!nv_rs_uvm_hmm_block_live(d->block, d->losses))
         return false;
-    err = nv_rs_hmm_range_fault(d->block->notifier, d->addr, 1, d->write, &pfn, &seq);
+    err = nv_rs_hmm_page_ready(d->mm, d->addr, d->write);
     d->page_ok = !err;
     return err != -EBUSY;
 }
