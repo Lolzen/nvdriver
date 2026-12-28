@@ -3523,12 +3523,15 @@ fn gsp_vf_voltage_control(cmd: u32) -> bool {
 /// copies 624 bytes from its own OBJVBIOS or returns `NOT_SUPPORTED` when it has none (580
 /// `gsp_ga10x.bin` task image VA `0x1445054`, 620 `0x134ca34`). The pre-GSP zero record must not
 /// stand in for that refusal.
-/// The pre-GSP answers are GV100-only defaults (300 W; `INVALID_STATE`; a local NOT_SUPPORTED
-/// for `0x2080_e0af`; a local OK for the 12-byte `0x2080_206f`) and must not replace GSP-RM's
+/// Also every control of `GF100_SUBDEVICE_INFOROM` (`0x90e7`): the object lives in GSP-RM ([`gsp_only`]), and the
+/// controls carry `ROUTE_TO_PHYSICAL` (flags `0x58`).
+/// The pre-GSP answers are GV100-only defaults (300 W; `INVALID_STATE`; NOT_READY for `0x90e7_0113`; a local
+/// NOT_SUPPORTED for `0x2080_e0af`; a local OK for the 12-byte `0x2080_206f`) and must not replace GSP-RM's
 /// status or copyback.
 #[inline]
 fn gsp_not_supported_is_final(class: u32, cmd: u32) -> bool {
     ((0x2080_a610..=0x2080_a61f).contains(&cmd) && cmd != 0x2080_a613)
+        || class == CLASS_SUBDEVICE_INFOROM
         || (class == 0x2080
             && (matches!(
                 cmd,
@@ -6608,10 +6611,12 @@ pub(crate) fn post(
         // NV_ESC_RM_ALLOC_OBJECT (NVOS05: hRoot, hParent, hNew, hClass, status at +0x10) allocates through the same
         // server path as 0x2b, without parameters. NV2081_BINAPI and NV2082_BINAPI_PRIVILEGED take optional ones
         // (`RS_OPTIONAL` in resource_list.h), so their GSP-RM object is made here as for 0x2b, with the same rollback.
-        // NV20_SUBDEVICE_DIAG takes none at all.
+        // NV20_SUBDEVICE_DIAG and GF100_SUBDEVICE_INFOROM take none at all.
         0x28 if top.len() >= 0x14 => {
             let (client, parent, object, class) = (rd(top, 0), rd(top, 4), rd(top, 8), rd(top, 12));
-            if rd(top, 0x10) != 0 || !matches!(class, 0x2081 | 0x2082 | 0x208f) {
+            if rd(top, 0x10) != 0
+                || !matches!(class, 0x2081 | 0x2082 | 0x208f | CLASS_SUBDEVICE_INFOROM)
+            {
                 return;
             }
             post_alloc_or_drop(node, os, top, 0x10, (client, parent, object, class), &mut [], owner);
@@ -8625,9 +8630,17 @@ fn pre_free_virtual_sparse(
     }
 }
 
+/// `GF100_SUBDEVICE_INFOROM` (`GenericEngineApi`, `RS_FLAGS_ALLOC_RPC_TO_PHYS_RM` in the 580.178.04 and 615.71.09
+/// resource_list.h; no parameters). Its controls (`0x90e7_xxxx`) are ROUTE_TO_PHYSICAL: only GSP-RM knows whether the
+/// board's InfoROM has a black box, `NOT_SUPPORTED` on an RTX 4090.
+const CLASS_SUBDEVICE_INFOROM: u32 = 0x90e7;
+
 /// The classes that live in GSP-RM on Turing–Blackwell GPUs (nvdriver keeps a placeholder for the handle).
 fn gsp_only(class: u32) -> bool {
-    matches!(class, 0xa06c | 0x9067 | 0x9072 | 0x2081 | 0x2082 | 0x208f | 0x9096)
+    matches!(
+        class,
+        0xa06c | 0x9067 | 0x9072 | 0x2081 | 0x2082 | 0x208f | CLASS_SUBDEVICE_INFOROM | 0x9096
+    )
         || is_gsp_channel_class(class)
         || is_gsp_gr_class(class)
         || is_gsp_copy_class(class)
@@ -9095,13 +9108,15 @@ fn post_alloc(
         // NV2081_BINAPI and NV2082_BINAPI_PRIVILEGED (both `RS_FLAGS_ALLOC_RPC_TO_PHYS_RM` in the 580.178.04 and
         // 615.71.09 resource_list.h; the privileged one's administrator check, `RS_FLAGS_ALLOC_PRIVILEGED`, is done by
         // the server's class flags before this), NV20_SUBDEVICE_DIAG (0x208f, `RS_FLAGS_ALLOC_RPC_TO_ALL`; its controls
-        // are ROUTE_TO_PHYSICAL, e.g. `0x208f_1105` GPU_VERIFY_INFOROM), KEPLER_DEVICE_VGPU (0xa080, Open-IOV / VGX vGPU config),
+        // are ROUTE_TO_PHYSICAL, e.g. `0x208f_1105` GPU_VERIFY_INFOROM), GF100_SUBDEVICE_INFOROM, KEPLER_DEVICE_VGPU
+        // (0xa080, Open-IOV / VGX vGPU config),
         // Display RM classes (0x0073 DispCommon, NvDisplay *70, DispSfUser *71,
         // DispCapabilities *73, Core/Window/WindowImm/CursorImm channels, DispSw, AnyChannel),
         // and ZBC (0x9096).
         c if c == 0x2081
             || c == 0x2082
             || c == 0x208f
+            || c == CLASS_SUBDEVICE_INFOROM
             || c == 0xa080
             || is_gsp_display_class(c)
             || is_gsp_sync_export_class(c) =>
@@ -15966,17 +15981,94 @@ mod tests {
         }
     }
 
-    /// NV20_SUBDEVICE_DIAG lives in GSP-RM like the binary-API objects, and the InfoROM check on it is routed there.
+    /// NV20_SUBDEVICE_DIAG and GF100_SUBDEVICE_INFOROM live in GSP-RM like the binary-API objects, and the InfoROM
+    /// check and the black-box queries on them are routed there.
     #[test]
     fn subdevice_diag_objects_live_in_gsp_rm() {
         use nv_rs_core::rmapi::server::{control_info, gsp_host_side_control};
-        for class in [0x2081, 0x2082, 0x208f] {
+        for class in [0x2081, 0x2082, 0x208f, CLASS_SUBDEVICE_INFOROM] {
             assert!(gsp_only(class), "{class:#x}");
         }
         assert!(!gsp_only(0x2080));
-        assert_eq!(control_info(0x208f_1105).unwrap().flags & 0x40, 0x40);
-        assert!(!gsp_host_side_control(0x208f_1105));
-        assert!(validate(0x208f_1105, 8, false, false, None).is_ok());
+        for cmd in [0x208f_1105, 0x90e7_0113, 0x90e7_0119] {
+            let info = control_info(cmd).unwrap();
+            assert_eq!(info.flags & 0x40, 0x40, "{cmd:#x}");
+            assert!(!gsp_host_side_control(cmd), "{cmd:#x}");
+            // GSP-RM's NOT_SUPPORTED reaches the client instead of the GV100's NOT_READY for 0x90e70113
+            assert_eq!(gsp_not_supported_is_final(cmd >> 16, cmd), cmd >> 16 == CLASS_SUBDEVICE_INFOROM);
+            assert!(validate(cmd, info.param_size as usize, false, false, None).is_ok(), "{cmd:#x}");
+        }
+    }
+
+    /// The RM server's record of an object it made as `Kind::BinaryApi` (`GpuClasses::child`).
+    fn binary_api_entry(
+        gpu_id: u32,
+        client: u32,
+        parent: u32,
+        handle: u32,
+        instance: u32,
+    ) -> nv_rs_core::rmapi::gpu::Entry {
+        nv_rs_core::rmapi::gpu::Entry {
+            client,
+            handle,
+            parent,
+            kind: nv_rs_core::rmapi::gpu::Kind::BinaryApi,
+            gpu_id,
+            instance,
+            cache_instance: None,
+            watchdog: nv_rs_core::rmapi::providers::kernel_rc::Requests::default(),
+            resource_locks: [0; 3],
+            va_mode: 0,
+            va_plain: false,
+            default_va_geometry: false,
+            dma_offset: 0,
+            dma_limit: 0,
+            default_pdb: None,
+            default_space_id: 0,
+            ctxdma_flags: 0,
+            ctxdma_offset: 0,
+            ctxdma_limit: 0,
+            ctxdma_memory_id: 0,
+            is_notifier: false,
+        }
+    }
+
+    /// NVML's InfoROM object is allocated in GSP-RM, without parameters.
+    #[test]
+    fn post_alloc_creates_the_inforom_object_in_gsp_rm() {
+        use nv_rs_core::gpu::gsp_rpc::RM_ALLOC_HEADER_BYTES as H;
+        let (gpu, client) = (0x0007_0017u32, 0xc1e0_0017u32);
+        let (subdevice, inforom) = (0x2080_0017u32, 0x90e7_0017u32);
+        assert!(add(Mirror {
+            gpu,
+            owner: 1,
+            client,
+            parent: client,
+            object: subdevice,
+            class: 0x2080,
+            ..EMPTY
+        }));
+        let reply = [0u8; H];
+        let mut node = Node::new();
+        // the RM server records the object before `post_alloc`
+        assert!(node
+            .classes
+            .insert_entry(binary_api_entry(gpu, client, subdevice, inforom, CLASS_SUBDEVICE_INFOROM))
+            .is_ok());
+        let (st, sent) = crate::ga10x_gsp::with_test_rm_replies(&[(fw::function::GSP_RM_ALLOC, &reply)], |gsp| {
+            let st = ga10x::with_test_control_gpu(gpu, gsp, || {
+                post_alloc(&mut node, client, subdevice, inforom, CLASS_SUBDEVICE_INFOROM, &mut [], 1)
+            });
+            (st, gsp.test_cmdq_payload(0, H))
+        });
+        let mirrored = find_slot(client, inforom).is_some();
+        drop_client(gpu, client);
+        assert_eq!(st, Some(0));
+        assert!(mirrored); // its controls find GSP-RM's object
+        assert_eq!(
+            [rd(&sent, 0), rd(&sent, 4), rd(&sent, 8), rd(&sent, 12)],
+            [client, subdevice, inforom, CLASS_SUBDEVICE_INFOROM]
+        );
     }
 
     /// The display INTERNAL controls (flags 0xc0) from user space: INVALID_ARGUMENT for a size that is not the
@@ -19377,29 +19469,7 @@ mod tests {
         let mut node = Node::new();
         assert!(node
             .classes
-            .insert_entry(nv_rs_core::rmapi::gpu::Entry {
-                client,
-                handle: vgpu_obj,
-                parent: device,
-                kind: nv_rs_core::rmapi::gpu::Kind::BinaryApi,
-                gpu_id: gpu,
-                instance: 0xa080,
-                cache_instance: None,
-                watchdog: nv_rs_core::rmapi::providers::kernel_rc::Requests::default(),
-                resource_locks: [0; 3],
-                va_mode: 0,
-                va_plain: false,
-                default_va_geometry: false,
-                dma_offset: 0,
-                dma_limit: 0,
-                default_pdb: None,
-                default_space_id: 0,
-                ctxdma_flags: 0,
-                ctxdma_offset: 0,
-                ctxdma_limit: 0,
-                ctxdma_memory_id: 0,
-                is_notifier: false,
-            })
+            .insert_entry(binary_api_entry(gpu, client, device, vgpu_obj, 0xa080))
             .is_ok());
         let mut params = [0u8; 4];
         let res = crate::ga10x_gsp::with_test_enodev_transport(false, |gsp| {
