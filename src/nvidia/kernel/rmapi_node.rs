@@ -2695,6 +2695,19 @@ pub(crate) struct ExternalMemory {
 }
 
 impl ExternalMemory {
+    /// R580 nvGpuOpsBuildExternalAllocPtes chooses the layout before the aperture.
+    /// Explicit block-linear format uses the mapping GPU's generic block-linear kind.
+    pub fn external_pte_kind(&self, gpu: u32, format_type: u32) -> u64 {
+        if format_type != 1 {
+            return u64::from(self.pte_kind_on(gpu));
+        }
+        let block = nv_rs_core::uvm::mmu_v2::PTE_KIND_GENERIC_16BX2;
+        #[cfg(not(nv_rs_edu_guest))]
+        return u64::from(crate::gsp_route::uvm_memory_kind(gpu, gpu, block as u8));
+        #[cfg(nv_rs_edu_guest)]
+        block
+    }
+
     /// The PTE kind of the memory when `gpu` maps it (`memdescGetPteKindForGpu`). The bridge returns it as it is;
     /// integrated UVM's leaf writers then turn Volta's 0xfe into 6 from Turing on ([`crate::gsp_route::ga10x_kind`]).
     pub fn pte_kind_on(&self, gpu: u32) -> u8 {
@@ -7185,7 +7198,7 @@ unsafe fn read_vbios_facts(
                         );
                         acpi_cache.clear_failed_page();
                     }
-                    if facts.has_nvenc_engine() {
+                    if facts.has_nvdec_engine() {
                         acpi_cache.clear_failed_page();
                         acpi_nvenc_flags = nv_rs_core::rmapi::nvml_ctrl::read_prom_nvenc_flags(
                             |addr| acpi_cache.try_read32(addr, acpi_fetch),
@@ -7421,7 +7434,7 @@ unsafe fn read_vbios_facts(
         } else {
             None
         };
-        if facts.has_nvenc_engine() {
+        if facts.has_nvdec_engine() {
             if let Some(Some(flags)) = acpi_nvenc_flags {
                 facts.vbios_nvenc_flags = Some(flags);
                 facts.vbios_nvenc_flags_failed = false;
@@ -11679,7 +11692,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_service_interrupts_for_gpu(gpu_id: u32) {
             false
         };
         let mut follow_up_faults = crate::rmapi_engine::FatalFaultBatch::new(gpu_id);
-        let (eng_runtime_gen, pci_for_note, refresh_ok) = {
+        let (eng_runtime_gen, pci_for_note, refresh_ok, poll_outcome) = {
             let engines = &mut *ptr::addr_of_mut!(LIVE_ENGINES);
             let deferred_rearm = crate::rmapi_engine::take_irq_rearm_after_gr_reset(gpu_id);
             let mut refresh_ok = true;
@@ -11691,7 +11704,8 @@ pub unsafe extern "C" fn nv_rs_rmapi_service_interrupts_for_gpu(gpu_id: u32) {
                     refresh_ok = eng.refresh_pgraph_irq_servicer(false, &mut follow_up_faults);
                 }
             }
-            engines.service_interrupts_for_gpu(gpu_id);
+            let poll_outcome =
+                engines.service_interrupts_for_gpu_outcome(gpu_id, &mut follow_up_faults);
             if deferred_rearm
                 && !irq_quiesced
                 && let Some(eng) = engines.by_gpu_mut(gpu_id)
@@ -11703,13 +11717,30 @@ pub unsafe extern "C" fn nv_rs_rmapi_service_interrupts_for_gpu(gpu_id: u32) {
             let (gen_val, pci_val) = engines
                 .by_gpu_mut(gpu_id)
                 .map_or((0, core::ptr::null_mut()), |e| (e.runtime_gen, e.pci));
-            (gen_val, pci_val, refresh_ok)
+            (gen_val, pci_val, refresh_ok, poll_outcome)
         };
         crate::rmapi_engine::schedule_pgraph_rc_batch(
             gpu_id,
             eng_runtime_gen,
             &mut follow_up_faults,
         );
+        match poll_outcome {
+            crate::rmapi_engine::PfifoPollOutcome::BudgetExhausted => {
+                // Yield via a 1 ms delayed poll so a continuously reasserting PGRAPH source
+                // with `live_pci_irq=0` cannot spin the RC worker unboundedly.
+                crate::rmapi_engine::request_pgraph_rc_poll(gpu_id, Some(1));
+            }
+            crate::rmapi_engine::PfifoPollOutcome::Deferred => {
+                // Capacity-aware follow-up: `nv_rs_pgraph_rc_work_fn` only polls when
+                // `(count + reserved) < RING_CAP`, so a full RC ring waits until capacity
+                // frees while a full local 8-entry batch resumes cleanly after flushing.
+                crate::rmapi_engine::request_pgraph_rc_poll(gpu_id, None);
+            }
+            crate::rmapi_engine::PfifoPollOutcome::RetryableIoError => {
+                crate::rmapi_engine::request_pgraph_rc_poll(gpu_id, Some(5));
+            }
+            crate::rmapi_engine::PfifoPollOutcome::Complete => {}
+        }
         if !refresh_ok {
             if irq_quiesced {
                 // `live_irq_mask` only masks managed PFIFO/PGRAPH bits; when refresh fails
@@ -11982,7 +12013,7 @@ impl Drop for TestRmapiNode {
     }
 }
 
-/// Checks a UVM path that maps memory on GPU `target`: `kind_on(client, handle)` maps the object there and returns the
+/// Checks a UVM path that maps memory on GPU `target`: `kind_on(client, handle, format_type)` maps the object there and returns the
 /// PTE kind it wrote, `None` for an empty entry. `target` is in turn a GB20x, a TU104 and a GPU before Turing; the
 /// memory is its own, a TU104's or that of a Volta with GPU id 0. What the path makes of the Volta's kinds:
 /// `block_linear` of 0xfe on the TU104, `depth` of 0x11 (S8Z24) on the GB20x.
@@ -11991,7 +12022,7 @@ pub(crate) fn check_uvm_kinds(
     target: u32,
     block_linear: u8,
     depth: Option<u8>,
-    mut kind_on: impl FnMut(u32, u32) -> Option<u8>,
+    mut kind_on: impl FnMut(u32, u32, u32) -> Option<u8>,
 ) {
     use nv_rs_core::{
         gpu::chip_arch::BootId,
@@ -12066,7 +12097,7 @@ pub(crate) fn check_uvm_kinds(
     }
     let client = root.new;
     let mut handle = 0x3000;
-    let mut check = |cases: &[(u32, Backing, Option<u8>)]| {
+    let mut check = |cases: &[(u32, Backing, Option<u8>)], format_type| {
         for &(gpu, backing, expected) in cases {
             handle += 1;
             {
@@ -12083,7 +12114,7 @@ pub(crate) fn check_uvm_kinds(
                     .unwrap();
             }
             assert_eq!(
-                kind_on(client, handle),
+                kind_on(client, handle, format_type),
                 expected,
                 "{backing:x?} of GPU {gpu:#x}"
             );
@@ -12120,11 +12151,13 @@ pub(crate) fn check_uvm_kinds(
                 crate::ga10x::with_test_control_gpu(target, gsp, || {
                     let gpu = crate::ga10x::get(target).unwrap();
                     gpu.mem.v3 = gpu.gmk_only_kinds();
-                    check(cases);
+                    check(cases, 0);
+                    check(&[(VOLTA, system(1), Some(6))], 1);
                 });
             });
         }
-        check(&before_turing);
+        check(&before_turing, 0);
+        check(&[(TURING, system(1), Some(0xfe))], 1);
     });
 }
 
@@ -21074,7 +21107,8 @@ fn read_vbios_facts_takes_the_nvenc_flags_of_gv100() {
         (0x1320_00a1, Some(0x4112)),
         (0x1240_00a1, Some(0x4112)),
         (0x1180_00a1, None),
-        (0x1380_00a1, None),
+        (0x1380_00a1, Some(0x4112)),
+        (0x1620_00a1, None),
     ] {
         let mut facts = nv_rs_core::rmapi::gpu::GpuFacts::new(boot0, 0x1db5_10de, 0, 0xa1);
         // SAFETY: no PCI handle is used.
