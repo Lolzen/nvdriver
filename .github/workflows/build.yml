@@ -41,7 +41,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {pr: 'fu', sha: 55f919fd6008ab906a483719281f30398e4fb6ea}
+          - {pr: 'memacct', sha: f056629ee6021cb2243981a31c4ff1525a79e0b4}
+          - {pr: 'i2c', sha: 8e4270aa874aa7b5bbc0d2c8a3abd410e71e2264}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
