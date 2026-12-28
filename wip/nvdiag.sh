@@ -1,5 +1,5 @@
 #!/bin/bash
-# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|rest|tempo|s3|help   (Fälle 1-42, Kommentare je Fall)
+# Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm|hmmmig|r620]|rest|tempo|neu|s3|help   (Fälle 1-42, Kommentare je Fall)
 # Gepflegt auf dem Branch wip-tools (nur wip/), nach wip-stuff2 gemergt; der Nutzer macht nur git pull. Nie in einen
 # Upstream-PR. Aliase: wip/aliases; Übersicht: nvhelp. Hilfsskripte (*.py) liegen in wip/, sonst unter /home/gee.
 
@@ -1164,12 +1164,15 @@ tty|reload)
     fi
     [ "$FAILED" = 0 ]
     ;;
-rest|tempo)
+rest|tempo|neu)
     # What the card runs of 2026-12-27 left open, in one go and with one restart at the end: HMM without migration, HMM
     # with migration and the advise captures (40), then the DRM removal (29), whose own archive is written last. A run
     # after which a task hangs in the driver ends the series. /home/gee/nvrs-rest.tar.gz has all of it; it is written
     # again after every run, so a restart in between keeps what was done.
     # tempo: only HMM without and with migration, for the time of the fault service (nvrs-tempo.tar.gz).
+    # neu: what the current staging adds to HMM (policy on malloc() memory, migration in blocks): 24, 26, 27 and 40
+    # without and with migration, and the compression reader (nvrs-neu.tar.gz). "neu stand": only the result so far.
+    if [ "$1" = neu ] && [ "${2:-}" = stand ]; then cat /home/gee/nvrs-neu/ergebnis.txt; exit; fi
     N=$1
     L=/home/gee/nvrs-$N.log
     nv_detach "$L" "$@"
@@ -1186,6 +1189,41 @@ rest|tempo)
         tar czf "$A" -C /home/gee $FILES "nvrs-$N.log"; chown gee: "$A" "$L"; sync
         [ -z "$(nv_stuck)" ] || { echo "Prozess im D-Zustand, Ende der Reihe"; nv_reboot; exit 1; }
     }
+    if [ "$N" = neu ]; then
+        E=/home/gee/nvrs-neu; rm -rf "$E"; mkdir -p "$E"; FILES=nvrs-neu
+        ergebnis() { # what each run and each check of it said, from the logs so far
+            {
+                git -C "$NVR" log -1 --format='Stand: %h %s'
+                echo "== Kompression"; cat "$E/kompression.txt" 2>/dev/null
+                for f in 24-26-27-40 24-26-27-40-mig; do
+                    echo "== $f"
+                    if [ -f "$E/$f.fertig" ]; then
+                        grep -E '^(Fall [0-9]+ rc=|FEHLER|FAIL|RESULT|(malloc|managed) .* rc=|== Ergebnis)' "/home/gee/nvrs-tty$f.log"
+                    else
+                        echo "nicht zu Ende gelaufen"
+                    fi
+                done
+                echo "hochladen: $A"
+            } > "$E/ergebnis.txt" 2>&1
+            chown -R gee: "$E"
+            tar czf "$A" -C /home/gee $FILES "nvrs-$N.log"; chown gee: "$A"; sync
+        }
+        ergebnis
+        lauf 24-26-27-40 "24 26 27 40" hmm
+        touch "$E/24-26-27-40.fertig"
+        if [ "$(nv_driver)" = nvdriver ]; then   # the module is still loaded
+            timeout -k 10 60 python3 -B "$NVW/compr_check.py" > "$E/kompression.txt" 2>&1
+            echo "rc=$?" >> "$E/kompression.txt"
+        fi
+        ergebnis
+        [ -z "$(nv_stuck)" ] || { echo "Prozess im D-Zustand, Ende der Reihe"; nv_reboot; exit 1; }
+        lauf 24-26-27-40-mig "24 26 27 40" hmmmig
+        touch "$E/24-26-27-40-mig.fertig"
+        dmesg | grep 'uvm r620: fault poll' || echo "keine Zeile 'uvm r620: fault poll'"
+        ergebnis; cat "$E/ergebnis.txt"
+        nv_reboot
+        exit
+    fi
     lauf 24-26-27 "24 26 27" hmm
     if [ "$N" = tempo ]; then
         lauf 24-26-27-mig "24 26 27" hmmmig
@@ -1777,6 +1815,9 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
          braucht 12 GiB freien RAM; Archiv /home/gee/nvrs-s3.tar.gz         nur nvdriver
   nvttempo  nur HMM ohne und mit Migration (Tempo der Faults), ein Neustart;
          alles in /home/gee/nvrs-tempo.tar.gz                              nur nvdriver
+  nvtneu  HMM des aktuellen staging: 24, 26, 27 und Advise auf malloc() (40), ohne und
+         mit Migration, dazu nvkompr; ein Neustart; danach nvtneustand; alles
+         in /home/gee/nvrs-neu.tar.gz                                      nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
          alles in /home/gee/nvrs-tty12-24.tar.gz                           nur nvdriver
   nvthmm  24, 26, 27 ohne Migration (uvm_r620_faults=3), ein Laden, ein Neustart;
@@ -1849,6 +1890,6 @@ Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|rest|tempo|s3|help (Fälle 1-42)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|rest|tempo|neu|s3|help (Fälle 1-42)"
     ;;
 esac
