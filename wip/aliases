@@ -59,10 +59,18 @@ nvtests() {
 # nvidia_rs und die Bridge für die installierte Stock-Version 615.71.09
 alias nvbuild='cd /home/gee/nvdriver && make modules && make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09; cd - >/dev/null'
 # nvstaging: aktuellen staging holen, auschecken und bauen. Rührt nichts an, solange der Arbeitsbaum geändert ist oder der
-# lokale staging Commits hat, die es auf origin nicht gibt.
+# lokale staging Commits hat, die es auf origin nicht gibt. Die Berichte in reports/ schreibt jeder Build neu: sie werden
+# zurückgesetzt, ihr letzter Stand bleibt als Patch in .git/nvstaging-reports.patch.
 nvstaging() {
-    if [ -n "$(git -C "$NVR" status --porcelain --untracked-files=no)" ]; then
-        echo "nvstaging: geänderte Dateien in $NVR; erst sichern oder verwerfen"; return 1
+    local gd changed
+    changed=$(git -C "$NVR" status --porcelain --untracked-files=no -- . ':(exclude)reports')
+    if [ -n "$changed" ]; then
+        echo "nvstaging: geänderte Dateien in $NVR; erst sichern oder verwerfen:"; echo "$changed"; return 1
+    fi
+    if ! git -C "$NVR" diff --quiet HEAD -- reports; then
+        gd=$(git -C "$NVR" rev-parse --absolute-git-dir) || return 1
+        git -C "$NVR" diff --binary HEAD -- reports > "$gd/nvstaging-reports.patch" &&
+            git -C "$NVR" checkout -q HEAD -- reports || return 1
     fi
     git -C "$NVR" fetch -q origin '+refs/heads/staging*:refs/remotes/origin/staging*' || return 1
     if git -C "$NVR" rev-parse -q --verify refs/heads/staging >/dev/null &&
