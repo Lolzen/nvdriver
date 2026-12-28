@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master 163078ff"
+subtitle: "Stand 28.12.2026, master 7b50e31f"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -58,10 +58,10 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | # | Inhalt | Branch | Wann |
 |---|---|---|---|
-| 1 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | `review/uvm-hmm-pageable-policy` | zuerst nach #2975: beide ändern `uvm_node.c`, Konflikte nur einmal lösen |
+| 1 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | `review/uvm-hmm-pageable-policy` | zuerst nach #2975; Branch enthält #2975 schon, Gate grün |
 | 2 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | nach #2975, baut darauf auf |
-| 3 | S3 mit HMM | auf `staging` | nach #2975 |
-| 4 | HMM-Migration in Blöcken | auf `staging` | nach H4f-3 |
+| 3 | S3 mit HMM | `review/uvm-hmm-saved-sleep` | nach #2975, Gate grün |
+| 4 | HMM-Migration in Blöcken | `review/uvm-hmm-migrate-blocks` | nach 1 und 2, braucht beide; Gate grün |
 
 </div>
 </div>

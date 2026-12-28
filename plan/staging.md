@@ -4,35 +4,23 @@ subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 28.12.2026"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf a0500138, Basis ist master 62e07a23. Das Build-Gate ist grün; Kernel-Units und QEMU-Gäste liefen zuletzt auf
-70f2b078. Auf Hardware lief vom neuen Stand erst Compute 615-2 (mit 89160e02). Der alte Stand vor dem Neubau vom 28.12.
-heißt `staging-4b7278a5`. Der Hauptplan ist `nvdriver-plan-stage2.md`.
+auf **2a1e95f7**, am 28.12. von Grund auf neu gebaut, Basis ist master 7b50e31f. Build-Gate, Kernel-Units und QEMU-Gäste
+sind grün. Auf Hardware lief dieser Stand noch nicht; vom Vorgänger lief nur Compute 615-2 (mit 89160e02). Der Hauptplan
+ist `nvdriver-plan-stage2.md`.
 
-> **Eingefroren.** `staging` bleibt auf diesem Stand, neue PR-Stände und master kommen nicht mehr hinein. Auf Ansage wird
-> der Branch von Grund auf neu gebaut, auf dem master, der dann aktuell ist.
+Archiviert: `staging-62e07a23` (Stand a0500138) und `staging-4b7278a5` (vor dem 28.12.).
 
 ## 1. Inhalt
 
-<div class="spalten">
-<div class="spalte">
+In dieser Reihenfolge zusammengeführt. Jeder Branch hat für sich ein grünes Gate und enthält #2975.
 
-| Offener PR | Branch | Stand |
-|---|---|---|
-| #2975 | `pr/uvm-r620-mode3-lock` | 62c6eac7 |
-| #3833 (inzwischen gemergt) | `pr/desktop-stage2-every-profile` | 46c4b878 |
-
-</div>
-<div class="spalte">
-
-| Noch kein PR | Branch | Stand |
-|---|---|---|
-| Follow-up zu #2975, #3047 | `pr/uvm-hmm-deferred-fairness` | 6589a4c8 |
-| H4f-3: Policy für Pageable-Speicher | `review/uvm-hmm-pageable-policy` | 06d504da |
-| S3 mit HMM | direkt auf `staging` | a476b285, c5bc3d6a |
-| HMM-Migration in Blöcken | direkt auf `staging` | c39438dc, 3a3cc05f |
-
-</div>
-</div>
+| Thema | Branch | Stand | PR |
+|---|---|---|---|
+| Mode 3 ohne `nv_rs_uvm_lock` | `pr/uvm-r620-mode3-lock` | b54272e0 | #2975, offen |
+| Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | a95041b3 | nach #2975 |
+| H4f-3: Policy für Pageable-Speicher | `review/uvm-hmm-pageable-policy` | 198116f4 | nach #2975 |
+| S3 mit HMM | `review/uvm-hmm-saved-sleep` | df977dfe | nach #2975 |
+| HMM-Migration in Blöcken | `review/uvm-hmm-migrate-blocks` | 3b97feda | nach dem Follow-up und H4f-3, braucht beide |
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 
@@ -41,7 +29,6 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | Punkt | Stand |
 |---|---|
 | Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
-| Beim Neuaufbau (master ab ae40ebf6): der neue `tests/offline/test_hmm_adapter.py` (#3423) baut das echte `hmm_adapter.c` | Harness an H4f-3 und die Blockmigration anpassen (neue Parameter, `nv_rs_uvm_hmm_copy_pages`, Policy-Notifier). Für #2975 allein liegt die Anpassung bereit (d80b0ab6, `review/uvm-r620-mode3-lock`). Der Test ist auf master ae40ebf6 selbst rot, ebenso `test_nv_rs_trace.py` (#3445); das beheben wir nicht |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
 | S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
 | Reload nimmt ohne `NV_RS_PCI_TARGET` die GPU `0000:01:00.0`, auch wenn der Boot-Hook eine andere gespeichert hat (#3833, Review 6526735153) | offen: laufendes Ziel übernehmen oder vor dem Abbau ablehnen. Der Default gilt schon auf master |
