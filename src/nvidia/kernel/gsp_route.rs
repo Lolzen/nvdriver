@@ -5311,10 +5311,9 @@ pub(crate) fn pre_for_file(
     } else if copied_back
         && cmd == nv_rs_core::rmapi::ctrl_ext3::CMD_FB_1320
         && m.class == 0x2080
-        && !g.gmc()
-        && (g.is_gb20x() || g.mem.turing_580_total)
+        && (g.gmc() || g.is_gb20x() || g.mem.turing_580_total)
     {
-        // A decoded region table (615/R580 GB20x), or the 580 Turing static-info heap, which has no decoded
+        // A decoded region table (615+, or R580 GB20x), or the 580 Turing static-info heap, which has no decoded
         // `pma`: the stock CPU-RM carves its reserved memory and reserved heap off the top of the single region.
         // A VRAM limit (`vram_limit_mb`) caps the carve as it caps `HEAP_SIZE`, so both answer the same total.
         let pma = if g.mem.turing_580_total {
