@@ -4,9 +4,9 @@ subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 28.12.2026"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf a0500138, Basis ist master 62e07a23. Das Build-Gate ist grün; Kernel-Units und QEMU-Gäste liefen zuletzt auf 70f2b078. Der alte Stand vor dem Neubau vom 28.12. heißt
-`staging-4b7278a5`. Auf Hardware lief vom neuen erst Compute 615-2 (mit 89160e02). Der Hauptplan ist
-`nvdriver-plan-stage2.md`.
+auf a0500138, Basis ist master 62e07a23. Das Build-Gate ist grün; Kernel-Units und QEMU-Gäste liefen zuletzt auf
+70f2b078. Auf Hardware lief vom neuen Stand erst Compute 615-2 (mit 89160e02). Der alte Stand vor dem Neubau vom 28.12.
+heißt `staging-4b7278a5`. Der Hauptplan ist `nvdriver-plan-stage2.md`.
 
 ## 1. Inhalt
 
@@ -15,7 +15,7 @@ auf a0500138, Basis ist master 62e07a23. Das Build-Gate ist grün; Kernel-Units 
 
 | Offener PR | Branch | Stand |
 |---|---|---|
-| #2975 | `pr/uvm-r620-mode3-lock` | 62c6eac7 |
+| #2975 | `pr/uvm-r620-mode3-lock` | d80b0ab6, auf `staging` noch 62c6eac7 |
 | #3833 | `pr/desktop-stage2-every-profile` | 46c4b878 |
 
 </div>
@@ -38,17 +38,15 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | Punkt | Stand |
 |---|---|
 | Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
+| Nächster master-Merge (ab ae40ebf6): der neue `tests/offline/test_hmm_adapter.py` (#3423) baut das echte `hmm_adapter.c` | offen: Harness an H4f-3 und die Blockmigration anpassen (neue Parameter, `nv_rs_uvm_hmm_copy_pages`, Policy-Notifier). Für #2975 allein schon erledigt (d80b0ab6) |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
 | S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
-| Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf der 4090 bestanden (28.12., `nv615`), gemergt (#3817) |
-| Belegtes BAR1 bei ReBAR (SD-161), auch in #3817 | auf der 4090 bestanden (28.12.): 387 MiB bei 388 MiB belegtem Speicher |
-| SD-175 sagt, ein Durchlauf mit aufgeschobenem Fault ende mit diesem Batch; nach einem präzisen Abbruch im selben Batch holt er noch einen weiteren (#2975, Review 6526957906) | erledigt mit dem Follow-up (062ea506, auf `staging`) |
 | Reload nimmt ohne `NV_RS_PCI_TARGET` die GPU `0000:01:00.0`, auch wenn der Boot-Hook eine andere gespeichert hat (#3833, Review 6526735153) | offen: laufendes Ziel übernehmen oder vor dem Abbau ablehnen. Der Default gilt schon auf master |
 | Reload veröffentlicht den neuen Kern, bevor der Kernel ihn geladen hat (#3833, Review 6526594476) | offen: scheitert das Laden, booten beide nvidia_rs-Einträge den abgelehnten Kern. Den alten Kern bis zum erfolgreichen Laden behalten. Gilt für Stage 1 schon auf master |
 | Bei Compute 615-2 nicht dabei: `0x3d0f`, `0xc640`, `0x402c`, `gpuFlags` | offen, Tabelle im Hauptplan, Abschnitt 6 |
 | Follow-up zu #2975: abgelehnte Faults altern je Durchgang statt nach Zeit | offen (Review 6525010827) |
 | Follow-up zu #2975: die zweite Prüfung vor dem Ablehnen kann auf Datenträger warten und hält den Worker aller GPUs auf | offen (Review 6525185451) |
-| Follow-up zu #2975: `test_uvm_hmm_end_invalidate.py` soll das echte `nv_rs_uvm_hmm_cleared` prüfen, die mm-Referenzen zählen und die Intervall-Sequenz prüfen | offen (Reviews 6525185451, 6525487831) |
+| Follow-up zu #2975: `test_uvm_hmm_end_invalidate.py` soll das echte `nv_rs_uvm_hmm_cleared` prüfen, die mm-Referenzen zählen und die Intervall-Sequenz prüfen | offen (Reviews 6525185451, 6525487831, 6527535530) |
 | Dokumentierte und undokumentierte Abweichungen von Stock prüfen | offen, unabhängig von den PRs (Hauptplan, Abschnitt 6) |
 | Stage-2-Desktop (E10) | braucht die Karte |
 
@@ -83,7 +81,8 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 
 ### Sonst
 
-- Compute 615-2: Heap-Größe gleich Stock (24 739 904 KiB). `0x90e70113` kam als feste 0x55 aus der V100-Zeit; das
+- Compute 615-2 (#3817), auf der 4090 bestanden: Heap-Größe gleich Stock (24 739 904 KiB), belegtes BAR1 387 MiB bei
+  388 MiB belegtem Speicher (SD-161). `0x90e70113` kam als feste 0x55 aus der V100-Zeit; das
   InfoROM-Objekt `0x90e7` entsteht jetzt in GSP-RM. `FB_STATS_GET` rechnet die CPU-Seite, den eigenen Teil liefert
   GSP-RM. Wer den Speicher belegt, zeigt Stock je Besitzer, wir als einen Block (SD-177).
 - #2975 RR4 bis RR6, #2978 LL2, #2994, #2020-10; 615-Prüfung von MemoryMapper, Display-Instmem und GPU-Nice (#3538).
@@ -116,7 +115,8 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
   Neuaufbau ersetzt `staging` erst, wenn der alte Stand als `staging-<master-Hash>` gesichert ist.
 - Vor dem Vorspulen laufen auf `review/staging` Build-Gate, Unit-Tests und die QEMU-Gäste ohne und mit `--iommu`.
 - Neue Arbeit entsteht auf einem eigenen Branch ab `staging`, damit sie später ein einzelner PR werden kann.
-- Vor dem PR für H4f-3: prüfen, dass keine Änderung unter `reports/` dabei ist.
+- H4f-3 als PR, sobald #2975 gemergt ist: master mergen, Konflikte in `uvm_node.c`, `hmm_adapter.c` und im Makefile wie auf
+  `staging` lösen, `test_hmm_adapter.py` anpassen, Gate. Es darf keine Änderung unter `reports/` dabei sein.
 
 </div>
 </div>

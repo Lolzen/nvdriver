@@ -11,11 +11,11 @@
 <rect x="420" y="67" width="300" height="8" rx="4" fill="#4d7c00"/>
 <text x="772" y="75" font-size="12.5" fill="#191919" text-anchor="end">100 %</text>
 <text x="790" y="75" font-size="12" fill="#57606a">✓ fertig</text>
-<text x="22" y="96" font-size="12.5" fill="#191919">Offen im Review: #2975, #3833, #3836</text>
+<text x="22" y="96" font-size="12.5" fill="#191919">Offen im Review: #2975, #3833</text>
 <rect x="420" y="88" width="300" height="8" rx="4" fill="#dfeccb"/>
-<rect x="420" y="88" width="288" height="8" rx="4" fill="#4d7c00"/>
-<text x="772" y="96" font-size="12.5" fill="#191919" text-anchor="end">96 %</text>
-<text x="790" y="96" font-size="12" fill="#57606a">Freigabe von JoshyDo (#2975), Re-Review (#3833)</text>
+<rect x="420" y="88" width="291" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="96" font-size="12.5" fill="#191919" text-anchor="end">97 %</text>
+<text x="790" y="96" font-size="12" fill="#57606a">Freigabe von JoshyDo (#2975), Merge (#3833)</text>
 <text x="22" y="117" font-size="12.5" fill="#191919">Follow-ups</text>
 <rect x="420" y="109" width="300" height="8" rx="4" fill="#dfeccb"/>
 <rect x="420" y="109" width="180" height="8" rx="4" fill="#4d7c00"/>
@@ -35,7 +35,7 @@
 <rect x="420" y="194" width="300" height="8" rx="4" fill="#dfeccb"/>
 <rect x="420" y="194" width="225" height="8" rx="4" fill="#4d7c00"/>
 <text x="772" y="202" font-size="12.5" fill="#191919" text-anchor="end">75 %</text>
-<text x="790" y="202" font-size="12" fill="#57606a">Code fertig; PR öffnen, Review, Merge</text>
+<text x="790" y="202" font-size="12" fill="#57606a">Code fertig; PR nach #2975</text>
 <text x="22" y="223" font-size="12.5" fill="#191919">HMM-Tempo: Migration in Blöcken</text>
 <rect x="420" y="215" width="300" height="8" rx="4" fill="#dfeccb"/>
 <rect x="420" y="215" width="195" height="8" rx="4" fill="#4d7c00"/>
@@ -78,8 +78,8 @@
 <line x1="0" x2="1080" y1="409" y2="409" stroke="#d0d7de"/>
 <text x="4" y="432" font-size="15" fill="#191919" font-weight="bold">Phase 3 · Stage 2 für 615</text>
 <rect x="420" y="419" width="300" height="16" rx="4" fill="#dfeccb"/>
-<rect x="420" y="419" width="135" height="16" rx="4" fill="#4d7c00"/>
-<text x="772" y="432" font-size="15" fill="#191919" font-weight="bold" text-anchor="end">45 %</text>
+<rect x="420" y="419" width="150" height="16" rx="4" fill="#4d7c00"/>
+<text x="772" y="432" font-size="15" fill="#191919" font-weight="bold" text-anchor="end">50 %</text>
 <text x="22" y="456" font-size="12.5" fill="#191919">nvkms 615/621 und PRIME</text>
 <rect x="420" y="448" width="300" height="8" rx="4" fill="#dfeccb"/>
 <rect x="420" y="448" width="300" height="8" rx="4" fill="#4d7c00"/>
@@ -87,9 +87,9 @@
 <text x="790" y="456" font-size="12" fill="#57606a">✓ fertig</text>
 <text x="22" y="477" font-size="12.5" fill="#191919">Desktop-Skripte für Profile</text>
 <rect x="420" y="469" width="300" height="8" rx="4" fill="#dfeccb"/>
-<rect x="420" y="469" width="210" height="8" rx="4" fill="#4d7c00"/>
-<text x="772" y="477" font-size="12.5" fill="#191919" text-anchor="end">70 %</text>
-<text x="790" y="477" font-size="12" fill="#57606a">Code fertig; PR öffnen</text>
+<rect x="420" y="469" width="270" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="477" font-size="12.5" fill="#191919" text-anchor="end">90 %</text>
+<text x="790" y="477" font-size="12" fill="#57606a">#3833: Merge</text>
 <text x="22" y="498" font-size="12.5" fill="#191919">Evidenz Stage 2</text>
 <rect x="420" y="490" width="300" height="8" rx="4" fill="#dfeccb"/>
 <rect x="420" y="490" width="45" height="8" rx="4" fill="#4d7c00"/>

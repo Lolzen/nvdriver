@@ -11,12 +11,12 @@ STAND = "28.12.2026"
 PHASEN = [
     ("Phase 2a · Stage-1-PRs", [
         ("Gemergte Serien (Warteschlange, Serie A, RC, Installer)", 100, 6, ""),
-        ("Offen im Review: #2975, #3833, #3836", 96, 2, "Freigabe von JoshyDo (#2975), Re-Review (#3833)"),
+        ("Offen im Review: #2975, #3833", 97, 2, "Freigabe von JoshyDo (#2975), Merge (#3833)"),
         ("Follow-ups", 60, 2, "Code fertig; PRs öffnen, Review, Merge"),
     ]),
     ("Phase 2b · Lücken in Stage 1", [
         ("HMM H1–H4, H4f-1, H4f-2", 100, 4, ""),
-        ("HMM H4f-3: Policy-Ioctls", 75, 2, "Code fertig; PR öffnen, Review, Merge"),
+        ("HMM H4f-3: Policy-Ioctls", 75, 2, "Code fertig; PR nach #2975"),
         ("HMM-Tempo: Migration in Blöcken", 65, 1, "Code fertig; Kartenlauf, PR"),
         ("Suspend/S3", 90, 2, "#3712 gemergt; HMM-Teil als PR"),
         ("Compute-Reste 615-2", 100, 1, ""),
@@ -29,7 +29,7 @@ PHASEN = [
     ]),
     ("Phase 3 · Stage 2 für 615", [
         ("nvkms 615/621 und PRIME", 100, 3, ""),
-        ("Desktop-Skripte für Profile", 70, 1, "Code fertig; PR öffnen"),
+        ("Desktop-Skripte für Profile", 90, 1, "#3833: Merge"),
         ("Evidenz Stage 2", 15, 3, "nvt29 bestanden; Desktop-Lauf E10, nvsuite"),
         ("PARITY Stage 2, Daily Driver", 0, 2, "nach E10"),
     ]),

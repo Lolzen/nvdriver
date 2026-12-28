@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master 62e07a23"
+subtitle: "Stand 28.12.2026, master ae40ebf6"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -48,8 +48,8 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | PR | Inhalt | Es fehlt |
 |---|---|---|
-| #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | CI, JoshyDo |
-| #3833 | Stage 2 in Installer und Reload für 615, 620, 621; überschneidet sich mit #1968 (nur 620) | CI, letzter Prüfdurchgang, Kartenlauf |
+| #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | Freigabe von JoshyDo (Änderungswunsch 6514536578 ist umgesetzt); CodeRabbit hat freigegeben |
+| #3833 | Stage 2 in Installer und Reload für 615, 620, 621; überschneidet sich mit #1968 (nur 620) | Merge nach dem letzten Prüfdurchgang; CI grün, CodeRabbit hat freigegeben. Kartenlauf danach (E10) |
 
 </div>
 <div class="spalte">
@@ -58,8 +58,8 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | # | Inhalt | Branch | Wann |
 |---|---|---|---|
-| 1 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | `review/uvm-hmm-pageable-policy` | nach #2975 (gleiche Dateien) |
-| 2 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | nach #2975 |
+| 1 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | `review/uvm-hmm-pageable-policy` | zuerst nach #2975: beide ändern `uvm_node.c`, Konflikte nur einmal lösen |
+| 2 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | nach #2975, baut darauf auf |
 | 3 | S3 mit HMM | auf `staging` | nach #2975 |
 | 4 | HMM-Migration in Blöcken | auf `staging` | nach H4f-3 |
 
@@ -106,8 +106,8 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
   `uvm_hmm_migration=1` in den Videospeicher (Standard aus).
 - **H4f-3, fertig ohne PR:** `SET/UNSET_PREFERRED_LOCATION`, `SET/UNSET_ACCESSED_BY` und Read-Duplication auf
   `malloc()`-Speicher, Residenz nach der Policy, Accessed-By-Mappings. Abweichungen von Stock: SD-279.
-- **Offen:** Migration in größeren Blöcken (`review/hmm-migrate-blocks`). Heute wandert je Fault eine 4-KiB-Seite,
-  Stock nimmt Nachbarseiten mit: 1,3 s gegen 2,7 s im Migrationstest.
+- **Migration in Blöcken, fertig auf `staging`:** nimmt wie Stock Nachbarseiten mit, statt je Fault eine 4-KiB-Seite zu
+  verschieben. Die Wirkung ist noch nicht gemessen; ohne sie dauert Test 26 bei uns 3,7 s, bei Stock 2,3 s.
 
 </div>
 <div class="spalte">
