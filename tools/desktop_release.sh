@@ -719,12 +719,18 @@ nv_rs_hook_differs() { # nv_rs_hook_differs FORM RELEASE
     nv_rs_form_differs "${HOOK_FORM}" "${HOOK_VER}" "$1" "$2"
 }
 
-# 0 when the loaded nvidia_rs runs another form or driver profile than FORM/RELEASE. Sets RUNNING_RM to its
-# ga10x_gsp_rm, which selects the profile at load: 580 unless set, and a core without the parameter is the 580 form.
-# A profile selected by its major or by auto names no release, so it counts as another one.
+# 0 when the loaded nvidia_rs runs another form or driver profile than FORM/RELEASE. Sets RUNNING_RM to what its
+# parameters selected at load, as nv_rs_ga10x_gsp_rm() (kernel-open/nvidia/ga10x_adapter.c) and profile::request()
+# read them: ga10x_gsp_rm, where empty is 580, and 580 whatever it says with ga10x_gsp=0. A core without the parameter
+# is the 580 form. A profile selected by its major or by auto names no release, so it counts as another one.
 nv_rs_running_core_differs() { # nv_rs_running_core_differs FORM RELEASE
-    RUNNING_RM="$(cat "${NV_RS_MODULE_PARAMS_DIR:-/sys/module/nvidia_rs/parameters}/ga10x_gsp_rm" 2>/dev/null)" ||
+    local params="${NV_RS_MODULE_PARAMS_DIR:-/sys/module/nvidia_rs/parameters}" gsp=""
+    RUNNING_RM=""
+    read -r RUNNING_RM 2>/dev/null < "${params}/ga10x_gsp_rm" || true
+    read -r gsp 2>/dev/null < "${params}/ga10x_gsp" || true
+    if [ -z "${RUNNING_RM}" ] || [ "${gsp}" = N ]; then
         RUNNING_RM=580
+    fi
     nv_rs_form_differs "${RUNNING_RM%%.*}" "${RUNNING_RM}" "$1" "$2"
 }
 

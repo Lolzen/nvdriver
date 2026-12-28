@@ -214,9 +214,10 @@ class DesktopInstallRetryTests(unittest.TestCase):
         result, ops, menu = self.retry(same_hook=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertLess(ops.index("update-grub 1 hook=earlier"), self.first_module_replacement(ops), ops)
-        self.assertNotIn("menu 1 stage1", ops)
-        self.assertIn("menu 2 stage1", ops)
-        self.assertIn("nv_rs_desktop=stage1", menu)
+        for stage in ("stage1", "stage2"):
+            self.assertNotIn(f"menu 1 {stage}", ops)
+            self.assertIn(f"menu 2 {stage}", ops)
+            self.assertIn(f"nv_rs_desktop={stage}", menu)
         # the same modules: nothing is withdrawn, the one regeneration at the end offers both stages
         result, ops, menu = self.retry(same_hook=True, installed_same=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

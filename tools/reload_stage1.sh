@@ -217,7 +217,7 @@ if [ -d /sys/module/nvidia_rs_modeset ] || [ -d /sys/module/nvidia_rs_drm ]; the
         exit 1
     fi
     if nv_rs_running_core_differs "${NV_RS_FORM}" "${DRIVER_VER}"; then
-        echo "error: Stage 2 is running on an nvidia_rs loaded with ga10x_gsp_rm=${RUNNING_RM}, this reload loads" \
+        echo "error: Stage 2 is running on an nvidia_rs that runs ${RUNNING_RM}, this reload loads" \
             "${DRIVER_VER}; a failed teardown could not restore the running stack. Boot the Stage 1 entry instead." >&2
         exit 1
     fi
@@ -491,11 +491,21 @@ done
 # The modprobe mask the teardown needs (step 3) is written now, while nothing is changed yet, beside the staged modules
 # in /run, and after the teardown only renamed into /run/modprobe.d: a rename within /run needs no space, so neither
 # this run's log nor anything else that fills /run in between can make it fail.
+MODPROBE_MASK=/run/modprobe.d/nvidia-rs-mask.conf
 mkdir -p /run/modprobe.d
 cat > "${STAGE}/nvidia-rs-mask.conf" <<'MASK'
 install nvidia /bin/true
 install nvidia_uvm /bin/true
 MASK
+# The running stack's own mask, which a recovery puts back: Stage 2's masks the stock modeset and DRM modules too.
+RUNNING_MASK=""
+if [ -e "${MODPROBE_MASK}" ]; then
+    RUNNING_MASK="${STAGE}/running-mask.conf"
+    if ! cp -- "${MODPROBE_MASK}" "${RUNNING_MASK}"; then
+        echo "error: cannot copy ${MODPROBE_MASK}; nothing was replaced or torn down" >&2
+        exit 1
+    fi
+fi
 # The installed bridge is replaced below while the running one stays loaded until the teardown removes it, and a
 # teardown that fails before that point leaves it running without the restore that would copy it to /run: the next
 # reload then finds neither file it could restore it from. Its copy goes to /run first, before any change.
@@ -657,10 +667,24 @@ finish_recovery() {
     exit 1
 }
 
-rollback_teardown() { # rollback_teardown REASON: rebinds the GPU and restores every removed module; exits 1
+restore_mask() { # puts back the modprobe mask the running stack had, or none
+    if [ -n "${RUNNING_MASK}" ]; then
+        mv -fT -- "${RUNNING_MASK}" "${MODPROBE_MASK}"
+    else
+        rm -f -- "${MODPROBE_MASK}"
+    fi
+}
+
+# rollback_teardown REASON: puts the modprobe mask back, rebinds the GPU and restores every removed module; exits 1
+rollback_teardown() {
     local reason="$1"
     echo "error: ${reason}; restoring removed modules..." >&2
     local i failed=0
+    # first: loading the removed modules must not pull in a stock module that the running stack masked
+    if ! restore_mask; then
+        echo "  failed to restore ${MODPROBE_MASK}" >&2
+        failed=1
+    fi
     # a failed rebind is reported, and the other modules are still restored
     if [ "${UNBOUND_NVIDIA_RS}" -eq 1 ]; then
         if ! bind_nvidia_rs; then
@@ -767,7 +791,7 @@ OLD_CORE=0
 echo "=== 3. Loading Stage 1 modules ==="
 # Put in place after the teardown, so a reload refused before it leaves no mask behind (the staged copy goes with
 # ${STAGE}). nvidia_rs is gone at this point: a failure here leaves an incomplete stack.
-if ! mv -fT -- "${STAGE}/nvidia-rs-mask.conf" /run/modprobe.d/nvidia-rs-mask.conf; then
+if ! mv -fT -- "${STAGE}/nvidia-rs-mask.conf" "${MODPROBE_MASK}"; then
     echo "error: cannot write the modprobe mask; the stack is incomplete" >&2
     finish_recovery 1
 fi

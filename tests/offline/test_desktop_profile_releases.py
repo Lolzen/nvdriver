@@ -240,23 +240,33 @@ class DesktopProfileReleaseTests(unittest.TestCase):
         # A running Stage 2 is only restored on a core of the same form; its own modules are the same for every one.
         with tempfile.TemporaryDirectory() as tmp:
             param = Path(tmp) / "ga10x_gsp_rm"
-            for loaded, form, release, rc in (
-                (None, "580", "580.178.04", 1),
-                (None, "615", "615.71.09", 0),
-                ("580", "580", "580.196.07", 1),
-                ("580", "615", "615.71.09", 0),
-                ("615.71.09", "615", "615.71.09", 1),
-                ("615.71.09", "615", "615.71.10", 0),
-                ("615.71.09", "620", "620.85.02", 0),
-                ("615.71.09", "580", "580.178.04", 0),
-                ("auto", "615", "615.71.09", 0),
+            for loaded, gsp, form, release, rc in (
+                (None, None, "580", "580.178.04", 1),
+                (None, None, "615", "615.71.09", 0),
+                ("580", "Y", "580", "580.196.07", 1),
+                ("580", "Y", "615", "615.71.09", 0),
+                # empty selects 580, as profile::request() reads it
+                ("", "Y", "580", "580.178.04", 1),
+                (" ", "Y", "580", "580.178.04", 1),
+                ("", "Y", "615", "615.71.09", 0),
+                ("615.71.09", "Y", "615", "615.71.09", 1),
+                ("615.71.09", None, "615", "615.71.09", 1),
+                ("615.71.09", "Y", "615", "615.71.10", 0),
+                ("615.71.09", "Y", "620", "620.85.02", 0),
+                ("615.71.09", "Y", "580", "580.178.04", 0),
+                # without the GA10x GSP path the module keeps 580 whatever ga10x_gsp_rm says
+                ("615.71.09", "N", "615", "615.71.09", 0),
+                ("615.71.09", "N", "580", "580.178.04", 1),
+                ("auto", "Y", "615", "615.71.09", 0),
             ):
-                with self.subTest(loaded=loaded, release=release):
-                    param.unlink(missing_ok=True)
-                    if loaded is not None:
-                        param.write_text(loaded + "\n")
+                with self.subTest(loaded=loaded, gsp=gsp, release=release):
+                    for path, value in ((param, loaded), (Path(tmp) / "ga10x_gsp", gsp)):
+                        path.unlink(missing_ok=True)
+                        if value is not None:
+                            path.write_text(value + "\n")
                     r = _bash(f'nv_rs_running_core_differs {form} {release}', env={"NV_RS_MODULE_PARAMS_DIR": tmp})
                     self.assertEqual(r.returncode, rc, r.stderr)
+                    self.assertEqual(r.stderr, "")
 
     def test_only_a_profile_form_needs_the_release_firmware(self):
         stub = "fw_file_exists() { return 1; }\n"
