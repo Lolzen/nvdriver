@@ -314,6 +314,8 @@ class DesktopStockModulesTests(unittest.TestCase):
                 self.assertEqual([Path(line.split()[0]).name for line in insmods], loaded, proc.stderr)
                 if loaded:
                     self.assertIn(f"ga10x_gsp_rm={release} driver_version={release}", insmods[0])
+                else:
+                    self.assertIn(f"nvidia-modeset.ko is version '{stock}', not {release}", proc.stderr)
 
     def test_gsp_image_present_maps_non_196_580_releases_to_580_178_04(self) -> None:
         release_sh = Path(__file__).resolve().parents[2] / "tools/desktop_release.sh"
