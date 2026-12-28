@@ -19,7 +19,7 @@ heißt `staging-4b7278a5`. Der Hauptplan ist `nvdriver-plan-stage2.md`.
 | Offener PR | Branch | Stand |
 |---|---|---|
 | #2975 | `pr/uvm-r620-mode3-lock` | 62c6eac7 |
-| #3833 | `pr/desktop-stage2-every-profile` | 46c4b878 |
+| #3833 (inzwischen gemergt) | `pr/desktop-stage2-every-profile` | 46c4b878 |
 
 </div>
 <div class="spalte">

@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master ae40ebf6"
+subtitle: "Stand 28.12.2026, master 163078ff"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -24,7 +24,8 @@ timeline
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 28.12.** Zwei PRs sind offen (Abschnitt 1), S3 für AD10x ist in master (#3712). Stage 1 und S3 sind auf der
+> **Stand 28.12.** Nur #2975 ist noch offen (Abschnitt 1). S3 für AD10x (#3712) und Stage 2 für alle
+> Treiberprofile (#3833) sind in master. Stage 1 und S3 sind auf der
 > RTX 4090 mit dem alten Stand von `staging` bestanden, vom neuen erst Compute 615-2 (eigene Datei: `staging.md`). Es
 > fehlen derselbe Lauf mit einem reinen master-Build (**M4**) und Stage 2 mit Desktop (**E10**).
 
@@ -49,7 +50,6 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | PR | Inhalt | Es fehlt |
 |---|---|---|
 | #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | Freigabe von JoshyDo (Änderungswunsch 6514536578 ist umgesetzt); CodeRabbit hat freigegeben |
-| #3833 | Stage 2 in Installer und Reload für 615, 620, 621; überschneidet sich mit #1968 (nur 620) | Merge nach dem letzten Prüfdurchgang; CI grün, CodeRabbit hat freigegeben. Kartenlauf danach (E10) |
 
 </div>
 <div class="spalte">
@@ -76,7 +76,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017, #3150, #3741, #3832 |
 | HMM | #2243, #2364, #2517, #2537, #2704, #2978, #3047, #3709 |
 | 615, Compute-Reste, S3, Doku, Tests | #3538, #3594, #3817, #3574, #3712, #3836 |
-| RC-Notifier, PRIME-Export, nvkms 615/621 | #3151, #3537, #3536 |
+| RC-Notifier, PRIME-Export, nvkms 615/621, Desktop-Skripte | #3151, #3537, #3536, #3833 |
 
 **Zurückgestellt:** der Rest von #2140 (natives V100-Retain ohne VA-Space-Prüfung), ohne Hardware nicht belegbar.
 
@@ -132,7 +132,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 ## 3. Phase 3: Stage 2 für 615
 
 - **Code:** offline fertig. `nvidia_rs_modeset` bedient 580-, 615-, 620- und 621-Clients (#3536), `nvidia_rs_drm`
-  braucht keine Anpassung, Installer und Reload bieten Stage 2 für jedes Treiberprofil an.
+  braucht keine Anpassung, Installer und Reload bieten Stage 2 für jedes Treiberprofil an (#3833, überschneidet sich mit #1968, nur 620).
 - **Karte:** bisher nur `nvt29`: alle drei Monitore an, GPU-Removal unter einem DRM-Client sauber.
 - **Es fehlt:** der Desktop-Lauf E10, danach nvsuite für Stage 2, PARITY und der Alltagsbetrieb.
 
