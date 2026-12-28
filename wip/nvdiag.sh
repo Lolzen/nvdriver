@@ -731,8 +731,8 @@ case "$1" in
     echo "fertig: /home/gee/nvrs-diag23$NV_SFX.tar.gz"
     ;;
 25)
-    # 615-2 heap gap: the FB region and the heap CUDA reports (probe_fb_stats.py, read-only controls) against stock's
-    # reference, plus the kernel's console framebuffer (its size goes to GSP-RM). Desktop, no X restart, no reboot;
+    # 615-2: the FB region, the heap CUDA reports and FB_STATS_GET (probe_fb_stats.py, read-only controls) against
+    # stock's reference, 0x90e70113 in a recording of nvidia-smi -q, plus the kernel's console framebuffer (its size goes to GSP-RM). Desktop, no X restart, no reboot;
     # under nvdriver or stock (archive nvrs-diag25-stock).
     nv_preflight any
     D=/home/gee/nvrs-diag25$NV_SFX; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
@@ -741,6 +741,11 @@ case "$1" in
     sudo -u gee timeout 60 python3 $R/tools/probe_fb_stats.py > "$D/fb-stats.txt" 2> "$D/fb-stats.err"
     echo "probe_fb_stats rc=$?" > "$D/rc.txt"
     cp /home/gee/nvdriver-baseline/nvrs-ada/reference-fb-stats.json "$D/" 2>/dev/null
+    CAP=/home/gee/nvdriver-baseline/nvrs-ada/nv_ioctl_capture.so
+    if [ -f "$CAP" ]; then
+        sudo -u gee env NV_CAPTURE_OUT="$D/smi-q.jsonl" LD_PRELOAD="$CAP" timeout 60 nvidia-smi -q > "$D/smi-q.txt" 2>&1
+        echo "nvidia-smi -q rc=$?" >> "$D/rc.txt"
+    fi
     {
         echo "== dmesg (heap, console)"
         dmesg | grep -E 'static info: FB length|heap split|user register access map|efifb|simpledrm|vesafb|BOOTFB|fbcon'
@@ -751,7 +756,9 @@ case "$1" in
             [ -e "$f/name" ] && echo "$f: $(cat "$f/name") $(cat "$f/virtual_size" 2>/dev/null) stride $(cat "$f/stride" 2>/dev/null)"
         done
     } > "$D/console.txt" 2>&1
-    python3 -I "$(nv_helper heap_check.py)" "$D/fb-stats.txt" "$D/reference-fb-stats.json" > "$D/heap.txt" 2>&1
+    python3 -I "$(nv_helper heap_check.py)" "$D/fb-stats.txt" "$D/reference-fb-stats.json" "$D/smi-q.jsonl" \
+        > "$D/heap.txt" 2>&1
+    rm -f "$D/smi-q.jsonl"   # its replies hold the GPU's UUID and serial number in forms nv_mask does not know
     nv_pack "25$NV_SFX"
     cat "$D/heap.txt"
     echo "Archiv: /home/gee/nvrs-diag25$NV_SFX.tar.gz"
@@ -1074,14 +1081,14 @@ tty|reload)
     # restarts the machine: after the archive is written, whether the test passed or failed.
     # reload CASE [hmm]: the same from a running nvdriver desktop, started detached (alias nvrNN), without a restart:
     # the reload ends the X session, sddm comes back with the login screen, the archive is written meanwhile. Only for
-    # cases that need neither their own X nor a stopped sddm (12, 13, 24).
+    # cases that need neither their own X nor a stopped sddm (12, 13, 24, 25).
     # CASE may be a list ("12 24"): one load, the cases in order, one archive per case plus
     # /home/gee/nvrs-ttyLIST.tar.gz with all of them and the console log, then one restart.
     KIND="$1"; LIST="${2:-}"; MODE="${3:-}"
     [ -n "$LIST" ] || { echo "Aufruf: nvdiag.sh tty|reload <Fall>|\"<Fall> <Fall>...\" [hmm]"; exit 2; }
     if [ "$KIND" = reload ]; then
         for N in $LIST; do
-            case "$N" in 12|13|24|26|27|28) ;; *) echo "reload nur für die Fälle 12, 13, 24, 26, 27, 28"; exit 2 ;; esac
+            case "$N" in 12|13|24|25|26|27|28) ;; *) echo "reload nur für die Fälle 12, 13, 24 bis 28"; exit 2 ;; esac
         done
     fi
     TAG=$(echo $LIST | tr ' ' '-')
@@ -1779,6 +1786,10 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
          alles in /home/gee/nvrs-tty11-14-10.tar.gz                        nur nvdriver
 
 Aus der laufenden nvdriver-Sitzung, lädt Stage 1 neu (X-Sitzung endet, Login kommt nach ~1 min wieder), kein Neustart:
+  nv615  holt den aktuellen staging, baut, lädt neu und prüft Heap, FB-Region,
+         FB_STATS_GET und 0x90e70113 gegen Stock; danach nv615stand zeigt das
+         Ergebnis; Archiv /home/gee/nvrs-tty25.tar.gz                      nur nvdriver
+  nvr25  dieselbe Prüfung ohne Holen und Bauen                            nur nvdriver
   nvr12  CUDA und H2 auf dem neu gebauten Modul                           nur nvdriver
   nvr13  hwmon auf dem neu gebauten Modul                                 nur nvdriver
   nvr24  HMM H3e, lädt mit Replayable Faults                              nur nvdriver
@@ -1797,7 +1808,7 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvd26  HMM H4 ohne Neuladen; unter Stock der Vergleichslauf              nvdriver (mit Replayable Faults) oder Stock
   nvd27  HMM Schritt 3 (Prefetch); unter Stock der Vergleichslauf          nvdriver (mit Replayable Faults) oder Stock
   nvd28  v3-7a: Fault auf ungültiger Adresse muss enden; Vergleichslauf    nvdriver (mit uvm_kchan/r620) oder Stock
-  nvd25  Heap-Lücke: FB-Region und CUDA-Heap gegen Stock (Sekunden)        nvdriver oder Stock
+  nvd25  Heap, FB-Region, FB_STATS_GET, 0x90e70113 gegen Stock (Sekunden)  nvdriver oder Stock
   nvd19  Hotplug je Ausgang, Cold-Plug, DPMS (fragt nach)                 nvdriver oder Stock
   nvd20  Entladen und Neuladen (Desktop geht weg, Login kommt wieder)     nur nvdriver
   nvd22  Suspend mit Desktop (nvdriver: sleep_save_vram=2, ~24 GiB RAM)   nvdriver oder Stock
