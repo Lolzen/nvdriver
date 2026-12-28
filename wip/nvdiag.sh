@@ -1835,6 +1835,7 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
          welche RM-Controls CUDA schickt, Status-Vergleich
   nvd37v Vergleich der beiden lokalen Mitschnitte mit Nutzdaten (welche    ohne GPU
          Antwort sich unterscheidet); braucht nvd37 unter beiden Treibern
+  nvkompr  Kompressionsmodus und -speicher der Karte, nur lesend (Sekunden) nvdriver oder Stock
   nvd38  GR-Info (alle Indizes, Tensor-Core-Zahl), GR-Caps, Copy-Engines   nvdriver oder Stock
          gegen Stock; Sekunden
   nvd39  params, Capability-Dateien/-Knoten und Datei-Zugriffe beim     nvdriver oder Stock
