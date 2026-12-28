@@ -535,10 +535,9 @@ impl FbStats {
         set::u64(reply, 16, self.regions.gsp_carveout);
         set::u64(reply, 24, self.regions.untagged);
 
-        let used = self.used.min(cut.heap);
         let entry = &mut reply[FB_STATS_CPU_ENTRY..FB_STATS_GSP_ENTRY];
         set::u64(entry, 0, cut.heap);
-        set::u64(entry, 8, cut.heap - used);
+        set::u64(entry, 8, cut.heap.saturating_sub(self.used));
         set::u64(entry, 16, cut.reserved);
         let parts = HeapParts::of(cut.usable, self.access_map, self.extra_context);
         for index in 1..=FB_STATS_OWNERS {
@@ -551,7 +550,11 @@ impl FbStats {
                 owner::PAGE_PTE => parts.page_pte,
                 _ => 0,
             };
-            let used = if index == owner::UNKNOWN { used } else { 0 };
+            let used = if index == owner::UNKNOWN {
+                self.used
+            } else {
+                0
+            };
             let at = 24 + (index - 1) * FB_STATS_OWNER_BYTES;
             set::u64(entry, at, used);
             set::u32(entry, at + 8, u32::from(used != 0));
