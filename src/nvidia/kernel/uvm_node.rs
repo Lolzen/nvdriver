@@ -8075,8 +8075,9 @@ pub(crate) fn r620_hmm_cancelled(gpu_id: u32, va_space: u64, address: u64) {
     with_hmm_deferred(|deferred| deferred.cancelled(key));
 }
 
-/// The R620 service pass of `gpu_id` ended without an error (`uvm_r620::poll`, under the fault service mutex): the
-/// failed pages whose precise cancel completed since the last such pass are decided again on their next fault.
+/// The R620 service pass of `gpu_id` was complete (`uvm_r620::poll`, under the fault service mutex;
+/// [`nv_rs_core::uvm::r620_service::Pass::complete`]): the failed pages whose precise cancel completed since the last
+/// such pass are decided again on their next fault.
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) fn r620_hmm_pass_ended(gpu_id: u32) {
     with_hmm_deferred(|deferred| deferred.pass_ended(gpu_id));

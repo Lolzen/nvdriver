@@ -48,7 +48,7 @@ pub enum State {
     /// The page could not be resolved (no valid VMA, `hmm_range_fault` failed) for the access it was resolved for:
     /// every fault on it that this failure covers (any access after a failed read, a write or atomic after a failed
     /// write) is handled as one outside any VA range (stock's `NV_ERR_INVALID_ADDRESS` from
-    /// `uvm_hmm_va_block_find_create`) until the end of the first service pass without an error in or after which the
+    /// `uvm_hmm_va_block_find_create`) until the end of the first complete service pass in or after which the
     /// precise cancel of one of them completed ([`DeferredPages::cancelled`], [`DeferredPages::pass_ended`]), so every
     /// such fault on the page, of any engine, is cancelled; or until a channel of its VA space is released
     /// ([`DeferredPages::channel_released`]) or its VA space goes, or [`FAILED_IDLE_PASSES`] such passes looked it up
@@ -73,9 +73,8 @@ struct Entry {
     cancelled: bool,
     /// [`State::Failed`]: a fault found the answer in the current pass.
     looked_up: bool,
-    /// [`State::Failed`]: service passes of the GPU that ended without an error and in which no fault found the answer,
-    /// since one last did (or since it was recorded); at [`FAILED_IDLE_PASSES`] the entry goes
-    /// ([`DeferredPages::pass_ended`]).
+    /// [`State::Failed`]: complete service passes of the GPU in which no fault found the answer, since one last did
+    /// (or since it was recorded); at [`FAILED_IDLE_PASSES`] the entry goes ([`DeferredPages::pass_ended`]).
     idle: u8,
     /// [`State::Failed`]: confirmed under the locks the failure depends on, which the driver still holds: the answer
     /// is given ([`DeferredPages::recheck`]); cleared when it drops them ([`DeferredPages::disarm`]).
@@ -103,10 +102,10 @@ struct Entry {
     unmapped: bool,
 }
 
-/// Error-free service passes of its GPU after which a failed answer that no fault looked up goes: its faults did not
-/// come back (an instance-wide cancel, a refetch that found none of them), so the slot returns to the table. A fault
-/// that comes later is deferred and resolved again, one more HMM round. A cancel in progress looks the answer up in
-/// the pass that issues it, so it never loses its answer this way.
+/// Complete service passes of its GPU ([`super::r620_service::Pass::complete`]) after which a failed answer that no
+/// fault looked up goes: its faults did not come back (an instance-wide cancel, a refetch that found none of them), so
+/// the slot returns to the table. A fault that comes later is deferred and resolved again, one more HMM round. A cancel
+/// in progress looks the answer up in the pass that issues it, so it never loses its answer this way.
 pub const FAILED_IDLE_PASSES: u8 = 2;
 
 /// The deferred pages. Valid all-`None`.
@@ -403,10 +402,10 @@ impl DeferredPages {
         }
     }
 
-    /// The service pass of `gpu` ended without an error: the failed pages whose precise cancel completed since the last
-    /// such pass go, and so do those no fault looked up in [`FAILED_IDLE_PASSES`] such passes. A pass that ended early
-    /// (a cancel that failed) keeps them, so another engine's fault on the page that this pass did not cancel still
-    /// finds the failed answer in the next one.
+    /// The service pass of `gpu` was complete ([`super::r620_service::Pass::complete`]): the failed pages whose precise
+    /// cancel completed since the last such pass go, and so do those no fault looked up in [`FAILED_IDLE_PASSES`] such
+    /// passes. A pass that ended early (a cancel that failed) or at its work limit keeps them, so another engine's
+    /// fault on the page that this pass did not cancel still finds the failed answer in the next one.
     pub fn pass_ended(&mut self, gpu: u32) {
         for slot in self.entries.iter_mut() {
             let Some(e) = slot.as_mut() else {

@@ -1130,7 +1130,20 @@ pub struct Pass {
     /// Mode 3: a batch deferred faults to the driver ([`Serviced::Deferred`]); the pass ended after that batch's replay
     /// so that the driver resolves them before the GPU's next faults on them are fetched.
     pub deferred: bool,
+    /// The pass stopped at [`MAX_BATCHES_PER_SERVICE`] or [`MAX_FETCHES_PER_PASS`]: faults it did not look at may be
+    /// left in the ring for the next pass.
+    pub limited: bool,
     pub result: Result<(), ServiceError>,
+}
+
+impl Pass {
+    /// The pass ended without an error and not at its work limit. HMM's failed answers whose cancel completed go only
+    /// after such a pass ([`super::hmm_faults::DeferredPages::pass_ended`]): another one may have left a fault they are
+    /// for. A pass that ended after a batch with deferred faults counts, since a read deferred behind a failed write
+    /// waits for that write's answer to go.
+    pub fn complete(&self) -> bool {
+        self.result.is_ok() && !self.limited
+    }
 }
 
 /// The instance pointer of `f` for a global cancel; `None` for an aperture no method can name.
@@ -1712,6 +1725,7 @@ pub fn service_pass(
         fetched: 0,
         replays: 0,
         deferred: false,
+        limited: false,
         result: Ok(()),
     };
     // `Pass::replays` counts every START pushed from here on; `num_replays` below is stock's own count, which decides
@@ -1738,6 +1752,7 @@ pub fn service_pass(
     let mut fetches = 0u32;
     let result = loop {
         if pass.batches >= MAX_BATCHES_PER_SERVICE || fetches >= MAX_FETCHES_PER_PASS {
+            pass.limited = true;
             break Ok(());
         }
         fetches += 1;
