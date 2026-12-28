@@ -268,6 +268,20 @@ class DesktopProfileReleaseTests(unittest.TestCase):
                     self.assertEqual(r.returncode, rc, r.stderr)
                     self.assertEqual(r.stderr, "")
 
+    def test_a_core_whose_parameters_cannot_be_read_differs_from_every_form(self):
+        for unreadable, other in (("ga10x_gsp_rm", ("ga10x_gsp", "Y")), ("ga10x_gsp", ("ga10x_gsp_rm", "615.71.09"))):
+            with self.subTest(unreadable=unreadable), tempfile.TemporaryDirectory() as tmp:
+                # there, but no read of it succeeds, for root neither
+                (Path(tmp) / unreadable).mkdir()
+                (Path(tmp) / other[0]).write_text(other[1] + "\n")
+                for form, release in (("580", "580.178.04"), ("615", "615.71.09")):
+                    r = _bash(
+                        f'nv_rs_running_core_differs {form} {release} && echo "${{RUNNING_RM}}"',
+                        env={"NV_RS_MODULE_PARAMS_DIR": tmp},
+                    )
+                    self.assertEqual((r.returncode, r.stderr), (0, ""))
+                    self.assertIn("cannot be read", r.stdout)
+
     def test_only_a_profile_form_needs_the_release_firmware(self):
         stub = "fw_file_exists() { return 1; }\n"
         r = _bash(stub + "nv_rs_release_fw_missing test-kernel 580 580.178.04")
