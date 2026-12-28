@@ -14,6 +14,7 @@ use crate::ga10x::{self, is_ga10x_ambiguous_staged, Ga10xGpu};
 use crate::ga10x_objects::{self as objs, rm_free_confirmed};
 use crate::rmapi_node::Node;
 use nv_rs_core::gpu::cpu_rm_info;
+use nv_rs_core::gpu::fb_heap_gmc;
 use nv_rs_core::gpu::ga10x_gsp as fw;
 use nv_rs_core::gpu::rm_ctrl_cache::{tail_route_is_default, Lookup, RmCtrlCache};
 use nv_rs_core::rmapi::channel::Engine;
@@ -818,6 +819,7 @@ fn notify_display_semaphores<const N: usize, A: nv_rs_core::rmapi::slab::RmAlloc
 
 const CLASS_ROOT: u32 = 0;
 const ST_BUSY_RETRY: u32 = 0x03;
+const ST_GENERIC: u32 = nv_rs_core::rmapi::status::GENERIC.0;
 const ST_INSUFFICIENT_RESOURCES: u32 = 0x1a;
 const ST_INSUFFICIENT_PERMISSIONS: u32 = 0x1b;
 const ST_INVALID_ARGUMENT: u32 = 0x1f;
@@ -4246,6 +4248,13 @@ pub(crate) fn pre_for_file(
             wr(top, 28, 0);
             return Some(0);
         }
+        // NV2080_CTRL_CMD_FB_STATS_GET (9728 bytes, 615+, flags 0x8, no ROUTE_TO_PHYSICAL):
+        // `subdeviceCtrlCmdFbStatsGet_IMPL`. GSP-RM has no CPU-RM regions and answers GENERIC.
+        fb_heap_gmc::CMD_FB_STATS_GET if m.class == 0x2080 && g.gmc() => {
+            let st = fb_stats_get(g, params);
+            wr(top, 28, st);
+            return Some(0);
+        }
         // NV2080_CTRL_CMD_GPU_GET_ID (4 bytes): `subdeviceCtrlCmdGpuGetId_IMPL` returns `gpuId`.
         0x2080_0142 if m.class == 0x2080 && params.len() >= 4 => {
             wr(params, 0, g.gpu_id);
@@ -6381,6 +6390,23 @@ fn patch_fb_info_v2_heap(
         bar1_stats(g).map(|b| b.bytes()),
     );
     Ok(())
+}
+
+/// `NV2080_CTRL_CMD_FB_STATS_GET` on a GSP client: the CPU side's numbers, then GSP-RM's own through the internal
+/// subdevice (`subdeviceCtrlCmdFbStatsGet_IMPL`, 615.71.09 `mem_mgr_ctrl.c`).
+#[inline(never)]
+fn fb_stats_get(g: &mut Ga10xGpu, params: &mut [u8]) -> u32 {
+    let stats = g.mem.fb_stats(g.reserved_regions());
+    if !stats.write(params) {
+        return ST_GENERIC;
+    }
+    let (client, subdevice) = (g.mem.info.client, g.mem.info.subdevice);
+    status(require_copyback(g.rm_control_with_copyback(
+        client,
+        subdevice,
+        fb_heap_gmc::CMD_GSP_FB_STATS_GET,
+        &mut params[fb_heap_gmc::FB_STATS_GSP_ENTRY..],
+    )))
 }
 
 /// `NV_CONF_COMPUTE_CTRL_CMD_GPU_GET_VIDMEM_SIZE` (`0xcb330106`, 24 bytes: `hSubDevice` +0, `protectedMemSizeInKb`
@@ -16069,6 +16095,62 @@ mod tests {
             [rd(&sent, 0), rd(&sent, 4), rd(&sent, 8), rd(&sent, 12)],
             [client, subdevice, inforom, CLASS_SUBDEVICE_INFOROM]
         );
+    }
+
+    /// FB_STATS_GET on an RTX 4090 with GSP-RM 615: the CPU side's numbers, and GSP-RM's entry asked for with the
+    /// internal client and subdevice. GENERIC, and nothing sent, without the regions stock looks up.
+    #[test]
+    fn fb_stats_get_joins_the_cpu_side_and_gsp_rms_entry() {
+        use fb_heap_gmc::{PmaRegions, ReservedRegions, FB_STATS_BYTES, FB_STATS_ENTRY_BYTES, FB_STATS_GSP_ENTRY};
+        const H: usize = nv_rs_core::gpu::gsp_rpc::RM_CONTROL_HEADER_BYTES;
+        let run = |regions: ReservedRegions, status: u32, replies: usize| {
+            let mut reply = std::vec![0x5au8; H + FB_STATS_ENTRY_BYTES];
+            reply[..H].fill(0);
+            wr(&mut reply, 12, status);
+            wr(&mut reply, 16, FB_STATS_ENTRY_BYTES as u32);
+            let replies = std::vec![(fw::function::GSP_RM_CONTROL, &reply[..]); replies];
+            crate::ga10x_gsp::with_test_rm_replies(&replies, |gsp| {
+                gsp.reserved_gmc = regions;
+                let mut params = std::vec![0u8; FB_STATS_BYTES];
+                let st = ga10x::with_test_control_gpu(1, gsp, || {
+                    let g = ga10x::get(1).expect("test gpu");
+                    g.mem.info.fb_length = 0x5_ff40_0000;
+                    g.mem.info.client = 0xc1d0_0001;
+                    g.mem.info.subdevice = 0xabcd_2080;
+                    g.mem.info.pma = PmaRegions::single_region(0x65a_0000, 0x5_f242_ffff).unwrap();
+                    g.mem.access_map = 0x8_0000;
+                    g.mem.has_display = true;
+                    g.mem.int_used = 0x20_0000;
+                    fb_stats_get(g, &mut params)
+                });
+                let sent = (gsp.test_cmdq_writes() > 0).then(|| {
+                    let b = gsp.test_cmdq_payload(0, H);
+                    [rd(&b, 0), rd(&b, 4), rd(&b, 8)]
+                });
+                (st, params, sent)
+            })
+        };
+        let regions = ReservedRegions {
+            total: 0x65a_0000 + 0xcfd_0000,
+            gsp_carveout: 0x9f0_0000,
+            untagged: 0x65a_0000,
+        };
+        let asked = Some([0xc1d0_0001, 0xabcd_2080, fb_heap_gmc::CMD_GSP_FB_STATS_GET]);
+
+        let (st, params, sent) = run(regions, 0, 1);
+        assert_eq!((st, sent), (0, asked));
+        assert_eq!(fw::rd64(&params, 0), Ok(25_757_220_864));
+        assert_eq!(fw::rd64(&params, 8), Ok(25_333_661_696));
+        assert_eq!(fw::rd64(&params, 32), Ok(98_893_824));
+        assert_eq!(fw::rd64(&params, 40), Ok(98_893_824 - 0x20_0000));
+        assert!(params[FB_STATS_GSP_ENTRY..].iter().all(|&b| b == 0x5a));
+
+        let (st, _, sent) = run(regions, ST_NOT_SUPPORTED, 1);
+        assert_eq!((st, sent), (ST_NOT_SUPPORTED, asked));
+
+        let (st, params, sent) = run(ReservedRegions::default(), 0, 0);
+        assert_eq!((st, sent), (ST_GENERIC, None));
+        assert!(params.iter().all(|&b| b == 0));
     }
 
     /// The display INTERNAL controls (flags 0xc0) from user space: INVALID_ARGUMENT for a size that is not the
