@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master 26f56043"
+subtitle: "Stand 28.12.2026, master 62e07a23"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -24,7 +24,7 @@ timeline
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 28.12.** Drei PRs sind offen (Abschnitt 1), S3 für AD10x ist in master (#3712). Stage 1 und S3 sind auf der
+> **Stand 28.12.** Zwei PRs sind offen (Abschnitt 1), S3 für AD10x ist in master (#3712). Stage 1 und S3 sind auf der
 > RTX 4090 mit dem alten Stand von `staging` bestanden, vom neuen erst Compute 615-2 (eigene Datei: `staging.md`). Es
 > fehlen derselbe Lauf mit einem reinen master-Build (**M4**) und Stage 2 mit Desktop (**E10**).
 
@@ -48,9 +48,8 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | PR | Inhalt | Es fehlt |
 |---|---|---|
-| #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | CodeRabbit, JoshyDo |
-| #3833 | Stage 2 in Installer und Reload für 615, 620, 621; überschneidet sich mit #1968 (nur 620) | erneutes Review nach 6526792589, Kartenlauf |
-| #3836 | Testreparatur für den master: Host- und Gasttests kennen die gleichzeitig gemergten Funktionen | Review; macht die CI der anderen PRs wieder grün |
+| #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | CI, JoshyDo |
+| #3833 | Stage 2 in Installer und Reload für 615, 620, 621; überschneidet sich mit #1968 (nur 620) | CI, letzter Prüfdurchgang, Kartenlauf |
 
 </div>
 <div class="spalte">
@@ -75,8 +74,8 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | Bereich | PRs |
 |---|---|
 | Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017, #3150, #3741, #3832 |
-| HMM | #2243, #2364, #2517, #2537, #2704, #2978, #3047 |
-| 615, Compute-Reste, S3, Doku | #3538, #3594, #3817, #3574, #3712 |
+| HMM | #2243, #2364, #2517, #2537, #2704, #2978, #3047, #3709 |
+| 615, Compute-Reste, S3, Doku, Tests | #3538, #3594, #3817, #3574, #3712, #3836 |
 | RC-Notifier, PRIME-Export, nvkms 615/621 | #3151, #3537, #3536 |
 
 **Zurückgestellt:** der Rest von #2140 (natives V100-Retain ohne VA-Space-Prüfung), ohne Hardware nicht belegbar.
