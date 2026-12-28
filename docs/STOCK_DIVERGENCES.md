@@ -464,8 +464,14 @@ Existing entries keep their original numbers.
 - **Why**: One order for every record. Letting a later record pass the busy head would deliver subdevice notifications out of fault order and could hand a SINGLE action to the later fault instead of the waiting one; per-channel ordering alone would not prevent that. The wait ends with the unmap that made the memory busy.
 - **Stock's likely reason**: Stock has nothing to wait for: its notifier memory is mapped for CPU-RM, so the write cannot be refused.
 - **Suspect it when**: A client's RC notification (error notifier, error context DMA event, `NV2080_NOTIFIERS_RC_ERROR` on a subdevice) arrives late, after another client's channel faulted while a DMA unmap of its notifier memory was in progress; when the wait outlasts the Xid hold, the trace shows `RC: error notifier still busy, Xid lines no longer wait for it`.
-- **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`, comment `stock divergence SD-32`), `src/nvidia/kernel/ga10x_gsp.rs` (`keep_rc_notify`, `RcXidHold`).
-- **Status**: Open.
+- **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`), `kernel-open/nvidia/rmapi_node.c` (`nv_rs_rmapi_dma_map_copy_back_locked`).
+- **Status**: **Closed** by the commit that copies the device's data back before a DMA unmap leaves the lock. The memory
+  was busy because `dma_unmap_*` runs without `nv_rs_rmapi_alloc_lock` and copies the device's data back into the pages
+  when they are bounced or the device is not cache-coherent; that copy would have undone a write made meanwhile. The
+  copy now comes first, under the lock, and the unmap copies nothing. A kernel write, read or compare-and-swap is
+  therefore made at once while an unmap is in flight, and what it wrote stays, as in stock: every record is handled in
+  one go when its turn comes, and the Xid lines follow without a hold. Only a new DMA map of the pages still waits for
+  the unmap.
 
 ### SD-118 — The RC error list stays empty on a GPU without GSP-RM
 
@@ -491,18 +497,20 @@ Existing entries keep their original numbers.
 
 ## Clocks and P0 Restore
 
-### SD-281: the clock-domain info of a GV100 names no voltage/frequency points
+### SD-281: the clock-domain info of GV100 and Tesla P4/P40 names no voltage/frequency points
 
 - **Stock:** `0x20809029` gives two indices per clock domain into a list of voltage/frequency points. `_nv019506rm` sets
   both to `0xff` (`0x18e813`), `_nv012322rm` replaces them when points are linked (`0x18e0b0` to `0x18e195`), and
-  `_nv012317rm` puts them into the reply (`0x18eea8`).
+  `_nv012317rm` puts them into the reply (`0x18eea8`). On a Tesla P4 (`GP104`) stock `580.178.04` reports `GPC2CLK`
+  (`0x1000`, `clkWhich=1`, indices `0x00..=0x4f`) and `MCLK` (`0x10`, `clkWhich=4`, indices `0x50..=0x51`) with
+  `[0, 0]` delta bounds.
 - **nvdriver:** both indices are always `0xff`.
-- **Why:** nvdriver has no such list for a GV100 (`0x2080902b`), and NVML's clock-offset calls do not read the indices
-  (`libnvidia-ml.so.580.178.04`, `0x104478` to `0x1044d1` and `0x105257` to `0x105305`).
+- **Why:** nvdriver has no such list for GV100 or Tesla P4/P40 (`0x2080902b`), and NVML's clock-offset calls do not
+  read the indices (`libnvidia-ml.so.580.178.04`, `0x104478` to `0x1044d1` and `0x105257` to `0x105305`).
 - **Stock's likely reason:** guess: with them a caller can look up a domain's voltage/frequency curve.
 - **Suspect it when:** a program that sends `0x20809029` itself finds no voltage/frequency points for a clock on a GV100
-  where stock names some.
-- **Code:** `src/nvidia/src/gpu/gsp_clk_offset.rs` (`gv100_clk_domains_info`).
+  or Tesla P4/P40 where stock names some.
+- **Code:** `src/nvidia/src/gpu/gsp_clk_offset.rs` (`pre_gsp_clk_domains_info`).
 - **Status:** open.
 
 ### SD-286: 620 userspace on GSP-RM 580 reads a clock's target as its actual clock
@@ -1060,7 +1068,10 @@ Existing entries keep their original numbers.
   client-space checks allow it, otherwise at the top. Its headroom on a GPU whose stock reserved heap is modeled
   (Ampere and Ada, `fb_heap_gmc::stock_extra_context`, with GSP-RM's user register access map) is that reserved heap
   (`fb_heap_gmc::reserved_heap` for GSP-RM's heap); elsewhere, and for a desktop with the whole heap behind BAR1, it is
-  sized for a number of GR context sets plus `heap / 512` of page tables. On top of it the pool holds what only it
+  sized for a number of GR context sets plus `heap / 512` of page tables. The desktop keeps that larger size even
+  where stock's reserve is known: the area also holds every client's page tables, instance blocks and USERD, which
+  cannot use a lent client-heap chunk (SD-102), and with stock's reserve a desktop's graphics clients filled it (48
+  `vkcube` under gamescope on an 8 GiB AD107 laptop: page-table pages refused, the compositor faulted). On top of it the pool holds what only it
   holds: the GR global buffers, BAR1 page tables, display instance memory and a margin. `HEAP_FREE` and
   `freePmaMemory` are the client heap (`[client_base, client_last]`) less what clients hold (`gsp_route::heap_info`).
   On the measured RTX 3090 (580 GSP-RM heap `[0x6040000, 0x5efadffff]`, 256 MiB BAR1, no decoded region table, so
@@ -2201,11 +2212,10 @@ Existing entries keep their original numbers.
 - **nvdriver**: a full teardown. Every program's channel gets `ROBUST_CHANNEL_PREEMPTIVE_REMOVAL` (45) in its error
   notifier and its listeners are woken, then GSP-RM's clients are freed, then GSP-RM is unloaded with `bInPMTransition`
   0. After the resume GSP-RM boots anew: OpenGL reports a guilty reset, CUDA returns an error, programs must start over.
-  A busy notifier (an overlapping DMA unmap) is waited for at most 100 ms over all channels (`RC_ALL_BUSY_MS`); then
-  the channel's listeners are woken without an error code. In normal operation the wait has no limit (SD-32).
   When such a program exits, UVM gives its memory back without an unmap or an `UNSET_PAGE_DIRECTORY`, which the new
   GSP-RM could not confirm (`SysmemPageTree::lost_and_stopped`); after a stop that was not confirmed it stays held.
-- **Why**: nothing saves GSP-RM's state or the video memory yet.
+- **Why**: only `sleep_save_vram` saves GSP-RM's state and the video memory, off by default and on few GPUs so far
+  (SD-190).
 - **Stock's likely reason**: users expect their programs to survive a sleep.
 - **Suspect it when**: a program loses its GPU context or stops with Xid 45 in its notifiers after a system sleep.
 - **Code**: `gsp_route::fail_channels`, `gsp_route::free_firmware_clients`, called by `Ga10xGpu::teardown`.
@@ -2220,7 +2230,8 @@ Existing entries keep their original numbers.
   The kernel's `power_supply_is_system_supplied()` decides what AC power is: a desktop counts, but before Linux 6.4 not
   one with a wireless mouse or keyboard whose battery the kernel lists.
   Unplugging it during the sleep changes nothing: the GPU then runs on the battery until the system wakes. Hibernation,
-  S3 and a sleep started on battery tear it down as before. The entry gate (SD-39) is closed for this sleep too. At resume GSP-RM must still run, or the GPU is torn down.
+  S3 and a sleep started on battery tear it down as before, unless `sleep_save_vram` saves it (SD-190). The entry gate
+  (SD-39) is closed for this sleep too. At resume GSP-RM must still run, or the GPU is torn down.
   If the GPU does not answer at all then, its DMA cannot be confirmed stopped: it is quarantined, and a later resume does
   not bring it back, even if it answers again. That takes a reboot.
   `s2idle_keep_gpu=2` drops both conditions, for a desktop whose compositor uses the GPU, and refuses S3 (`EBUSY`
@@ -2242,18 +2253,25 @@ Existing entries keep their original numbers.
   `src/nvidia/kernel/gsp_route.rs` (`pause_perf_boosts`, `resume_perf_boosts`).
 - **Status**: Open.
 
-### SD-190: `sleep_save_vram=1` saves all video memory during a suspend, only for a GPU that a CUDA program uses
+### SD-190: `sleep_save_vram` saves a GPU during a suspend only when it is set, with `1` only if a CUDA program uses it
 
 - **Stock**: 580.178.04 always keeps the programs' objects in a suspend. What of their video memory is saved follows
   `NVreg_PreserveVideoMemoryAllocations` (`kernel-open/nvidia/nv-reg.h`); only allocated memory is copied
   (`memmgrSavePowerMgmtState_KERNEL` in `mem_mgr_pwr_mgmt.c`). `nv_preempt_user_channels` in `kernel-open/nvidia/nv.c`
   revokes the programs' mappings and stops their channels at once, without a wait for running kernels.
-- **nvdriver**: by default a sleep ends the programs (SD-48). With `sleep_save_vram=1` (GB20x with the 580 GSP-RM) the
-  programs are paused, all video memory is copied to system memory, allocated or not, and GSP-RM saves itself. If any
-  step fails the GPU is torn down as before. A hibernation does the same, so its image has the saved memory in it: it
-  needs that much more swap space and time. One GPU at a time is saved, the first that
-  gets the memory for it before the programs are frozen.
-  A GPU without a CUDA program is torn down as before, also when a graphics program uses it, and so is every GPU while
+- **nvdriver**: by default a sleep ends the programs (SD-48). With `sleep_save_vram=1` (GB20x with the 580 GSP-RM, AD10x
+  with the 615 one) the programs are paused, their video memory and all of the kernel side's area are copied to system
+  memory, and GSP-RM saves itself. Free memory is left out, as in stock. The driver hands free memory out as zeroed, so
+  it queues the zero of the free heap again after the sleep. The system memory is reserved before the programs are
+  frozen, with room for 256 MiB that they allocate until then. When they allocate more, the sleep is refused with
+  `EBUSY` before any device suspends; the next one has room for it. That holds also when `s2idle_keep_gpu=1` would
+  leave the GPU on, as AC power can go before the GPU's turn. If any step fails the GPU is torn down as before. A
+  hibernation does the same, whatever `s2idle_keep_gpu` says, so its image has the saved memory in it: it needs that
+  much more swap space and time. One GPU at a time is saved, the first that gets the memory for it before the programs
+  are frozen. The GPUs with a CUDA program come first there, so with `2` a desktop's GPU does not take the place of
+  one that computes.
+  With `1`, a GPU without a CUDA program is torn down as before, also when a graphics program uses it; with `2` it is
+  saved whatever uses it. With either, a GPU is torn down while
   video memory is exported to another device as a dma-buf (RM exports; not the PRIME path of the DRM driver). A GPU
   with the replayable fault service (`uvm_r620_faults`) is not saved either: unless `s2idle_keep_gpu` keeps it powered, it
   is torn down. On resume or restore the driver opens the entry gate (SD-39) before user tasks run again.
@@ -2266,14 +2284,19 @@ Existing entries keep their original numbers.
   running kernel is interrupted, not even one that spins until its program's CPU side writes a flag.
   A restore that fails restarts the GPU without its programs. While an open of the diagnostic node holds the GPU
   that is refused, so it is tried again every 5 s and the programs stay blocked until then.
+  A GPU whose context buffers have outgrown the kernel side's area, so that it borrows memory of the client heap
+  (SD-102), is torn down instead of saved.
   A GPU that does not get quiet before the freeze, or is busy again after it, is torn down instead of saved. The page list of GSP-RM's own video memory
   has to fit four RPC records (about 127 MiB); a GPU with more is torn down too.
-- **Stock's likely reason** (a guess): it tracks every allocation, so it can copy less, and it has to serve systems with
-  less free memory than video memory.
-- **Why**: a program with a GPU VA space in UVM is what cannot start over by itself.
+- **Stock's likely reason** (a guess): a sleep must never cost a program its state.
+- **Why**: a program with a GPU VA space in UVM is what cannot start over by itself. A desktop session cannot either,
+  but its save is less tested, so it is a value of its own.
 - **Suspect it when**: a suspend fails or takes long with little free system memory, or a program computes wrong results
   after a sleep. A kernel of about 5 ms that the pause does interrupt never ends, with stock 580.196.07 neither.
 - **Code**: `kernel-open/nvidia/pci_driver.c` (`nv_rs_pm_saved`), `src/nvidia/kernel/ga10x_scrub/sleep_copy.rs`.
+- **Seen on hardware**: AD102 with the 615.71.09 GSP-RM, 2026-12-27, suspend to RAM for 20 s: a CUDA program with
+  8.9 GiB of video memory, and (`2`) an X server with a GL program beside it went on with their data intact. The save
+  takes 0.6 s and the restore 0.9 s. Hibernation was not run there.
 - **Status**: Open.
 
 ### SD-311: Before FSP, GSP-RM that did not suspend is not saved
@@ -2284,8 +2307,8 @@ Existing entries keep their original numbers.
 - **nvdriver:** Booter Unload gets it only when the RPC succeeded (615: the request was sent) and the core reported that
   it is suspended. With 615 a report does not count when GSP-RM is marked fatal or the GPU is gone by the end of the
   same round; stock's `_kgspRpcDrainEvents` takes it before `_kgspRpcSanityCheck` looks. Otherwise the save fails and
-  the normal teardown follows. Only `gsp_sleep_selftest=1` reaches this so far, on Turing with 580 and on GA10x and
-  AD10x with 615.
+  the normal teardown follows. `sleep_save_vram` reaches this on AD10x with 615, and `gsp_sleep_selftest=1` there, on
+  GA10x with 615 and on Turing with 580.
 - **Why:** a state that GSP-RM did not finish must not be booted again.
 - **Stock's likely reason:** guess: it has no other way on once the system goes to sleep.
 - **Suspect it when:** a save fails with `GSP-RM did not save itself` where stock sleeps and resumes.
@@ -2306,8 +2329,7 @@ Existing entries keep their original numbers.
   - the driver's own copy channels (`uvm_kchan`, `ga10x_scrub`) get no code: nothing reads their notifiers, and a
     quarantined GPU takes no more work;
   - callbacks of kernel clients are queued, and normally dropped with the GPU's event state before they run;
-  - a busy notifier is waited for as in SD-48: at most 100 ms over all channels, then the listeners are woken without
-    an error code.
+  - the listeners of a notifier that cannot be written are woken all the same, without an error code.
 - **Why**: the quarantine is the one place that knows of the loss and may not touch the GPU; callbacks cannot run under
   the RM API node lock, which it holds.
 - **Stock's likely reason**: every program should hear of the loss as soon as anything notices it.
@@ -3208,7 +3230,9 @@ Existing entries keep their original numbers.
   once the area alone would place four; every chunk goes back when the session ends with GSP-RM confirmed stopped
   (`on_ga10x_dma_quiesced`: suspend, a runtime park) or with the GPU.
   `Ga10xMem::alloc_ctx` puts GR and falcon context buffers in a lent chunk first, and in the area only while it keeps
-  an eighth free (`ctx_headroom`) for page tables, instance blocks and USERD; with no chunk lent, anywhere in the area.
+  half of it free (`ctx_headroom`) for page tables, instance blocks and USERD; with no chunk lent, anywhere in the area.
+  Half, not an eighth: each client brings its own page tables, instance blocks and USERD, and with an eighth 32
+  concurrent Vulkan clients filled an 80 MiB area on an RTX 3060 (stock runs 96).
 - **Why:** the area is sized for a fixed number of contexts (`plan_internal_vram_split`); on a 256 MiB BAR1 it filled and
   GR objects failed with `NV_ERR_NO_MEMORY` (#2489). Chunks keep the area's own bitmap allocator. `alloc_ctx_zeroed`
   zeroes every context buffer with the copy engine, since both can hold what an earlier context left. That waits behind
@@ -3775,26 +3799,30 @@ Existing entries keep their original numbers.
 - **Code:** `src/nvidia/src/rmapi/nvml_ctrl.rs` (`pmgr_pwr_monitor_info`, `gp100_pcie_pwr_policy_info`).
 - **Status:** open, until the power reading of a P100 brings its own channels.
 
-### SD-3278: GV100 energy counter (`0x2080a613`) integrates runtime worker power readings instead of reading PMU energy channels
+### SD-3278: GV100 and legacy Maxwell/Pascal energy counter (`0x2080a613`) integrates runtime worker power readings instead of reading PMU energy channels
 
 - **Stock:** `0x2080a613` (`_nv058590rm` `0x956080` -> `_nv051683rm` `0x955d50`) reads the PMU's
   power monitor status through the power-channel provider (call at `0x955e0e`).
   Stock NVML reports increasing energy in millijoules while the GPU remains open.
-- **nvdriver:** gives the worker's integrated mJ at +0x01c and +0x030. It uses valid power readings
-  and monotonic time, bridges gaps up to one second by averaging their endpoints, and skips longer gaps.
+- **nvdriver:** gives the worker's integrated mJ at +0x01c and +0x030 on GV100 and physical
+  Maxwell/Pascal GPUs. It uses valid power readings and monotonic time, bridges gaps up to one
+  second by averaging their endpoints, and skips longer gaps.
   Startup uses its first measured power for the elapsed interval because NVML 580 treats zero mJ as unsupported.
-  Concurrent opens share a monotonic, saturating 64-bit sum. A new worker or GPU removal resets it.
-  Other pre-GSP chips keep their existing energy reply.
-- **Why:** our driver does not load stock's PMU `PMGR` power-monitor task on GV100, so energy must
-  be integrated from the worker's polled board power readings.
+  Concurrent opens share a monotonic, saturating 64-bit sum. A new worker or GPU removal resets it
+  (and legacy Maxwell/Pascal runtime retirement resets it too).
+  Virtual non-GV100 pre-GSP chips and non-Maxwell/Pascal physical GPUs keep their existing energy template.
+- **Why:** our driver does not load stock's PMU `PMGR` power-monitor task on GV100 or legacy
+  Maxwell/Pascal boards, so energy must be integrated from the worker's polled board power readings.
 - **Stock's likely reason:** guess: the PMU tracks each power channel and samples between host polls.
 - **Suspect it when:** `nvmlDeviceGetTotalEnergyConsumption` or `NVML_FI_DEV_ENERGY` (`191`) lags
   behind stock during fast power spikes shorter than the worker tick, returns Not Supported while
   no board power reading is available, or resets on a full close and reopen of the GPU.
 - **Code:** `src/nvidia/src/gpu/thermal_power.rs` (`EnergyAccumulator`), `src/nvidia/src/rmapi/nvml_ctrl.rs`
-  (`pmgr_pwr_monitor_status_with_energy`), `src/nvidia/src/rmapi/gpu.rs` (`GpuFacts::live_energy_mj`),
-  `src/nvidia/kernel/rmapi_node.rs` (`LIVE_ENERGY_MJ`, `add_live_energy_mj`, `reset_live_energy_mj`),
-  `src/nvidia/kernel/pmu_bringup.rs` (`runtime_init_tick_aux`, `on_tick`, comments `stock divergence SD-3278`).
+  (`pmgr_pwr_monitor_status_with_energy`), `src/nvidia/src/rmapi/gpu.rs` (`GpuFacts::live_energy_mj`,
+  `CMD_PMGR_PWR_MONITOR_GET_STATUS`), `src/nvidia/kernel/rmapi_node.rs` (`LIVE_ENERGY_MJ`,
+  `add_live_energy_mj`, `reset_live_energy_mj`), `src/nvidia/kernel/pmu_bringup.rs`
+  (`runtime_init_tick_aux`, `on_tick`), `src/nvidia/kernel/adapter_start.rs` (legacy runtime worker,
+  comments `stock divergence SD-3278`).
 - **Status:** open.
 
 ## FIFO and PBDMA
@@ -3843,18 +3871,21 @@ Existing entries keep their original numbers.
   `src/nvidia/src/uvm/replayable_faults.rs` (`end_unread_ring_inst`).
 - **Status**: Open. Host tests only; not run on a card.
 
-### SD-3312: only one handle of a copied channel group takes shares and channels
+### SD-3312: a channel group is copied only in its own client, and a copy gets its legacy shares later
 
 - **Stock**: `kchangrpapiCopyConstruct_IMPL` (`_nv039886rm`) makes the copy of a channel group a reference to the same
-  group. The copy can be in another client and below any parent. Shares and channels can be made under each handle.
-- **nvdriver**: a copy is a reference to the same group too, and the last free ends the group. But as long as the first
-  handle is there, a share or a channel under a copy is refused (`NOT_SUPPORTED`). After its free another handle takes
-  its place, and a legacy group (channels without a context share) is then an empty group again. A copy into another
-  client, or not below a device of the group's GPU, is refused (`NOT_SUPPORTED`).
-- **Why**: these parts are not built yet, and a refusal is better than an OK for a channel that does not work.
+  group. The copy can be in another client and below any parent. Each handle of a legacy group (channels without a
+  context share) has its own references to the two legacy shares, made with the copy or when the group becomes a legacy
+  group (`kchangrpapiSetLegacyMode_IMPL`).
+- **nvdriver**: a copy is a reference to the same group too. But a copy into another client, or not below a device of the
+  group's GPU, is refused (`NOT_SUPPORTED`). The first channel without a share under a handle makes the two legacy shares
+  of that handle, so RM generates other handle numbers.
+- **Why**: a group of several clients is not built yet, and a refusal is better than an OK for a copy that does not work.
+  The later shares keep the copy itself free of a step that can fail for lack of room.
 - **Stock's likely reason**: Guess: MPS needs channels of several clients in one group.
-- **Suspect it when**: a program copies a channel group (class `a06c`) and then gets `NOT_SUPPORTED`.
-- **Code**: `src/nvidia/src/rmapi/node.rs` (`copy_channel_group`), `src/nvidia/src/rmapi/channel.rs` (`hand_over`).
+- **Suspect it when**: a program copies a channel group (class `a06c`) and gets `NOT_SUPPORTED`, or it expects a certain
+  number for a handle that RM generates after such a copy.
+- **Code**: `src/nvidia/src/rmapi/node.rs` (`copy_channel_group`), `src/nvidia/src/rmapi/channel.rs` (`channel_alloc`).
 - **Status**: Open. Compared with an offline run of stock's code; not run on a card.
 
 ### SD-169: the SM errors of a stopped context go through a table, and some are not kept
