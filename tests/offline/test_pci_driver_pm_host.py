@@ -605,6 +605,7 @@ struct mock_state {
     int sleep_reserve_calls;
     bool sleep_reserve_last;
     bool sleep_outgrown;
+    bool raw_compr_live;
     int sleep_save_calls;
     int sleep_save_ret;
     bool sleep_save_last_hibernate;
@@ -1063,6 +1064,7 @@ void nv_rs_ga10x_sleep_perf_boosts(u32 gpu_id, bool asleep) {
 bool nv_rs_ga10x_sleep_quiesce(u32 gpu_id) { (void)gpu_id; return M.sleep_quiesce_ok; }
 bool nv_rs_ga10x_sleep_supported(u32 gpu_id) { (void)gpu_id; return M.sleep_supported; }
 bool nv_rs_ga10x_sleep_outgrown(u32 gpu_id) { (void)gpu_id; return M.sleep_outgrown; }
+bool nv_rs_ga10x_raw_compr_live(u32 gpu_id) { (void)gpu_id; return M.raw_compr_live; }
 int param_get_int(char *buffer, const struct kernel_param *kp) { (void)buffer; (void)kp; return 0; }
 bool nv_rs_ga10x_sleep_end(u32 gpu_id) { (void)gpu_id; return M.sleep_end_ok; }
 void nv_rs_ga10x_sleep_reserve(u32 gpu_id, bool reserve) {
