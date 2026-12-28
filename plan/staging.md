@@ -18,6 +18,8 @@ auf d95b25a7, Basis ist master 6c04c9fe, alle drei Gates sind grün. Der alte St
 | #2975 | `pr/uvm-r620-mode3-lock` | d7f07834 |
 | #3709 | `pr/uvm-hmm-migrate-invalidate` | a42d3570 |
 | #3741 | `pr/uvm-lost-service` | 9b8b6f3b |
+| #3832 | `pr/uvm-rc-identity-once` | a672deec |
+| #3833 | `pr/desktop-stage2-every-profile` | 70ea799a |
 
 </div>
 <div class="spalte">
@@ -26,13 +28,13 @@ auf d95b25a7, Basis ist master 6c04c9fe, alle drei Gates sind grün. Der alte St
 |---|---|---|
 | Follow-up zu #2975, #3047 | `pr/uvm-hmm-deferred-fairness` | 6589a4c8 |
 | H4f-3: Policy für Pageable-Speicher | `review/uvm-hmm-pageable-policy` | 06d504da |
-| Stage 2 in den Skripten | `pr/desktop-stage2-profiles` | 2ba47b3a |
-| RC-Fix für abgebrochene Faults | `pr/uvm-service-lost-2` | d9487ecf |
 | S3 mit HMM | direkt auf `staging` | a476b285, c5bc3d6a |
 | HMM-Migration in Blöcken | direkt auf `staging` | c39438dc, 3a3cc05f |
 
 </div>
 </div>
+
+#3832 und #3833 sind inhaltlich enthalten (d9487ecf, a75fd5eb), bis auf eine strengere Prüfung in einem Test von #3833.
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 

@@ -51,6 +51,8 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | JoshyDo |
 | #3709 | Race zwischen Migration und CPU-Invalidation | Merge |
 | #3741 | verlorener Fault-Service (#2978 LL2, SD-92), #2994 | Merge |
+| #3832 | RC-Fix: ein abgebrochener Fault meldet nur einen Xid | Review |
+| #3833 | Stage 2 in Installer und Reload für 615, 620, 621; überschneidet sich mit #1968 (nur 620) | Review, Kartenlauf |
 
 </div>
 <div class="spalte">
@@ -59,12 +61,10 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | # | Inhalt | Branch | Wann |
 |---|---|---|---|
-| 1 | Stage 2 in Installer und Reload für 615, 620, 621 | `pr/desktop-stage2-profiles` (a75fd5eb) | jetzt, neu auf master setzen |
-| 2 | RC-Fix: ein abgebrochener Fault meldet nur einen Xid | `pr/uvm-service-lost-2` (d9487ecf) | jetzt, neu auf master setzen |
-| 3 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | `review/uvm-hmm-pageable-policy` | nach #3709 und #2975 (gleiche Dateien) |
-| 4 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | nach #2975 |
-| 5 | S3 mit HMM | auf `staging` | nach #2975 |
-| 6 | HMM-Migration in Blöcken | auf `staging` | nach H4f-3 |
+| 1 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | `review/uvm-hmm-pageable-policy` | nach #3709 und #2975 (gleiche Dateien) |
+| 2 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | nach #2975 |
+| 3 | S3 mit HMM | auf `staging` | nach #2975 |
+| 4 | HMM-Migration in Blöcken | auf `staging` | nach H4f-3 |
 
 </div>
 </div>
