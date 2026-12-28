@@ -3430,6 +3430,35 @@ fn p2p_caps_name_the_peer_ids_while_the_p2p_object_lives() {
 }
 
 #[test]
+fn pcie_p2p_requires_registered_endpoints() {
+    const AD102: u32 = 0x0500;
+    const TU102: u32 = 0x0600;
+    const REPLACEMENT: u32 = 0x0700;
+    let mut table = super::system::GpuTable::new();
+    table.add(gsp_gpu(0, AD102, 0x2684, 0x1920_00a1)).unwrap();
+    table.add(gsp_gpu(1, TU102, 0x1e30, 0x1620_00a1)).unwrap();
+    assert!(table.pcie_p2p_allowed_pair(AD102, TU102));
+
+    // Removing a blocked endpoint clears its IOMMU flag but cannot make the pair usable.
+    table.set_translating_iommu(TU102, true);
+    assert!(!table.pcie_p2p_allowed_pair(AD102, TU102));
+    table.remove(TU102).unwrap();
+    assert!(!table.has_translating_iommu(TU102));
+    assert!(!table.pcie_p2p_allowed_pair(AD102, TU102));
+    assert!(!table.pcie_p2p_allowed_pair(TU102, AD102));
+
+    // A new GPU can reuse the slot without reviving the old GPU ID.
+    table
+        .add(gsp_gpu(1, REPLACEMENT, 0x1e30, 0x1620_00a1))
+        .unwrap();
+    assert!(table.pcie_p2p_allowed_pair(AD102, REPLACEMENT));
+    assert!(!table.pcie_p2p_allowed_pair(AD102, TU102));
+    table.remove(AD102).unwrap();
+    table.remove(REPLACEMENT).unwrap();
+    assert!(!table.pcie_p2p_allowed_pair(AD102, TU102));
+}
+
+#[test]
 fn pcie_p2p_is_refused_on_chips_without_a_mailbox() {
     use crate::rmapi::client::{p2p_caps_matrix, p2p_get_caps_v2};
     const IDS: [u32; 2] = [0x0500, 0x0600];
@@ -39910,6 +39939,104 @@ fn tesla_p4_clock_steps_match_stock() {
         &mut faulted,
     );
     assert!(faulted.read && !faulted.clock_steps_read);
+}
+
+#[test]
+fn tesla_p4_nafll_devices_info_matches_stock_0x208090b0() {
+    use crate::le::idx::{put_u32, u32 as le_u32};
+    use crate::rmapi::ctrl_ext4::CMD_CLK_90B0;
+    const NAFLL_OFF: usize = 0xd00;
+    // Exact NAFLL Device Table 1.0 from physical Tesla P4 PROM (0x757a): 6 active + 3 disabled.
+    let mut rom = P4_ROM.prom();
+    rom[0x10e] = 0x14; // Widen BIT 'C' v2 token to 20 B for +0x10 NAFLL table ptr.
+    put_u32(&mut rom, 0x210, NAFLL_OFF as u32);
+    rom[NAFLL_OFF..NAFLL_OFF + 6].copy_from_slice(&[0x10, 6, 15, 9, 0x8f, 0x03]);
+    #[rustfmt::skip]
+    let rows = [(0u8, 3u8, 0u8, 0u8), (0, 4, 1, 1), (0, 5, 2, 2), (0, 6, 3, 3), (3, 0, 5, 4), (1, 2, 5, 5)];
+    for (i, (dom, id, adc_l, vfe)) in rows.into_iter().enumerate() {
+        let at = NAFLL_OFF + 6 + i * 15;
+        rom[at..at + 15].copy_from_slice(&[
+            1, dom, id, 0x29, 0, adc_l, 4, 0x10, 0, 0x0a, vfe, 0x95, 1, 0x2a, 3,
+        ]);
+    }
+    for i in 6..9 {
+        let at = NAFLL_OFF + 6 + i * 15;
+        rom[at..at + 15]
+            .copy_from_slice(&[0, 0, 0xff, 0, 0, 0xff, 0xff, 0, 0, 0xff, 0xff, 0, 0, 0, 0]);
+    }
+    let mut p4 = tesla_subdevice(P4_IDS.0, P4_IDS.1, &rom);
+    assert!(p4.facts().tesla_clocks().is_some_and(|c| c.nafll_read));
+
+    // Stock 580.178.04 physical Tesla P4 0x208090b0 capture (all 43 non-zero dwords in 928 B).
+    let mut want = std::vec![0u8; 928];
+    #[rustfmt::skip]
+    let hdr = [(0x00, 1u32), (0x04, 0x3f), (0x08, 0x5000_038f), (0x0c, 0x2710), (0x10, 0x6_ddd0), (0x14, 0x3f), (0x18, 0x30)];
+    for (off, val) in hdr {
+        put_u32(&mut want, off, val);
+    }
+    #[rustfmt::skip]
+    let devs: [[u32; 6]; 6] = [
+        [0x1003_0101, 0x1_0100, 0x1_0195, 0x1000, 0x000a_0400, 0x032a_000a],
+        [0x1004_0101, 0x1_0100, 0x1_0195, 0x1000, 0x010a_0401, 0x032a_000a],
+        [0x1005_0101, 0x1_0100, 0x1_0195, 0x1000, 0x020a_0402, 0x032a_000a],
+        [0x1006_0101, 0x1_0100, 0x1_0195, 0x1000, 0x030a_0403, 0x032a_000a],
+        [0x1000_0101, 0x1_0101, 0x1_0195, 0x8000, 0x040a_0405, 0x032a_000a],
+        [0x1002_0101, 0x1_0101, 0x1_0195, 0x4000, 0x050a_0405, 0x032a_000a],
+    ];
+    for (i, words) in devs.into_iter().enumerate() {
+        for (w, val) in words.into_iter().enumerate() {
+            put_u32(&mut want, 0x20 + i * 0x1c + w * 4, val);
+        }
+    }
+    let mut buf = std::vec![0xa5u8; 928];
+    assert_eq!(p4.control(CMD_CLK_90B0, &mut buf), 0);
+    assert_eq!(buf, want);
+
+    // GPC floorsweeping clears disabled GPC bits while preserving original VBIOS slot indices.
+    let clocks = *p4.facts().tesla_clocks().unwrap();
+    let mut swept = [0xa5u8; 928];
+    assert_eq!(
+        super::nvml_ctrl::clk_nafll_devices_info_tesla(&clocks, 0b1011, &mut swept),
+        status::OK
+    );
+    assert_eq!(
+        (
+            le_u32(&swept, 4),
+            le_u32(&swept, 0x14),
+            le_u32(&swept, 0x18)
+        ),
+        (0x3b, 0x3b, 0x30)
+    );
+    assert_eq!(
+        (&swept[0x58..0x74], &swept[0x90..0xc8]),
+        (&[0u8; 0x1c][..], &want[0x90..0xc8])
+    );
+
+    // Short buffer fails without mutating params (RM table: INVALID_ARGUMENT; helper: INVALID_PARAM_STRUCT).
+    let mut short = std::vec![0xa5u8; 927];
+    assert_eq!(
+        p4.control(CMD_CLK_90B0, &mut short),
+        status::INVALID_ARGUMENT.0
+    );
+    assert_eq!(
+        super::nvml_ctrl::clk_nafll_devices_info_tesla(&clocks, 0xf, &mut short),
+        status::INVALID_PARAM_STRUCT
+    );
+    assert!(short.iter().all(|&b| b == 0xa5));
+
+    // Missing/faulting/malformed NAFLL tables keep `read` true and fail closed on `nafll_read`.
+    assert!(tesla_tables(&P4_ROM.prom()).read && !tesla_tables(&P4_ROM.prom()).nafll_read);
+    let mut reader = tesla_try_reader(&rom);
+    let mut faulted = super::nvml_ctrl::VbiosTeslaClocks::EMPTY;
+    super::nvml_ctrl::read_prom_vbios_tesla_clocks(
+        |addr| (addr != 0x30_0210).then(|| reader(addr)).flatten(),
+        &mut faulted,
+    );
+    assert!(faulted.read && !faulted.nafll_read && faulted.nafll_count == 0);
+    let mut bad = rom.clone();
+    bad[NAFLL_OFF + 6 + 5] = 0xff; // adc_idx_logic == 0xff
+    let bad_tables = tesla_tables(&bad);
+    assert!(bad_tables.read && !bad_tables.nafll_read && bad_tables.nafll_count == 0);
 }
 
 fn tesla_tables_need_every_read_of(rom: &[u8]) {
