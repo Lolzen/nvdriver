@@ -49,6 +49,7 @@ use crate::ga10x_kchan::{
     nv_rs_rmapi_os_mem_unpin_atomic, nv_rs_rmapi_os_page_dma,
 };
 use crate::ga10x_mem::Ga10xMem;
+use crate::uvm_tools;
 use nv_rs_core::gpu::kchan::MEMORY_CACHED;
 use nv_rs_core::gpu::uvm_push;
 use nv_rs_core::uvm::r620_faults::{
@@ -60,6 +61,7 @@ use nv_rs_core::uvm::r620_service::{
     self as rs, BufferIo, CancelVaMode, Event, InstanceTable, Lock, Phys, PhysAperture,
     RegisterFail, Replay, ServiceIo, ServiceLock, ServiceState, Unregistered, Work,
 };
+use nv_rs_core::uvm::tools_events::{self, FaultInfo};
 
 unsafe extern "C" {
     fn nv_rs_uvm_r620_faults_param() -> u32;
@@ -387,6 +389,9 @@ struct Hw<'a> {
     vram: Option<&'a Ga10xMem>,
     /// `relax` steps left in this pass.
     spins: u32,
+    /// Someone reads UVM events (`uvm_tools::active`) and the caller holds `nv_rs_uvm_lock`, which finds the VA space
+    /// of a fault.
+    tools: bool,
 }
 
 impl<'a> Hw<'a> {
@@ -396,6 +401,7 @@ impl<'a> Hw<'a> {
             gpu_id,
             vram,
             spins: SPIN_BUDGET,
+            tools: false,
         }
     }
 }
@@ -412,6 +418,43 @@ impl Hw<'_> {
         }
         // SAFETY: `r.cpu` is the non-null mapping of `r.bytes` bytes, and word `at` ends within it (checked above).
         unsafe { r.cpu.add(at) }
+    }
+
+    /// The UVM event of `e` for the readers of `/dev/nvidia-uvm-tools` (`uvm_tools_record_gpu_fault`,
+    /// `uvm_tools_broadcast_replay` and `uvm_tools_record_gpu_fatal_fault`). Called with [`Self::tools`] set.
+    #[inline(never)]
+    fn record(&self, e: &Event<'_>) {
+        // SAFETY: `tools` is set only while the caller holds `nv_rs_uvm_lock`.
+        let file = |pdb| unsafe { crate::uvm_node::tree_file(self.gpu_id, pdb) };
+        match e {
+            Event::Fault {
+                fault,
+                pdb,
+                batch,
+                merged,
+            } => {
+                let file = file(*pdb);
+                if !file.is_null() {
+                    uvm_tools::gpu_fault(self.gpu_id, file, FaultInfo::of(fault), *batch, !merged);
+                }
+            }
+            Event::Replayed(batch) => {
+                let time = crate::ga10x_objects::ptimer_regs(self.s.regs);
+                uvm_tools::replay(self.gpu_id, *batch, time);
+            }
+            Event::Cancelled(f, rs::Cancel::Va(pdb)) => {
+                let file = file(*pdb);
+                let reason = if f.is_fatal {
+                    tools_events::FATAL_INVALID_FAULT_TYPE
+                } else {
+                    tools_events::FATAL_INVALID_ADDRESS
+                };
+                if !file.is_null() {
+                    uvm_tools::fatal_fault(self.gpu_id, file, FaultInfo::of(f), reason);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn push(
@@ -531,6 +574,10 @@ impl ServiceIo for Hw<'_> {
         ga10x_gsp::now_ns()
     }
 
+    fn records_faults(&self) -> bool {
+        self.tools
+    }
+
     /// Mode 3 for pageable addresses only (HMM H3b): [`crate::uvm_node::r620_hmm_fault`], under HMM's deferred-pages
     /// mutex. Managed ranges stay mapped eagerly, so nothing else is serviced here.
     fn service_fault(&mut self, pdb: u64, f: &rf::Fault) -> rs::Serviced {
@@ -545,6 +592,9 @@ impl ServiceIo for Hw<'_> {
     /// A completed precise cancel also releases HMM's failed answer for its page at the end of the first complete pass
     /// ([`crate::uvm_node::r620_hmm_cancelled`], [`crate::uvm_node::r620_hmm_pass_ended`]).
     fn event(&mut self, e: Event<'_>) {
+        if self.tools {
+            self.record(&e);
+        }
         if let Event::Cancelled(f, how) = e {
             if let rs::Cancel::Va(va_space) = how {
                 crate::uvm_node::r620_hmm_cancelled(self.gpu_id, va_space, f.fault_address);
@@ -733,9 +783,14 @@ pub(crate) fn take_fault_poll(g: &mut Ga10xGpu) -> bool {
 /// One pass on every GPU with a published buffer whose UVM kernel channel has USERD in video memory (`vram`) or not:
 /// the first need the GPU's memory for their pushes, so their caller holds the RM API node lock
 /// ([`poll_under_rm_lock`]); the others are passed without it ([`poll_without_rm_lock`]). With `only`, that GPU's pass
-/// alone ([`poll_gpu`]). Returns the entries fetched.
-fn poll(vram: bool, only: Option<u32>) -> u32 {
+/// alone ([`poll_gpu`]). `uvm_held`: the caller holds `nv_rs_uvm_lock`. Without it no GPU is passed while someone reads
+/// UVM events, which name the faults' VA spaces ([`Hw::record`]). Returns the entries fetched.
+fn poll(vram: bool, only: Option<u32>, uvm_held: bool) -> u32 {
     let lock = FaultService::lock();
+    let tools = uvm_tools::active();
+    if tools && !uvm_held {
+        return 0;
+    }
     let mut fetched = 0u32;
     for slot in SLOTS.iter().filter(|s| s.used.load(Ordering::Acquire)) {
         let gpu_id = slot.gpu_id.load(Ordering::Relaxed);
@@ -767,8 +822,10 @@ fn poll(vram: bool, only: Option<u32>) -> u32 {
             None
         };
         let st: &SlotState = st;
+        let mut hw = Hw::new(st, gpu_id, g.as_ref().map(|g| &g.mem));
+        hw.tools = tools;
         let pass = rs::service_pass(
-            &mut Hw::new(st, gpu_id, g.as_ref().map(|g| &g.mem)),
+            &mut hw,
             &lock.token(),
             &mut svc.st,
             &mut svc.work,
@@ -889,21 +946,22 @@ pub(crate) fn close(gpu_id: u32) {
 /// wait for a later poll, in mode 3 too, fatal faults included (stock divergence SD-175).
 #[inline(never)]
 pub(crate) fn poll_under_rm_lock() -> u32 {
-    poll(true, None)
+    poll(true, None, true)
 }
 
-/// [`poll`] of every other GPU: the fault poll worker calls it without the RM API node lock or `nv_rs_uvm_lock`.
+/// [`poll`] of every other GPU: the fault poll worker calls it without the RM API node lock, and with `nv_rs_uvm_lock`
+/// (`uvm_held`) only while someone reads UVM events.
 #[inline(never)]
-pub(crate) fn poll_without_rm_lock() -> u32 {
-    poll(false, None)
+pub(crate) fn poll_without_rm_lock(uvm_held: bool) -> u32 {
+    poll(false, None, uvm_held)
 }
 
 /// [`poll`] of GPU `gpu_id` alone, its USERD in video memory (`vram`, under the RM API node lock) or not: the HMM pass
-/// cancels a failure it confirmed for that GPU under the locks it confirmed it under, and no other GPU's pass runs
-/// there ([`crate::uvm_node::nv_rs_uvm_hmm_cancel_denied`]).
+/// cancels a failure it confirmed for that GPU under the locks it confirmed it under, `nv_rs_uvm_lock` among them, and
+/// no other GPU's pass runs there ([`crate::uvm_node::nv_rs_uvm_hmm_cancel_denied`]).
 #[inline(never)]
 pub(crate) fn poll_gpu(gpu_id: u32, vram: bool) -> u32 {
-    poll(vram, Some(gpu_id))
+    poll(vram, Some(gpu_id), true)
 }
 
 /// At teardown, before the UVM kernel channel and GSP-RM go: prefetch faults enabled again, UNREGISTER, and the pages

@@ -135,6 +135,7 @@ int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, struct mm_struct *mm,
 int nv_rs_hmm_migrate_kind(const struct nv_rs_hmm_migration *m, u32 i, const struct nv_rs_hmm_devmem *devmem,
                            const void *block);
 u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 i, u32 gpu_id, void **dev_out);
+int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m, u32 i);
 void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, u32 i, struct nv_rs_hmm_devmem *devmem, u64 offset);
 void nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m);
 bool nv_rs_hmm_migrate_moved(const struct nv_rs_hmm_migration *m, u32 i);

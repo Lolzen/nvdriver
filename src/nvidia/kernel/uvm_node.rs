@@ -5278,6 +5278,7 @@ unsafe fn retain_parent_slot(
     let slots = unsafe { &mut *ptr::addr_of_mut!(PARENT_GPU_SLOTS) };
     unsafe { procfs_publish_pending(slots, 0, gpu_id_of) };
     let slot = slots.retain(uuid)?;
+    crate::uvm_tools::slot_retained(slot, gpu_id, uuid);
     match slots.retains(slot) {
         1 => {
             unsafe { procfs_publish(slots, slot, gpu_id, uuid) };
@@ -5302,6 +5303,9 @@ unsafe fn release_parent_slot(uuid: &[u8; 16]) {
     };
     let published = slots.is_published(slot);
     slots.release(uuid);
+    if slots.retains(slot) == 0 {
+        crate::uvm_tools::slot_released(slot);
+    }
     if !published {
         return;
     }
@@ -8718,6 +8722,16 @@ unsafe fn hmm_tree(gpu_id: u32, va_space: u64) -> Option<(&'static mut SysmemPag
     (tree.owner != KEPT_OWNER && valid(file)).then_some((tree, file))
 }
 
+/// The UVM file whose VA space has the tree `va_space` on `gpu_id` ([`hmm_tree`]); null when it is gone.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn tree_file(gpu_id: u32, va_space: u64) -> *const c_void {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    unsafe { hmm_tree(gpu_id, va_space) }.map_or(ptr::null(), |(_, file)| file.cast_const().cast())
+}
+
 /// HMM H3b-3: the next deferred page for the fault worker's pass (now being resolved), with the file of its VA
 /// space (`state`, the C handle's `state`), the GPU, the VA space's key, its address, whether a write faulted and
 /// whether the VA space lets its pageable memory move (`migrations`).
@@ -9293,20 +9307,21 @@ fn r620_poll() -> u32 {
 /// The fault poll worker's R620 pass without the RM API node lock (`uvm_node.c`): every GA10x/AD10x replayable buffer
 /// registered with GSP-RM whose pushes need no BAR0 window ([`crate::uvm_r620::poll_without_rm_lock`]), under the
 /// fault service mutex only; a GPU in mode 3 answers its pageable faults under HMM's deferred-pages mutex
-/// ([`r620_hmm_fault`]). Returns the entries fetched.
+/// ([`r620_hmm_fault`]). `uvm_held`: the worker took `nv_rs_uvm_lock` because someone reads UVM events; a pass without
+/// it does nothing while someone does. Returns the entries fetched.
 ///
 /// # Safety
-/// The caller holds none of the RM API node lock, `nv_rs_uvm_lock`, the fault service mutex and the deferred-pages
-/// mutex.
+/// The caller holds none of the RM API node lock, the fault service mutex and the deferred-pages mutex, and
+/// `nv_rs_uvm_lock` exactly when `uvm_held`.
 #[cfg(not(nv_rs_edu_guest))]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nv_rs_uvm_service_r620() -> u32 {
-    crate::uvm_r620::poll_without_rm_lock()
+pub unsafe extern "C" fn nv_rs_uvm_service_r620(uvm_held: bool) -> u32 {
+    crate::uvm_r620::poll_without_rm_lock(uvm_held)
 }
 
 #[cfg(nv_rs_edu_guest)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nv_rs_uvm_service_r620() -> u32 {
+pub unsafe extern "C" fn nv_rs_uvm_service_r620(_uvm_held: bool) -> u32 {
     0
 }
 
@@ -9315,7 +9330,8 @@ pub unsafe extern "C" fn nv_rs_uvm_service_r620() -> u32 {
 /// which has no R620 buffer.
 ///
 /// # Safety
-/// As [`nv_rs_uvm_service_r620`].
+/// The caller holds none of the RM API node lock, `nv_rs_uvm_lock`, the fault service mutex and the deferred-pages
+/// mutex.
 #[cfg(not(nv_rs_edu_guest))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_fault_pace(start_ns: u64) -> u32 {
@@ -10786,6 +10802,16 @@ pub unsafe extern "C" fn nv_rs_uvm_file_refuse_pageable(file: *mut UvmFile) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_file_is_mm(file: *mut UvmFile) -> bool {
     unsafe { valid(file) && (&*file).is_mm() }
+}
+
+/// Whether `file` is a VA space (`UVM_FD_VA_SPACE`): `UVM_INITIALIZE` succeeded on it.
+///
+/// # Safety
+/// `file` was initialized; the caller holds the UVM lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_file_is_va_space(file: *const UvmFile) -> bool {
+    // SAFETY: a valid file is initialized, and the caller's UVM lock keeps it from changing.
+    unsafe { valid(file.cast_mut()) && (&*file).is_va_space() }
 }
 
 /// The mm file bound to `file`'s VA space is closing (`uvm_release_mm` -> `uvm_va_space_mm_unregister` ->
@@ -14582,8 +14608,7 @@ mod tests {
             nv_rs_core::le::idx::put_u32(&mut block, route.status, UNSET);
             file_ioctl(file, route.command, block, route.status, ptr::null_mut(), rm_lock_held)
         };
-        let tools = ioctl::TOOLS_NODE_COMMANDS.iter().filter_map(|&command| ioctl::route_of(command));
-        for route in ioctl::ROUTES.iter().chain(tools) {
+        for route in ioctl::ROUTES.iter() {
             assert_eq!(call(&busy, route, false), (1, UNSET), "{}", route.name);
             let (rc, answer) = call(&busy, route, true);
             assert_eq!(rc, 0, "{}", route.name);

@@ -3615,7 +3615,11 @@ pub(crate) fn ptimer(g: &Ga10xGpu) -> u64 {
     if g.mem.hw_gone() {
         return u64::MAX; // `tmrGetCurrentTimeEx_IMPL` of a GPU that is not attached
     }
-    let r = g.mem.regs;
+    ptimer_regs(g.mem.regs)
+}
+
+/// The time in the PTIMER registers of a GPU that is attached.
+pub(crate) fn ptimer_regs(r: ga10x_gsp::Regs) -> u64 {
     loop {
         let hi = r.rd(0x9410);
         let lo = r.rd(0x9400);
@@ -3624,7 +3628,6 @@ pub(crate) fn ptimer(g: &Ga10xGpu) -> u64 {
         }
     }
 }
-
 
 /// Builds the `NV_VIRTUAL_FUNCTION_DOORBELL` work-submit token for `(runlist, chid)` across
 /// Turing through Blackwell (`kfifoGenerateWorkSubmitTokenHal_{TU102,GA100,GB100,GB202}`).

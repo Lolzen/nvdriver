@@ -163,6 +163,8 @@ mod uvm_kchan;
 #[cfg(not(nv_rs_edu_guest))]
 mod uvm_r620;
 mod uvm_node;
+#[cfg_attr(nv_rs_edu_guest, allow(dead_code))]
+mod uvm_tools;
 #[allow(dead_code)]
 mod vram;
 #[allow(dead_code)]

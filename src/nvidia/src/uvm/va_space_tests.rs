@@ -10733,23 +10733,6 @@ fn expanded_rm_lock_free_uvm_opcodes_never_invoke_rm_or_gpu_backend() {
         0
     );
 
-    // 0x39 UVM_TOOLS_SET_NOTIFICATION_THRESHOLD (tools-node command routed in 580)
-    let mut thresh = vec![
-        0u8;
-        ioctl::route_580(ioctl::UVM_TOOLS_SET_NOTIFICATION_THRESHOLD)
-            .unwrap()
-            .size
-    ];
-    assert_eq!(
-        run_uvm_ioctl(
-            &mut file,
-            &mut mock,
-            ioctl::UVM_TOOLS_SET_NOTIFICATION_THRESHOLD,
-            &mut thresh
-        ),
-        0
-    );
-
     // 0x14 UVM_GET_GPU_UUID_TABLE (EXT_ROUTES: -ENOSYS on 580, OK on GMC; never calls RM/GPU)
     let mut uuids = vec![0u8; ioctl::route_of(ioctl::UVM_GET_GPU_UUID_TABLE).unwrap().size];
     let rc = file
@@ -10844,8 +10827,7 @@ fn expanded_rm_lock_free_uvm_opcodes_never_invoke_rm_or_gpu_backend() {
         let mut mps_server_id = 0u64;
         for cmd in [
             0x01u32, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
-            0x10, 0x11, 0x0f, 0x12, 0x13, 0x23, 0x38, 0x3a, 0x3b, 0x3c, 0x3d, 0x40, 0x4c, 0x4d,
-            0x7ff,
+            0x10, 0x11, 0x0f, 0x12, 0x13, 0x23, 0x40, 0x4d, 0x7ff,
         ] {
             let route = match abi_override {
                 Some(abi) => ioctl::route_in(abi, cmd),
@@ -10869,11 +10851,6 @@ fn expanded_rm_lock_free_uvm_opcodes_never_invoke_rm_or_gpu_backend() {
                     }
                     0x13 => put64(&mut blk, 0, mps_server_id),
                     0x23 => put64(&mut blk, 8, 0x1000),
-                    0x38 | 0x4c => {
-                        put64(&mut blk, 0, 0x2000);
-                        put64(&mut blk, 8, 0x1000);
-                    }
-                    0x3a..=0x3d => put64(&mut blk, 0, 1),
                     _ => {}
                 }
                 let ret = file.ioctl(&ENV, &mut mock, cmd, &mut blk, MmTarget::NotUvm);

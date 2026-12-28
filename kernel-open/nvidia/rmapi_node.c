@@ -5263,14 +5263,6 @@ static void nv_rs_rmapi_alloc_put(struct nv_rs_rmapi_alloc *alloc)
         nv_rs_rmapi_alloc_destroy(alloc, charge);
 }
 
-/* NV_PIN_USER_PAGES (580.178.04 nv-mm.h:53-59): pin_user_pages lost its vmas argument in 6.5. */
-#if defined(NV_RS_PIN_USER_PAGES_HAS_VMAS)
-#define nv_rs_pin_user_pages(start, nr_pages, gup_flags, pages) \
-    pin_user_pages(start, nr_pages, gup_flags, pages, NULL)
-#else
-#define nv_rs_pin_user_pages pin_user_pages
-#endif
-
 /* Drops the uses a pinned record holds of the allocations its range was pinned through (nv_rs_rmapi_pin_retain) and
  * frees the list. */
 static void nv_rs_rmapi_put_sources(struct nv_rs_rmapi_alloc **sources, u64 count)

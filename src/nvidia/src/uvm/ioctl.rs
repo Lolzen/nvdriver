@@ -370,8 +370,7 @@ pub const EXT_ROUTES: [Route; 28] = [
 
 /// The commands stock serves on `/dev/nvidia-uvm-tools` (`uvm_tools.c` `uvm_tools_unlocked_ioctl`:
 /// INIT_EVENT_TRACKER(_V2), SET_NOTIFICATION_THRESHOLD, EVENT_QUEUE_ENABLE/DISABLE_EVENTS,
-/// ENABLE/DISABLE_COUNTERS). nvidia_rs has no separate tools node and answers them on the UVM file
-/// (stock divergence SD-252).
+/// ENABLE/DISABLE_COUNTERS): [`super::tools_events`]. The UVM file does not know them.
 pub const TOOLS_NODE_COMMANDS: [u32; 7] = [0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x4c];
 
 pub fn route_of(command: u32) -> Option<&'static Route> {
@@ -381,15 +380,11 @@ pub fn route_of(command: u32) -> Option<&'static Route> {
         .find(|route| route.command == command)
 }
 
-/// The route 580.178.04 dispatches `command` with: one of the 45 `uvm_ioctl` routes of `uvm.c`, or a
-/// tools-node command. Every other number, the legacy ones of [`EXT_ROUTES`] included, falls through
-/// to `uvm_test_ioctl`, which returns `-ENOSYS` without reading the block while the module parameter
-/// `uvm_enable_builtin_tests` is 0 (`uvm_test.c`).
+/// The route 580.178.04 dispatches `command` with: one of the 45 `uvm_ioctl` routes of `uvm.c`. Every
+/// other number, those of [`EXT_ROUTES`], falls through to `uvm_test_ioctl`, which returns `-ENOSYS`
+/// without reading the block while the module parameter `uvm_enable_builtin_tests` is 0 (`uvm_test.c`).
 pub fn route_580(command: u32) -> Option<&'static Route> {
-    route_of(command).filter(|route| {
-        ROUTES.iter().any(|r| r.command == route.command)
-            || TOOLS_NODE_COMMANDS.contains(&route.command)
-    })
+    ROUTES.iter().find(|route| route.command == command)
 }
 
 /// The route of `command` under the active RM API (see `rmapi::abi`).
@@ -397,10 +392,11 @@ pub fn route_in(abi: crate::rmapi::abi::Abi, command: u32) -> Option<&'static Ro
     match abi {
         crate::rmapi::abi::Abi::R580 => route_580(command),
         // a GMCAPI release: the profile's routes (blocks that changed, new commands), its removed commands
-        // unknown, everything else as 580.178.04 (`tools/driver_profile.py`, from the release's `uvm_ioctl.h`)
+        // unknown as the tools node's are, everything else as 580.178.04 (`tools/driver_profile.py`, from the
+        // release's `uvm_ioctl.h`)
         crate::rmapi::abi::Abi::Gmc => {
             let uvm = &crate::profile::current().uvm;
-            if uvm.removed.contains(&command) {
+            if uvm.removed.contains(&command) || TOOLS_NODE_COMMANDS.contains(&command) {
                 return None;
             }
             uvm.routes
@@ -545,12 +541,15 @@ mod tests {
 
     #[test]
     fn the_580_dispatcher_routes_what_uvm_c_routes() {
-        // uvm.c uvm_ioctl: the 45 UVM_ROUTE_CMD_* entries; the tools node's commands are served on this file.
+        // uvm.c uvm_ioctl: the 45 UVM_ROUTE_CMD_* entries.
         for route in ROUTES.iter() {
             assert_eq!(route_580(route.command), Some(route), "{}", route.name);
         }
         for command in TOOLS_NODE_COMMANDS {
-            assert!(route_580(command).is_some(), "{command:#x}");
+            assert!(route_of(command).is_some(), "{command:#x}");
+            for abi in [crate::rmapi::abi::Abi::R580, crate::rmapi::abi::Abi::Gmc] {
+                assert_eq!(route_in(abi, command), None, "{command:#x}");
+            }
         }
         // Everything else in uvm_ioctl.h reaches uvm_test_ioctl -> -ENOSYS (no builtin tests).
         let legacy: [u32; 21] = [

@@ -2801,6 +2801,23 @@ static bool nv_rs_uvm_hmm_vram_roots_held(u32 gpu_id) { (void)gpu_id; return fal
 static int nv_rs_uvm_hmm_copy_pages(u32 gpu_id, u32 count, const u64 *sys, const u64 *vid, bool to_video) {
     (void)gpu_id; (void)count; (void)sys; (void)vid; (void)to_video; return -EFAULT;
 }
+/* uvm_tools_adapter.h, without a tracker: the copy alone */
+struct nv_rs_uvm_copy_times { bool taken; };
+#define NV_RS_UVM_CAUSE_USER 1
+#define NV_RS_UVM_CAUSE_COHERENCE 2
+#define NV_RS_UVM_CAUSE_PREFETCH 3
+#define nv_rs_uvm_tools_copy(times, ...) ((void)(times), nv_rs_uvm_hmm_copy(__VA_ARGS__))
+#define nv_rs_uvm_tools_copy_pages(times, ...) ((void)(times), nv_rs_uvm_hmm_copy_pages(__VA_ARGS__))
+#define nv_rs_uvm_tools_migrated(...) ((void)0)
+#define nv_rs_uvm_tools_pages_moved(...) ((void)0)
+static inline void nv_rs_uvm_tools_page_moved(struct nv_rs_uvm_copy_times *times, const void *mm, u32 gpu_id,
+                                              bool to_gpu, int node, u8 cause, u64 address)
+{
+    (void)times; (void)mm; (void)gpu_id; (void)to_gpu; (void)node; (void)cause; (void)address;
+}
+#define NUMA_NO_NODE (-1)
+static int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m, u32 i) { (void)m; (void)i; return -1; }
+static bool nv_rs_uvm_file_is_va_space(const void *state) { (void)state; return true; }
 static int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_video, u64 size) {
     (void)gpu_id; (void)dst; (void)dst_video; (void)src; (void)src_video; (void)size; return -EFAULT;
 }

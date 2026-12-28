@@ -148,4 +148,11 @@ bool nv_rs_rmapi_gtt_evict_enabled(void);
 bool nv_rs_rmapi_evict_mapped_enabled(void);
 size_t nv_rs_rmapi_detect_caller_lib_version(char *out, size_t out_cap);
 
+/* NV_PIN_USER_PAGES (580.178.04 nv-mm.h:53-59): pin_user_pages lost its vmas argument in 6.5. */
+#if defined(NV_RS_PIN_USER_PAGES_HAS_VMAS)
+#define nv_rs_pin_user_pages(start, nr_pages, gup_flags, pages) \
+    pin_user_pages(start, nr_pages, gup_flags, pages, NULL)
+#else
+#define nv_rs_pin_user_pages pin_user_pages
+#endif
 #endif

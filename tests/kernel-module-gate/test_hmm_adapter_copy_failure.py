@@ -217,6 +217,21 @@ static int nv_rs_rmapi_node_trylock(void)
     return 1;
 }
 static void nv_rs_rmapi_node_unlock(void) {}
+/* uvm_tools_adapter.h, without a tracker: the copy alone */
+struct nv_rs_uvm_copy_times { bool taken; };
+#define NV_RS_UVM_CAUSE_USER 1
+#define NV_RS_UVM_CAUSE_COHERENCE 2
+#define NV_RS_UVM_CAUSE_PREFETCH 3
+#define nv_rs_uvm_tools_copy(times, ...) ((void)(times), nv_rs_uvm_hmm_copy(__VA_ARGS__))
+#define nv_rs_uvm_tools_copy_pages(times, ...) ((void)(times), nv_rs_uvm_hmm_copy_pages(__VA_ARGS__))
+#define nv_rs_uvm_tools_migrated(...) ((void)0)
+#define nv_rs_uvm_tools_pages_moved(...) ((void)0)
+static inline void nv_rs_uvm_tools_page_moved(struct nv_rs_uvm_copy_times *times, const void *mm, u32 gpu_id,
+                                              bool to_gpu, int node, u8 cause, u64 address)
+{
+    (void)times; (void)mm; (void)gpu_id; (void)to_gpu; (void)node; (void)cause; (void)address;
+}
+#define nv_rs_uvm_tools_cpu_fault(...) ((void)0)
 static int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_video, u64 size)
 {
     int err = copy_script[copy_calls < 8 ? copy_calls : 7];

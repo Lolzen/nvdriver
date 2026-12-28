@@ -19,6 +19,7 @@
 #endif
 
 #include "hmm_adapter.h"
+#include "uvm_tools_adapter.h"
 #include "uvm_node.h"
 
 void *nv_rs_uvm_dev_get(u32 gpu_id);
@@ -835,6 +836,7 @@ static vm_fault_t nv_rs_hmm_devmem_migrate_to_ram(struct vm_fault *vmf)
     };
     struct nv_rs_hmm_kept *kept = NULL;
     struct nv_rs_hmm_cpu_region *r;
+    struct nv_rs_uvm_copy_times times = {};
     vm_fault_t ret = 0;
     u32 i, fault;
     int err;
@@ -895,8 +897,12 @@ static vm_fault_t nv_rs_hmm_devmem_migrate_to_ram(struct vm_fault *vmf)
     }
     /* the GPU went since the check above: not copied from (its gpu_id may name another GPU by now), and the access
      * fails as above */
-    err = nv_rs_hmm_devmem_dead(devmem) ? -ENODEV :
-          nv_rs_uvm_hmm_copy_pages(devmem->gpu_id, r->n, r->dma, r->vid, false);
+    if (nv_rs_hmm_devmem_dead(devmem)) {
+        err = -ENODEV;
+    } else {
+        nv_rs_uvm_tools_cpu_fault(vmf->vma->vm_mm, addr, vmf->flags & FAULT_FLAG_WRITE);
+        err = nv_rs_uvm_tools_copy_pages(&times, devmem->gpu_id, r->n, r->dma, r->vid, false);
+    }
     if (err == -ETIMEDOUT) {
         /* the GPU may still write the new pages and read the device pages: the new ones stay referenced and mapped, and
          * are not installed, and the device pages referenced, so that their video memory is not handed out again (kept
@@ -921,8 +927,17 @@ static vm_fault_t nv_rs_hmm_devmem_migrate_to_ram(struct vm_fault *vmf)
         goto drop;
     }
     migrate_vma_pages(&args);
-    for (i = 0; i < r->n; i++)
+    for (i = 0; i < r->n; i++) {
+        u32 at = r->at[i];
+
+        if (r->src[at] & MIGRATE_PFN_MIGRATE)
+            nv_rs_uvm_tools_page_moved(&times, vmf->vma->vm_mm, devmem->gpu_id, false,
+                                       page_to_nid(migrate_pfn_to_page(r->dst[at])),
+                                       at == fault ? NV_RS_UVM_CAUSE_COHERENCE : NV_RS_UVM_CAUSE_PREFETCH,
+                                       args.start + ((u64)at << PAGE_SHIFT));
         nv_rs_hmm_dma_unmap(r->dev[i], r->dma[i]);
+    }
+    nv_rs_uvm_tools_pages_moved(&times, vmf->vma->vm_mm, devmem->gpu_id, false);
     goto finalize;
 drop:
     /* nothing copied: migrate_vma_finalize must not install the pages */
@@ -1280,6 +1295,14 @@ u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 i, u32 gp
     if (!page)
         page = ZERO_PAGE(0);
     return nv_rs_hmm_dma_map(gpu_id, (u64)(page_to_pfn(page) | HMM_PFN_VALID), dev_out);
+}
+
+/* The NUMA node of the system page that the _COPY page `i` is read from, NUMA_NO_NODE for an empty anonymous page. */
+int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m, u32 i)
+{
+    struct page *page = migrate_pfn_to_page(m->args.src[i]);
+
+    return page ? page_to_nid(page) : NUMA_NO_NODE;
 }
 
 /* The copy of page `i` from nv_rs_hmm_migrate_src_dma at `dma` on `dev` into its destination device page was not
@@ -1698,6 +1721,11 @@ bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m, u32 pages)
 u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 i, u32 gpu_id, void **dev_out)
 {
     return 0;
+}
+
+int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m, u32 i)
+{
+    return NUMA_NO_NODE;
 }
 
 void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, u32 i, struct nv_rs_hmm_devmem *devmem, u64 offset)

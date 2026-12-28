@@ -727,6 +727,17 @@ pub enum Event<'a> {
     /// Mode 3: a fault inside a managed block of the VA space rooted at this PDB was serviced (its block mapped in
     /// that tree and the tree invalidated); the replay that follows lets it retry.
     Serviced(&'a Fault, u64),
+    /// A fault of batch `batch` in the VA space rooted at `pdb` is about to be serviced
+    /// (`uvm_perf_event_notify_gpu_fault`), only while [`ServiceIo::records_faults`]. `merged`: another entry the GPU
+    /// sent for the fault before it (`merged_instances_list`).
+    Fault {
+        fault: &'a Fault,
+        pdb: u64,
+        batch: u32,
+        merged: bool,
+    },
+    /// A replay START for the faults of this batch completed (`uvm_tools_broadcast_replay`).
+    Replayed(u32),
 }
 
 /// Maps a replayable/non-replayable fault [`Access`] to the residency-selection access-type bitmask used by
@@ -818,6 +829,10 @@ pub trait ServiceIo: FaultHw {
     /// `NV_GETTIME()`, nanoseconds.
     fn now_ns(&mut self) -> u64;
     fn event(&mut self, e: Event<'_>);
+    /// Whether [`Self::event`] wants every fault ([`Event::Fault`]): someone reads the UVM events.
+    fn records_faults(&self) -> bool {
+        false
+    }
     /// Mode 3 ([`ServiceState::servicing`]): service fault `f` of the VA space whose tree is rooted at `pdb`, as
     /// stock's `service_fault_batch_block` does for a fault inside a VA block (uvm_gpu_replayable_faults.c:1584-1700):
     /// the block's backing mapped in that tree only (`uvm_va_block_service_locked`; managed plan S4a: in system memory,
@@ -1002,6 +1017,8 @@ pub struct Work {
     /// included. Kept here, not in [`Stats`], so that [`ServiceState`] keeps its size (a larger all-zero `Stats` is
     /// written with `memset`, which the kernel object must not call).
     pub num_deferred: u32,
+    /// `batch_id`: the batch the events name. Counts on from pass to pass, and wraps.
+    pub batch_id: u32,
 }
 
 pub const INVALID_PREFETCH: u8 = 1;
@@ -1030,6 +1047,7 @@ impl Default for Work {
             has_fatal: false,
             fatal_va_space: 0,
             num_deferred: 0,
+            batch_id: 0,
         }
     }
 }
@@ -1200,6 +1218,7 @@ pub fn flush(
     if replay == Replay::Start {
         w.num_replays = w.num_replays.saturating_add(1);
         w.starts = w.starts.saturating_add(1);
+        io.event(Event::Replayed(w.batch_id));
     }
     Ok(())
 }
@@ -1409,6 +1428,54 @@ fn insertion_sort(v: &mut [u16], less: impl Fn(u16, u16) -> bool) {
     }
 }
 
+/// The events of ordered fault `k` ([`Event::Fault`]), where `update_batch_and_notify_fault`
+/// (uvm_gpu_replayable_faults.c:1171-1196, 615.71.09) sends them: every fault but one of a fatal type, a duplicate too,
+/// then each entry merged into it. The batch does not say which of two faults that differ only in their uTLB an entry
+/// was merged into: the first that has any gets them all.
+fn notify_fault(io: &mut impl ServiceIo, w: &Work, k: usize) {
+    if !io.records_faults() {
+        return;
+    }
+    let idx = w.at(k);
+    let (f, pdb, batch) = (&w.batch.faults[idx], w.pdb[idx], w.batch_id);
+    if f.is_fatal {
+        return;
+    }
+    let mut send = |fault, merged| {
+        io.event(Event::Fault {
+            fault,
+            pdb,
+            batch,
+            merged,
+        })
+    };
+    send(f, false);
+    let takes_merged = |of: &Fault| {
+        of.num_instances > 1
+            && of.fault_address == f.fault_address
+            && of.client_type == f.client_type
+            && super::r620_faults::same_instance(of, f)
+    };
+    let earlier = (0..k)
+        .rev()
+        .map(|j| w.at(j))
+        .take_while(|&j| w.pdb[j] == pdb && w.batch.faults[j].fault_address == f.fault_address)
+        .any(|j| takes_merged(&w.batch.faults[j]));
+    if !takes_merged(f) || earlier {
+        return;
+    }
+    let cached = (w.batch.num_cached_faults as usize).min(MAX_BATCH);
+    for m in &w.batch.faults[..cached] {
+        if m.filtered
+            && m.fault_address == f.fault_address
+            && m.client_type == f.client_type
+            && super::r620_faults::same_instance(m, f)
+        {
+            send(m, true);
+        }
+    }
+}
+
 /// `service_fault_batch` (uvm_gpu_replayable_faults.c:2327-2470): a fault whose type is fatal marks its VA space and
 /// uTLB fatal as it is (:2385-2394). In mode 3 ([`ServiceState::servicing`], managed plan S4a) every other fault is
 /// first offered to the driver's block service ([`try_service`], stock's `service_fault_batch_dispatch` finding a VA
@@ -1420,6 +1487,9 @@ fn service_batch(
     w: &mut Work,
 ) -> Result<(), ServiceError> {
     let n = w.num_ordered as usize;
+    for k in 0..n {
+        notify_fault(io, w, k);
+    }
     let mut k = 0usize;
     while k < n {
         let idx = w.at(k);
@@ -1694,6 +1764,7 @@ fn cancel_precise_body(
     if w.batch.num_cached_faults == 0 {
         return Ok(());
     }
+    w.batch_id = w.batch_id.wrapping_add(1);
     if preprocess(io, st, w, table)? == Pre::Flushed {
         return Ok(());
     }
@@ -1701,6 +1772,7 @@ fn cancel_precise_body(
     let mut k = (0..n).find(|&k| w.pdb[w.at(k)] == va).unwrap_or(n);
     while k < n && w.pdb[w.at(k)] == va {
         let idx = w.at(k);
+        notify_fault(io, w, k);
         if w.batch.faults[idx].is_fatal {
             cancel_va(io, st, w, idx)?;
         } else if st.servicing && try_service(io, st, w, k)? {
@@ -1788,6 +1860,7 @@ pub fn service_pass(
         if w.batch.num_cached_faults == 0 {
             break Ok(());
         }
+        w.batch_id = w.batch_id.wrapping_add(1);
         let pre = preprocess(io, st, w, table);
         num_replays = num_replays.saturating_add(w.num_replays);
         match pre {
@@ -1839,6 +1912,7 @@ pub fn service_pass(
             Ok(()) => {
                 st.stats.replays = st.stats.replays.saturating_add(1);
                 w.starts = w.starts.saturating_add(1);
+                io.event(Event::Replayed(w.batch_id));
             }
             Err(e) => {
                 if result.is_ok() {

@@ -662,6 +662,19 @@ pub const PATHS: &[Path] = &[
         steps: &[Take(FaultService), Push, Push, Drop(FaultService)],
     },
     Path {
+        name: "fault poll worker, the same pass while someone reads UVM events: nv_rs_uvm_lock, only tried, names the \
+               faults' VA spaces (uvm_r620::Hw::record)",
+        servicer: false,
+        steps: &[
+            TryTake(Uvm),
+            Take(FaultService),
+            Push,
+            Push,
+            Drop(FaultService),
+            Drop(Uvm),
+        ],
+    },
+    Path {
         name: "fault poll worker, the time of its next round (nv_rs_uvm_fault_pace -> uvm_r620::pace; the short sleep \
                and the requeue after it hold no lock)",
         servicer: false,
