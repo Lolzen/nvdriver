@@ -4,7 +4,7 @@ subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 28.12.2026"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf a2a3825d, Basis ist master 079ecea5, alle drei Gates sind grün. Er wurde am 28.12. aus den aktuellen PR-Ständen neu
+auf 4d7c1036, Basis ist master 079ecea5, alle drei Gates sind grün. Er wurde am 28.12. aus den aktuellen PR-Ständen neu
 gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief der neue Stand noch nicht. Der Hauptplan ist
 `nvdriver-plan-stage2.md`.
 
@@ -33,6 +33,7 @@ gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief der neue Sta
 | RC-Fix für abgebrochene Faults | `pr/uvm-service-lost-2` | d9487ecf |
 | S3 mit HMM | direkt auf `staging` | a476b285, c5bc3d6a |
 | HMM-Migration in Blöcken | direkt auf `staging` | c39438dc, 3a3cc05f |
+| Compute-Reste 615-2 | `review/compute-615-rest` | c3bb120c |
 
 </div>
 </div>
@@ -46,7 +47,8 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
 | S3 mit HMM als eigener PR | erst nach #2975 und #3712. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
-| `0x90e70113` (`BBX_GET_LAST_FLUSH_TIME`): 0x55 statt 0x56 | erst REA |
+| Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf `staging`, Gates grün. Auf der Karte: Compute-Trial, Schritt `fb_stats`, und `nvidia-smi -q` |
+| Kleine Unterschiede bei `nvidia-smi -q` | `0x3d0f` (Speicher je cgroup): Stock 1, wir 0. Klasse `0xc640` legt nur Stock an |
 | Stage-2-Desktop (E10) | braucht die Karte |
 
 ## 3. Erledigt
@@ -80,6 +82,9 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 
 ### Sonst
 
+- Compute 615-2: Heap-Größe gleich Stock (24 739 904 KiB). `0x90e70113` kam als feste 0x55 aus der V100-Zeit; das
+  InfoROM-Objekt `0x90e7` entsteht jetzt in GSP-RM. `FB_STATS_GET` rechnet die CPU-Seite, den eigenen Teil liefert
+  GSP-RM. Wer den Speicher belegt, zeigt Stock je Besitzer, wir als einen Block (SD-177).
 - #2975 RR4 bis RR6, #2978 LL2, #2994, #2020-10; 615-Prüfung von MemoryMapper, Display-Instmem und GPU-Nice (#3538).
 
 </div>

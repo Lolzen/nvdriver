@@ -127,8 +127,10 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 ### Compute 615-2
 
-- **Offen:** Heap-Abstand zu Stock nachmessen (zuletzt 414 MiB weniger, nach den Fixes erwartet: 0x30000 mehr).
-- `FB_STATS_GET` (`0x2080132f`) nur, wenn eine Anwendung es braucht; `0x90e70113` antwortet 0x55 statt 0x56.
+- **Heap wie Stock:** 24 739 904 KiB auf beiden Seiten, kein Abstand mehr.
+- **Auf `staging`, ohne PR** (`review/compute-615-rest`): `FB_STATS_GET` (`0x2080132f`), Ende des nutzbaren
+  Speichers in `0x20801320` wie Stock, `0x90e70113` antwortet 0x56.
+- **Offen:** ein Compute-Trial (E1) mit diesem Stand. Der Schritt `fb_stats` muss jetzt bestehen.
 
 </div>
 </div>

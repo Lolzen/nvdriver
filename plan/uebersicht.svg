@@ -48,9 +48,9 @@
 <text x="790" y="244" font-size="12" fill="#57606a">auf der Karte bestanden; #3712, HMM-Teil als PR</text>
 <text x="22" y="265" font-size="12.5" fill="#191919">Compute-Reste 615-2</text>
 <rect x="420" y="257" width="300" height="8" rx="4" fill="#dfeccb"/>
-<rect x="420" y="257" width="270" height="8" rx="4" fill="#4d7c00"/>
-<text x="772" y="265" font-size="12.5" fill="#191919" text-anchor="end">90 %</text>
-<text x="790" y="265" font-size="12" fill="#57606a">Heap-Abstand prüfen; FB_STATS_GET</text>
+<rect x="420" y="257" width="285" height="8" rx="4" fill="#4d7c00"/>
+<text x="772" y="265" font-size="12.5" fill="#191919" text-anchor="end">95 %</text>
+<text x="790" y="265" font-size="12" fill="#57606a">Code fertig; Kartenlauf, PR</text>
 <line x1="0" x2="1080" y1="282" y2="282" stroke="#d0d7de"/>
 <text x="4" y="305" font-size="15" fill="#191919" font-weight="bold">Phase 2c · Evidenz Stage 1</text>
 <rect x="420" y="292" width="300" height="16" rx="4" fill="#dfeccb"/>

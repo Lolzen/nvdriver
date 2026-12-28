@@ -19,7 +19,7 @@ PHASEN = [
         ("HMM H4f-3: Policy-Ioctls", 75, 2, "Code fertig; PR öffnen, Review, Merge"),
         ("HMM-Tempo: Migration in Blöcken", 65, 1, "Code fertig; Kartenlauf, PR"),
         ("Suspend/S3", 80, 2, "auf der Karte bestanden; #3712, HMM-Teil als PR"),
-        ("Compute-Reste 615-2", 90, 1, "Heap-Abstand prüfen; FB_STATS_GET"),
+        ("Compute-Reste 615-2", 95, 1, "Code fertig; Kartenlauf, PR"),
     ]),
     ("Phase 2c · Evidenz Stage 1", [
         ("M4: Compute-Trial auf der 4090", 85, 3, "bestanden auf staging; reiner master-Build"),
