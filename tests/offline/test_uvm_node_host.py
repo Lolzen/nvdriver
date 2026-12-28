@@ -736,6 +736,10 @@ MOCK_HEADERS: dict[str, str] = {
         static inline void cond_resched(void) {}
         static inline unsigned long totalram_pages(void) { return 262144UL; }
         static inline int numa_mem_id(void) { return 3; }
+        static inline u64 ktime_get_ns(void) { return (u64)M.jiffies_val * 1000000ULL; }
+        static inline void usleep_range(unsigned long min_us, unsigned long max_us) {
+            assert(min_us <= max_us);
+        }
 
         void mock_reset(void);
         void mock_assert_clean_locks(void);
@@ -880,6 +884,7 @@ MOCK_HEADERS: dict[str, str] = {
     "linux/fs.h": '#include "mock_state.h"\n',
     "linux/fs_struct.h": '#include "mock_state.h"\n',
     "linux/jiffies.h": '#include "mock_state.h"\n',
+    "linux/ktime.h": '#include "mock_state.h"\n',
     "linux/log2.h": '#include "mock_state.h"\n',
     "linux/memcontrol.h": '#include "mock_state.h"\n',
     "linux/miscdevice.h": '#include "mock_state.h"\n',
@@ -2267,6 +2272,9 @@ MOCK_SUPPORT_C = textwrap.dedent(
         (void)file; (void)gpu_id; (void)va_space; (void)tree_gen;
         return false;
     }
+
+    /* The worker's pace: the next round after a jiffy */
+    u32 nv_rs_uvm_fault_pace(u64 start_ns) { (void)start_ns; return 0; }
 
     /* HMM H4 devmem/migration stubs */
     int nv_rs_hmm_devmem_get(u32 gpu_id, u64 size, struct nv_rs_hmm_devmem **out)
