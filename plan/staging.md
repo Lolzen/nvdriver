@@ -4,7 +4,7 @@ subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 28.12.2026"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf 62ce09f6, Basis ist master e228f1ad, alle drei Gates sind grün. Der alte Stand vor dem Neubau vom 28.12. heißt
+auf 77c17848, Basis ist master cdaeb824, alle drei Gates sind grün. Der alte Stand vor dem Neubau vom 28.12. heißt
 `staging-4b7278a5`. Auf Hardware lief vom neuen erst Compute 615-2 (mit 89160e02). Der Hauptplan ist
 `nvdriver-plan-stage2.md`.
 
@@ -15,10 +15,8 @@ auf 62ce09f6, Basis ist master e228f1ad, alle drei Gates sind grün. Der alte St
 
 | Offener PR | Branch | Stand |
 |---|---|---|
-| #2975 | `pr/uvm-r620-mode3-lock` | b4a443bc |
-| #3709 | `pr/uvm-hmm-migrate-invalidate` | a42d3570 |
-| #3832 | `pr/uvm-rc-identity-once` | a672deec |
-| #3833 | `pr/desktop-stage2-every-profile` | 70ea799a |
+| #2975 | `pr/uvm-r620-mode3-lock` | f14424a4 |
+| #3833 | `pr/desktop-stage2-every-profile` | 6b4f79e2 |
 
 </div>
 <div class="spalte">
@@ -44,6 +42,7 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
 | Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf der 4090 bestanden (28.12., `nv615`), gemergt (#3817) |
 | Belegtes BAR1 bei ReBAR (SD-161), auch in #3817 | auf der 4090 bestanden (28.12.): 387 MiB bei 388 MiB belegtem Speicher |
+| Reload nimmt ohne `NV_RS_PCI_TARGET` die GPU `0000:01:00.0`, auch wenn der Boot-Hook eine andere gespeichert hat (#3833, Review 6526735153) | offen: laufendes Ziel übernehmen oder vor dem Abbau ablehnen. Der Default gilt schon auf master |
 | Reload veröffentlicht den neuen Kern, bevor der Kernel ihn geladen hat (#3833, Review 6526594476) | offen: scheitert das Laden, booten beide nvidia_rs-Einträge den abgelehnten Kern. Den alten Kern bis zum erfolgreichen Laden behalten. Gilt für Stage 1 schon auf master |
 | Bei Compute 615-2 nicht dabei: `0x3d0f`, `0xc640`, `0x402c`, `gpuFlags` | offen, Tabelle im Hauptplan, Abschnitt 6 |
 | Follow-up zu #2975: abgelehnte Faults altern je Durchgang statt nach Zeit | offen (Review 6525010827) |
@@ -100,6 +99,8 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 |---|---|
 | `src/nvidia/Makefile`, Exportliste | Liste der Zielseite plus die neuen Namen |
 | #2975 und #3741: `uvm_r620.rs`, `poll` | `hmm_lost(slot)` und danach `r620_hmm_gpu_skipped(gpu_id)` |
+| #2975 (`Pass::complete`) und Follow-up: `hmm_faults.rs` | `DeferredPages::after_pass`: vollständig, Fehler oder Arbeitslimit |
+| #3709 und Blockmigration: `uvm_node.c`, `hmm_adapter.c` | Fassung von `staging`; sie enthält #3709 |
 | #2975-Follow-up und master: `test_uvm_fault_worker.py` | Stubs für das Poll-Intervall (c5bc3d6a) |
 | S3 mit HMM: `Saved` in `sleep_copy.rs` | kein weiteres Feld, sonst ruft der Rust-Teil `memcpy` auf |
 | H4f-3: Zielbaum | `UVM_MIGRATE` nimmt auch eine GPU mit zurückgezogenem Fault-Service (scheitert dann), ein Accessed-By-Mapping nicht |
