@@ -11,7 +11,7 @@ STAND = "28.12.2026"
 PHASEN = [
     ("Phase 2a · Stage-1-PRs", [
         ("Gemergte Serien (Warteschlange, Serie A, RC, Installer)", 100, 6, ""),
-        ("Offen im Review: #2975, #3833", 96, 2, "Freigabe von JoshyDo (#2975), Merge (#3833)"),
+        ("Offen im Review: #2975, #3833, #3836", 96, 2, "Freigabe von JoshyDo (#2975), Re-Review (#3833)"),
         ("Follow-ups", 60, 2, "Code fertig; PRs öffnen, Review, Merge"),
     ]),
     ("Phase 2b · Lücken in Stage 1", [

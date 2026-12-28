@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master cdaeb824"
+subtitle: "Stand 28.12.2026, master 26f56043"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -49,7 +49,8 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | PR | Inhalt | Es fehlt |
 |---|---|---|
 | #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | CodeRabbit, JoshyDo |
-| #3833 | Stage 2 in Installer und Reload für 615, 620, 621; überschneidet sich mit #1968 (nur 620) | Merge (CodeRabbit hat freigegeben), Kartenlauf |
+| #3833 | Stage 2 in Installer und Reload für 615, 620, 621; überschneidet sich mit #1968 (nur 620) | erneutes Review nach 6526792589, Kartenlauf |
+| #3836 | Testreparatur für den master: Host- und Gasttests kennen die gleichzeitig gemergten Funktionen | Review; macht die CI der anderen PRs wieder grün |
 
 </div>
 <div class="spalte">
