@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master 6c04c9fe"
+subtitle: "Stand 28.12.2026, master e228f1ad"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -50,7 +50,6 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 |---|---|---|
 | #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | JoshyDo |
 | #3709 | Race zwischen Migration und CPU-Invalidation | Merge |
-| #3741 | verlorener Fault-Service (#2978 LL2, SD-92), #2994 | Merge |
 | #3832 | RC-Fix: ein abgebrochener Fault meldet nur einen Xid | Review |
 | #3833 | Stage 2 in Installer und Reload für 615, 620, 621; überschneidet sich mit #1968 (nur 620) | Review, Kartenlauf |
 
@@ -76,7 +75,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | Bereich | PRs |
 |---|---|
-| Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017, #3150 |
+| Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017, #3150, #3741 |
 | HMM | #2243, #2364, #2517, #2537, #2704, #2978, #3047 |
 | 615, Compute-Reste, S3, Doku | #3538, #3594, #3817, #3574, #3712 |
 | RC-Notifier, PRIME-Export, nvkms 615/621 | #3151, #3537, #3536 |

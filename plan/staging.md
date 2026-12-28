@@ -4,7 +4,7 @@ subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 28.12.2026"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf d95b25a7, Basis ist master 6c04c9fe, alle drei Gates sind grün. Der alte Stand vor dem Neubau vom 28.12. heißt
+auf 62ce09f6, Basis ist master e228f1ad, alle drei Gates sind grün. Der alte Stand vor dem Neubau vom 28.12. heißt
 `staging-4b7278a5`. Auf Hardware lief vom neuen erst Compute 615-2 (mit 89160e02). Der Hauptplan ist
 `nvdriver-plan-stage2.md`.
 
@@ -15,9 +15,8 @@ auf d95b25a7, Basis ist master 6c04c9fe, alle drei Gates sind grün. Der alte St
 
 | Offener PR | Branch | Stand |
 |---|---|---|
-| #2975 | `pr/uvm-r620-mode3-lock` | d7f07834 |
+| #2975 | `pr/uvm-r620-mode3-lock` | b4a443bc |
 | #3709 | `pr/uvm-hmm-migrate-invalidate` | a42d3570 |
-| #3741 | `pr/uvm-lost-service` | 9b8b6f3b |
 | #3832 | `pr/uvm-rc-identity-once` | a672deec |
 | #3833 | `pr/desktop-stage2-every-profile` | 70ea799a |
 
@@ -34,8 +33,6 @@ auf d95b25a7, Basis ist master 6c04c9fe, alle drei Gates sind grün. Der alte St
 </div>
 </div>
 
-#3832 und #3833 sind inhaltlich enthalten (d9487ecf, a75fd5eb), bis auf eine strengere Prüfung in einem Test von #3833.
-
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 
 ## 2. Offene Punkte
@@ -47,6 +44,7 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
 | Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf der 4090 bestanden (28.12., `nv615`), gemergt (#3817) |
 | Belegtes BAR1 bei ReBAR (SD-161), auch in #3817 | auf der 4090 bestanden (28.12.): 387 MiB bei 388 MiB belegtem Speicher |
+| Reload veröffentlicht den neuen Kern, bevor der Kernel ihn geladen hat (#3833, Review 6526594476) | offen: scheitert das Laden, booten beide nvidia_rs-Einträge den abgelehnten Kern. Den alten Kern bis zum erfolgreichen Laden behalten. Gilt für Stage 1 schon auf master |
 | Bei Compute 615-2 nicht dabei: `0x3d0f`, `0xc640`, `0x402c`, `gpuFlags` | offen, Tabelle im Hauptplan, Abschnitt 6 |
 | Follow-up zu #2975: abgelehnte Faults altern je Durchgang statt nach Zeit | offen (Review 6525010827) |
 | Follow-up zu #2975: die zweite Prüfung vor dem Ablehnen kann auf Datenträger warten und hält den Worker aller GPUs auf | offen (Review 6525185451) |
