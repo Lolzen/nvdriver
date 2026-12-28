@@ -18,7 +18,7 @@ heißt `staging-4b7278a5`. Der Hauptplan ist `nvdriver-plan-stage2.md`.
 
 | Offener PR | Branch | Stand |
 |---|---|---|
-| #2975 | `pr/uvm-r620-mode3-lock` | d80b0ab6, auf `staging` noch 62c6eac7 |
+| #2975 | `pr/uvm-r620-mode3-lock` | 62c6eac7 |
 | #3833 | `pr/desktop-stage2-every-profile` | 46c4b878 |
 
 </div>
@@ -41,7 +41,7 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | Punkt | Stand |
 |---|---|
 | Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
-| Beim Neuaufbau (master ab ae40ebf6): der neue `tests/offline/test_hmm_adapter.py` (#3423) baut das echte `hmm_adapter.c` | Harness an H4f-3 und die Blockmigration anpassen (neue Parameter, `nv_rs_uvm_hmm_copy_pages`, Policy-Notifier). Für #2975 allein schon erledigt (d80b0ab6) |
+| Beim Neuaufbau (master ab ae40ebf6): der neue `tests/offline/test_hmm_adapter.py` (#3423) baut das echte `hmm_adapter.c` | Harness an H4f-3 und die Blockmigration anpassen (neue Parameter, `nv_rs_uvm_hmm_copy_pages`, Policy-Notifier). Für #2975 allein liegt die Anpassung bereit (d80b0ab6, `review/uvm-r620-mode3-lock`). Der Test ist auf master ae40ebf6 selbst rot, ebenso `test_nv_rs_trace.py` (#3445); das beheben wir nicht |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
 | S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
 | Reload nimmt ohne `NV_RS_PCI_TARGET` die GPU `0000:01:00.0`, auch wenn der Boot-Hook eine andere gespeichert hat (#3833, Review 6526735153) | offen: laufendes Ziel übernehmen oder vor dem Abbau ablehnen. Der Default gilt schon auf master |
