@@ -8,6 +8,9 @@ auf a0500138, Basis ist master 62e07a23. Das Build-Gate ist grün; Kernel-Units 
 70f2b078. Auf Hardware lief vom neuen Stand erst Compute 615-2 (mit 89160e02). Der alte Stand vor dem Neubau vom 28.12.
 heißt `staging-4b7278a5`. Der Hauptplan ist `nvdriver-plan-stage2.md`.
 
+> **Eingefroren.** `staging` bleibt auf diesem Stand, neue PR-Stände und master kommen nicht mehr hinein. Auf Ansage wird
+> der Branch von Grund auf neu gebaut, auf dem master, der dann aktuell ist.
+
 ## 1. Inhalt
 
 <div class="spalten">
@@ -38,7 +41,7 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | Punkt | Stand |
 |---|---|
 | Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
-| Nächster master-Merge (ab ae40ebf6): der neue `tests/offline/test_hmm_adapter.py` (#3423) baut das echte `hmm_adapter.c` | offen: Harness an H4f-3 und die Blockmigration anpassen (neue Parameter, `nv_rs_uvm_hmm_copy_pages`, Policy-Notifier). Für #2975 allein schon erledigt (d80b0ab6) |
+| Beim Neuaufbau (master ab ae40ebf6): der neue `tests/offline/test_hmm_adapter.py` (#3423) baut das echte `hmm_adapter.c` | Harness an H4f-3 und die Blockmigration anpassen (neue Parameter, `nv_rs_uvm_hmm_copy_pages`, Policy-Notifier). Für #2975 allein schon erledigt (d80b0ab6) |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
 | S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
 | Reload nimmt ohne `NV_RS_PCI_TARGET` die GPU `0000:01:00.0`, auch wenn der Boot-Hook eine andere gespeichert hat (#3833, Review 6526735153) | offen: laufendes Ziel übernehmen oder vor dem Abbau ablehnen. Der Default gilt schon auf master |
@@ -111,10 +114,11 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 </div>
 <div class="spalte">
 
-- Review-Fixes kommen zuerst in den PR-Branch, dann per Merge ins Follow-up und in `staging`. Kein Cherry-Pick. Ein
-  Neuaufbau ersetzt `staging` erst, wenn der alte Stand als `staging-<master-Hash>` gesichert ist.
+- Review-Fixes kommen in den PR-Branch, dann per Merge ins Follow-up; in `staging` erst mit dem Neuaufbau. Kein
+  Cherry-Pick. Der Neuaufbau ersetzt `staging` erst, wenn der alte Stand als `staging-<master-Hash>` gesichert ist.
 - Vor dem Vorspulen laufen auf `review/staging` Build-Gate, Unit-Tests und die QEMU-Gäste ohne und mit `--iommu`.
-- Neue Arbeit entsteht auf einem eigenen Branch ab `staging`, damit sie später ein einzelner PR werden kann.
+- Neue Arbeit entsteht auf einem eigenen Branch, damit sie später ein einzelner PR werden kann.
+- S3 mit HMM und die Blockmigration liegen nur auf `staging`: ihre Commits (Abschnitt 1) beim Neuaufbau mitnehmen.
 - H4f-3 als PR, sobald #2975 gemergt ist: master mergen, Konflikte in `uvm_node.c`, `hmm_adapter.c` und im Makefile wie auf
   `staging` lösen, `test_hmm_adapter.py` anpassen, Gate. Es darf keine Änderung unter `reports/` dabei sein.
 
