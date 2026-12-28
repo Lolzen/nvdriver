@@ -111,6 +111,7 @@ extern int nv_rs_modeset_calc_dp_sst_watermark(const u8 *dp_caps_raw, u32 dp_cap
                                                u32 *out_tu_size, u32 *out_watermark,
                                                u32 *out_hblank_sym, u32 *out_vblank_sym);
 extern u32 nv_rs_nvkms_param_size_580(u32 cmd);
+extern u32 nv_rs_nvkms_param_size(u32 cmd, u32 abi);
 extern int nv_rs_nvkms_cmd_from_615(u32 cmd);
 extern bool nv_rs_nvkms_cmd_size_since_615(u32 cmd, u32 size);
 extern u32 nv_rs_nvkms_dpy_attr_from_615(u32 attr);
@@ -1079,6 +1080,7 @@ EXPORT_SYMBOL(nv_rs_modeset_gsp_detach_pushbuf);
 EXPORT_SYMBOL(nv_rs_modeset_plan_dp_dsc);
 EXPORT_SYMBOL(nv_rs_modeset_calc_dp_sst_watermark);
 EXPORT_SYMBOL(nv_rs_nvkms_param_size_580);
+EXPORT_SYMBOL(nv_rs_nvkms_param_size);
 EXPORT_SYMBOL(nv_rs_nvkms_cmd_from_615);
 EXPORT_SYMBOL(nv_rs_nvkms_cmd_size_since_615);
 EXPORT_SYMBOL(nv_rs_nvkms_dpy_attr_from_615);

@@ -99,6 +99,16 @@ impl ClientRelease {
         }
     }
 
+    /// The `paramsSize` of the commands (580's numbers) that a handler compares before it reads the request, as stock
+    /// does (`nvKmsIoctl`, `nvkms.c`): SET_MODE and FLIP. 0 for another command, which no request has.
+    pub const fn param_size(self, cmd: u32) -> u32 {
+        match cmd {
+            9 => self.set_mode_size(),
+            15 => self.flip_size(),
+            _ => 0,
+        }
+    }
+
     /// `sizeof(struct NvKmsFlipRequestOneHead)`: `sd`, `head` and the 8-byte aligned `flip`. 620 dropped `sd`, which
     /// leaves 4 bytes of padding behind `head`.
     pub const fn flip_head_size(self) -> u32 {
@@ -2634,6 +2644,23 @@ mod tests {
             validate_set_mode(0x1000, 171_932, ClientRelease::R580, 1, 1),
             Err(EINVAL)
         );
+    }
+
+    #[test]
+    fn set_mode_and_flip_have_the_params_size_of_the_release() {
+        use ClientRelease::{R580, R615, R620};
+        for (release, set_mode, flip) in [
+            (R580, 171_936, 3_112),
+            (R615, 187_808, 3_104),
+            (R620, 190_880, 3_104),
+        ] {
+            assert_eq!(
+                (release.param_size(9), release.param_size(15)),
+                (set_mode, flip)
+            );
+            assert_eq!(release.param_size(8), 0);
+        }
+        assert_eq!((param_size_580(9), param_size_580(15)), (171_936, 3_112));
     }
 
     #[test]
