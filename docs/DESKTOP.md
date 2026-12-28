@@ -32,6 +32,11 @@ ones. Both scripts work on the GPU `NV_RS_PCI_TARGET` names. Without it the relo
 (it refuses when there are several), then, as the install does, the one the installed boot hook binds, and
 `0000:01:00.0` only without a hook.
 
+Both the boot hook and the reload make the `/dev/nvidia-caps` nodes, for which the kernel sends no event: CUDA opens
+`nvidia-cap1` and `nvidia-cap2` for its MIG monitor session and does without that session when they are missing. The
+hook runs its own copy of `tools/bind_dev_nodes.sh` for it, `/usr/local/sbin/nvidia-rs-bind-dev-nodes`; rerun
+`tools/install_desktop_boot.sh` after an update of the checkout to renew it.
+
 ## Bridges for the stock modules
 
 `nvidia_rs.ko` has UVM built in and ships its own display modules. The bridges let NVIDIA's **stock** modules run on
