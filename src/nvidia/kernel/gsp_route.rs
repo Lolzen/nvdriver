@@ -48,6 +48,7 @@ unsafe extern "C" {
     fn nv_rs_rmapi_os_kernel_address(token: u64) -> u64;
     fn nv_rs_rmapi_reclaimable_pool_pages() -> u64;
     fn nv_rs_rusd_schedule(ms: u32);
+    fn nv_rs_rc_watchdog_schedule();
     fn nv_rs_rmapi_os_page_dma_batch(
         gpu_id: u32,
         token: u64,
@@ -4522,6 +4523,11 @@ pub(crate) fn pre_for_file(
         // `kernel_watchdog_ctrl.c:89-160`, `g_subdevice_nvoc.c:11648-11746`): flags 0x8/0x18/0x118 (no ROUTE_TO_PHYSICAL);
         // handled 100% by CPU-RM `ControlNode`, never forwarded to GSP-RM.
         cmd if m.class == 0x2080 && is_host_watchdog_control(cmd) => {
+            if cmd == nv_rs_core::rmapi::gpu::CMD_RC_ENABLE_WATCHDOG {
+                // the first look finds the request that the node is about to note
+                // SAFETY: the call only queues a work item
+                unsafe { nv_rs_rc_watchdog_schedule() };
+            }
             return None;
         }
         // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION (20 B: event @ +0, action @ +4):

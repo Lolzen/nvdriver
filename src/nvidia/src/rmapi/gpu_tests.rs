@@ -1331,6 +1331,7 @@ fn peek(node: &mut Node, target: &str, offset: u64) -> u64 {
         disable_requests,
         soft_disable_requests,
         flags,
+        ..
     } = props.watchdog;
     match (target, offset) {
         ("gpu", 0x1e34) => u64::from(props.compute_reservation),
@@ -1573,6 +1574,8 @@ fn original_gpu_object_record() {
                 );
                 assert!(facts.is_gv100(), "{context}");
                 let mut facts = facts;
+                // The emulated KernelRc has not been through `RmInitAdapter`, which disables the watchdog.
+                facts.props.watchdog.flags = 0;
                 // The two registers the attach-time fuse query of the display engines read.
                 facts.display_fuse = Some(DisplayFuse {
                     jtag: value("1373a0"),
@@ -2109,10 +2112,10 @@ fn rm_control_watchdog_perf_util_and_gpu_cache_info() {
         word(&top, 28)
     };
 
-    // 1. CMD_RC_GET_WATCHDOG_INFO (0x20802209): default flags=0 -> out=0.
+    // 1. CMD_RC_GET_WATCHDOG_INFO (0x20802209): disabled until a client enables the watchdog.
     let mut wd = std::vec![0xffu8; 4];
     assert_eq!(ctrl(&mut node, CMD_RC_GET_WATCHDOG_INFO, &mut wd), 0);
-    assert_eq!(word(&wd, 0), 0);
+    assert_eq!(word(&wd, 0), 1);
 
     // 2. CMD_FB_GET_GPU_CACHE_INFO (0x20801315): L2 enabled (1), bypass disabled (0).
     let mut cache = std::vec![0xffu8; 16];
@@ -2708,12 +2711,12 @@ fn rm_control_watchdog_perf_util_and_gpu_cache_info() {
     );
 }
 
-/// `NV2080_CTRL_CMD_RC_GET_WATCHDOG_INFO` (`0x20802209`): stock reports INITIALIZED (4) once its CPU-RM has set up
-/// the RC watchdog channel (`kwdtWatchdogInit_IMPL`, 620.85.02 `kernel_watchdog.c:1424`), so its answer on a GA102
-/// with the watchdog disabled was 5. nvdriver runs no watchdog channel: the reply carries only the DISABLED bit of
-/// the requests (stock divergence SD-196), never INITIALIZED or RUNNING.
+/// `NV2080_CTRL_CMD_RC_GET_WATCHDOG_INFO` (`0x20802209`): stock's CPU-RM sets the RC watchdog up at the first open
+/// (`kwdtWatchdogInit_IMPL`, 620.85.02 `kernel_watchdog.c:1424`) and disables it, so its answer on a GA102 was 5.
+/// nvdriver sets it up once a client has enabled it (stock divergence SD-196): DISABLED alone before, and INITIALIZED
+/// and RUNNING only while its channel is up.
 #[test]
-fn watchdog_info_reports_the_requests_and_never_an_initialized_watchdog() {
+fn watchdog_info_reports_the_requests_and_whether_the_channel_is_up() {
     let mut node = Box::new(Node::new());
     node.gpus.add(v100(0)).unwrap();
     node.gpu_open(0).unwrap();
@@ -2746,19 +2749,25 @@ fn watchdog_info_reports_the_requests_and_never_an_initialized_watchdog() {
         assert_eq!(ctrl(node, CMD_RC_GET_WATCHDOG_INFO, &mut wd), 0);
         word(&wd, 0)
     };
-    assert_eq!(info(&mut node), 0);
+    assert_eq!(info(&mut node), 1);
     // a soft disable request, as a modeset client makes: DISABLED alone, where stock says INITIALIZED | DISABLED
     assert_eq!(
         ctrl(&mut node, CMD_RC_SOFT_DISABLE_WATCHDOG, &mut Vec::new()),
         0
     );
     assert_eq!(info(&mut node), 1);
-    // released and enabled: not disabled, and still neither initialized nor running
+    // released and enabled: not disabled, and running once the channel is up
     assert_eq!(
         ctrl(&mut node, CMD_RC_RELEASE_WATCHDOG_REQUESTS, &mut Vec::new()),
         0
     );
     assert_eq!(ctrl(&mut node, CMD_RC_ENABLE_WATCHDOG, &mut Vec::new()), 0);
+    assert_eq!(info(&mut node), 0);
+    let gpu = node.gpus.facts_mut(0xb300).unwrap();
+    gpu.props.watchdog.set_initialized(true);
+    assert_eq!(info(&mut node), 6);
+    let gpu = node.gpus.facts_mut(0xb300).unwrap();
+    gpu.props.watchdog.set_initialized(false);
     assert_eq!(info(&mut node), 0);
 }
 

@@ -33,7 +33,8 @@ pub mod xid {
 }
 
 /// Decodes `NV2080_CTRL_CMD_RC_GET_WATCHDOG_INFO` (`0x20802209`, `_nv058615rm`) status flags
-/// from `KernelRc + 0x148` (`bit 0 = initialized`, `bit 1 = disabled`) and GPU active state.
+/// from `KernelRc + 0x148` (`bit 0 = initialized`, `bit 1 = disabled`, from 615.71.09 on `bit 3 = paused`) and GPU
+/// active state.
 pub const fn rc_watchdog_status(krc_flags: u32, gpu_active: bool) -> u32 {
     let mut out = 0u32;
     if (krc_flags & 1) != 0 {
@@ -42,7 +43,10 @@ pub const fn rc_watchdog_status(krc_flags: u32, gpu_active: bool) -> u32 {
     if (krc_flags & 2) != 0 {
         out |= 1; // DISABLED
     }
-    if (krc_flags & 3) == 1 && gpu_active {
+    if (krc_flags & 8) != 0 {
+        out |= 8; // PAUSED
+    }
+    if (krc_flags & 0xb) == 1 && gpu_active {
         out |= 2; // RUNNING
     }
     out
@@ -1120,6 +1124,7 @@ mod tests {
         assert_eq!(rc_watchdog_status(1, true), 6);
         assert_eq!(rc_watchdog_status(2, true), 1);
         assert_eq!(rc_watchdog_status(3, true), 5);
+        assert_eq!(rc_watchdog_status(9, true), 0xc);
 
         let mut st = RcWatchdogState {
             flags: 3, // INITIALIZED | DISABLED

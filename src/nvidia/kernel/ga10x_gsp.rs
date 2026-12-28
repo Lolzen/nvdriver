@@ -1106,6 +1106,9 @@ pub(crate) struct Ga10xGsp {
     /// for this id sets `scrub_rc`. The scrubber consumes the flag; this struct only records it.
     pub scrub_watch_chid: u32,
     pub scrub_rc: bool,
+    /// The same for the channel of the RC watchdog.
+    pub(crate) watchdog_chid: u32,
+    pub(crate) watchdog_rc: bool,
     /// `ECC_NOTIFIER_WRITE_ACK`s due, one per request (`_kgspRpcEccPossibleErrFastPath`; 580.178.04:
     /// `_kgspRpcRCTriggered` on `ROBUST_CHANNEL_FAST_PATH_ERROR`); sent by [`Self::flush_async`] once the message
     /// being read is done. A request behind queued RCs waits with the last of them first ([`Self::owe_ecc_ack`]).
@@ -1158,7 +1161,25 @@ pub(crate) fn boost_clocks(pci: *mut c_void) -> Result<bool, i32> {
     ))
 }
 
+/// The address of `pci` for `NVreg_RegistryDwordsPerDevice`.
+pub(crate) fn pci_address(pci: *mut c_void) -> Result<nv_rs_core::gpu::gv100::load::access::PciAddress, i32> {
+    let mut info = PciInfo::default();
+    // SAFETY: `pci` is the live adapter handle of a bound GPU; `info` is written during the call only.
+    if unsafe { nv_rs_ga10x_pci_info(pci, &mut info) } != 0 {
+        return Err(ENODEV);
+    }
+    Ok(info.address())
+}
+
 impl Ga10xGsp {
+    /// An RC event for the physical function's channel `chid`, which may be one of the kernel side's own.
+    fn note_own_rc(&mut self, chid: u32) {
+        if chid != 0 {
+            self.scrub_rc |= chid == self.scrub_watch_chid;
+            self.watchdog_rc |= chid == self.watchdog_chid;
+        }
+    }
+
     fn new_into(g: &mut Self, pci: *mut c_void) {
         g.pci = pci;
         g.regs = Regs(pci);
@@ -3026,8 +3047,8 @@ impl Ga10xGsp {
                     self.xid.fast_path_rc();
                     // the watched CE scrubber channel still learns of its fault (the scrubber's handoff, not stock's);
                     // a VF's ChIDs are its own (`gfid` != 0), never the scrubber's
-                    if rc.gfid == 0 && rc.chid != 0 && rc.chid == self.scrub_watch_chid {
-                        self.scrub_rc = true;
+                    if rc.gfid == 0 {
+                        self.note_own_rc(rc.chid);
                     }
                     return Ok(());
                 }
@@ -3043,8 +3064,8 @@ impl Ga10xGsp {
                     self.xids_later();
                 }
                 // the scrubber's channel is a PF channel: a VF record with the same ChID is another channel
-                if rc.gfid == 0 && report.chid != 0 && report.chid == self.scrub_watch_chid {
-                    self.scrub_rc = true;
+                if rc.gfid == 0 {
+                    self.note_own_rc(report.chid);
                 }
                 // the CPU-RM half of `_kgspRpcRCTriggered` needs the GPU's channels: queued for the event pass. Which
                 // handler applies follows the release's record (`rcChannelInfoType` from 615.71.09)

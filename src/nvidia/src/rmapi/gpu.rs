@@ -77,7 +77,7 @@ use crate::rmapi::providers::bif::{self, Atomics};
 use crate::rmapi::providers::class_db::{self, DisplayFuse, Stage};
 use crate::rmapi::providers::kernel_bus::{self, Chipset};
 use crate::rmapi::providers::kernel_ce::{self, CeMapping};
-use crate::rmapi::providers::kernel_rc::{self, Requests, Watchdog};
+use crate::rmapi::providers::kernel_rc::{self, Requests, Watchdog, CMD_RC_PAUSE_WATCHDOG};
 use crate::rmapi::providers::tmr;
 use crate::rmapi::rusd;
 use crate::rmapi::server::{Caller, ObjectRef, Objects, Scope};
@@ -3409,8 +3409,7 @@ pub struct GpuProps {
     pub preempt: crate::gpu::cilp_preempt::PreemptController,
     pub fan: crate::gpu::fan_cooler::FanCoolerState,
     pub pcie_bif: crate::gpu::pcie_bif::PcieBifState,
-    /// Per-GPU RC watchdog (`rc_watchdog`) and eDP panel power sequencer (`edp_power`).
-    pub rc_watchdog: crate::gpu::rc_watchdog::RcWatchdog,
+    /// eDP panel power sequencer (`edp_power`).
     pub edp_power: crate::gpu::edp_power::EdpPowerSequencer,
 }
 
@@ -3454,7 +3453,6 @@ impl GpuProps {
             pcie_bif: crate::gpu::pcie_bif::PcieBifState::new(
                 crate::gpu::pcie_bif::PcieSpeed::Gen3,
             ),
-            rc_watchdog: crate::gpu::rc_watchdog::RcWatchdog::new(),
             edp_power: crate::gpu::edp_power::EdpPowerSequencer::new(),
         }
     }
@@ -19029,8 +19027,8 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             CMD_PCIE_GPU_ATOMICS => bif::supported_gpu_atomics(&gpu.props.atomics, params),
             // `_nv058615rm` (`NV2080_CTRL_CMD_RC_GET_WATCHDOG_INFO`, 4 bytes; `subdeviceCtrlCmdRcGetWatchdogInfo_IMPL`,
             // 620.85.02 `kernel_watchdog_ctrl.c:30-75`): KernelRc +0x148 bit 0 (initialized) -> INITIALIZED (4), bit 1
-            // -> DISABLED (1), RUNNING (2) when initialized and not disabled. nvdriver runs no watchdog channel and
-            // never sets bit 0, so it reports neither INITIALIZED nor RUNNING (stock divergence SD-196).
+            // -> DISABLED (1), bit 3 -> PAUSED (8), RUNNING (2) when initialized and neither. nvdriver sets the
+            // watchdog up when a client first enables it, on GSP-RM GPUs only (stock divergence SD-196).
             CMD_RC_GET_WATCHDOG_INFO => {
                 let out =
                     crate::gpu::rc_recovery::rc_watchdog_status(gpu.props.watchdog.flags, true);
@@ -19706,11 +19704,13 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             CMD_RC_ENABLE_WATCHDOG
             | CMD_RC_DISABLE_WATCHDOG
             | CMD_RC_RELEASE_WATCHDOG_REQUESTS
-            | CMD_RC_SOFT_DISABLE_WATCHDOG => {
+            | CMD_RC_SOFT_DISABLE_WATCHDOG
+            | CMD_RC_PAUSE_WATCHDOG => {
                 let operation = match method_id {
                     CMD_RC_ENABLE_WATCHDOG => kernel_rc::OP_ENABLE,
                     CMD_RC_DISABLE_WATCHDOG => kernel_rc::OP_DISABLE,
                     CMD_RC_SOFT_DISABLE_WATCHDOG => kernel_rc::OP_SOFT_DISABLE,
+                    CMD_RC_PAUSE_WATCHDOG => kernel_rc::OP_PAUSE,
                     _ => kernel_rc::OP_RELEASE,
                 };
                 let mut requests = entry.watchdog;

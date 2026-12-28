@@ -17,15 +17,24 @@ pub const OP_DISABLE: u32 = 0xb;
 pub const OP_RELEASE: u32 = 0xc;
 pub const OP_CLIENT_DESTRUCTION: u32 = 0xd;
 pub const OP_SOFT_DISABLE: u32 = 0xe;
+/// `RMAPI_PAUSE_REQUEST`, from 615.71.09 on.
+pub const OP_PAUSE: u32 = 0xf;
+/// Watchdog flags bit 0: the channel is up.
+pub const FLAG_INITIALIZED: u32 = 1;
 /// Watchdog flags bit 1: disabled.
 pub const FLAG_DISABLED: u32 = 2;
+/// Watchdog flags bit 3: paused (from 615.71.09 on).
+pub const FLAG_PAUSED: u32 = 8;
 
-/// Host-side `KernelWatchdog` controls (`0x2080_2209..=0x2080_220c`, `0x2080_2210`):
+/// `NV2080_CTRL_CMD_RC_PAUSE_WATCHDOG`, without parameters, from 615.71.09 on.
+pub const CMD_RC_PAUSE_WATCHDOG: u32 = 0x2080_2216;
+
+/// Host-side `KernelWatchdog` controls (`0x2080_2209..=0x2080_220c`, `0x2080_2210`, `0x2080_2216`):
 /// handled 100% by CPU-RM `ControlNode`, never forwarded to GSP-RM or `gsp_bringup`.
 pub const fn is_host_watchdog_control(cmd: u32) -> bool {
     matches!(
         cmd,
-        0x2080_2209 | 0x2080_220a | 0x2080_220b | 0x2080_220c | 0x2080_2210
+        0x2080_2209 | 0x2080_220a | 0x2080_220b | 0x2080_220c | 0x2080_2210 | CMD_RC_PAUSE_WATCHDOG
     )
 }
 
@@ -37,32 +46,55 @@ pub const fn is_error_info_control(cmd: u32) -> bool {
     matches!(cmd, 0x2080_2205 | 0x2080_2213)
 }
 
-/// KernelRc +0x220, +0x224, +0x228 and +0x148.
+/// KernelRc +0x220, +0x224, +0x228 and +0x148, and 615.71.09's count of pause requests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Watchdog {
     pub enable_requests: i32,
     pub disable_requests: i32,
     pub soft_disable_requests: i32,
+    pub pause_requests: i32,
     pub flags: u32,
 }
 
 impl Watchdog {
+    /// Disabled: `RmInitAdapter` calls `krcWatchdogDisable` right after it has set the watchdog up.
     pub const fn new() -> Self {
         Self {
             enable_requests: 0,
             disable_requests: 0,
             soft_disable_requests: 0,
-            flags: 0,
+            pause_requests: 0,
+            flags: FLAG_DISABLED,
+        }
+    }
+
+    /// Whether a client has enabled the watchdog, paused or not.
+    pub const fn enabled(&self) -> bool {
+        self.flags & FLAG_DISABLED == 0
+    }
+
+    /// Whether the watchdog is to check the GPU (`krcWatchdog_IMPL`).
+    pub const fn checks(&self) -> bool {
+        self.flags & (FLAG_DISABLED | FLAG_PAUSED) == 0
+    }
+
+    /// Notes whether the channel is up.
+    pub const fn set_initialized(&mut self, up: bool) {
+        if up {
+            self.flags |= FLAG_INITIALIZED;
+        } else {
+            self.flags &= !FLAG_INITIALIZED;
         }
     }
 }
 
-/// The requests one subdevice holds: enable, disable, soft disable.
+/// The requests one subdevice holds: enable, disable, soft disable, pause.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Requests {
     pub enable: bool,
     pub disable: bool,
     pub soft_disable: bool,
+    pub pause: bool,
 }
 
 fn step(count: &mut i32, previous: bool, current: bool) {
@@ -73,20 +105,28 @@ fn step(count: &mut i32, previous: bool, current: bool) {
     }
 }
 
-/// `_nv042163rm`.
+/// `_nv042163rm`, with the pause of 615.71.09 (`krcWatchdogChangeState_IMPL`): it takes the client's other requests
+/// back and lasts through a later one until the client releases its requests or goes.
 pub fn change_state(watchdog: &mut Watchdog, holder: &mut Requests, operation: u32) -> NvStatus {
     let current = match operation {
         OP_ENABLE => Requests {
             enable: true,
+            pause: holder.pause,
             ..Requests::default()
         },
         OP_DISABLE => Requests {
             disable: true,
+            pause: holder.pause,
             ..Requests::default()
         },
         OP_RELEASE | OP_CLIENT_DESTRUCTION => Requests::default(),
         OP_SOFT_DISABLE => Requests {
             soft_disable: true,
+            pause: holder.pause,
+            ..Requests::default()
+        },
+        OP_PAUSE => Requests {
+            pause: true,
             ..Requests::default()
         },
         _ => return status::INVALID_ARGUMENT,
@@ -108,7 +148,13 @@ pub fn change_state(watchdog: &mut Watchdog, holder: &mut Requests, operation: u
         holder.soft_disable,
         current.soft_disable,
     );
+    step(&mut watchdog.pause_requests, holder.pause, current.pause);
     *holder = current;
+    if watchdog.pause_requests == 1 && before.pause_requests == 0 {
+        watchdog.flags |= FLAG_PAUSED;
+    } else if watchdog.pause_requests == 0 && before.pause_requests > 0 {
+        watchdog.flags &= !FLAG_PAUSED;
+    }
     if watchdog.enable_requests == 1
         && before.enable_requests == 0
         && watchdog.disable_requests == 0
@@ -163,8 +209,41 @@ mod tests {
             status::STATE_IN_USE
         );
         assert_eq!(
-            change_state(&mut watchdog, &mut second, 0xf),
+            change_state(&mut watchdog, &mut second, 0x10),
             status::INVALID_ARGUMENT
         );
+    }
+
+    #[test]
+    fn a_pause_covers_the_other_requests_until_its_client_lets_go() {
+        let mut watchdog = Watchdog::new();
+        let (mut desktop, mut debugger) = (Requests::default(), Requests::default());
+        assert!(!watchdog.enabled());
+        for (holder, operation) in [(&mut desktop, OP_ENABLE), (&mut debugger, OP_PAUSE)] {
+            assert_eq!(change_state(&mut watchdog, holder, operation), status::OK);
+        }
+        assert!(watchdog.enabled() && !watchdog.checks());
+        // a request beside the pause leaves it, and is counted
+        assert_eq!(
+            change_state(&mut watchdog, &mut debugger, OP_SOFT_DISABLE),
+            status::OK
+        );
+        assert_eq!(
+            (watchdog.pause_requests, watchdog.soft_disable_requests),
+            (1, 1)
+        );
+        assert!(!watchdog.checks());
+        assert_eq!(
+            change_state(&mut watchdog, &mut debugger, OP_CLIENT_DESTRUCTION),
+            status::OK
+        );
+        assert!(watchdog.checks());
+        // a pause takes the client's own enable request back; the watchdog stays enabled, as after a release
+        assert_eq!(
+            change_state(&mut watchdog, &mut desktop, OP_PAUSE),
+            status::OK
+        );
+        assert_eq!((watchdog.enable_requests, watchdog.pause_requests), (0, 1));
+        assert!(watchdog.enabled() && !watchdog.checks());
     }
 }

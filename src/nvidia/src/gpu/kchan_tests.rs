@@ -238,6 +238,7 @@ fn specs_fit_and_have_disjoint_kernel_handles() {
     assert!(kernel_client::contains(SCRUB_SPEC.handles.client));
     assert!(kernel_client::contains(UVM_SPEC.handles.client));
     assert!(kernel_client::contains(kernel_client::GOLDEN));
+    assert!(kernel_client::contains(kernel_client::WATCHDOG));
     assert!(!kernel_client::contains(0xc1d0_0001));
     assert_ne!(SCRUB_SPEC.handles.client, UVM_SPEC.handles.client);
     assert_ne!(SCRUB_SPEC.handles.client, kernel_client::GOLDEN);

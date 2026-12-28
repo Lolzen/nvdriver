@@ -327,6 +327,7 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
     if !g.sleep_ready {
         return Err(ga10x_gsp::EBUSY); // it did not get quiet before the freeze, or a program came later
     }
+    g.stop_watchdog();
     let reserved = take_reserved(g.gpu_id).filter(|s| s.area.bytes == area_bytes);
     let Saved { client, mut used, mut area, mut request, .. } = reserved.ok_or(ENOMEM)?;
     // this allocates nothing: the programs are frozen, and a failure here would end them
