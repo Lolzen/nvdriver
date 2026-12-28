@@ -1096,36 +1096,42 @@ Existing entries keep their original numbers.
     same for the owner GPU (`make_pte_4k_kind` carries the comptagline of its kind word).
   - refused with NOT_SUPPORTED where stock would map the surface with its kind but nvdriver can only give a PITCH view:
     CPU/BAR1 `RM_MAP_MEMORY` (`memory::raw_compr_no_cpu_view`), dma-buf export, and a peer GPU's UVM map. RM peer maps
-    were already refused. System sleep is refused (EBUSY) while such surfaces live (`sleep_copy::sleep`). Eviction
-    already skips compressible kinds.
+    were already refused. Eviction already skips compressible kinds.
+  - a system sleep that saves the GPU (`sleep_save_vram`, AD10x with 615.71.09 and later) keeps the surfaces as stock
+    does with `bPreserveComptagBackingStoreOnSuspend` (`osinit.c:960-971`): GSP-RM hears of it at its boot
+    (`preserve_video_mem_allocs`, `NVGMC_SI_FEATURE_FLAGS_PRESERVE_VIDEO_MEM_ALLOCS`), its save area grows by
+    `cbcRegionSize` (`raw_compr::compbit_store_query`), and the restore turns raw mode off before the first write to
+    video memory and on after the last (`Ga10xGpu::sleep_raw_mode`). Without the opt-in the flag stays off, where stock
+    sets it wherever it keeps video memory. A sleep that would tear the GPU down is still refused (EBUSY) while such
+    surfaces live.
   Observed [O] on an RTX 3090 (580 GSP-RM): the probe reads raw mode, compbit backing, 64 KiB pages. CUDA
   `CU_MEM_ALLOCATION_COMP_GENERIC` handles come back compressed as on stock (`cuMemGetAllocationPropertiesFromHandle`
   GENERIC, `EnabledNoPlc` UVM maps taking kind 0x09); 18 GiB written compressed reads back what was written, and the
   next process's allocation of the same frames, compressed or not, reads zero (eight rounds of each pair); fill
   bandwidth on compressible memory matches stock's.
 - **Why:** the default path has no proof that a compressible surface is clean; the opt-in follows stock's raw-mode
-  rules where nvdriver can and refuses where its mechanism differs (static PITCH BAR1 window, physical sleep copy
-  without the raw-mode toggle `NV2080_CTRL_CMD_INTERNAL_MEMSYS_PROGRAM_RAW_COMPRESSION_MODE`, CPU zero fallbacks).
+  rules where nvdriver can and refuses where its mechanism differs (static PITCH BAR1 window, CPU zero fallbacks).
 - **Stock's likely reason:** guess: memory bandwidth, and ZBC fast clears, which need a compressible surface.
 - **Suspect it when:** a graphics, video or CUDA workload passes on stock and fails or runs slower here, and the
   capture shows compressible allocations answered with format 0x06 instead of 0x08 (for example #2518, Vulkan encode
   QP feedback; not confirmed as the cause). With `ga10x_raw_compr=1`: a CPU map, dma-buf export or peer map of such
-  memory failing with NOT_SUPPORTED, a suspend failing with EBUSY, or the format going back to 0x06 after a
+  memory failing with NOT_SUPPORTED, a suspend without `sleep_save_vram` failing with EBUSY, broken images after a
+  resume, or the format going back to 0x06 after a
   `CE scrubber` timeout message (the CPU-zero mark).
 - **Not done (opt-in):** the BAR1/CPU view with the compressible kind (needs a per-mapping BAR1 PTE of that kind and
-  comptagline), the sleep save/restore of the compression backing store and the raw-mode toggle, the ZBC reference on
-  the client's own device with its failure returned, copies of compressible memory, compressible kinds of the
-  `gsp_bringup` route, the GV100 bridge's external PTEs (`external_ptes.rs`, refused), `nvidia_p2p_get_pages`
-  (BAR1 offsets, kind not known), and kernel reads of client memory (USERD, notifiers) placed in a compressible
-  allocation (a USERD orphan dropped after its channel, `drop_video_orphan`, also leaves the surface count and with it
-  the sleep refusal up).
+  comptagline), the ZBC reference on the client's own device with its failure returned, copies of compressible memory,
+  compressible kinds of the `gsp_bringup` route, the GV100 bridge's external PTEs (`external_ptes.rs`, refused),
+  `nvidia_p2p_get_pages` (BAR1 offsets, kind not known), and kernel reads of client memory (USERD, notifiers) placed in
+  a compressible allocation (a USERD orphan dropped after its channel, `drop_video_orphan`, also leaves the surface
+  count and with it the sleep refusal up).
 - **Code:** `src/nvidia/src/gpu/raw_compr.rs`, `src/nvidia/src/rmapi/gpu.rs` (`Bound::video_memory`,
   `clean_grant_compr`, `downgrade_compressible`, `GpuFacts::raw_compr`), `src/nvidia/src/rmapi/channel.rs`
   (`Engine::raw_compr_grant_ok`, `Engine::raw_compr_surface`, `release_video_final`, `video_released`),
   `src/nvidia/src/rmapi/memory.rs` (`raw_compr_no_cpu_view`, `Table::unpin_object`), `src/nvidia/src/rmapi/node.rs` (`map_memory_580`), `src/nvidia/src/uvm/mmu_v2.rs`
   (`make_pte_4k_kind`), `src/nvidia/kernel/rmapi_engine.rs` (`scrub_video_memory_for_kind`), `src/nvidia/kernel/ga10x.rs`
   (`RawCompr`, `probe_raw_compr`, `raw_compr_surface`), `src/nvidia/kernel/ga10x_scrub.rs` (`cpu_zero`),
-  `src/nvidia/kernel/ga10x_scrub/sleep_copy.rs` (`sleep`), `src/nvidia/kernel/ga10x_mem.rs`
+  `src/nvidia/kernel/ga10x_scrub/sleep_copy.rs` (`sleep`, `restore`), `src/nvidia/kernel/ga10x_gsp/sleep.rs`
+  (`preserves_comptags`), `src/nvidia/kernel/ga10x_mem.rs`
   (`map4k_range_vram_ctl_tracked`), `src/nvidia/kernel/gsp_route.rs` (`map_dma_ga10x`, `raw_compr_ptes`),
   `src/nvidia/kernel/uvm_node.rs` (`map_external`), `src/nvidia/kernel/rmapi_node.rs`
   (`nv_rs_rmapi_resolve_dmabuf_object`), `kernel-open/nvidia/ga10x_adapter.c` (`ga10x_raw_compr`).

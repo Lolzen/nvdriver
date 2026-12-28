@@ -404,7 +404,9 @@ static fixture_irq_regs_fn irq_regs;
 void fixture_irq_regs(fixture_irq_regs_fn model) { irq_regs = model; }
 bool nv_rs_ga10x_events_enabled(void) { return irq_regs != NULL; }
 bool nv_rs_uvm_kchan_enabled(void) { return false; }
-bool nv_rs_ga10x_raw_compr_enabled(void) { return false; }
+static _Thread_local bool raw_compr_enabled; /* of the test that sets it */
+bool nv_rs_ga10x_raw_compr_enabled(void) { return raw_compr_enabled; }
+void nv_rs_test_raw_compr_set(bool on) { raw_compr_enabled = on; }
 static const char *ga10x_nvlink = "off";
 const char *nv_rs_ga10x_nvlink(void) { return ga10x_nvlink; }
 void fixture_set_ga10x_nvlink(const char *value);

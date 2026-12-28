@@ -5530,9 +5530,9 @@ impl KernelUvmBackend {
     }
 }
 
-/// The PTE kind word of an external mapping of `backing` at `base` in `tree`, as `map_external` writes it, or the status
-/// that refuses the mapping. [`Backend::external_layout_supported`] runs the same checks before a replacement removes the
-/// mapping already there.
+/// The PTE kind word of an external mapping of `backing` at `base` in `tree`, as `map_external` writes it, or the
+/// status that refuses the mapping. [`Backend::external_layout_supported`] runs the same checks before a replacement
+/// removes the mapping already there.
 ///
 /// It is the kind of [`SysmemPageTree::external_leaf_kind`], turned into the PLC-disabled compressible kind for
 /// `EnabledNoPlc` (`nvGpuOpsGetPteKind`, on a peer's mapping too; CUDA asks for it on compressible memory). For memory
@@ -11389,9 +11389,10 @@ fn retire_page_trees(
 mod tests {
     use super::*;
 
-    /// `external_kind`, which the replacement preflight (`external_layout_supported`) and `map_external` share: on a GPU
-    /// without raw-mode compression, `EnabledNoPlc` turns a compressible kind into 0x09 and refuses an uncompressed one,
-    /// also for a peer. With raw mode on the owner, its own mappings carry comptagline 1 and a peer is refused.
+    /// `external_kind`, which the replacement preflight (`external_layout_supported`) and `map_external` share: on a
+    /// GPU without raw-mode compression, `EnabledNoPlc` turns a compressible kind into 0x09 and refuses an
+    /// uncompressed one, also for a peer. With raw mode on the owner, its own mappings carry comptagline 1 and a peer
+    /// is refused.
     #[cfg(not(nv_rs_edu_guest))]
     #[test]
     fn external_kind_is_checked_before_a_replacement_and_refuses_a_raw_compressed_peer() {

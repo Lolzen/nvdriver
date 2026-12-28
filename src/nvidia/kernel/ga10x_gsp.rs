@@ -6745,7 +6745,8 @@ impl Ga10xGsp {
             };
             b.get()[0x380] != 0
         };
-        let s = Self::build_system_info_gmc(&info, &self.boot_id, self.fw_family, primary);
+        let mut s = Self::build_system_info_gmc(&info, &self.boot_id, self.fw_family, primary);
+        s.preserve_video_mem_allocs = self.preserves_comptags();
         // SAFETY: `self.pci` is a live `struct nv_rs_pci` owned for the duration of GSP boot;
         // only send firmware relaxed-ordering keys when this specific device was authorized.
         let ro_active = unsafe { nv_rs_pci_relaxed_ordering_active(self.pci) };

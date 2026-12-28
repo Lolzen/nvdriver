@@ -285,12 +285,16 @@ int main(void) {
     TORN_DOWN((sleep_save_vram = 1, supplied = 0));
     TORN_DOWN((sleep_save_vram = 2, supplied = 0));
     exported = false;
-    /* neither the save nor the teardown keeps raw-mode compressed surfaces; a GPU that stays on does */
+    /* the teardown does not keep raw-mode compressed surfaces; the save and a GPU that stays on do */
     compressed = true;
     for (int save = 0; save < 2; ++save) {
-        reset(); sleep_save_vram = save; supplied = 0;
+        reset(); sleep_save_vram = save; supplied = 0; exported = save;
         assert(nv_rs_pmops_suspend(&pdev.dev) == -EBUSY && !asleep && teardowns == 0 && !gate_closed);
     }
+    exported = false;
+    reset(); sleep_save_vram = 1; supplied = 0;
+    assert(nv_rs_pmops_suspend(&pdev.dev) == 0 && asleep && teardowns == 0);
+    assert(nv_rs_pmops_resume(&pdev.dev) == 0 && !asleep && teardowns == 0 && !gate_closed);
     STAYS_ON((void)0);
     compressed = false;
     /* a GPU whose GSP-RM cannot save itself is not prepared either */

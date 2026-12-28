@@ -2843,10 +2843,11 @@ pub fn rpc_large_dropped(records: usize, k: usize, pushed: bool) -> core::ops::R
 }
 
 /// Most records a large RPC may use: half of the stale ring. A two-element kernel scratch splits into 3 records of
-/// max_rpc_payload; the page list of the memory for a system sleep takes 4.
-pub const RPC_LARGE_MAX_RECORDS: usize = 4;
+/// max_rpc_payload; the page list of the memory for a system sleep takes one for each 32 MiB, and that memory grows by
+/// the compression backing store with `ga10x_raw_compr`. Stock's `_issueRpcLarge` has no limit.
+pub const RPC_LARGE_MAX_RECORDS: usize = 8;
 /// Slots of the transport's stale ring: (function, sequence) of replies that are dropped when they come.
-pub const RPC_STALE_SLOTS: usize = 8;
+pub const RPC_STALE_SLOTS: usize = 16;
 
 /// What the receive of a large RPC does after reply record k of n payload bytes lands at got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8756,7 +8757,6 @@ mod tests {
     fn ga10x_large_rpc_stale_ring_holds_the_marks() {
         let abi = GspAbiVersion::R580;
         assert_eq!(rpc_records(2 * MAX_ELEMENT_BYTES, abi), 3);
-        assert_eq!(RPC_LARGE_MAX_RECORDS, 4);
         const { assert!(2 * RPC_LARGE_MAX_RECORDS <= RPC_STALE_SLOTS) };
     }
 
