@@ -4,7 +4,7 @@ subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 28.12.2026"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf 78c5962a, Basis ist master bb9688ab, alle drei Gates sind grün. Der alte Stand vor dem Neubau vom 28.12. heißt
+auf d95b25a7, Basis ist master 6c04c9fe, alle drei Gates sind grün. Der alte Stand vor dem Neubau vom 28.12. heißt
 `staging-4b7278a5`. Auf Hardware lief vom neuen erst Compute 615-2 (mit 89160e02). Der Hauptplan ist
 `nvdriver-plan-stage2.md`.
 
