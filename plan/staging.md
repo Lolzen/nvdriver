@@ -20,6 +20,7 @@ gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief davon erst C
 | #3536 | `pr/nvkms-client-615` | 3a672204 |
 | #3709 | `pr/uvm-hmm-migrate-invalidate` | a42d3570 |
 | #3741 | `pr/uvm-lost-service` | 9b8b6f3b |
+| #3817 (Compute-Reste 615-2) | `pr/compute-615-memory` | 64172470 |
 
 </div>
 <div class="spalte">
@@ -32,7 +33,6 @@ gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief davon erst C
 | RC-Fix für abgebrochene Faults | `pr/uvm-service-lost-2` | d9487ecf |
 | S3 mit HMM | direkt auf `staging` | a476b285, c5bc3d6a |
 | HMM-Migration in Blöcken | direkt auf `staging` | c39438dc, 3a3cc05f |
-| Compute-Reste 615-2 | `review/compute-615-rest` | aa2a4e34 |
 
 </div>
 </div>
@@ -46,8 +46,8 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
 | S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
-| Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf der 4090 bestanden (28.12., `nv615`), es fehlt der PR |
-| Belegtes BAR1 bei ReBAR (SD-161), im selben Branch | auf der 4090 bestanden (28.12.): 387 MiB bei 388 MiB belegtem Speicher |
+| Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf der 4090 bestanden (28.12., `nv615`), PR #3817 offen |
+| Belegtes BAR1 bei ReBAR (SD-161), auch in #3817 | auf der 4090 bestanden (28.12.): 387 MiB bei 388 MiB belegtem Speicher |
 | Bei Compute 615-2 nicht dabei: `0x3d0f`, `0xc640`, `0x402c`, `gpuFlags` | offen, Tabelle im Hauptplan, Abschnitt 6 |
 | Dokumentierte und undokumentierte Abweichungen von Stock prüfen | offen, unabhängig von den PRs (Hauptplan, Abschnitt 6) |
 | Stage-2-Desktop (E10) | braucht die Karte |
