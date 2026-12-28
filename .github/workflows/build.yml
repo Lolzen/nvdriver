@@ -33,41 +33,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  evidence:
-    name: ${{ matrix.pr }} kernel unit tests
+  sandbox:
+    name: ${{ matrix.pr }} desktop script tests with bubblewrap
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {pr: 'fu', sha: 55f919fd6008ab906a483719281f30398e4fb6ea}
+          - {pr: 'st2', sha: 622ccabe10a931ba35d3d5dad7a645fdfffb0343}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ matrix.sha }}
           persist-credentials: false
-      - name: Install tools and a kernel image with its headers
+      - name: Install bubblewrap and allow user namespaces
         run: |
           set -euo pipefail
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list*
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils bc bison flex libelf-dev dwarves \
-            zstd kmod cpio busybox-static qemu-system-x86 seabios linux-headers-generic linux-image-generic
-          hdr=$(ls -d /usr/src/linux-headers-*-generic | sort -V | tail -1)
-          kv=${hdr##*/linux-headers-}
-          sudo chmod a+r "/boot/vmlinuz-$kv"
-          sudo chmod a+rw /dev/kvm
-          echo "KERNEL_OUTPUT=$hdr" >> "$GITHUB_ENV"
-          echo "KERNEL_UNAME=$kv" >> "$GITHUB_ENV"
-          qemu-system-x86_64 --version | head -1
-          echo "kernel $kv"
-      - name: Install the pinned Rust toolchain
+          sudo apt-get install -y --no-install-recommends bubblewrap binutils kmod
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          python3 -m pip install --disable-pip-version-check --break-system-packages -r requirements-ci.txt
+          ls -ld /usr/lib/firmware || sudo mkdir /usr/lib/firmware
+          bwrap --unshare-all --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+            --symlink usr/lib64 /lib64 /usr/bin/true
+      - name: Desktop script tests
         run: |
-          set -euo pipefail
-          pin=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
-          rustup toolchain install "$pin" --profile minimal --component rustfmt --component clippy \
-            --target x86_64-unknown-none
-          git rev-parse HEAD
-      - name: kernel unit tests
-        run: sh tools/test_kernel_unit.sh
+          cd tests/offline
+          python3 -m unittest -v $(grep -lE 'sandbox_works|bubblewrap|desktop_release|install_desktop_boot|reload_stage1' test_*.py | sed 's/\.py$//')
