@@ -18,7 +18,6 @@ auf 78c5962a, Basis ist master bb9688ab, alle drei Gates sind grün. Der alte St
 | #2975 | `pr/uvm-r620-mode3-lock` | d7f07834 |
 | #3709 | `pr/uvm-hmm-migrate-invalidate` | a42d3570 |
 | #3741 | `pr/uvm-lost-service` | 9b8b6f3b |
-| #3817 (Compute-Reste 615-2) | `pr/compute-615-memory` | 593f1760 |
 
 </div>
 <div class="spalte">
@@ -44,12 +43,12 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
 | S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
-| Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf der 4090 bestanden (28.12., `nv615`), PR #3817 offen |
+| Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf der 4090 bestanden (28.12., `nv615`), gemergt (#3817) |
 | Belegtes BAR1 bei ReBAR (SD-161), auch in #3817 | auf der 4090 bestanden (28.12.): 387 MiB bei 388 MiB belegtem Speicher |
 | Bei Compute 615-2 nicht dabei: `0x3d0f`, `0xc640`, `0x402c`, `gpuFlags` | offen, Tabelle im Hauptplan, Abschnitt 6 |
 | Follow-up zu #2975: abgelehnte Faults altern je Durchgang statt nach Zeit | offen (Review 6525010827) |
 | Follow-up zu #2975: die zweite Prüfung vor dem Ablehnen kann auf Datenträger warten und hält den Worker aller GPUs auf | offen (Review 6525185451) |
-| Follow-up zu #2975: `test_uvm_hmm_end_invalidate.py` soll das echte `nv_rs_uvm_hmm_cleared` prüfen | offen (Review 6525185451) |
+| Follow-up zu #2975: `test_uvm_hmm_end_invalidate.py` soll das echte `nv_rs_uvm_hmm_cleared` prüfen, die mm-Referenzen zählen und die Intervall-Sequenz prüfen | offen (Reviews 6525185451, 6525487831) |
 | Dokumentierte und undokumentierte Abweichungen von Stock prüfen | offen, unabhängig von den PRs (Hauptplan, Abschnitt 6) |
 | Stage-2-Desktop (E10) | braucht die Karte |
 

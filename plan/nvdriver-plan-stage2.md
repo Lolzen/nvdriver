@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master bb9688ab"
+subtitle: "Stand 28.12.2026, master d9b86eb6"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -24,7 +24,7 @@ timeline
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 28.12.** Vier PRs sind offen (Abschnitt 1), S3 für AD10x ist in master (#3712). Stage 1 und S3 sind auf der
+> **Stand 28.12.** Drei PRs sind offen (Abschnitt 1), S3 für AD10x ist in master (#3712). Stage 1 und S3 sind auf der
 > RTX 4090 mit dem alten Stand von `staging` bestanden, vom neuen erst Compute 615-2 (eigene Datei: `staging.md`). Es
 > fehlen derselbe Lauf mit einem reinen master-Build (**M4**) und Stage 2 mit Desktop (**E10**).
 
@@ -51,7 +51,6 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | JoshyDo |
 | #3709 | Race zwischen Migration und CPU-Invalidation | Merge |
 | #3741 | verlorener Fault-Service (#2978 LL2, SD-92), #2994 | Merge |
-| #3817 | Compute-Reste 615-2, belegtes BAR1 bei ReBAR (SD-161, SD-177) | Review |
 
 </div>
 <div class="spalte">
@@ -79,7 +78,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 |---|---|
 | Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017, #3150 |
 | HMM | #2243, #2364, #2517, #2537, #2704, #2978, #3047 |
-| 615, S3, Doku | #3538, #3594, #3574, #3712 |
+| 615, Compute-Reste, S3, Doku | #3538, #3594, #3817, #3574, #3712 |
 | RC-Notifier, PRIME-Export, nvkms 615/621 | #3151, #3537, #3536 |
 
 **Zurückgestellt:** der Rest von #2140 (natives V100-Retain ohne VA-Space-Prüfung), ohne Hardware nicht belegbar.
@@ -125,9 +124,9 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 ### Compute 615-2
 
 - **Heap wie Stock:** 24 739 904 KiB auf beiden Seiten, kein Abstand mehr.
-- **PR #3817** (`pr/compute-615-memory`), auch auf `staging`: `FB_STATS_GET` (`0x2080132f`), Ende des nutzbaren
+- **In master (#3817):** `FB_STATS_GET` (`0x2080132f`), Ende des nutzbaren
   Speichers in `0x20801320` wie Stock, `0x90e70113` antwortet 0x56.
-- **Auf der 4090 bestanden** (28.12., `nv615`): alle vier Werte wie Stock. **Offen:** Review und Merge. Kleinere Unterschiede zu
+- **Auf der 4090 bestanden** (28.12., `nv615`): alle vier Werte wie Stock. Kleinere Unterschiede zu
   Stock: Abschnitt 6.
 
 </div>
