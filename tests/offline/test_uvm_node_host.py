@@ -197,6 +197,39 @@ MOCK_HEADERS: dict[str, str] = {
             for (unsigned int i = start; i < start + nbits; i++)
                 clear_bit(i, map);
         }
+        static inline void bitmap_copy(unsigned long *dst, const unsigned long *src, unsigned int nbits) {
+            memcpy(dst, src, BITS_TO_LONGS(nbits) * sizeof(unsigned long));
+        }
+        static inline void bitmap_or(unsigned long *dst, const unsigned long *a, const unsigned long *b,
+                                     unsigned int nbits) {
+            for (unsigned int i = 0; i < BITS_TO_LONGS(nbits); i++)
+                dst[i] = a[i] | b[i];
+        }
+        static inline unsigned long find_next_bit(const unsigned long *map, unsigned long size,
+                                                  unsigned long from) {
+            while (from < size && !test_bit(from, map))
+                from++;
+            return from < size ? from : size;
+        }
+        static inline unsigned long find_first_bit(const unsigned long *map, unsigned long size) {
+            return find_next_bit(map, size, 0);
+        }
+        static inline unsigned long find_last_bit(const unsigned long *map, unsigned long size) {
+            for (unsigned long i = size; i > 0; i--) {
+                if (test_bit(i - 1, map))
+                    return i - 1;
+            }
+            return size;
+        }
+        #define for_each_set_bit(bit, map, size) \
+            for ((bit) = find_first_bit(map, size); (bit) < (size); \
+                 (bit) = find_next_bit(map, size, (bit) + 1))
+        static inline unsigned int bitmap_weight(const unsigned long *map, unsigned int nbits) {
+            unsigned int weight = 0;
+            for (unsigned int i = 0; i < nbits; i++)
+                weight += test_bit(i, map);
+            return weight;
+        }
 
         /* ---- Lists ---- */
         struct list_head {
@@ -2111,6 +2144,7 @@ MOCK_SUPPORT_C = textwrap.dedent(
     void nv_rs_hmm_unlock(void) { assert(M.hmm_locked == 1); M.hmm_locked = 0; }
     bool nv_rs_hmm_pfn_writable(u64 hmm_pfn) { return (hmm_pfn & 1ULL) != 0; }
     bool nv_rs_hmm_pfn_present(u64 hmm_pfn) { return hmm_pfn != 0; }
+    bool nv_rs_hmm_pfn_linked(u64 hmm_pfn, const void *block) { (void)hmm_pfn; (void)block; return false; }
     int nv_rs_hmm_range_snapshot(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, u64 *pfns,
                                  unsigned long *seq)
     {
@@ -2341,6 +2375,29 @@ MOCK_SUPPORT_C = textwrap.dedent(
         (void)file; (void)gpu_id; (void)va_space; (void)tree_gen;
         return false;
     }
+    void nv_rs_uvm_hmm_service_pages(const void *table, bool to_cpu, u32 gpu_id, u64 address, u64 start, u64 last,
+                                     bool resident_anywhere, const unsigned long *resident,
+                                     const unsigned long *faulted, unsigned long *out)
+    {
+        (void)table; (void)to_cpu; (void)gpu_id; (void)address; (void)start; (void)last;
+        (void)resident_anywhere; (void)resident; (void)faulted; (void)out;
+    }
+    void nv_rs_uvm_hmm_region_prepare(void *file, u32 gpu_id, u64 va_space, u64 window, unsigned long *pages)
+    {
+        (void)file; (void)gpu_id; (void)va_space; (void)window; (void)pages;
+    }
+    void nv_rs_uvm_hmm_region_mapped(void *file, u32 gpu_id, u64 va_space, u64 window, const unsigned long *pages,
+                                     const unsigned long *faulted, const unsigned long *written, const u64 *vid,
+                                     bool writable, struct nv_rs_hmm_pte_slot *slots, unsigned long *mapped)
+    {
+        (void)file; (void)gpu_id; (void)va_space; (void)window; (void)pages; (void)faulted; (void)written;
+        (void)vid; (void)writable; (void)slots; (void)mapped;
+    }
+    int nv_rs_uvm_hmm_copy_pages(u32 gpu_id, u32 count, const u64 *sys, const u64 *vid, bool to_video)
+    {
+        (void)gpu_id; (void)count; (void)sys; (void)vid; (void)to_video;
+        return -EIO;
+    }
 
     /* HMM H4 devmem/migration stubs */
     int nv_rs_hmm_devmem_get(u32 gpu_id, u64 size, struct nv_rs_hmm_devmem **out)
@@ -2372,28 +2429,35 @@ MOCK_SUPPORT_C = textwrap.dedent(
         return false;
     }
     bool nv_rs_hmm_must_use_sysmem(struct mm_struct *mm, u64 addr) { (void)mm; (void)addr; return true; }
-    struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(void) { return NULL; }
+    struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(u32 pages) { (void)pages; return NULL; }
     void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { (void)m; }
-    int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem,
-                                struct mm_struct *mm, u64 addr, const void *block)
+    int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, struct mm_struct *mm, u64 addr, u32 pages)
     {
-        (void)m; (void)devmem; (void)mm; (void)addr; (void)block;
+        (void)m; (void)mm; (void)addr; (void)pages;
+        return -EIO;
+    }
+    int nv_rs_hmm_migrate_kind(const struct nv_rs_hmm_migration *m, u32 i, const struct nv_rs_hmm_devmem *devmem,
+                               const void *block)
+    {
+        (void)m; (void)i; (void)devmem; (void)block;
         return NV_RS_HMM_MIGRATE_NONE;
     }
-    u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, void **dev_out)
+    bool nv_rs_hmm_migrate_moved(const struct nv_rs_hmm_migration *m, u32 i) { (void)m; (void)i; return false; }
+    u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 i, u32 gpu_id, void **dev_out)
     {
-        (void)m; (void)gpu_id; (void)dev_out;
+        (void)m; (void)i; (void)gpu_id; (void)dev_out;
         return 0;
     }
-    void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset)
+    void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, u32 i, struct nv_rs_hmm_devmem *devmem, u64 offset)
     {
-        (void)m; (void)devmem; (void)offset;
+        (void)m; (void)i; (void)devmem; (void)offset;
     }
-    bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m) { (void)m; return false; }
+    void nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m) { (void)m; }
     void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m) { (void)m; }
-    u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem)
+    u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, u32 i,
+                                      const struct nv_rs_hmm_devmem *devmem)
     {
-        (void)m; (void)devmem;
+        (void)m; (void)i; (void)devmem;
         return 0;
     }
     u64 nv_rs_hmm_devmem_hmm_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset)
@@ -2406,12 +2470,17 @@ MOCK_SUPPORT_C = textwrap.dedent(
         (void)devmem; (void)offset; (void)block;
     }
     void nv_rs_hmm_pfn_unlink(u64 hmm_pfn, void *block) { (void)hmm_pfn; (void)block; }
-    void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m) { (void)m; }
-    void nv_rs_hmm_migrate_keep(struct nv_rs_hmm_migration *m, u32 gpu_id, void *dev, u64 dma)
+    void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m, u32 i) { (void)m; (void)i; }
+    void nv_rs_hmm_migrate_keep(struct nv_rs_hmm_migration *m, u32 gpu_id) { (void)m; (void)gpu_id; }
+    void nv_rs_hmm_migrate_keep_page(struct nv_rs_hmm_migration *m, u32 i, void *dev, u64 dma)
     {
-        (void)m; (void)gpu_id; (void)dev; (void)dma;
+        (void)m; (void)i; (void)dev; (void)dma;
     }
-    bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m) { (void)m; return false; }
+    bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m, u32 pages)
+    {
+        (void)m; (void)pages;
+        return false;
+    }
     void nv_rs_hmm_kept_release(u32 gpu_id) { (void)gpu_id; M.hmm_kept_release_calls++; }
     u32 nv_rs_hmm_devmem_evict(struct nv_rs_hmm_devmem *devmem,
                                bool (*evictable)(void *block, u64 hmm_pfn, void *ctx),
