@@ -26,7 +26,11 @@ way the stock entry only helps while the stock modules may load: an earlier `./i
 Before relying on the stock entry, follow the
 [trial-mode recovery steps](INSTALL.md#trial-mode-autoload0-the-default). They cover rerunning the installer with
 your signing options, manual cleanup if it cannot run, Volta overrides and rebuilding the initramfs.
-`tools/reload_stage1.sh` reloads Stage 1 on a running system from an SSH session.
+`tools/reload_stage1.sh` reloads Stage 1 on a running system from an SSH session. The GRUB entries get its modules only
+once the kernel has loaded all of them: after a load that failed or crashed the machine they still load the previous
+ones. Both scripts work on the GPU `NV_RS_PCI_TARGET` names. Without it the reload takes the one `nvidia_rs` drives
+(it refuses when there are several), then, as the install does, the one the installed boot hook binds, and
+`0000:01:00.0` only without a hook.
 
 ## Bridges for the stock modules
 

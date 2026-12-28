@@ -705,6 +705,36 @@ nv_rs_hook_target() {
     sed -n 's/^PCI_BDF=\(.*\)$/\1/p' "${NV_RS_BOOT_HOOK}" | head -n 1
 }
 
+# Prints the GPU a script without NV_RS_PCI_TARGET works on: the installed boot hook's, or 0000:01:00.0 without one.
+nv_rs_saved_target() {
+    local target
+    target="$(nv_rs_hook_target)"
+    printf '%s\n' "${target:-0000:01:00.0}"
+}
+
+# Prints the GPU reload_stage1.sh loads nvidia_rs for: NV_RS_PCI_TARGET, else the one the running nvidia_rs drives, else
+# nv_rs_saved_target. Fails when nvidia_rs drives several: the reload takes them all down and loads for one.
+# NV_RS_PCI_DRIVER overrides the driver's sysfs directory (the offline tests).
+nv_rs_reload_target() {
+    local link bound=()
+    if [ -n "${NV_RS_PCI_TARGET:-}" ]; then
+        printf '%s\n' "${NV_RS_PCI_TARGET}"
+        return 0
+    fi
+    for link in "${NV_RS_PCI_DRIVER:-/sys/bus/pci/drivers/nvidia_rs}"/????:??:??.?; do
+        [ ! -e "${link}" ] || bound+=("${link##*/}")
+    done
+    case "${#bound[@]}" in
+        0) nv_rs_saved_target ;;
+        1) printf '%s\n' "${bound[0]}" ;;
+        *)
+            echo "error: nvidia_rs drives ${bound[*]}, and this reload loads it for one GPU: name it with" \
+                "NV_RS_PCI_TARGET. Nothing was changed." >&2
+            return 1
+            ;;
+    esac
+}
+
 # 0 when HAVE_FORM/HAVE_RELEASE is not what FORM/RELEASE runs: another form, or for a driver profile's form another
 # release (every 580 release runs the 580 form).
 nv_rs_form_differs() { # nv_rs_form_differs HAVE_FORM HAVE_RELEASE FORM RELEASE

@@ -29,10 +29,10 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KVER="$(uname -r)"
 DEST_DIR="/lib/modules/${KVER}/updates/nvidia-rs"
-PCI_BDF="${NV_RS_PCI_TARGET:-0000:01:00.0}"
 # shellcheck source=tools/desktop_release.sh
 . "${REPO_ROOT}/tools/desktop_release.sh"
 nv_rs_desktop_lock || exit 1
+PCI_BDF="${NV_RS_PCI_TARGET:-$(nv_rs_saved_target)}"
 nv_rs_desktop_release "${KVER}"
 echo "Installed driver release: ${NV_RS_RELEASE} (Stage 1 form ${NV_RS_FORM})"
 INIT_SYSTEM="$(nv_rs_init_system)"
