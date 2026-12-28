@@ -43,11 +43,12 @@ def stage1(arguments):
 
 
 def run_reload(published_arguments, bridge=b"", core=b"", tools=(), hooks=HOOKS + PAIR_PASSES, installed=(),
-               running=None):
+               running=None, driver=None, target=None):
     """Runs the reload with NV_RS_ALLOW_UNSIGNED=1; /boot/grub/grub.cfg offers a Stage 1 entry with
     PUBLISHED_ARGUMENTS on its command line. BRIDGE and CORE are the repository build's modules, TOOLS more scripts of
-    tools/ the reload runs. INSTALLED names the (empty) modules an earlier install left, RUNNING maps each loaded
-    module to its parameters. Returns the result and the recorded steps."""
+    tools/ the reload runs. INSTALLED names the (empty) modules an earlier install left, or maps them to their contents
+    in a writable module directory; RUNNING maps each loaded module to its parameters, DRIVER lists the GPUs nvidia_rs
+    drives and TARGET is NV_RS_PCI_TARGET. Returns the result and the recorded steps."""
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         module_binds = []
@@ -55,8 +56,14 @@ def run_reload(published_arguments, bridge=b"", core=b"", tools=(), hooks=HOOKS 
             installed_dir = work / "modules" / os.uname().release / "updates/nvidia-rs"
             installed_dir.mkdir(parents=True)
             for name in installed:
-                (installed_dir / name).touch()
-            module_binds += ["--ro-bind", str(work / "modules"), "/usr/lib/modules"]
+                (installed_dir / name).write_bytes(installed[name] if isinstance(installed, dict) else b"")
+            bind = "--bind" if isinstance(installed, dict) else "--ro-bind"
+            module_binds += [bind, str(work / "modules"), "/usr/lib/modules"]
+        if driver:
+            (work / "driver").mkdir()
+            for bdf in driver:
+                (work / "driver" / bdf).touch()
+            module_binds += ["--bind", str(work / "driver"), "/sys/bus/pci/drivers/nvidia_rs"]
         if running:
             for name, parameters in running.items():
                 (work / "running" / name / "parameters").mkdir(parents=True)
@@ -93,7 +100,7 @@ def run_reload(published_arguments, bridge=b"", core=b"", tools=(), hooks=HOOKS 
              "--setenv", "NV_RS_DRIVER_VERSION", RELEASE,
              "--setenv", "NV_RS_ALLOW_UNSIGNED", "1",
              "--setenv", "NV_RS_ALLOW_MISSING_FW", "1",
-             "--setenv", "BASH_ENV", "/work/hooks.sh",
+             "--setenv", "BASH_ENV", "/work/hooks.sh", *(("--setenv", "NV_RS_PCI_TARGET", target) if target else ()),
              "/bin/bash", "/work/tools/reload_stage1.sh"],
             check=False, capture_output=True, text=True, timeout=30,
         )
@@ -109,7 +116,7 @@ def replaced(ops):
 @unittest.skipUnless(sandbox_works(), "requires bubblewrap and a usable namespace")
 class ReloadSignaturePolicyTests(unittest.TestCase):
     def test_unsigned_replacement_for_entries_that_load_unsigned_modules(self):
-        # The reload goes on to the replacement (the sandbox's install only records it, so the rename stops it).
+        # The reload goes on to the replacement (the sandbox's install only records it).
         result, ops = run_reload("quiet")
         self.assertTrue(replaced(ops), result.stdout + result.stderr)
 
