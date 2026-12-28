@@ -10457,14 +10457,14 @@ fn bar1_stats_take_the_mapped_window_off_the_stock_idle_value() {
     assert_eq!((full.avail_kib, full.max_contig_kib), (0, 0));
 }
 
-/// With a static mapping of all client video memory, what is in use there is the BAR1 use. Stock 615.71.09 on an
-/// RTX 4090 with a 32 GiB BAR1 and 284.625 MiB in use reports 285 MiB of BAR1 in use (`nvidia-smi -q`).
+/// With a static mapping of all client video memory, what is in use there is the BAR1 use (`HEAP_SIZE` and `HEAP_FREE`
+/// of an RTX 4090 with a 32 GiB BAR1 here).
 #[test]
 fn static_bar1_stats_count_the_video_memory_in_use() {
     let (bar1, mapped) = (32u64 << 30, 24u64 << 30);
     let stats = static_bar1_stats(bar1, mapped, (24_739_904 - 24_448_448) << 10);
     assert_eq!(stats.size_kib, 33_554_432);
-    assert_eq!((stats.size_kib - stats.avail_kib).div_ceil(1024), 285);
+    assert_eq!(stats.size_kib - stats.avail_kib, 24_739_904 - 24_448_448);
     assert_eq!(stats.max_contig_kib, 8 << 20);
     let idle = static_bar1_stats(bar1, mapped, 0);
     assert_eq!(idle.avail_kib, idle.size_kib);

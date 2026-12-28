@@ -6666,9 +6666,7 @@ pub(crate) fn post(
         // NV20_SUBDEVICE_DIAG and GF100_SUBDEVICE_INFOROM take none at all.
         0x28 if top.len() >= 0x14 => {
             let (client, parent, object, class) = (rd(top, 0), rd(top, 4), rd(top, 8), rd(top, 12));
-            if rd(top, 0x10) != 0
-                || !matches!(class, 0x2081 | 0x2082 | 0x208f | CLASS_SUBDEVICE_INFOROM)
-            {
+            if rd(top, 0x10) != 0 || !gsp_subdevice_api(class) {
                 return;
             }
             post_alloc_or_drop(node, os, top, 0x10, (client, parent, object, class), &mut [], owner);
@@ -8687,12 +8685,16 @@ fn pre_free_virtual_sparse(
 /// board's InfoROM has a black box, `NOT_SUPPORTED` on an RTX 4090.
 const CLASS_SUBDEVICE_INFOROM: u32 = 0x90e7;
 
+/// The subdevice API objects GSP-RM makes itself, which 0x2b and 0x28 both allocate: NV2081_BINAPI,
+/// NV2082_BINAPI_PRIVILEGED, NV20_SUBDEVICE_DIAG and GF100_SUBDEVICE_INFOROM.
+fn gsp_subdevice_api(class: u32) -> bool {
+    matches!(class, 0x2081 | 0x2082 | 0x208f | CLASS_SUBDEVICE_INFOROM)
+}
+
 /// The classes that live in GSP-RM on Turing–Blackwell GPUs (nvdriver keeps a placeholder for the handle).
 fn gsp_only(class: u32) -> bool {
-    matches!(
-        class,
-        0xa06c | 0x9067 | 0x9072 | 0x2081 | 0x2082 | 0x208f | CLASS_SUBDEVICE_INFOROM | 0x9096
-    )
+    matches!(class, 0xa06c | 0x9067 | 0x9072 | 0x9096)
+        || gsp_subdevice_api(class)
         || is_gsp_channel_class(class)
         || is_gsp_gr_class(class)
         || is_gsp_copy_class(class)
@@ -9165,19 +9167,16 @@ fn post_alloc(
         // Display RM classes (0x0073 DispCommon, NvDisplay *70, DispSfUser *71,
         // DispCapabilities *73, Core/Window/WindowImm/CursorImm channels, DispSw, AnyChannel),
         // and ZBC (0x9096).
-        c if c == 0x2081
-            || c == 0x2082
-            || c == 0x208f
-            || c == CLASS_SUBDEVICE_INFOROM
+        c if gsp_subdevice_api(c)
             || c == 0xa080
             || is_gsp_display_class(c)
             || is_gsp_sync_export_class(c) =>
         {
             let Some(par) = find_parent(node, client, parent, object, owner) else {
-                // a binary-API object whose parent GSP-RM does not have for this caller on this GPU (e.g. a
+                // a subdevice API object whose parent GSP-RM does not have for this caller on this GPU (e.g. a
                 // subdevice allocated through 0x28 without parameters): refuse it rather than leave a handle with no
                 // object, as for channels below
-                if matches!(class, 0x2081 | 0x2082) {
+                if gsp_subdevice_api(class) {
                     return node
                         .classes
                         .find(client, object)
@@ -16130,6 +16129,29 @@ mod tests {
             [rd(&sent, 0), rd(&sent, 4), rd(&sent, 8), rd(&sent, 12)],
             [client, subdevice, inforom, CLASS_SUBDEVICE_INFOROM]
         );
+    }
+
+    /// Without the parent in GSP-RM (a subdevice made through 0x28 has no mirror) there is no object to answer the
+    /// controls, so the allocation fails and nothing is sent.
+    #[test]
+    fn post_alloc_refuses_a_subdevice_api_object_without_a_mirrored_parent() {
+        let (gpu, client) = (0x0007_0018u32, 0xc1e0_0018u32);
+        let (subdevice, object) = (0x2080_0018u32, 0x90e7_0018u32);
+        for class in [0x2081, 0x2082, 0x208f, CLASS_SUBDEVICE_INFOROM] {
+            let mut node = Node::new();
+            assert!(node
+                .classes
+                .insert_entry(binary_api_entry(gpu, client, subdevice, object, class))
+                .is_ok());
+            let (st, writes) = crate::ga10x_gsp::with_test_rm_replies(&[], |gsp| {
+                let st = ga10x::with_test_control_gpu(gpu, gsp, || {
+                    post_alloc(&mut node, client, subdevice, object, class, &mut [], 1)
+                });
+                (st, gsp.test_cmdq_writes())
+            });
+            assert_eq!((st, writes), (Some(ST_INVALID_STATE), 0), "{class:#x}");
+            assert!(find_slot(client, object).is_none(), "{class:#x}");
+        }
     }
 
     /// FB_STATS_GET on an RTX 4090 with GSP-RM 615: the CPU side's numbers, and GSP-RM's entry asked for with the

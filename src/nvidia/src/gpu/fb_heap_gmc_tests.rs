@@ -642,7 +642,7 @@ fn fb_stats_under_a_vram_limit_and_a_full_area() {
     assert_eq!([at(0), at(8)], [8 << 30, 8 << 30]);
     assert_eq!(
         [at(32), at(40), at(56 + 200 * 24)],
-        [98_893_824, 0, 98_893_824]
+        [98_893_824, 0, stats.used]
     );
 }
 
