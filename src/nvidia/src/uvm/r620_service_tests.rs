@@ -1088,11 +1088,7 @@ impl Harness {
         self.now_ns += FAILED_AGE_NS;
         let now = self.now_ns;
         if let Some(hmm) = self.gpu.hmm.as_mut() {
-            if pass.result.is_ok() {
-                hmm.pass_ended(0, now);
-            } else {
-                hmm.pass_failed(0, now);
-            }
+            hmm.after_pass(0, now, &pass);
         }
         pass
     }
@@ -2555,6 +2551,61 @@ fn a_cancelled_failed_page_stays_failed_after_a_pass_that_ended_early() {
     assert_eq!(p.result, Err(ServiceError::Push(-110)));
     assert_eq!(h.gpu.cancelled.len(), 1, "{:?}", h.gpu.cancelled);
     assert_eq!(h.gpu.hmm.unwrap().state(&key), Some(State::Failed));
+}
+
+/// A pass that stops at its batch limit keeps the failed answers whose cancel completed in it: another engine's fault
+/// on such a page may still be in the ring, and the next pass cancels it rather than having HMM resolve the page again.
+/// The first complete pass releases them.
+#[test]
+fn a_pass_at_its_batch_limit_keeps_the_failed_answers() {
+    // one failed page and one fault in each of 25 VA spaces: a batch each, 20 of them in the first pass
+    const TOTAL: u64 = 25;
+    let at = |i: u64| {
+        (
+            KNOWN + (i << 16),
+            PDB + (i << 16),
+            0x7f12_0000_0000 + (i << 12),
+        )
+    };
+    let table = (0..TOTAL).map(|i| entry(at(i).0, at(i).1)).collect();
+    let mut h = harness3(64, table, vec![]);
+    let mut hmm = DeferredPages::EMPTY;
+    for i in 0..TOTAL {
+        let (inst, pdb, addr) = at(i);
+        let key = hmm_key(pdb, addr);
+        assert_eq!(hmm.on_fault(key, false), Serviced::Deferred);
+        assert_eq!(hmm.next_queued(), Some((key, false)));
+        hmm.resolved(key, false, false);
+        assert!(hmm.recheck(key, false));
+        h.gpu.fault(pending(i as u32 + 1, inst, addr, READ), 0);
+    }
+    h.gpu.hmm = Some(hmm);
+    let failed = |h: &Harness| {
+        let hmm = h.gpu.hmm.unwrap();
+        (0..TOTAL)
+            .filter(|&i| hmm.state(&hmm_key(at(i).1, at(i).2)) == Some(State::Failed))
+            .count() as u64
+    };
+
+    let p1 = h.pass();
+    assert_eq!((p1.result, p1.batches, p1.limited), (Ok(()), 20, true));
+    assert!(!p1.complete());
+    assert_eq!(h.gpu.cancelled.len(), 20);
+    assert_eq!(failed(&h), TOTAL);
+
+    // the second engine's fault on a page the first pass cancelled a fault on
+    let first = h.gpu.cancelled[0].0;
+    let second = Pending {
+        id: 100,
+        veid: 1,
+        ..first
+    };
+    h.gpu.fault(second, 0);
+    let p2 = h.pass();
+    assert!(p2.complete() && !p2.deferred);
+    assert!(h.gpu.cancelled.iter().any(|(p, _)| p.id == 100));
+    assert!(h.gpu.pending.is_empty());
+    assert_eq!(failed(&h), 0, "released once a pass was complete");
 }
 
 /// Mode 3 services no prefetch fault: one that duplicates a deferred fault (it sorts after the read on its address)

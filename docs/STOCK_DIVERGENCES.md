@@ -125,13 +125,14 @@ Existing entries keep their original numbers.
   - **A start that did not raise the rail:** if a voltage went out at this start and no raise was measured, the 1 Hz tick tries again while the GPU is active and the target clock needs more than the boot rail (`retry_startup_volt`). A restore record of an earlier open is no reason to try. After a failed try it waits 1, 2, 4, 8, 16 and then 32 s, also when the PMU refuses, and after 8 tries it stops until the next load. After such a start each tick has one deadline of 4 s for all its PMU waits together (`TICK_PMU_US`: the try, each voltage step that a late raise allows, and the power reading), because the same thread serves GR resets and HSHUB updates, whose requesters give up after 5 s. What does not fit waits for a later tick, and the next try goes on from the voltage that it measures. With less than 2 s left the power is not read, and the ceiling of the power limit stays where it is until the next tick, unless a reading had failed before (SD-186). On a board without input limits the same holds for a reading that this deadline cuts short, until the next try about 1 s later; on one with them that reading has failed (SD-186). A try counts only if the rail, measured in that try, is high enough for the clock. Until then every write of the GPC clock stays at the cap of the boot rail (`clamp_p0_gpc_ndiv_for_volt_cap`). After a late raise the ceiling of the power limit goes to the new clock in one step, but only if nothing has lowered it and the power is more than 10 W below the limit (`PowerCapGovernor::follow_late_raise`). Symptom: the clock stays at 1110 or 930 MHz for up to about 95 s (and up to 4 s more for each try), or until the next load. This time starts with the first try, not with the load: an idle GPU or a target clock that the boot rail carries delays that try for as long as it lasts.
   - **Measured startup raise:** `runtime_pmu_volt_init_and_scale` reads `VID0_PWM_0/1` before and after each voltage reading (`runtime_pmu_volt_sample_verified_status`). It takes the boot voltage and the raised voltage only when both PWM reads are settled and equal and agree with the PMU within one 6,250 uV step, and it reports a raise only when the lower of the two values reaches the target. Once a SET went out, a startup voltage counts as confirmed only from such a reading after the last SET; an acknowledgment alone is not enough. Symptom: no raise is reported although the log line shows `set=0x0` and a higher PWM value.
   - **Measured restore:** `runtime_pmu_volt_restore_to` takes a bracketed measurement before it sends a SET, in the same way as startup. If that one fails its check, it sends none. It takes a fresh measurement only when its last SET is less than one step from the target, each SET was acknowledged, and the connection to the PMU is still usable; if no SET is needed, the first one decides. It reports success only when both values of the deciding measurement are less than one step from the target. Otherwise the retained record keeps the highest of its earlier value, the voltages sent and the valid PMU readings, also a reading whose check against the PWM fails. A PWM value counts only from a measurement that passed its check, and from the fresh one only if the connection is still usable after it. At startup, a reading is taken after the SETs only if every one was acknowledged and the connection is still usable; its PMU value then also counts if its check fails. A boot reading that fails its check is not recorded, and startup then sends no SET. Symptom of a restore whose measurement fails: the unload note `504d007b` although no SET is outstanding; the record is kept for a later try.
+  - **Rollback authorization:** A PMU voltage rollback requires the standard GV100 PWM configuration (period 160, base 300,000 µV, scale +1,000,000 µV and unit duty stride). Read it from the default LOGIC device or use the same fixed profile when a usable VBIOS has an explicitly absent voltage-device table (SD-215). The starting PWM must be settled at that period before staging or stepping, the loaded configuration must use that period, and both final voltage readings must remain inside the board limits. Startup and runtime SETs require the same board, uploaded and settled live PWM profile so the driver only starts changes it can restore. Ordinary VOLT table loads can still serve power setup. A PMU reading outside the board limits can trigger one corrective SET even within one PWM step of target. The SET uses the normal authority and live rail limits. Both readings must be in bounds after it, or recovery stays pending. Symptom: startup can log `set=0x40` for an unsupported board or loaded profile at live period 160 if it reaches the SET helper after the live rail limit check. A successful GET with another live period, including one already present at LOAD, can leave `get=0x0 set=0xffff`.
   - **One direction per call:** `runtime_pmu_volt_ensure_for_ndiv` only raises and `runtime_pmu_volt_step_live` only lowers. A failed raise still adds the highest voltage it sent or measured, its start included, to the retained rollback record. A transport error is never followed by a reading that would count it as done.
   - **Measured runtime steps:** `runtime_pmu_volt_ask` takes a bracketed measurement before its first SET and, if it sent one, another after the last, with the same PWM period. A raise steps from the lower of the two measured values, a drop from the higher one. It sends nothing if the target lies between them. It reports the lower value after its steps, and no voltage if the target lies between the two values or if a drop ended with the lower value at the target and the higher one still above it. A reading that fails its check confirms nothing, but in a request to raise a higher PMU value is kept for the restore record. Symptom: runtime scaling has no voltage and the clocks stay at the PWM fallback, although the PMU gives a plausible reading.
   - **Limits of runtime steps:** a target at or below the cached voltage is taken without a new measurement (`runtime_pmu_volt_ensure_for_ndiv`), as long as no SET is unretired. A SET that is acknowledged but shows no measured effect is sent again at every tick, without the pause of `VoltAskPacing`; no automatic target triggers this. A request to lower the rail to a voltage that is not a whole PWM step is never confirmed, because the PWM ends up to one step above it: one SET to the same voltage and two readings at every tick. The clock table and the override give whole steps only, so this needs a VBIOS minimum above 650,000 uV or a boot voltage above 750,000 uV that is not a whole step.
 - **Why**: Retiring a prior SET can change the live PWM while a retry is waiting. Early refusal protects both voltage mutation paths and prevents staging from using the earlier PWM sample.
 - **Stock's likely reason**: Stock may rely on outer perf/sequencer dependencies and PMU serialization. The cited local routines leave that ordering unresolved.
 - **Suspect it when**: A startup or unloaded restore retry returns `(0x63, 0x6300)` while a live SET is outstanding, or returns `(0x80, 0x80)` when a late reply retires the mutation but the fresh pair is invalid.
-- **Code**: `src/nvidia/kernel/pmu_bringup.rs` (`pmu_acquire_voltage_authority`, `read_vid0_pwm_pair`, `pmu_read_vid_pwm`, `runtime_pmu_volt_load`, comment `stock divergence SD-47`).
+- **Code**: `src/nvidia/kernel/pmu_bringup.rs` (`pmu_acquire_voltage_authority`, `read_vid0_pwm_pair`, `pmu_read_vid_pwm`, `runtime_pmu_volt_load`, `volt_rollback_profile_allowed`, comment `stock divergence SD-47`), `src/nvidia/src/gpu/gv100_pmu_tables.rs` (`vbios_volt_authority`).
 - **Status**: Open. The guard covers the same transport session and the load path. A replacement transport cannot know about an unretired SET of the one before it; that remains open.
 
 ### SD-214 — GV100 voltage rail equations come only from a version 1 VBIOS table
@@ -164,14 +165,14 @@ Existing entries keep their original numbers.
 - **Code**: `src/nvidia/src/gpu/pmu_volt.rs` (`write_volt_policy_single_rail_entry`, comment `stock divergence SD-292`).
 - **Status**: Open.
 
-### SD-219 — GV100 no-raise startup PMU VOLT groups and `UNIT_CLK` groups (classes 1..=5) run only when `v100_power_balance=1`
+### SD-219 — GV100 no-raise startup VOLT, CLK groups and `PERF LOAD` are opt-in
 
-- **Stock**: 580.178.04 uploads `VOLT_DEVICE`, `VOLT_RAIL`, and `VOLT_POLICY` in `_nv060700rm` (`0x9d6cc7..0x9d6d94`), issues `VOLT_LOAD` in `_nv060702rm` (`0x9d7259..0x9d727c`), and on recorded GV100 starts (Quadro GV100 and V100 PCIe) sends `UNIT_CLK` (`0x0d`) BOARDOBJGRP SET classes 1..=5 (`Domain`, `Prog`, `Adc`, `Nafll`, `VfPoint`, with `Adc` before `Nafll`, `Prog` in `_nv020005rm` `0x1a6187..0x1a61ad`, and scratch `max(header, entry)` via `_nv017931rm` `0x942872`/`0x942879`) plus class 6 (`FreqController`) without gating on a startup voltage raise. In class 2 (`Prog`), recorded captures show `25`–`29` non-zero byte differences at entry offsets `+0x0f`, `+0x63`, `+0x67`, and on some boards `+0x5f` (consistent with alignment padding in `_nv052695rm` copies at `_nv020771rm` `0x1a87e2..0x1a87f4` and `_nv020773rm` `0x1abe43..0x1abe56`), which nvdriver zero-fills.
-- **nvdriver**: Without a startup voltage raise, `runtime_pmu_volt_load_for_power` runs only when `v100_power_balance=1` (default off; starts that raise voltage still load VOLT groups unconditionally). After the VOLT setup attempt, `runtime_pmu_clk_load_groups` uploads `UNIT_CLK` classes 1..=5 only when `v100_power_balance=1` and omits class 6 (`FreqController`, unused by PMGR power balancing).
-- **Why**: Keeps default starts free of optional VOLT and CLK groundwork RPCs whose silence would hold the outstanding-request guard, block PMGR power reads, and floor clocks (`SD-186`) while the balancing chain (`PERF LOAD`, clock notice, fault rules, and `PMGR LOAD`) is staged and verified.
+- **Stock**: 580.178.04 uploads `VOLT_DEVICE`, `VOLT_RAIL`, and `VOLT_POLICY` in `_nv060700rm` (`0x9d6cc7..0x9d6d94`), issues `VOLT_LOAD` in `_nv060702rm` (`0x9d7259..0x9d727c`), and on recorded GV100 starts (Quadro GV100 and V100 PCIe) sends `UNIT_CLK` (`0x0d`) BOARDOBJGRP SET classes 1..=5 (`Domain`, `Prog`, `Adc`, `Nafll`, `VfPoint`, with `Adc` before `Nafll`, `Prog` in `_nv020005rm` `0x1a6187..0x1a61ad`, and scratch `max(header, entry)` via `_nv017931rm` `0x942872`/`0x942879`) plus class 6 (`FreqController`) without gating on a startup voltage raise. In class 2 (`Prog`), recorded captures show `25`–`29` non-zero byte differences at entry offsets `+0x0f`, `+0x63`, `+0x67`, and on some boards `+0x5f` (consistent with alignment padding in `_nv052695rm` copies at `_nv020771rm` `0x1a87e2..0x1a87f4` and `_nv020773rm` `0x1abe43..0x1abe56`), which nvdriver zero-fills. Stock also sends low-queue `PERF LOAD` (`0x13/0x02`, `_nv050799rm` `0x867605..0x867641`) to compute the voltage/frequency points. `_nv020035rm` configures the class-5 `CLK_VF_POINT` status window (`0x1af59c..0x1af5b2`). At teardown, `_nv015016rm` passes `bLoad=0` to `_nv050799rm` (`0x8746c0..0x8746c5`).
+- **nvdriver**: Without a startup voltage raise, `runtime_pmu_volt_load_for_power` runs only when `v100_power_balance=1` (default off; starts that raise voltage still load VOLT groups unconditionally). After the VOLT setup attempt, `runtime_pmu_clk_load_groups` uploads `UNIT_CLK` classes 1..=5 only when `v100_power_balance=1` and omits class 6 (`FreqController`, unused by PMGR power balancing). With the same option enabled, `PERF LOAD` requires clean power/VFE, THERM, VOLT and CLK setup. The five VOLT commands are `VOLT_DEVICE`, `VOLT_RAIL` twice, `VOLT_POLICY` and `VOLT_LOAD`. Without `VOLT_RAIL`, the PMU can halt at `0x204b1`. Only a clean `PERF LOAD` reply allows the class-5 readback, and only a valid curve marks the step complete. Teardown omits the PERF unload RPC after LOAD, including when a failed curve check leaves `perf_loaded=false`.
+- **Why**: Default starts skip optional VOLT, CLK and PERF groundwork while clock notice, fault rules and PMGR LOAD are staged. Unanswered VOLT or CLK setup can still block power reads (SD-186). PERF LOAD and class-5 status use the high queue so an unretired startup slot cannot pin the monitor ring. SD-187's monitor guard excludes only those two cancellations. Queue, sequence, command memory and any VF window stay reserved until ordinary retirement or confirmed teardown (SD-107).
 - **Stock's likely reason**: guess: stock runs the PMU's VF/AVFS and power-balancing stack during PMU init and treats a VOLT/CLK init failure as fatal to GPU init.
-- **Suspect it when**: With `v100_power_balance=0`, no-raise starts omit stage 27 step 1 (`volt_groups_loaded` stays `None`), and all starts omit stage 27 step 2 (`clk_groups_loaded` stays `false`, so the PMU has no clock groups for `PERF LOAD` or `PMGR LOAD`).
-- **Code**: `src/nvidia/kernel/pmu_bringup.rs` (`runtime_pmu_volt_load_for_power`, `runtime_pmu_clk_load_groups`, comment `stock divergence SD-219`), `kernel-open/nvidia/gpu_owner.c` (`v100_power_balance`).
+- **Suspect it when**: With `v100_power_balance=0`, no-raise starts omit stage 27 step 1 (`volt_groups_loaded` stays `None`), and all starts omit stage 27 steps 2 and 3. `clk_groups_loaded` and `perf_loaded` stay false, so the PMU has no uploaded clock groups or evaluated curve for power balancing. After an acknowledged PERF load, no `bLoad=0` appears before PMU detach.
+- **Code**: `src/nvidia/kernel/pmu_bringup.rs` (`runtime_startup_pmu_volt_and_pmgr`, `runtime_pmu_volt_load_for_power`, `runtime_pmu_clk_load_groups`, `runtime_pmu_perf_load`, comment `stock divergence SD-219`), `kernel-open/nvidia/gpu_owner.c` (`v100_power_balance`).
 - **Status**: Open.
 
 ### SD-54 — GV100 PMGR encoder admission and host routing state
@@ -208,14 +209,15 @@ Existing entries keep their original numbers.
 
 - **Stock:** 580.178.04 `_nv058650rm` asks the PMU for its thermal event records, and puts in the reply the mask of
   the supported events and 16 bytes for each of them.
-- **nvdriver:** gives the mask, and zeros for the records. On GM107 the mask comes from `NV_THERM_USE_A`
-  (`gm107_thermal_events`). GP100 gives the word that stock gave on a Tesla P100, `0x004c3406`. Other GPUs get the
-  GV100 word `0x00cc3404`.
-- **Why:** nvdriver does not ask the PMU for thermal events. A recording of stock on a GTX 750 Ti has zeros in every
-  record. The masks of the other chips have other event numbers and other PMU flags, which were not derived.
+- **nvdriver:** gives the mask, and zeros for the records. On Maxwell, Pascal, and GV100 the mask comes from
+  `NV_THERM_USE_A` (`pre_gsp_thermal_events`), matching stock's chip-specific HAL mapping and PMU bit-9 flag.
+  When `NV_THERM_USE_A` is unread, Pascal falls back to `0x004c3406` (observed on Tesla P100 and Tesla P4) and
+  GV100/other GPUs fall back to `0x00cc3404`.
+- **Why:** nvdriver does not ask the PMU for thermal events. A recording of stock on a GTX 750 Ti and Tesla P4 has
+  zeros in every record.
 - **Stock's likely reason:** not applicable.
-- **Suspect it when:** NVML reports no thermal slowdown time on a GPU that was throttled, or a GPU other than GM107, GP100
-  or GV100 shows a thermal slowdown reason as supported that stock shows as N/A.
+- **Suspect it when:** NVML reports no thermal slowdown time on a GPU that was throttled, or `NV_THERM_USE_A` could
+  not be read so the architecture fallback mask was used instead of the board's live mask.
 - **Code:** `src/nvidia/src/rmapi/nvml_ctrl.rs` (`thermal_event_stats`, comment `stock divergence SD-188`).
 - **Status:** open.
 
@@ -338,8 +340,7 @@ Existing entries keep their original numbers.
   from the received frame and reads on.
 - **Suspect it when.** After an irregular VF status reply, another request is
   refused with `STATE_IN_USE`.
-- **Status.** Offline transport primitive with no runtime caller. The caller
-  still needs VFE admission and a stable mapping with a fresh firmware queue.
+- **Status.** Active for class-5 status after a clean `PERF LOAD` (SD-219).
 - **Code.** `src/nvidia/src/gpu/pmu_fbq.rs` (`Transport::receive`, comment
   `Stock divergences SD-36 and SD-107`).
 
@@ -400,11 +401,12 @@ Existing entries keep their original numbers.
 - **Stock:** 580.178.04 sends the voltage/frequency equations (VFE) to the PMU, then a VFE load (unit 0x13,
   `_nv016464rm` `0x8b5580`), and then a status request for all variables (`_nv051041rm` `0x8b4710`). It keeps the
   answers. The PMU evaluates the equations.
-- **nvdriver:** sends the variables and the same status request, once, but no VFE load. It keeps only the speed fuse
+- **nvdriver:** sends the variables and the same status request once, before any VFE load. It keeps only the speed fuse
   of the die and evaluates the VBIOS curve on the CPU. Without an answer the VBIOS default stands for the fuse, which
   is the slowest die. Boards that don't get the groups (those with an INA3221, unless `v100_pmu_power=1`) are not
   asked. The curve is only logged: no clock and no voltage depends on it. The PMU is asked only if it accepted every
-  group with a complete and regular reply, and its answer counts by the same rule (SD-28).
+  group with a complete and regular reply, and its answer counts by the same rule (SD-28). With
+  `v100_power_balance=1`, the later PERF load depends on the setup checks in SD-219.
 - **If the PMU halted at this request,** it would be gone for everything until the next start, not only for the
   curve. The driver treats that like any other halt of the PMU: it sends nothing more, so there are no voltage steps and
   no power readings, and a board with input limits gets the lowest cap (SD-186). The PMU's own fan loop would end too;
@@ -414,8 +416,7 @@ Existing entries keep their original numbers.
   answer, such as one for a group or the voltage (SD-186). Reading on past it would not help: the low queue has 16
   elements, its tail stops at the unanswered one, and after 14 more requests it is full for the voltage too.
 - **Why:** the CPU can't read the fuse (`0x214a8` answers with a bus error). The PMU reads it when it gets the
-  variables (`0x1b7e1`), not at the load. The load starts a timer that evaluates the variables, which nothing here
-  needs.
+  variables (`0x1b7e1`). The fuse query needs no evaluation timer. The optional PERF load in SD-219 starts that timer.
 - **Stock's likely reason:** guess: its PMU uses the variables all the time, and some of them change with the
   temperature.
 - **Suspect it when:** stage 24 of the PMU power log has the VBIOS default as the fuse and stage 25 is missing; or the
@@ -464,8 +465,14 @@ Existing entries keep their original numbers.
 - **Why**: One order for every record. Letting a later record pass the busy head would deliver subdevice notifications out of fault order and could hand a SINGLE action to the later fault instead of the waiting one; per-channel ordering alone would not prevent that. The wait ends with the unmap that made the memory busy.
 - **Stock's likely reason**: Stock has nothing to wait for: its notifier memory is mapped for CPU-RM, so the write cannot be refused.
 - **Suspect it when**: A client's RC notification (error notifier, error context DMA event, `NV2080_NOTIFIERS_RC_ERROR` on a subdevice) arrives late, after another client's channel faulted while a DMA unmap of its notifier memory was in progress; when the wait outlasts the Xid hold, the trace shows `RC: error notifier still busy, Xid lines no longer wait for it`.
-- **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`, comment `stock divergence SD-32`), `src/nvidia/kernel/ga10x_gsp.rs` (`keep_rc_notify`, `RcXidHold`).
-- **Status**: Open.
+- **Code**: `src/nvidia/kernel/gsp_route.rs` (`write_rc_notifiers`), `kernel-open/nvidia/rmapi_node.c` (`nv_rs_rmapi_dma_map_copy_back_locked`).
+- **Status**: **Closed** by the commit that copies the device's data back before a DMA unmap leaves the lock. The memory
+  was busy because `dma_unmap_*` runs without `nv_rs_rmapi_alloc_lock` and copies the device's data back into the pages
+  when they are bounced or the device is not cache-coherent; that copy would have undone a write made meanwhile. The
+  copy now comes first, under the lock, and the unmap copies nothing. A kernel write, read or compare-and-swap is
+  therefore made at once while an unmap is in flight, and what it wrote stays, as in stock: every record is handled in
+  one go when its turn comes, and the Xid lines follow without a hold. Only a new DMA map of the pages still waits for
+  the unmap.
 
 ### SD-118 — The RC error list stays empty on a GPU without GSP-RM
 
@@ -491,18 +498,20 @@ Existing entries keep their original numbers.
 
 ## Clocks and P0 Restore
 
-### SD-281: the clock-domain info of a GV100 names no voltage/frequency points
+### SD-281: the clock-domain info of GV100 and Tesla P4/P40 names no voltage/frequency points
 
 - **Stock:** `0x20809029` gives two indices per clock domain into a list of voltage/frequency points. `_nv019506rm` sets
   both to `0xff` (`0x18e813`), `_nv012322rm` replaces them when points are linked (`0x18e0b0` to `0x18e195`), and
-  `_nv012317rm` puts them into the reply (`0x18eea8`).
+  `_nv012317rm` puts them into the reply (`0x18eea8`). On a Tesla P4 (`GP104`) stock `580.178.04` reports `GPC2CLK`
+  (`0x1000`, `clkWhich=1`, indices `0x00..=0x4f`) and `MCLK` (`0x10`, `clkWhich=4`, indices `0x50..=0x51`) with
+  `[0, 0]` delta bounds.
 - **nvdriver:** both indices are always `0xff`.
-- **Why:** nvdriver has no such list for a GV100 (`0x2080902b`), and NVML's clock-offset calls do not read the indices
-  (`libnvidia-ml.so.580.178.04`, `0x104478` to `0x1044d1` and `0x105257` to `0x105305`).
+- **Why:** nvdriver has no such list for GV100 or Tesla P4/P40 (`0x2080902b`), and NVML's clock-offset calls do not
+  read the indices (`libnvidia-ml.so.580.178.04`, `0x104478` to `0x1044d1` and `0x105257` to `0x105305`).
 - **Stock's likely reason:** guess: with them a caller can look up a domain's voltage/frequency curve.
 - **Suspect it when:** a program that sends `0x20809029` itself finds no voltage/frequency points for a clock on a GV100
-  where stock names some.
-- **Code:** `src/nvidia/src/gpu/gsp_clk_offset.rs` (`gv100_clk_domains_info`).
+  or Tesla P4/P40 where stock names some.
+- **Code:** `src/nvidia/src/gpu/gsp_clk_offset.rs` (`pre_gsp_clk_domains_info`).
 - **Status:** open.
 
 ### SD-286: 620 userspace on GSP-RM 580 reads a clock's target as its actual clock
@@ -572,7 +581,10 @@ Existing entries keep their original numbers.
   driver counts the rail 25 mV below its PWM reading, and if that is less than 718.75 mV, all four run at 555 MHz until
   the PMU confirms the voltage. With a halted PMU the reading counts as it is. The default rail is 750 mV on a Quadro
   once confirmed, and the boot voltage on the Tesla. A step down for heat that cannot read or move one of the three
-  lowers the GPC without it, and the later ticks try the three again. The driver's own write of the PWM lowers the rail
+  lowers the GPC without it or its own lock. Ramp steps check the request before and after each write. A failed descent
+  records the live fixed request when readable for the next tick. Startup and the once-a-second retune confirm the
+  resulting GPC request before marking it applied. Until a lower retune is confirmed, thermal recovery uses the
+  lower ceiling and leaves the rail as it is. The driver's own write of the PWM lowers the rail
   only when all four are locked and low enough for it. The voltage constants are 750 mV up to 1290 MHz, 837.5 mV at
   1425 MHz and 900 mV from 1530 MHz on, with straight lines between, for the request to the PMU
   and for the driver's own write of the rail's PWM. They lie above stock: on a Tesla V100-SXM2 32 GB stock had 725 mV at
@@ -734,38 +746,51 @@ Existing entries keep their original numbers.
   external mapping gets the kind of its memory object, also through a peer aperture (`nvGpuOpsBuildExternalAllocPtes`,
   `nv_gpu_ops.c:3934-3956`), and only the default kind is translated for the mapping GPU
   (`memmgrGetHwPteKindFromSwPteKind_TU102`, `mem_mgr_tu102.c:524-536`). Pinned user memory records the kind of its
-  layout (`os_desc_mem.c:257-270`). Channel resources (graphics context buffers) get the kind of their memory
+  layout (`os_desc_mem.c`, `memdescSetPteKind`). Channel resources (graphics context buffers) get the kind of their memory
   descriptor, only the default kind translated (`nvGpuOpsGetChannelResourcePtes`, `nv_gpu_ops.c:10818`). Nothing found
   in the source sets one for these buffers, so stock probably writes 0 there (read, not observed). An MMU version 3
   entry (Hopper and later) has four bits for the kind. For a larger one stock writes a valid entry with the low four
   bits: `nvFieldSet32` does not mask the value (`field_desc.h:275`), and the address written later
   (`nv_gpu_ops.c:4012`, then `:4227`) replaces the bits above the field. This is read from the source, not observed.
 - **nvdriver**:
-  - External mappings of a peer GPU's video memory ignore the kind of the object. Integrated UVM writes the default of
-    the mapping GPU (0 before Turing, 6 from Turing on); the bridge for the stock `nvidia-uvm.ko` writes 0 on every
-    GPU.
   - Integrated UVM writes 6 for channel resources from Turing on. The bridge writes 0 on every GPU, as stock probably
     does.
-  - Pinned user memory records no kind: a block linear (before Turing) or depth/stencil layout gets the default kind.
+  - NVOS32 function 27 now records the uncompressed depth/stencil kind for pinned user pages on Turing,
+    Ampere and Ada. The mapping GPU still supplies the default for earlier block-linear layouts, other
+    architectures and requests with compression. NVOS02 imports and PRIME DMA-BUFs have no explicit layout.
   - Integrated UVM turns the 0xfe of a block linear object of a GPU before Turing into 6 when a Turing or later GPU
     maps it. Stock, and the bridge for the stock `nvidia-uvm.ko`, leave 0xfe.
-  - Integrated UVM writes an empty entry for a kind above 0xf (most depth/stencil kinds from before Turing, such as
-    0x11) when a GPU with MMU version 3 maps the object. The map call still returns OK, and access faults as unmapped.
+  - On MMU version 3, integrated UVM rejects a peer video mapping with `NV_ERR_NOT_SUPPORTED` (0x56) before
+    removing an overlapping mapping if the translated kind exceeds 0xf. A GB20x mapping GPU also rejects peer
+    depth/stencil kinds 1–5 and 0xa–0xe. For system and local video memory a kind above 0xf still produces an
+    empty entry and a successful map call, and access faults as unmapped.
+  - On a first multi-GPU external map, integrated UVM looks for those layout refusals before publishing
+    the first mapping. It stops at an intermediate target if readiness needs a rollback retry, a pin buffer
+    allocation or another check that can fail. The scan resumes after that target passes its ordered checks.
+    A refusal then unwinds earlier mappings. Other validation failures keep R580’s ordered map and rollback
+    behavior. A layout refusal can precede a failure that only surfaces while pinning or installing a mapping.
 - **No longer different**: integrated UVM's own entries (managed memory, semaphore pools) had kind 0 also from Turing
-  on. `ga10x_kind` now writes 6 there, in MMU versions 2 and 3.
-- **Why**: peer mappings and pinned user memory are older than the change that made external mappings use the object's
-  kind, which left them alone. The others come from the leaf writers, which translate kind 0 and Volta's kinds for all
-  entries; `from_v2_pte` drops an entry whose kind does not fit, so that access faults instead of using another kind
-  (0x11 would become 1, Z16).
+  on. `ga10x_kind` now writes 6 there, in MMU versions 2 and 3. External peer mappings now use the same kind selection
+  as local mappings, including BAR1 at 4 KiB and 2 MiB. Both UVM paths resolve an explicit generic block-linear
+  request on the mapping GPU (0xfe before Turing, 6 from Turing on).
+- **Why**: imported pages use the uncompressed Turing selector where the layout is known. The remaining
+  differences in integrated UVM come from the leaf writers, which translate kind 0 and Volta's kinds for all
+  entries. `from_v2_pte` drops an entry whose kind does not fit to avoid selecting another layout (0x11 would
+  become 1, Z16). Peer video mappings check this conversion before writing either a BAR1 or a peer aperture leaf.
+  GB20x uses generic kinds for its own depth/stencil allocations (`memmgrChooseKindZ_GB202`,
+  `memmgrGetUncompressedKind_GB202`, `memmgrGetCompressedKind_GB202`). The peer has already chosen its layout,
+  so the mapping GPU refuses an unsupported kind instead of reinterpreting those bytes. Checking later targets
+  before publication avoids quarantining an earlier GPU VA space if a rollback cannot be confirmed.
 - **Stock's likely reason**: "NV_MMU_PTE_KIND_PITCH no longer exists" from Turing on (comment in `uvm_turing_mmu.c`).
 - **Suspect it when**: a kind violation (Xid 13 "2D KIND Violation") or wrong contents show up for block linear or
   depth access to peer or pinned user memory; integrated UVM and the bridge differ for memory of a Volta that a Turing
-  or later GPU maps, for peer memory or for channel resources; or a Hopper or later GPU faults on depth/stencil memory
-  of a GPU before Turing although the map call succeeded.
-- **Code**: `src/nvidia/kernel/uvm_node.rs` (`map_external`, `map_peer_bar1`),
+  or later GPU maps or for channel resources. A Hopper or later GPU can reject a peer depth/stencil mapping from
+  a GPU before Turing or fault on a system memory mapping of that layout despite a successful call.
+- **Code**: `src/nvidia/src/uvm/va_space.rs` (`map_external_allocation`, `external_alloc_access`),
+  `src/nvidia/kernel/uvm_node.rs` (`external_layout_supported`, `external_leaf_kind`, `map_external`, `map_peer_bar1`),
   `src/nvidia/kernel/uvm_interface_ffi.rs` (`nv_rs_uvm_iface_get_external_alloc_ptes`,
-  `nv_rs_uvm_iface_get_channel_resource_ptes`), `src/nvidia/kernel/rmapi_node.rs` (`lookup_memory`),
-  `src/nvidia/kernel/gsp_route.rs` (`ga10x_kind`), `src/nvidia/src/uvm/mmu_v3.rs` (`from_v2_pte`).
+  `nv_rs_uvm_iface_get_channel_resource_ptes`), `src/nvidia/kernel/rmapi_node.rs` (`lookup_memory`,
+  `ExternalMemory::external_pte_kind`), `src/nvidia/kernel/gsp_route.rs` (`ga10x_kind`), `src/nvidia/src/uvm/mmu_v3.rs` (`from_v2_pte`).
 - **Status**: open.
 
 ### SD-82: a GPU VA space with an unconfirmed page table write takes no new mappings
@@ -1000,7 +1025,8 @@ Existing entries keep their original numbers.
 - **nvdriver:** the 1 Hz runtime tick prints one Xid 48 line per poll, without an address and without Xid 171. It lists
   each `partition/subpartition` whose count is above its last readable value (physical partition numbers, as in stock).
   Sampling starts before any startup memory-clock raise. An unreadable subpartition keeps its previous count.
-  A first readable count establishes a baseline without Xid 48 or clock backoff.
+  A second startup sample fills baselines that are still unknown. A first readable count
+  establishes a baseline without Xid 48 or clock backoff.
 - **Why:** there is no FBPA interrupt service here, and the address words are not read. `nvdriver-tune` lowers the memory
   clock once per Xid 48 line, so one poll must not print several.
 - **Stock's likely reason:** guess: the address is needed to retire the page.
@@ -1058,7 +1084,10 @@ Existing entries keep their original numbers.
   client-space checks allow it, otherwise at the top. Its headroom on a GPU whose stock reserved heap is modeled
   (Ampere and Ada, `fb_heap_gmc::stock_extra_context`, with GSP-RM's user register access map) is that reserved heap
   (`fb_heap_gmc::reserved_heap` for GSP-RM's heap); elsewhere, and for a desktop with the whole heap behind BAR1, it is
-  sized for a number of GR context sets plus `heap / 512` of page tables. On top of it the pool holds what only it
+  sized for a number of GR context sets plus `heap / 512` of page tables. The desktop keeps that larger size even
+  where stock's reserve is known: the area also holds every client's page tables, instance blocks and USERD, which
+  cannot use a lent client-heap chunk (SD-102), and with stock's reserve a desktop's graphics clients filled it (48
+  `vkcube` under gamescope on an 8 GiB AD107 laptop: page-table pages refused, the compositor faulted). On top of it the pool holds what only it
   holds: the GR global buffers, BAR1 page tables, display instance memory and a margin. `HEAP_FREE` and
   `freePmaMemory` are the client heap (`[client_base, client_last]`) less what clients hold (`gsp_route::heap_info`).
   On the measured RTX 3090 (580 GSP-RM heap `[0x6040000, 0x5efadffff]`, 256 MiB BAR1, no decoded region table, so
@@ -1069,6 +1098,10 @@ Existing entries keep their original numbers.
   below stock's: 0x2070000 of larger carve, 0x451000 held by our clients and 0xab0000 by which stock's 620 GSP-RM heap
   less its idle PMA use is larger than our 580 GSP-RM heap. The carve is now 0x6a00000 against stock's 0x30000 +
   0x5e40000. Contexts past what the pool holds take client-heap chunks (SD-102), which then count as used.
+  `FB_STATS_GET` (`0x2080132f`, 615+) reports stock's reservations, computed as the CPU-RM computes them, not the
+  pool's larger size. The pool keeps no owner per buffer, so what it has in use is one block of the last, unknown
+  owner in `cpuFbInfo.fbBlockInfo`, where stock lists its buffers by owner, and `reservedHeapFree` is stock's reserved
+  heap less that use, 0 once the pool holds more.
 - **Why:** the area holds the kernel side's page tables, instance blocks, USERD and context buffers in one bitmap
   allocator sized before any client exists; the context headroom is a fixed number of sets (SD-102 lends client-heap
   chunks when it is not enough). The memory is really withheld from clients, so reporting stock's larger free value
@@ -1076,10 +1109,12 @@ Existing entries keep their original numbers.
 - **Stock's likely reason:** not applicable (stock sizes one reserved heap by formula and grows nothing from PMA).
 - **Suspect it when:** the Vulkan device-local budget, CUDA's free memory or `HEAP_FREE` of a GA10x GPU is more than
   about 12 MiB plus the GSP-RM heap difference below stock's at idle, nvidia-smi's "Reserved" is higher than stock's
-  by more than that, or a context-heavy workload lends chunks (SD-102) sooner than before.
+  by more than that, a context-heavy workload lends chunks (SD-102) sooner than before, or a tool reads the CPU-RM's
+  video memory by owner.
 - **Code:** `src/nvidia/src/gpu/ga10x_gsp.rs` (`plan_internal_vram_split`), `src/nvidia/src/gpu/fb_heap_gmc.rs`
-  (`stock_extra_context`, `reserved_heap`), `src/nvidia/kernel/ga10x.rs` (`stock_reserved_heap`),
-  `src/nvidia/kernel/gsp_route.rs` (`heap_info`), comments `stock divergence SD-177`.
+  (`stock_extra_context`, `reserved_heap`, `FbStats`), `src/nvidia/kernel/ga10x.rs` (`stock_reserved_heap`),
+  `src/nvidia/kernel/ga10x_mem.rs` (`fb_stats`), `src/nvidia/kernel/gsp_route.rs` (`heap_info`), comments
+  `stock divergence SD-177`.
 - **Status:** open.
 
 ## UVM
@@ -1221,6 +1256,18 @@ Existing entries keep their original numbers.
     command, has its own handler and is not refused: it changes no mapping, and RM checks the caller's right to the
     memory.
   - mmap is not refused: it runs under `mmap_lock`, where a busy RM node lock is normal and leaves an invalidate owed.
+- **nvdriver, a broken UVM kernel channel**: a push that times out ends the channel, and with it the GPU's replayable
+  fault service, until the GPU's next boot (SD-172). It is what a channel error is in stock, so every file with a GPU VA
+  space on that GPU gets `NV_ERR_RC_ERROR` (0x60) from then on for every command except teardown (the list above) and
+  `UVM_DEINITIALIZE`, its mappings of the UVM node fail with `-EIO`, and no GPU VA space is registered on the GPU
+  (`LOST_SERVICE_REFUSAL`). A program whose GPU waits on a fault thus learns it from its next UVM command, whichever
+  call broke the channel, instead of from an accepted request whose pages nobody moves. Only that GPU's users are
+  refused, where stock refuses every process: the other GPUs' channels and fault services go on, and the GPU gets its
+  own back at its next boot, where stock needs the module reloaded. Teardown goes on for that reason: a boot needs the
+  GPU's users gone. A file that has unregistered its GPU VA space there is refused nothing, even while the page tree is
+  kept because a channel's stop was not confirmed. `NV_RS_UVM_EXPORT_DMABUF` is not refused here either: it needs no
+  fault service, and RM checks the caller's right to the memory. Only a GPU that serviced pageable faults counts (`uvm_r620_faults=3`); one without that service, or
+  whose service ended with the GPU, refuses nothing.
 - **Why**: a failed invalidate here is a timeout of one GPU and is retried, so it need not end UVM for every program. As
   it is not final, the program must be able to clean up. The status is the one of an invalidate that timed out and not
   `BUSY_RETRY`, although the same call can succeed later: libcuda repeats `UVM_REGISTER_GPU_VASPACE` and
@@ -1230,7 +1277,8 @@ Existing entries keep their original numbers.
   (comment at `uvm_global_set_fatal_error`).
 - **Suspect it when**: UVM commands of one program keep returning `NV_ERR_TIMEOUT` while others work, or a program runs
   on after a UVM error that would have stopped every program with stock.
-- **Code**: `src/nvidia/kernel/uvm_node.rs` (`nv_rs_uvm_file_ioctl`), `src/nvidia/src/uvm/ioctl.rs` (`is_teardown`).
+- **Code**: `src/nvidia/kernel/uvm_node.rs` (`nv_rs_uvm_file_ioctl`, `nv_rs_uvm_file_mmap`, `owner_lost_service`),
+  `src/nvidia/kernel/uvm_r620.rs` (`service_lost`), `src/nvidia/src/uvm/ioctl.rs` (`is_teardown`).
 - **Status**: open.
 
 ### SD-84: an external sysmem mapping is looked up as a whole or in batches of up to 32 MiB, not per PTE buffer
@@ -1416,7 +1464,8 @@ Existing entries keep their original numbers.
      (`uvm.c:143-149`, `:758-767`) until the module is reloaded (its reset, `uvm_global_reset_fatal_error`, is
      called only by `uvm_channel_test.c`). nvidia_rs narrows that to the one GPU's pageable fault service, with the
      GPU's next boot as its recovery; stock has no separate channel for prefetch copies either, and none is added
-     here. That boot restores the service, not the data: the copy back of every VA space's device pages on that GPU
+     here. Every VA space on that GPU is told: its UVM calls fail with `NV_ERR_RC_ERROR` from then on (SD-92).
+     That boot restores the service, not the data: the copy back of every VA space's device pages on that GPU
      needs the same channel, so a CPU access to one fails with SIGBUS from the timeout on, the eviction before the
      GPU's teardown cannot move them, and restarting the GPU discards every process's data migrated to it (SD-114).
      Stock loses that data too, on every GPU (lines of the 580.178.04 sources): its own prefetch copies on the same
@@ -1587,27 +1636,32 @@ Existing entries keep their original numbers.
   whether its address is pageable (stock's `service_fault_batch_dispatch` choice), and one that is not fails there and
   is cancelled precisely at the GPU's next fault on it, one replay later than stock cancels it. A failure is decided
   under locks the worker drops before that fault comes back, so the fault is cancelled only once the worker has checked
-  the page again (its VMA, and the page itself with `hmm_range_fault`) under the VA space's `mmap_lock`, the RM API node
-  lock and `nv_rs_uvm_lock` (all only tried; while one is busy the fault is replayed and asks again) and still holds
-  them: the GPU's pass that cancels it runs under the same locks, as stock flushes, refetches and cancels under the
-  `mmap_lock` and the VA space lock it decided under (`service_fault_batch_for_cancel`,
-  uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04). A page that is serviceable by then (a VMA there that allows the
-  access, the page behind it, no VA range covering the address, which `pageable_fault` refuses and the check confirms
-  the failure for, and the GPU still servicing pageable faults) is queued and resolved again instead, so a change of the
-  mapping, its permissions or its file between the failure and the cancel does not cancel a fault that is serviceable
-  now. A failure of a page the process could access all the same (its DMA mapping or PTE failed) gets that once, and
-  fails for good the next time; one of a page it could not access (no VMA or one that does not allow the access, no page
-  behind it, past the end of a mapped file, say, a VA range, no pageable access) is resolved again at every check that
-  finds the page accessible. So is a failure whose mapping the process unmapped since the page was taken, when another
-  one that allows the access is there now: the notifier of the page's block reports every `MMU_NOTIFY_UNMAP` (`munmap`,
-  `mremap`, a `MAP_FIXED` mapping) before the address can be mapped again (`nv_rs_uvm_hmm_mapping_gone`). Each such
-  mapping starts with a retry of its own, so a retry used under one mapping does not cancel a fault the current one
-  allows; such rounds follow the process's own changes. A file's size is not held by these locks, so one that grows
-  between the check and the cancel does not save the fault; stock has the same window. A page whose block could not be
-  made (no memory) has no notifier, so its failure is not held against the mapping a check finds: the check first tries
-  to make the block (`nv_rs_uvm_hmm_denial_check`), resolves the page again when it can, and confirms the failure only
-  when there is still no memory for it; it holds the `mmap_lock` from that try to the end of the cancel, so the mapping
-  it tried is the one it answers for. UVM ioctls wait
+  the page again, in two steps. First, under the VA space's `mmap_lock` alone, which it keeps to the end of the cancel,
+  it looks at the VMA and at the page itself with `hmm_range_fault` (`nv_rs_uvm_hmm_denial_check`; both may reclaim or
+  wait for I/O, so the other locks are not held yet). Then it takes the RM API node lock and `nv_rs_uvm_lock` too,
+  checks under all three whether the address is pageable (`nv_rs_uvm_hmm_recheck`), and cancels while it still holds
+  them. All three are only tried; while one is busy the fault is replayed and asks again. The GPU's pass that cancels
+  the fault runs under the same locks, as stock flushes, refetches and cancels under the `mmap_lock` and the VA space
+  lock it decided under (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04). An
+  address that was not pageable when the check began skips the first step, so no HMM block is made for it. A page that
+  is serviceable by then (a VMA there that allows the access, the page behind it, no VA range covering the address,
+  which `pageable_fault` refuses and the check confirms the failure for, and the GPU still servicing pageable faults) is
+  queued and resolved again instead, so a change of the mapping, its permissions or its file between the failure and the
+  cancel does not cancel a fault that is serviceable now. A failure of a page the process could access all the same (its
+  DMA mapping or PTE failed) gets that once, and fails for good the next time; one of a page it could not access (no VMA
+  or one that does not allow the access, no page behind it, past the end of a mapped file, say, a VA range, no pageable
+  access) is resolved again at every check that finds the page accessible. So is a failure whose mapping the process
+  unmapped since the page was taken, when another one that allows the access is there now: the notifier of the page's
+  block reports every `MMU_NOTIFY_UNMAP` (`munmap`, `mremap`, a `MAP_FIXED` mapping) before the address can be mapped
+  again (`nv_rs_uvm_hmm_mapping_gone`). Each such mapping starts with a retry of its own, so a retry used under one
+  mapping does not cancel a fault the current one allows; such rounds follow the process's own changes. A file's size is
+  not held by these locks, so one that grows between the check and the cancel does not save the fault; stock has the
+  same window. A page whose block could not be made (no memory) has no notifier, so its failure is not held against the
+  mapping a check finds: the check first tries to make the block (`nv_rs_uvm_hmm_denial_check`) and confirms the failure
+  when there is still no memory for it. With the block there, `hmm_range_fault` decides: a page it finds is resolved
+  again, one it does not find (past the end of a mapped file, say) has its failure confirmed and its fault cancelled.
+  The `mmap_lock` is held from that try to the end of the cancel, so the mapping it tried is the one it answers for. UVM
+  ioctls wait
   for that pass. A pass that deferred a fault ends after the replay of that batch, however many of the 64 pages are
   free: the fault comes back at once while the worker has not resolved it, so a further batch would only fetch it
   again, and later batches of that GPU wait for the next poll. The worker polls at once again after a round that
@@ -1617,9 +1671,10 @@ Existing entries keep their original numbers.
   that only deferred faults because a lock kept the HMM pass from them is not followed at once: it would fetch and
   replay the same faults for as long as the lock is held. A batch that also holds a fatal fault is the exception:
   as in stock its precise cancel, which flushes the buffer and replays itself, takes the place of that replay, and the
-  pass goes on with the next batch. The failed answer stays until the end of the first pass without an error in or
-  after which a precise cancel of one of its faults completed, so the fault the cancel fetches again, and another
-  engine's fault on the page (a cancel names one engine), find it too; then a later fault there is decided again. It
+  pass goes on with the next batch. The failed answer stays until the end of the first complete pass (without an error
+  and not at its work limit, `Pass::complete`) in or after which a precise cancel of one of its faults completed, so
+  the fault the cancel fetches again, and another engine's fault on the page (a cancel names one engine), find it too;
+  then a later fault there is decided again. It
   covers the access it was resolved for: a failed read every access, a failed write (a read-only mapping, say) only
   writes and atomics, while a read of the page waits for the write's cancel or the answer's expiry and is then decided
   on its own: until then each of its faults is deferred and replayed, for some 2 ms (`FAILED_AGE_NS`) when no write
@@ -1628,7 +1683,7 @@ Existing entries keep their original numbers.
   fault comes for them any more); while the VA space has another channel they stay, since an entry does not say whose
   fault it was for, and a failed answer is confirmed again, its page with a new retry, before it cancels a fault of
   that channel. It goes with its VA space, with its GPU's pass once the GPU's UVM kernel channel can no longer push,
-  or once service passes of its GPU without an error in which no fault it covers looked it up span 2 ms (a read waiting
+  or once complete service passes of its GPU in which no fault it covers looked it up span 2 ms (a read waiting
   on a failed write is deferred, not answered, and does not count; `FAILED_AGE_NS`, a time because the worker's passes
   can follow each other faster than a fault comes back: its faults were cancelled
   otherwise or did not come back, and a later one is resolved again). A new page takes its slot only in a full table
@@ -1688,7 +1743,7 @@ Existing entries keep their original numbers.
 
 ## GSP
 
-### SD-243: mapped CUDA memory moves to system memory when another program needs room
+### SD-243: mapped memory of idle programs moves to system memory when another program needs room
 
 - **Stock**: UVM never moves an external mapping (580.178.04 `uvm_migrate.c`, `uvm_va_block.c`, `uvm_pmm_gpu.c` and
   `uvm_suspend.c` do not handle external ranges): `cuMemAlloc` memory stays in video memory until freed, and a request
@@ -1703,31 +1758,53 @@ Existing entries keep their original numbers.
   one, none can be read: nothing moves there. Nor does memory in a space that another RM client holds, whose channels
   nobody has judged. All channels of that space stop (`NV2080_CTRL_CMD_FIFO_DISABLE_CHANNELS`),
   the memory is copied, its page table entries are written again, the channels start. Once a second, memory that moved
-  returns in the same way when a channel of its program was seen in use and its old place in video memory is free. After
+  returns in the same way when a channel of its program was seen in use and there is room: to its old place if that is
+  free, else to any other one, in several pieces if it must. After
   256 MiB, which the last object may exceed, the rest waits for the next second. Nothing else moves for it, so two
   programs in use take no memory from each other. Memory that `gtt_evict=1` moved while nothing mapped it returns in the
   same way once CUDA has mapped it again, whatever its size, so a large object can hold up its program and every driver
   call for longer. On GV100 and on Ampere and later, where nobody can tell that a program works, it stays in system
-  memory. After CUDA has unmapped it, also with `gtt_evict=1` alone, the next RM map (`NVOS46`) can bring it back. No
-  memory returns to another place, nor after a failed try or after it got a user other than its mappings in one GPU VA
-  space. No request above 1 GiB moves mapped memory, no mapped object above 1 GiB moves, and one request moves at most
-  64 objects. A request that could not use system memory
+  memory. After CUDA has unmapped it, also with `gtt_evict=1` alone, the next RM map (`NVOS46`) can bring it back, but
+  only to its old place. No memory returns after a try to bring it back has failed, be it the copy or the page table
+  entries (it would hold up the memory after it), or after it got a user other than its mappings in one GPU VA space.
+  No request above 8 GiB moves mapped memory, no mapped object above 8 GiB moves, and one request moves at most
+  64 objects. Only what the free memory lacks moves, also when others take what became free meanwhile, nothing more once
+  others have made room, and nothing when
+  all that can move is not enough. A copy holds up
+  every driver call: 0.4 s for a block of 4.35 GiB, 0.6 s for its return. The system pages for it take another 0.8 s,
+  got before the copy while others can make most driver calls (the DMA mapping of the pages holds up those that need
+  system memory); what moves is chosen again after that. If that has another size, or the GPU was removed and probed
+  again meanwhile, the pages are freed and got again, once. Memory in several pieces moves too, one copy for each. If it
+  moved while nothing mapped it, only one free range at the place of its first piece takes it back. A request that could not use system memory
   instead moves nothing. libcuda's own buffers stay:
   those with a handle up to the client's highest when it ended its context creation
   (`NV0080_CTRL_CMD_PERF_CUDA_LIMIT_SET_CONTROL`); nothing of a client moves before that. A later context, also one on
   another GPU, makes all memory that the program had by then stay too. The rule relies on libcuda counting its handles
-  up. If it is not certain which copy the entries point to, the channels stay stopped and both copies stay allocated
-  until the module is unloaded, and the GPU VA space takes no new mappings. When the
+  up. Memory that a program without a CUDA context mapped through the RM API alone (`NVOS46`: Vulkan and OpenGL) moves
+  under the same rules when every mapping can be written again: all in one VA space, whose other holders are idle
+  programs too, made with a known page kind, and without a CPU mapping, export or ContextDma. Up to 2 MiB it stays: so
+  large are the libraries' own buffers. Depth and stencil buffers move with their page kind, compressed memory
+  does not. A mapping made while the memory is away keeps it in system memory. If it is not
+  certain which copy the entries point to, the channels stay stopped and both copies stay allocated
+  until the module is unloaded, nothing else in the space moves, and UVM maps nothing new in it. A control
+  by which a program would start a channel there (`NVA06F`/`NVA06C_CTRL_CMD_GPFIFO_SCHEDULE`,
+  `NV2080_CTRL_CMD_FIFO_DISABLE_CHANNELS`), also a new one, fails with `NV_ERR_INVALID_STATE`; the one for a group fails for every
+  group of a client that has a grouped channel there. When the
   firmware refuses to start them (kernel log: `could not stop or start the channels of a VA space`), the start is tried
   again after 1, 2, 4 to 64 s and then every 64 s, and their memory does not move meanwhile.
+  Memory that a memory mapper (class `0xfe`, sparse Vulkan resources) has mapped stays where it is until it is freed,
+  already with `gtt_evict=1`: nothing records those page table entries.
   `nv_rs_p2p_get_pages` and the raw BAR1 export are refused already with `gtt_evict=1`, since nothing would keep their
-  memory in place. `/proc/driver/nvidia/gpus/<address>/memory`, which stock does not have, shows the free memory and,
-  apart from it, the memory of idle processes other than the reader's that could move (`Movable`), by the
+  memory in place. A dma-buf export keeps its memory in place; one of memory that is away fails with
+  `NV_ERR_NOT_SUPPORTED` until it has returned.
+  `/proc/driver/nvidia/gpus/<address>/memory`, which stock does not have, shows the free memory and, apart from it, the memory of idle processes other than the reader's that could move (`Movable`), by the
   last sample. It is `unknown` while
-  the UVM lock is busy, the copy engine is not ready or kernel memory is short. It is a sum: a request above
-  `MoveMaxRequest` moves nothing. A smaller one moves whole objects, at most 64, until it is covered, so the last one
-  can take the total above the request. It helps only when the freed pieces are contiguous or the request can use
-  scattered pages. Memory that UVM has not mapped is not in it. GPUs without GSP firmware show `# unavailable`.
+  the UVM lock is busy, the copy engine is not ready, freed memory could not be zeroed or kernel memory is short; until
+  the module is loaded again if the count of an object's mappings found no kernel memory, when the object or a mapping was made. It is a sum: a request above
+  `MoveMaxRequest` moves nothing. The lines `Stays...` show the rest of the programs' video memory by the reason why it
+  stays (`Stay` in `rmapi/memory.rs`), each memory once, however many handles it has. A smaller one moves whole objects, at most 64, until it is covered, so the last one
+  can take the total above the request. Memory that nothing has mapped is
+  not in `Movable` but in `StaysUnmapped`. GPUs without GSP firmware show `# unavailable`.
   `HEAP_FREE`, and so `cuMemGetInfo`, does not count movable memory.
 - **Why**: more than one program can use more video memory than the card has, as on Windows.
 - **Stock's likely reason**: guess: such memory may have been handed to a peer device by its physical address, so stock
@@ -1735,18 +1812,27 @@ Existing entries keep their original numbers.
 - **Suspect it when**: a CUDA program becomes much slower after a pause of some seconds in which another one started; a
   program hangs right after another one allocated (channels that were not started again); a page fault in a program
   whose memory was moved; short stalls once a second in a program that works again after a pause.
-- **Code**: `src/nvidia/kernel/uvm_node.rs` (`evict_mapped`, `return_mapped`, comment `Stock divergence SD-243`),
-  `src/nvidia/kernel/rmapi_node.rs` (`with_mapped_eviction`, `nv_rs_rmapi_memory_report`), `src/nvidia/src/rmapi/gpu.rs`
-  (`move_mapped`, `return_mapped`, `movable_bytes`), `src/nvidia/src/gpu/channel_idle.rs`.
+- **Code**: `src/nvidia/kernel/uvm_node.rs` (`evict_mapped_one`, `return_mapped`, comment `Stock divergence SD-243`),
+  `src/nvidia/kernel/rmapi_node.rs` (`evict_mapped`, `with_mapped_eviction`, `rewrite_rm_mapped`, `nv_rs_rmapi_memory_report`), `src/nvidia/kernel/gsp_route.rs`
+  (`rewrite_dma_maps`, `refuse_uncertain_start`), `src/nvidia/kernel/ga10x_objects.rs` (`starts_channel`), `src/nvidia/src/rmapi/gpu.rs`
+  (`move_mapped`, `return_mapped`, `video_by_stay`, `must_stay_stopped`), `src/nvidia/src/gpu/channel_idle.rs`,
+  `src/nvidia/src/rmapi/node.rs` (`complete_mem_mapper_dma_map`), `src/nvidia/src/rmapi/memory.rs` (`keep_in_place`).
 - **Status**: Open. Run on an RTX 2080 with 580.178.04 firmware (2026-12-23): two CUDA programs with 11 GiB on the 8 GiB
   card, 15 blocks of 256 MiB moved from the computing one, all data correct, and neither program stands still. A round
   over a moved block takes 24 instead of 1.4 ms. The failure paths ran in host tests only. That run was before the idle
   rule. With it, 14 + 20 blocks: 5 blocks moved from an idle program, none from one in a kernel of 11 s or from one with
   a short kernel every 0.5 s; there the request spilled. One request of 1 GiB moved four blocks of an idle program in
-  0.2 s. Graphics programs were not tried. The return (2026-12-25): after the second program had freed its memory, all 5
+  0.2 s. The return (2026-12-25): after the second program had freed its memory, all 5
   blocks came back within 5.6 s of the first one's next kernel, and all 8 after requests of 1 GiB within 8.6 s; a round
   then took 1.4 ms again. With 620.73.04 firmware (2026-12-25, build with #1818): 5 of 14 blocks that moved while unmapped
   came back within 5.2 s after the other program had freed its memory; before the fix they stayed.
+  Same firmware and #1818 (2026-12-26), one run each: 5 to 6 blocks of 512 MiB of an idle CUDA, Vulkan or OpenGL program
+  moved for a second one, with a color image, a texture, a render target and 32-bit float depth buffers, and all came
+  back after use, all data correct. llama.cpp with an 8B model (one block of 4.35 GiB): it left for a CUDA program and
+  came back, and it started beside an idle one with 5 GiB, of which 6 blocks of 512 MiB left. Same answers, 75 tokens
+  per second; 2.7 from system memory. While an NVMe drive read into a block through a dma-buf (2026-12-27), a program
+  without GPU work and so idle, 4 other blocks moved and that one stayed; after the export had ended it moved too. Games
+  and the desktop were not tried.
 
 ### SD-55: DMA buffers never start at an address that looks like a failed register read
 
@@ -2282,11 +2368,10 @@ Existing entries keep their original numbers.
 - **nvdriver**: a full teardown. Every program's channel gets `ROBUST_CHANNEL_PREEMPTIVE_REMOVAL` (45) in its error
   notifier and its listeners are woken, then GSP-RM's clients are freed, then GSP-RM is unloaded with `bInPMTransition`
   0. After the resume GSP-RM boots anew: OpenGL reports a guilty reset, CUDA returns an error, programs must start over.
-  A busy notifier (an overlapping DMA unmap) is waited for at most 100 ms over all channels (`RC_ALL_BUSY_MS`); then
-  the channel's listeners are woken without an error code. In normal operation the wait has no limit (SD-32).
   When such a program exits, UVM gives its memory back without an unmap or an `UNSET_PAGE_DIRECTORY`, which the new
   GSP-RM could not confirm (`SysmemPageTree::lost_and_stopped`); after a stop that was not confirmed it stays held.
-- **Why**: nothing saves GSP-RM's state or the video memory yet.
+- **Why**: only `sleep_save_vram` saves GSP-RM's state and the video memory, off by default and on few GPUs so far
+  (SD-190).
 - **Stock's likely reason**: users expect their programs to survive a sleep.
 - **Suspect it when**: a program loses its GPU context or stops with Xid 45 in its notifiers after a system sleep.
 - **Code**: `gsp_route::fail_channels`, `gsp_route::free_firmware_clients`, called by `Ga10xGpu::teardown`.
@@ -2301,7 +2386,8 @@ Existing entries keep their original numbers.
   The kernel's `power_supply_is_system_supplied()` decides what AC power is: a desktop counts, but before Linux 6.4 not
   one with a wireless mouse or keyboard whose battery the kernel lists.
   Unplugging it during the sleep changes nothing: the GPU then runs on the battery until the system wakes. Hibernation,
-  S3 and a sleep started on battery tear it down as before. The entry gate (SD-39) is closed for this sleep too. At resume GSP-RM must still run, or the GPU is torn down.
+  S3 and a sleep started on battery tear it down as before, unless `sleep_save_vram` saves it (SD-190). The entry gate
+  (SD-39) is closed for this sleep too. At resume GSP-RM must still run, or the GPU is torn down.
   If the GPU does not answer at all then, its DMA cannot be confirmed stopped: it is quarantined, and a later resume does
   not bring it back, even if it answers again. That takes a reboot.
   `s2idle_keep_gpu=2` drops both conditions, for a desktop whose compositor uses the GPU, and refuses S3 (`EBUSY`
@@ -2323,18 +2409,25 @@ Existing entries keep their original numbers.
   `src/nvidia/kernel/gsp_route.rs` (`pause_perf_boosts`, `resume_perf_boosts`).
 - **Status**: Open.
 
-### SD-190: `sleep_save_vram=1` saves all video memory during a suspend, only for a GPU that a CUDA program uses
+### SD-190: `sleep_save_vram` saves a GPU during a suspend only when it is set, with `1` only if a CUDA program uses it
 
 - **Stock**: 580.178.04 always keeps the programs' objects in a suspend. What of their video memory is saved follows
   `NVreg_PreserveVideoMemoryAllocations` (`kernel-open/nvidia/nv-reg.h`); only allocated memory is copied
   (`memmgrSavePowerMgmtState_KERNEL` in `mem_mgr_pwr_mgmt.c`). `nv_preempt_user_channels` in `kernel-open/nvidia/nv.c`
   revokes the programs' mappings and stops their channels at once, without a wait for running kernels.
-- **nvdriver**: by default a sleep ends the programs (SD-48). With `sleep_save_vram=1` (GB20x with the 580 GSP-RM) the
-  programs are paused, all video memory is copied to system memory, allocated or not, and GSP-RM saves itself. If any
-  step fails the GPU is torn down as before. A hibernation does the same, so its image has the saved memory in it: it
-  needs that much more swap space and time. One GPU at a time is saved, the first that
-  gets the memory for it before the programs are frozen.
-  A GPU without a CUDA program is torn down as before, also when a graphics program uses it, and so is every GPU while
+- **nvdriver**: by default a sleep ends the programs (SD-48). With `sleep_save_vram=1` (GB20x with the 580 GSP-RM, AD10x
+  with the 615 one) the programs are paused, their video memory and all of the kernel side's area are copied to system
+  memory, and GSP-RM saves itself. Free memory is left out, as in stock. The driver hands free memory out as zeroed, so
+  it queues the zero of the free heap again after the sleep. The system memory is reserved before the programs are
+  frozen, with room for 256 MiB that they allocate until then. When they allocate more, the sleep is refused with
+  `EBUSY` before any device suspends; the next one has room for it. That holds also when `s2idle_keep_gpu=1` would
+  leave the GPU on, as AC power can go before the GPU's turn. If any step fails the GPU is torn down as before. A
+  hibernation does the same, whatever `s2idle_keep_gpu` says, so its image has the saved memory in it: it needs that
+  much more swap space and time. One GPU at a time is saved, the first that gets the memory for it before the programs
+  are frozen. The GPUs with a CUDA program come first there, so with `2` a desktop's GPU does not take the place of
+  one that computes.
+  With `1`, a GPU without a CUDA program is torn down as before, also when a graphics program uses it; with `2` it is
+  saved whatever uses it. With either, a GPU is torn down while
   video memory is exported to another device as a dma-buf (RM exports; not the PRIME path of the DRM driver). A GPU
   with the replayable fault service (`uvm_r620_faults`) is not saved either: unless `s2idle_keep_gpu` keeps it powered, it
   is torn down. On resume or restore the driver opens the entry gate (SD-39) before user tasks run again.
@@ -2347,27 +2440,35 @@ Existing entries keep their original numbers.
   running kernel is interrupted, not even one that spins until its program's CPU side writes a flag.
   A restore that fails restarts the GPU without its programs. While an open of the diagnostic node holds the GPU
   that is refused, so it is tried again every 5 s and the programs stay blocked until then.
+  A GPU whose context buffers have outgrown the kernel side's area, so that it borrows memory of the client heap
+  (SD-102), is torn down instead of saved.
   A GPU that does not get quiet before the freeze, or is busy again after it, is torn down instead of saved. The page list of GSP-RM's own video memory
   has to fit four RPC records (about 127 MiB); a GPU with more is torn down too.
-- **Stock's likely reason** (a guess): it tracks every allocation, so it can copy less, and it has to serve systems with
-  less free memory than video memory.
-- **Why**: a program with a GPU VA space in UVM is what cannot start over by itself.
+- **Stock's likely reason** (a guess): a sleep must never cost a program its state.
+- **Why**: a program with a GPU VA space in UVM is what cannot start over by itself. A desktop session cannot either,
+  but its save is less tested, so it is a value of its own.
 - **Suspect it when**: a suspend fails or takes long with little free system memory, or a program computes wrong results
   after a sleep. A kernel of about 5 ms that the pause does interrupt never ends, with stock 580.196.07 neither.
 - **Code**: `kernel-open/nvidia/pci_driver.c` (`nv_rs_pm_saved`), `src/nvidia/kernel/ga10x_scrub/sleep_copy.rs`.
+- **Seen on hardware**: AD102 with the 615.71.09 GSP-RM, 2026-12-27, suspend to RAM for 20 s: a CUDA program with
+  8.9 GiB of video memory, and (`2`) an X server with a GL program beside it went on with their data intact. The save
+  takes 0.6 s and the restore 0.9 s. Hibernation was not run there.
 - **Status**: Open.
 
-### SD-311: On Turing, GSP-RM that did not suspend is not saved
+### SD-311: Before FSP, GSP-RM that did not suspend is not saved
 
 - **Stock:** 580.178.04 `kgspUnloadRm_IMPL` (`kernel_gsp.c`) goes on when `UNLOADING_GUEST_DRIVER` fails, and
   `kgspTeardown_TU102` ignores the result of its wait for the suspended core. Booter Unload gets the address of
-  `GspFwSRMeta` in every case.
-- **nvdriver:** Booter Unload gets it only when the RPC succeeded and the core reported that it is suspended. Otherwise
-  the save fails and the normal teardown follows. Only `gsp_sleep_selftest=1` reaches this on Turing so far.
+  `GspFwSRMeta` in every case. 615.71.09 does the same with GMCAPI `GSP_SUSPEND` in place of the RPC.
+- **nvdriver:** Booter Unload gets it only when the RPC succeeded (615: the request was sent) and the core reported that
+  it is suspended. With 615 a report does not count when GSP-RM is marked fatal or the GPU is gone by the end of the
+  same round; stock's `_kgspRpcDrainEvents` takes it before `_kgspRpcSanityCheck` looks. Otherwise the save fails and
+  the normal teardown follows. `sleep_save_vram` reaches this on AD10x with 615, and `gsp_sleep_selftest=1` there, on
+  GA10x with 615 and on Turing with 580.
 - **Why:** a state that GSP-RM did not finish must not be booted again.
 - **Stock's likely reason:** guess: it has no other way on once the system goes to sleep.
-- **Suspect it when:** a save on Turing fails with `GSP-RM did not save itself` where stock sleeps and resumes.
-- **Code:** `src/nvidia/kernel/ga10x_gsp/sleep.rs` (`sleep_unload`).
+- **Suspect it when:** a save fails with `GSP-RM did not save itself` where stock sleeps and resumes.
+- **Code:** `src/nvidia/kernel/ga10x_gsp/sleep.rs` (`sleep_unload`), `Ga10xGsp::suspend_gmc`.
 - **Status:** open.
 
 ### SD-56: programs are told of a lost GPU only on the quarantine paths, and not all of them
@@ -2384,8 +2485,7 @@ Existing entries keep their original numbers.
   - the driver's own copy channels (`uvm_kchan`, `ga10x_scrub`) get no code: nothing reads their notifiers, and a
     quarantined GPU takes no more work;
   - callbacks of kernel clients are queued, and normally dropped with the GPU's event state before they run;
-  - a busy notifier is waited for as in SD-48: at most 100 ms over all channels, then the listeners are woken without
-    an error code.
+  - the listeners of a notifier that cannot be written are woken all the same, without an error code.
 - **Why**: the quarantine is the one place that knows of the loss and may not touch the GPU; callbacks cannot run under
   the RM API node lock, which it holds.
 - **Stock's likely reason**: every program should hear of the loss as soon as anything notices it.
@@ -2658,9 +2758,9 @@ Existing entries keep their original numbers.
 ### SD-15: SET_FLIPLOCK_GROUP is refused
 - **Stock:** 580 command 60 validates ownership and active heads, checks channel idleness, and replaces overlapping requests. A request can succeed before a matching hardware lock group exists. The Linux wrapper maps a false dispatch result to `-EPERM`. See the [binary analysis and oracle](../analysis/closed-driver-580/fliplock.md).
 - **nvdriver:** returns `-EINVAL` for every request, with a one-time warning for a non-null address and size 328. Both success and rejection differ from stock.
-- **Why:** nothing in `nvidia_rs_modeset` drives fliplock yet. 620 changed the layout (328 -> 72 bytes), so 620 clients are refused before the handler.
+- **Why:** nothing in `nvidia_rs_modeset` drives fliplock yet.
 - **Stock's likely reason:** guess: fliplock keeps multi-head flips from tearing across CRTCs that share a swap group.
-- **Suspect it when:** a multi-head or framelock client (nvidia-settings, a VR compositor) fails to lock flips; dmesg shows "SET_FLIPLOCK_GROUP ... refused" (580 client) or "620 NVKMS cmd 58 (size 72) ... not ported" (620 client; logged once per command).
+- **Suspect it when:** a multi-head or framelock client (nvidia-settings, a VR compositor) fails to lock flips; dmesg shows "SET_FLIPLOCK_GROUP ... refused".
 - **Code:** `kernel-open/nvidia-modeset/nvidia_rs_modeset.c` (`nv_rs_modeset_set_fliplock_group`).
 - **Status:** open.
 
@@ -2670,7 +2770,27 @@ Existing entries keep their original numbers.
 - **Why:** the 620 `GET_NEXT_EVENT` layout is not ported. If a subscription were accepted, the first hotplug would leave `poll()` readable for ever. For the same reason interest that a client declared before its first `ALLOC_DEVICE` queues nothing once that call selects the 620 ABI.
 - **Stock's likely reason:** not applicable, this is a missing port.
 - **Suspect it when:** a 620 client does not notice a monitor being plugged in or removed; dmesg shows "620 NVKMS cmd 15" or "cmd 32 ... not ported".
-- **Code:** `src/nvidia/src/nvkms/mod.rs` (`CMD_620_TO_580`), `kernel-open/nvidia-modeset/nvidia_rs_modeset.c` (`nv_rs_modeset_broadcast_hotplug_event`).
+- **Code:** `src/nvidia/src/nvkms/mod.rs` (`CMD_615_TO_580`), `kernel-open/nvidia-modeset/nvidia_rs_modeset.c` (`nv_rs_modeset_broadcast_hotplug_event`).
+- **Status:** **Closed** by commit 884f1b0417ce (#3536): every release queues events, and
+  `nv_rs_modeset_get_next_event` returns them in the layout of the client's release.
+
+### SD-3536: a mode is valid only with RGB output at 8 or 10 bits
+
+- **Stock:** since 615, `VALIDATE_MODE` and `VALIDATE_MODE_INDEX` take a `dpyOutputColor` (color format and bits per
+  component). A mode is invalid when the output cannot have that color (615.71.09 `nvkms-modepool.c`:
+  `GetDpyOutputColor`, `ValidateDpyOutputColor`). Stock's outputs can be RGB with 6 to 12 bits, YCbCr 4:2:2 and
+  YCbCr 4:4:4.
+- **nvdriver:** checks a request the same way against the outputs it has: RGB with 8 or 10 bits, as far as the EDID
+  says that the display takes the depth and a DisplayPort link carries the mode with it. YCbCr, 6 and 12 bits are
+  never valid, and on a display that takes 6 bits only neither is RGB without a depth, which stock answers with 6 bits.
+  The depth comes from the EDID's base block and its HDMI vendor block, not from a DisplayID 2.0 block.
+  Whether an HDMI link carries a mode at 10 bits is not looked at, as without a color.
+- **Why:** a client that is told a mode is valid with YCbCr would get RGB.
+- **Stock's likely reason:** not applicable, the other outputs are a missing port.
+- **Suspect it when:** a 615 or later client offers no mode with YCbCr, none with 10 bits on a monitor that has them, or
+  none at all on a 6-bit DisplayPort panel.
+- **Code:** `src/nvidia/src/nvkms/modes.rs` (`requested_output_bpc`), `kernel-open/nvidia-modeset/nvidia_rs_modeset.c`
+  (`nv_rs_modeset_output_color_valid`), comment `stock divergence SD-3536`.
 - **Status:** open.
 
 ### SD-99: the surface of a vblank semaphore control is imported when the control is enabled
@@ -2945,17 +3065,21 @@ Existing entries keep their original numbers.
 - **Code:** `src/nvidia/src/rmapi/gpu.rs` (`gv100_ecc_place`).
 - **Status:** open, to stay.
 
-### SD-126: the video decoder capabilities have no VBIOS part, and an unreadable register is an error
+### SD-126: an unreadable NVDEC capability register or failed VBIOS read is an error
 
 - **Stock:** 580.178.04 builds the table of `NVDEC_GET_CAPS_V2` (`0x801c02`) once, at its first start of the decoder
-  (`_nv018405rm`). Bytes 1 to 3 and some bits of byte 0 come from flags that `_nv037435rm` takes from the VBIOS. It stores
-  the register word as it is: `0xbadf1201` on a GTX 750 Ti whose decoder was still held in reset.
-- **nvdriver:** reads the fuses and the decoder register for each request. The VBIOS bits are 0. A PRI fault word
-  (`0xbadXXXXX` or all ones), or no running engine, gives `NOT_SUPPORTED`. nvdriver does not release the decoder of
-  a GM107 from reset, so this can be the only answer there.
-- **Why:** the low bits of a PRI fault word look like codecs. The VBIOS flags are not decoded yet.
+  (`_nv018405rm`). Bytes 1 to 3 come from `OBJVBIOS+0x1690/0x1691/0x1694/0x1695` (`_nv037435rm`: BIT `'B'` v2 flags
+  and, on Pascal `_nv031120rm` / GV100 `_nv031121rm`, `0x22408` bits 28 and 30; fuse ids `0xff000090`/`0x99..=0x9c`
+  exist only on Turing and later). It stores the codec register word as it is: `0xbadf1201` on a GTX 750 Ti whose
+  decoder was still held in reset.
+- **nvdriver:** reads the fuses, the `0x22408` strap (Pascal/GV100), and the decoder register for each request. It uses
+  the VBIOS BIT `'B'` v2 flags cached at activation (and retried only in the attach-time PROM retry, not per request).
+  A PRI fault word (`0xbadXXXXX` or all ones), an unrecovered VBIOS PROM read failure, or no running engine gives
+  `NOT_SUPPORTED`. nvdriver does not release the decoder of a GM107 from reset, so this can be the only answer there.
+- **Why:** the low bits of a PRI fault word look like codecs, and partial VBIOS flags after a failed PROM read should
+  not be reported as capabilities.
 - **Stock's likely reason:** guess: its next start of the decoder builds the table from good reads.
-- **Suspect it when:** `cuvidGetDecoderCaps` fails, or names another set of codecs than stock on the same board.
+- **Suspect it when:** `cuvidGetDecoderCaps` fails on a board whose decoder is held in reset or whose PROM read failed.
 - **Code:** `src/nvidia/src/rmapi/providers/nvdec_caps.rs` (comment `stock divergence SD-126`).
 - **Status:** open.
 
@@ -3004,29 +3128,27 @@ Existing entries keep their original numbers.
   (`dup_object`, `import_slot`, the import batch).
 - **Status:** open.
 
-### SD-273: a ThirdPartyP2P object does not check the address range or the device of the memory registered with it
-- **Stock:** by the open source (580.178.04, `third_party_p2p_ctrl.c`, `third_party_p2p.c`), `0x503c0104` finds the
-  memory with `memGetByHandleAndDevice`: memory of another device object than the ThirdPartyP2P object's own is
-  OBJECT_NOT_FOUND. The object keeps its registrations by memory handle and in a tree of their address ranges
-  (`btreeInsert`): a range that overlaps another one is INSERT_DUPLICATE_NAME.
-- **nvdriver:** the memory object keeps the handle of the one ThirdPartyP2P object it is registered with, and no
-  address. An overlapping range and memory of another device of the client are accepted. A second ThirdPartyP2P object
-  gets NOT_SUPPORTED for memory that is registered with the first, not OBJECT_NOT_FOUND. The numbers of the request are
-  hardly checked either: a size of 0, a range that is not on 64 KiB and a virtual address that wraps when the size is
-  added are accepted (stock: INVALID_ARGUMENT). An unknown memory handle, an offset plus size that wraps or lies behind
-  the end of the memory, and a second registration with the same object get NOT_SUPPORTED (stock: OBJECT_NOT_FOUND,
-  INVALID_ARGUMENT and INSERT_DUPLICATE_NAME).
-- **Why:** nothing in nvdriver uses the virtual address: `nv_rs_p2p_get_pages` takes a BAR1 offset. The offset and the
-  size are compared with the size of the memory and not kept. One registration for each memory object is enough,
-  because stock has no second one either: a memory object has one device, and a subdevice has at most one ThirdPartyP2P
-  object, which cannot be copied.
-- **Stock's likely reason:** `nvidia_p2p_get_pages` finds the memory by its address in that tree, so an address must
-  lead to one object.
-- **Suspect it when:** a program that registers a wrong range, or memory of another GPU, gets an error with stock and
-  none here.
-- **Code:** `src/nvidia/src/rmapi/gpu.rs` (`p2p_video_memory`), `src/nvidia/src/rmapi/memory.rs` (`Object::p2p`,
-  comment `stock divergence SD-273`).
-- **Status:** open.
+### SD-273: ThirdPartyP2P registration used to accept overlapping ranges on different handles
+- **Stock:** 580.178.04 `third_party_p2p_ctrl.c` and `third_party_p2p.c` keep registrations by memory handle and in
+  a tree of their virtual address ranges per ThirdPartyP2P object. Siblings on the same device can register
+  the same memory handle and VA. Overlap within one owner gives INSERT_DUPLICATE_NAME
+  (`src/nvidia/src/libraries/containers/btree/btree.c:403-421`).
+- **nvdriver:** `0x503c0104` checks the device, backing, 64 KiB alignment, nonzero size, both sums and allocation
+  bounds before checking duplicates. Each client stores its registrations in a separate slab. The memory
+  handle links its registrations, and each ThirdPartyP2P object has a separate index sorted by inclusive last
+  address. Unregister and owner destruction affect only that owner. Memory destruction removes all its
+  registrations before the slot can be reused. The last removal drops the owner's index and, when the client
+  has no other registrations, its range storage even if other clients are still active.
+- **Why:** the old implementation discarded the range because `nv_rs_p2p_get_pages` takes a BAR1 offset. That
+  interface is unchanged. A sorted vector permits binary search without adding a tree allocator. Under the
+  RM API lock an update can still scan this client's owners or move later slot numbers in this owner's index.
+  The shared client directory retains capacity for reuse. There is no fixed per-client registration quota.
+- **Stock's likely reason (guess):** a lookup by virtual address needs to identify a unique registration.
+- **Suspect it when:** two aliases can register overlapping ranges, adjacent ranges conflict, or a sibling
+  registration hides a malformed request or prevents a valid registration.
+- **Code:** `src/nvidia/src/rmapi/gpu.rs` (`p2p_video_memory`), `src/nvidia/src/rmapi/memory.rs`
+  (`Table::register_p2p_range`, `Table::end_p2p_registrations`).
+- **Status:** **Closed** for per-owner handle and virtual range checks, including sibling registrations.
 
 ### SD-121: a scheduled channel stays on the runlist while its timeslice is written
 - **Stock:** `0x0080170f` disables and preempts a scheduled channel, takes it off the runlist and unbinds it. Then it
@@ -3121,22 +3243,22 @@ Existing entries keep their original numbers.
   `src/nvidia/src/rmapi/gpu.rs` (`lists_displayless_class`).
 - **Status:** open, until the allocator has the stock classes.
 
-### SD-253: `GPU_GET_PIDS` lists the processes in the order of nvdriver's object tables, not of the clients
+### SD-253: `GPU_GET_PIDS` suppresses duplicate PIDs in the caller's namespace
 
-- **Stock:** `gpuGetProcWithObject_IMPL` (580.178.04 `gpu_rmapi.c:699`, the same in 620.73.04) walks the clients in the
-  order they were allocated: `rmclientConstruct_IMPL` appends to the list behind `serverutilGetFirstClientUnderLock`.
-- **nvdriver:** walks the object mirrors on GPUs with GSP-RM and the class entries on others. A new object can take a
-  slot that was freed in front of older ones, so a process that starts after another one ended can come before older
-  processes. Both stop at 950 PIDs (`GET_PIDS_MAX`). nvdriver lists each PID once. Stock looks for duplicates with the
-  global `ProcID`, so a caller in another PID namespace can get a process twice or miss one. The MPS query also asks for
-  a subdevice on the GPU, where stock is content with a device.
-- **Why:** these tables know the GPU of an object, and one pass over them answers the query.
-- **Stock's likely reason:** not applicable (its objects hang below the clients).
-- **Suspect it when:** `nvidia-smi` or a monitor shows the processes in another order than stock, or other ones in a
-  container or with more than 950 processes.
-- **Code:** `src/nvidia/kernel/gsp_route.rs` (`get_pids`) and `src/nvidia/src/rmapi/node.rs` (`CMD_GET_PIDS`), comments
-  `stock divergence SD-253`.
-- **Status:** open.
+- **Stock:** `gpuGetProcWithObject_IMPL` (580.178.04 `gpu_rmapi.c:699`, the same in 620.73.04) checks the
+  client's global `ProcID` against the PIDs already returned in the caller's namespace. A caller in another
+  namespace can get a process twice or miss one.
+- **nvdriver:** translates each matching process into the caller's namespace before checking for duplicates.
+  Invisible processes are omitted and each visible PID is listed once.
+- **Why:** the response contains the translated PIDs, so the duplicate check uses those same values.
+- **Stock's likely reason:** unknown. The R580 source does not explain why it compares PIDs across namespaces.
+- **Suspect it when:** the process list differs from stock inside a PID namespace.
+- **No longer different:** both paths visit matching clients in allocation order, including after client or
+  object slot reuse. Both stop at 950 PIDs (`GET_PIDS_MAX`). For `MPS_COMPUTE` a client needs the root-child
+  MPS object and a device on the GPU. A subdevice is unnecessary for that client.
+- **Code:** `src/nvidia/kernel/gsp_route.rs` (`get_pids`), `src/nvidia/src/rmapi/node.rs` (`CMD_GET_PIDS`)
+  and `src/nvidia/src/rmapi/server.rs` (`finish_pid_query`).
+- **Status:** open for namespace duplicate handling.
 
 ## Failed teardown
 
@@ -3266,7 +3388,9 @@ Existing entries keep their original numbers.
   once the area alone would place four; every chunk goes back when the session ends with GSP-RM confirmed stopped
   (`on_ga10x_dma_quiesced`: suspend, a runtime park) or with the GPU.
   `Ga10xMem::alloc_ctx` puts GR and falcon context buffers in a lent chunk first, and in the area only while it keeps
-  an eighth free (`ctx_headroom`) for page tables, instance blocks and USERD; with no chunk lent, anywhere in the area.
+  half of it free (`ctx_headroom`) for page tables, instance blocks and USERD; with no chunk lent, anywhere in the area.
+  Half, not an eighth: each client brings its own page tables, instance blocks and USERD, and with an eighth 32
+  concurrent Vulkan clients filled an 80 MiB area on an RTX 3060 (stock runs 96).
 - **Why:** the area is sized for a fixed number of contexts (`plan_internal_vram_split`); on a 256 MiB BAR1 it filled and
   GR objects failed with `NV_ERR_NO_MEMORY` (#2489). Chunks keep the area's own bitmap allocator. `alloc_ctx_zeroed`
   zeroes every context buffer with the copy engine, since both can hold what an earlier context left. That waits behind
@@ -3342,26 +3466,27 @@ Existing entries keep their original numbers.
 - **Code**: `src/nvidia/src/rmapi/nvml_ctrl.rs` (`PerfGroupTable::fan_coolers_built`).
 - **Status**: Open.
 
-### SD-145: a GV100 with a fan is reported without one
+### SD-145: a GV100 fan that nvdriver does not drive is not reported
 
 - **Stock:** 580.178.04 answers `0x2080852e` with the cooler mask and `0x2080852f` with the speed that it asks the PMU
   for (`_nv057639rm` `0x463880`). On two Quadro GV100 NVML shows one fan at 27 to 45 %, 1,010 to 1,699 rpm.
-- **nvdriver:** answers `0x2080852e` with OK and writes nothing for a 580 client, and `0x2080852f` and `0x20808530`
-  (the cooler's settings) with NOT_SUPPORTED, as stock does for a board without a fan. NVML and `nvidia-smi` show no
-  fan. The register pair `0x200d8`/`0x200dc`, which gives the fan speed of other chips here, is not read on GV100.
+- **nvdriver:** reports the cooler and its PMU status if this driver turned on fan control (SD-187). With
+  `v100_fan_control=0` or unusable fan tables (SD-144), `0x2080852e` returns OK and writes nothing for a 580 client.
+  `0x2080852f` and `0x20808530` return NOT_SUPPORTED. NVML and `nvidia-smi` show no fan. The register pair
+  `0x200d8`/`0x200dc`, which gives the fan speed of other chips here, is not read on GV100.
   `0x2080c531` sets a cooler's speed, bounds and overrides, in stock for administrators only (`_nv027028rm` `0x464eb3`,
   `_nv027029rm` `0x465e03`, `_nv013271rm` `0x466860`). It is not implemented here: an administrator gets NOT_SUPPORTED
   (0x56), and the access check refuses everybody else before that with INSUFFICIENT_PERMISSIONS (0x1b). So NVML can show
-  the settings of a known cooler once published, but its calls that set a speed fail.
+  the settings of a published cooler, but its calls that set a speed fail.
 - **Why:** the pair is not the GV100 fan's. On both boards it stayed at `0x010000d8`/0, "active, 0 %", while stock
-  turned the fan; a passive Tesla V100 holds the same words. No answer is better than a wrong speed, and the speed
-  from the PMU is not wired yet.
+  turned the fan; a passive Tesla V100 holds the same words. No answer is better than a wrong speed, and without fan
+  control the PMU has no cooler to ask for.
 - **Stock's likely reason:** not applicable: it has the PMU's answer.
 - **Suspect it when:** `nvidia-smi` shows `N/A` as the fan speed of a Quadro GV100, or NVML gives its settings but
   refuses to set a speed.
 - **Code:** `src/nvidia/kernel/rmapi_node.rs` (`update_live_telemetry`) and
   `src/nvidia/src/rmapi/nvml_ctrl.rs` (`fan_cooler_get_control`), comment `stock divergence SD-145`.
-- **Status:** open until the PMU's cooler status is published, and for setting a speed.
+- **Status:** open for fans nvdriver does not drive and for setting a speed.
 
 ### SD-232: the fan info reply of a Maxwell or Pascal clears the client's buffer
 
@@ -3422,13 +3547,13 @@ Existing entries keep their original numbers.
   - A failed THERM group fails the open too: without it the fan cannot be controlled.
   - THERM's other commands are not sent. Two cards followed their ROM curve without them in a reference run.
   - An unknown board (SD-144) goes on without fan control. So does any board with `v100_fan_control=0`. If the ROM
-    tables confirm a usable active fan, a clear `0x118f10` bit 27 fails the open with `0x40`. So does a zero `0x204b0`
-    mask if the fan has a hold time; without one the driver does not read that register. (Stock returns `0x40` when PWM
-    source resolution fails at `_nv027035rm` `0x46587f`, or when the `MAXFAN` mask is zero with a non-zero hold time at
-    `_nv027031rm` `0x46554c`, failing the open at `0x5dc4d8`.) A failed read or bus-error word
-    (`0xbad0_0000..=0xbadf_ffff`, `0xffff_ffff`) on a register that it does read also fails the open with `0x40`; this
-    is stricter than stock, which tests only bit 27 (`_nv051586rm` `0x96dbbe`) and a non-zero mask (`_nv027031rm`
-    `0x465393`) (SD-119).
+    tables confirm a usable active fan, a clear `0x118f10` bit 27 fails the open (`-5`, logged status `0x40`). So does
+    a zero `0x204b0` mask if the fan has a hold time; without one the driver does not read that register. (Stock
+    returns `0x40` when PWM source resolution fails at `_nv027035rm` `0x46587f`, or when the `MAXFAN` mask is zero with
+    a non-zero hold time at `_nv027031rm` `0x46554c`, failing the open at `0x5dc4d8`.) A failed read or bus-error word
+    (`0xbad0_0000..=0xbadf_ffff`, `0xffff_ffff`) on a register that it does read also fails the open (`-5`, logged
+    status `0x40`); this is stricter than stock, which tests only bit 27 (`_nv051586rm` `0x96dbbe`) and a non-zero
+    mask (`_nv027031rm` `0x465393`) (SD-119).
   - Without a ROM image the open fails if bit 27 of `0x118f10` is set, or cannot be read. If it is clear, the open
     goes on. The image is missing if the PROM read failed, or if the PMU still ran at that point: the ROM's image was
     asked to stop and did not halt within 10 ms (bring-up note `4143002c`).
@@ -3456,8 +3581,7 @@ Existing entries keep their original numbers.
   before the named step, which was not sent. The voltage line above it has the cause.
 - **Code:** `src/nvidia/kernel/pmu_bringup.rs` (`pmu_fan_startup_pmu_alive`, `runtime_pmu_fan_start`,
   `pmu_fan_start_commands`) and `src/nvidia/kernel/bar1_bringup.rs` (`run_runtime_hold`), comment `stock
-  divergence SD-185`. **Status:** open. This starts a fan session, so SD-135's "Nothing starts a fan session yet" is out
-  of date.
+  divergence SD-185`. **Status:** open.
 
 ### SD-187: the PMU is asked for the state of a GV100's fan once a second
 
@@ -3475,10 +3599,15 @@ Existing entries keep their original numbers.
   after the clock is set and the readings are published: a query without an answer holds the worker once, for the
   default RM timeout or until 4 s after the start of the tick, whichever ends first. A GR reset or an HSHUB update waits
   only 5 s for the worker. With 2 s or less left until then, the tick skips the query and keeps the last answer. After
-  2 s without a new answer the last one is dropped, in hwmon and in the RM node. While any PMU request that timed out
+  2 s without a new answer the last one is dropped, in hwmon and in the RM node. While a timed-out PMU request (except the SD-219 pair)
   has no answer, also one for the voltage or the power, queries are refused with 0x63: they would fill the queue in
   about 14 s, and then each one would hold the worker. No query goes to a halted PMU, after the fan close, or to a board
   without a fan session.
+- **For the control `0x2080852f`:** a client gets the last answer. After a failed query it gets that query's status, as
+  stock gives its own. Codes that only this driver has become 0x65 (still no answer to an earlier request) or 0x40.
+  After an answer was dropped for its age it gets 0x65 too; `nvidia-smi` shows `ERR!` (`Unknown Error` in `-q`) for
+  0x65 or 0x40, whereas `v100_fan_control=0` or a passive board shows `N/A` (SD-145). At first open, the cooler is
+  visible and its speed is pending (0x65) until the worker's first query, which runs on a tick outside the RM mutex.
 - **Stricter than stock:** a reply that is not complete and clean gives no speed (SD-28); stock takes the row if the
   status is 0. A row whose type is not the one that was set gives none either; stock copies the type byte unchecked
   (`0x464a0a`). A reply with a bad checksum or unexpected message number gives back the queue slot but keeps the fan
@@ -3518,14 +3647,14 @@ Existing entries keep their original numbers.
   `src/nvidia/kernel/rmapi_node.rs` (`update_live_telemetry`).
 - **Status:** open.
 
-### SD-282: GV100 board-power samples come from the runtime worker
+### SD-282: GV100 and legacy Maxwell/Pascal board-power samples come from the runtime worker
 
 - **Stock:** 580.178.04 returns `0x2080a60b` from a 120-record PMU ring (`_nv058571rm` at `0x94e630`, `_nv052318rm`, `_nv052317rm`). Each record has a PTIMER timestamp, a validity word and power in milliwatts. The Falcon power policy code writes it after an evaluation.
-- **nvdriver:** records the valid board-power measurements of the GV100 runtime tick using its existing PTIMER reading. It leaves an empty ring before a usable reading. The driver adds no reading if board power or PTIMER could not be read.
+- **nvdriver:** records the valid board-power measurements of the GV100 and legacy Maxwell/Pascal runtime tick using its existing PTIMER reading. GV100 returns an empty ring before a usable reading; non-GV100 physical boards return `NOT_SUPPORTED` (`0x56`) until a valid board-power sample is recorded (matching `_nv058571rm` when no power monitor is initialized, though before the first tick completes an initialized legacy board returns `NOT_SUPPORTED` rather than stock's empty `OK` reply). The driver adds no reading if board power or PTIMER could not be read.
 - **Why:** we do not send PMGR LOAD (SD-213), so stock's PMU ring is not populated. The available data is the board-power reading used in our telemetry.
 - **Stock's likely reason:** guess: recording each firmware evaluation keeps the times and the power-policy samples together.
 - **Suspect it when:** the sample rate differs from stock or a card with no valid measurement returns an empty history.
-- **Code:** `src/nvidia/src/rmapi/power_log.rs`, stock divergence SD-282.
+- **Code:** `src/nvidia/src/rmapi/power_log.rs`, `src/nvidia/src/rmapi/gpu.rs` (`CMD_PMGR_A60B`, comment `stock divergence SD-282`).
 - **Status:** open.
 
 ### SD-254: Maxwell, Pascal and GV100 report utilisation readings from the runtime worker
@@ -3670,7 +3799,7 @@ Existing entries keep their original numbers.
   lock) follows at the next one-second step, in which the governor for idle clocks works. If BIT P v2 opens and gives
   no usable input limits, a board whose PMU is not asked for a reading keeps its clock, even if the PMU halts. The clock reason
   is SW Power Cap. An idle GPU has none, also if the cap lowers its clock. Until the failure is known, the last cap
-  stays. No read is sent while any request that timed out has no answer, also one for the voltage or the fan: that
+  stays. No read is sent while a request that timed out (except the SD-219 pair) has no answer, including voltage or fan: that
   counts as a failed read at once. The driver reads again after 1, 2, 4 and at most 32 s, but only once all of them are
   answered; then the cap rises in the usual steps. A PMU that stays silent, is known to have halted or refused the power
   tables gets no request, and the cap stays until the runtime starts again. A halt that no earlier request has shown is
@@ -3739,8 +3868,9 @@ Existing entries keep their original numbers.
 - **nvdriver:** does not send LOAD. If it reads the power through the PMU, it uploads the tables of these policies,
   because the readings need them. The clock governor keeps the limits (SD-186). Nothing balances the inputs, and the
   PWM pin stays low.
-- **Why not LOAD alone:** its first evaluation looks for the GPC clock domain in the clock groups, which nvdriver does
-  not send, and ends in the PMU's error exit (`0x137b2` to `0x224ea`). LOAD itself may be answered OK before that. The
+- **Why not LOAD alone:** its first evaluation looks for the GPC clock domain in the clock groups, which nvdriver
+  sends only with `v100_power_balance=1` (SD-219), and without them ends in the PMU's error exit (`0x137b2` to
+  `0x224ea`). LOAD itself may be answered OK before that. The
   policies cannot be started one by one: the balance row needs the rows of the input limits and of the core. The
   message queue must also be read all the time, or the PMU's power task blocks once the queue is full.
 - **Why not from the CPU:** the chip refuses the write. On a Quadro GV100 `0xe118` kept its value, and the error
@@ -3833,6 +3963,32 @@ Existing entries keep their original numbers.
 - **Code:** `src/nvidia/src/rmapi/nvml_ctrl.rs` (`pmgr_pwr_monitor_info`, `gp100_pcie_pwr_policy_info`).
 - **Status:** open, until the power reading of a P100 brings its own channels.
 
+### SD-3278: GV100 and legacy Maxwell/Pascal energy counter (`0x2080a613`) integrates runtime worker power readings instead of reading PMU energy channels
+
+- **Stock:** `0x2080a613` (`_nv058590rm` `0x956080` -> `_nv051683rm` `0x955d50`) reads the PMU's
+  power monitor status through the power-channel provider (call at `0x955e0e`).
+  Stock NVML reports increasing energy in millijoules while the GPU remains open.
+- **nvdriver:** gives the worker's integrated mJ at +0x01c and +0x030 on GV100 and physical
+  Maxwell/Pascal GPUs. It uses valid power readings and monotonic time, bridges gaps up to one
+  second by averaging their endpoints, and skips longer gaps.
+  Startup uses its first measured power for the elapsed interval because NVML 580 treats zero mJ as unsupported.
+  Concurrent opens share a monotonic, saturating 64-bit sum. A new worker or GPU removal resets it
+  (and legacy Maxwell/Pascal runtime retirement resets it too).
+  Virtual non-GV100 pre-GSP chips and non-Maxwell/Pascal physical GPUs keep their existing energy template.
+- **Why:** our driver does not load stock's PMU `PMGR` power-monitor task on GV100 or legacy
+  Maxwell/Pascal boards, so energy must be integrated from the worker's polled board power readings.
+- **Stock's likely reason:** guess: the PMU tracks each power channel and samples between host polls.
+- **Suspect it when:** `nvmlDeviceGetTotalEnergyConsumption` or `NVML_FI_DEV_ENERGY` (`191`) lags
+  behind stock during fast power spikes shorter than the worker tick, returns Not Supported while
+  no board power reading is available, or resets on a full close and reopen of the GPU.
+- **Code:** `src/nvidia/src/gpu/thermal_power.rs` (`EnergyAccumulator`), `src/nvidia/src/rmapi/nvml_ctrl.rs`
+  (`pmgr_pwr_monitor_status_with_energy`), `src/nvidia/src/rmapi/gpu.rs` (`GpuFacts::live_energy_mj`,
+  `CMD_PMGR_PWR_MONITOR_GET_STATUS`), `src/nvidia/kernel/rmapi_node.rs` (`LIVE_ENERGY_MJ`,
+  `add_live_energy_mj`, `reset_live_energy_mj`), `src/nvidia/kernel/pmu_bringup.rs`
+  (`runtime_init_tick_aux`, `on_tick`), `src/nvidia/kernel/adapter_start.rs` (legacy runtime worker,
+  comments `stock divergence SD-3278`).
+- **Status:** open.
+
 ## FIFO and PBDMA
 
 ### SD-80: a PBDMA count readback that is a PRI error addresses no PBDMA
@@ -3862,18 +4018,38 @@ Existing entries keep their original numbers.
   `src/nvidia/kernel/rmapi_engine.rs` (`live_irq_unmask`).
 - **Status:** open.
 
-### SD-3312: only one handle of a copied channel group takes shares and channels
+### SD-3462: unread faults of a stopped channel are dropped when the channel starts again
+
+- **Stock**: `nvidia-uvm` 580.178.04 has no such step. It serves each replayable fault of a registered channel, also if that
+  channel was stopped and started again after the fault.
+- **nvdriver**: on GV100, when a channel starts again after a confirmed stop, its unread packets are taken out of the
+  buffer. One that `nvidia-uvm` would first try to serve (a missing page or page table, or an access that the page does
+  not allow) is dropped with a kernel log note of the count, also if its address was wrong. A fatal
+  one is reported without a channel.
+- **Why**: a packet names only the channel, not its run. Served later, a fatal one would stop the new run for a fault of the
+  old one. The stopped run no longer needs its pages, and the new run faults again on a page that it needs.
+- **Stock's likely reason**: Guess: serving such a fault maps a page and does no harm, so stock does not tell the runs apart.
+- **Suspect it when**: after a restart of a channel, the kernel log has the note `49520006`, or a bad access of the
+  stopped run that was still unread has no Xid 31.
+- **Code**: `src/nvidia/kernel/rmapi_engine.rs` (`end_mmu_faults`),
+  `src/nvidia/src/uvm/replayable_faults.rs` (`end_unread_ring_inst`).
+- **Status**: Open. Host tests only; not run on a card.
+
+### SD-3312: a channel group is copied only in its own client, and a copy gets its legacy shares later
 
 - **Stock**: `kchangrpapiCopyConstruct_IMPL` (`_nv039886rm`) makes the copy of a channel group a reference to the same
-  group. The copy can be in another client and below any parent. Shares and channels can be made under each handle.
-- **nvdriver**: a copy is a reference to the same group too, and the last free ends the group. But as long as the first
-  handle is there, a share or a channel under a copy is refused (`NOT_SUPPORTED`). After its free another handle takes
-  its place, and a legacy group (channels without a context share) is then an empty group again. A copy into another
-  client, or not below a device of the group's GPU, is refused (`NOT_SUPPORTED`).
-- **Why**: these parts are not built yet, and a refusal is better than an OK for a channel that does not work.
+  group. The copy can be in another client and below any parent. Each handle of a legacy group (channels without a
+  context share) has its own references to the two legacy shares, made with the copy or when the group becomes a legacy
+  group (`kchangrpapiSetLegacyMode_IMPL`).
+- **nvdriver**: a copy is a reference to the same group too. But a copy into another client, or not below a device of the
+  group's GPU, is refused (`NOT_SUPPORTED`). The first channel without a share under a handle makes the two legacy shares
+  of that handle, so RM generates other handle numbers.
+- **Why**: a group of several clients is not built yet, and a refusal is better than an OK for a copy that does not work.
+  The later shares keep the copy itself free of a step that can fail for lack of room.
 - **Stock's likely reason**: Guess: MPS needs channels of several clients in one group.
-- **Suspect it when**: a program copies a channel group (class `a06c`) and then gets `NOT_SUPPORTED`.
-- **Code**: `src/nvidia/src/rmapi/node.rs` (`copy_channel_group`), `src/nvidia/src/rmapi/channel.rs` (`hand_over`).
+- **Suspect it when**: a program copies a channel group (class `a06c`) and gets `NOT_SUPPORTED`, or it expects a certain
+  number for a handle that RM generates after such a copy.
+- **Code**: `src/nvidia/src/rmapi/node.rs` (`copy_channel_group`), `src/nvidia/src/rmapi/channel.rs` (`channel_alloc`).
 - **Status**: Open. Compared with an offline run of stock's code; not run on a card.
 
 ### SD-169: the SM errors of a stopped context go through a table, and some are not kept
@@ -4002,7 +4178,10 @@ Existing entries keep their original numbers.
   answer is `NOT_SUPPORTED`. The domain at position 8 has steps on a Titan V (1, 2 and 3), but gets `NOT_SUPPORTED` on
   every board. On a Tesla P100 PCIe 16 GB (`10de:15f8`) only position 0 (GPC2CLK, twice the GPC clock) has steps, the
   150 that stock gave, up to 3822 MHz; the other positions and the other GP100 boards get `NOT_SUPPORTED`.
-  `0x2080e0a6` always gives `NOT_SUPPORTED` on GV100 and on this P100.
+  On Tesla P40/P4 (`VbiosTeslaClocks`) all nine domains are decoded directly from VBIOS Clock Programming Table 1.0
+  (`BIT 'C'` v2 `+0x0c`), answering NAFLL 2x grids and discrete table entries while returning `NOT_SUPPORTED` for fixed
+  domains (`5`, `6`) and `INVALID_ARGUMENT` for indices `>= 9`; boards without a decoded table keep `NOT_SUPPORTED`.
+  `0x2080e0a6` always gives `NOT_SUPPORTED` on GV100, P100, and Tesla P40/P4.
 - **Why:** all nine GV100 images that we have (V100, Titan V, Quadro GV100) hold the same four values. `0x20809019`
   gives the clock domains of a V100 on every GV100 board, so position 8 has the V100 answer too. No program was found
   that asks for it. The P100 steps were recorded on two boards, with the same answer; only position 0 was asked for.
@@ -4259,7 +4438,7 @@ Existing entries keep their original numbers.
 - **Code:** `src/nvidia/kernel/rmapi_node.rs` (`apply_live_inforom_retired_pages`, `nv_rs_rmapi_gpu_add`).
 - **Status:** open.
 
-### SD-237: an unread ECC mode on first activation excludes both retired-page addresses of each PBL entry
+### SD-237: on GV100, Pascal, and Maxwell, an unread ECC mode on first activation excludes both retired-page addresses of each PBL entry
 
 - **Stock:** 580.178.04 `_nv043894rm` (`0x4e9e87..0x4e9f8c`) queries `0x20801322` (`0x4e9f18`, `_nv057676rm`
   `0x474628..0x47463f` returning the two 28-bit PFNs) and tests the single boolean ECC state byte (`0x4e9f7a`; on
@@ -4269,8 +4448,10 @@ Existing entries keep their original numbers.
   There is no unknown-mode branch and no fallback to `0x9a050c` bit 0 (SD-113).
   A page that stock itself retires on a board with HBM gets the same address in both places (`_nv045624rm`
   `0x492ac4..0x492b21`, stored by `_nv037297rm` `0x774c32..0x774c54`), so such an entry adds no extra page here.
-- **nvdriver:** `refresh_ecc_enabled` reads `0x9a050c` (`NV_PFB_FBPA_ECC_CONTROL`), retrying once if the first read
-  fails or returns a PRI-fault word. If no valid reading has been seen yet (`GpuFacts::known_ecc_enabled() == None`),
+- **nvdriver:** on GV100 and Pascal (flat PROM `ROM` directory or `JFFS` flash file system, `has_flash_page_list`,
+  SD-128) and on Maxwell (flat PROM `ROM` directory only, SD-104), `refresh_ecc_enabled` reads `0x9a050c`
+  (`NV_PFB_FBPA_ECC_CONTROL`), retrying once if the first read fails or returns a PRI-fault word. If no valid
+  reading has been seen yet (`GpuFacts::known_ecc_enabled() == None`),
   activation still succeeds and `apply_live_inforom_retired_pages` excludes the deduplicated union of both the ECC-on
   and ECC-off PFNs of every PBL entry (up to 128 distinct 4 KiB pages for a 64-entry PBL in `rmapi::memory::Table` and
   in the GV100 downward runtime allocator `mmu::vram::RetiredPages`; the top 48 MiB, UVM, and legacy/Pascal runtime
@@ -4381,6 +4562,28 @@ Existing entries keep their original numbers.
 
 - **Status:** open.
 
+### SD-3315: a 620 caller's clock-domain control records lose the bytes 620 added at `+0x3c`
+
+- **Stock:** 620.85.02 answers `0x2080_901b` (clock-domain GET_CONTROL) and takes `0x2080_d01c` (SET_CONTROL) at
+  2,108 B from its own GSP-RM: the 580 `0x3c`-byte header and 32 domain records `0x40` B apart instead of `0x3c`.
+  Each record keeps the 580 fields and adds 4 bytes at `+0x3c`. One of 620 GSP-RM's per-domain exporters fills
+  `+0x3c`/`+0x3d` from its object (`gsp_ga10x.bin` RM task image VA `0x10c6d90`, importer `0x10c7202`); the other
+  writes nothing past `+0x3b` (`0x10c6bd0`). 620 `libnvidia-api.so.1` reads and writes the two bytes only for
+  records of type `0x10` (`0x33525`, `0x33857`).
+- **nvdriver:** on 580 GSP-RM it sends the header and the first `0x3c` bytes of each record at the 1,980-byte 580
+  size and moves the answer back. A GET answers the 4 bytes as zero; a SET with any of them non-zero is refused
+  with `NOT_SUPPORTED` rather than half applied. On a GV100 both controls refuse with `INVALID_STATE` at either
+  size, as at 580.
+- **Why:** 580 GSP-RM has no field for them; its per-domain exporters stop at `+0x3b` (VA `0x1101dc0`,
+  `0x1102500`).
+- **Stock's likely reason:** not applicable.
+- **Suspect it when:** on a chip whose clock domains include type `0x10` (not the GA10x: a stock RTX 3090 reports
+  types `0x0b` and `0x03` in `0x2080_9019`), a 620 tool reads a different value at record `+0x3c`/`+0x3d` from
+  stock, or a SET that gives them a value fails with `NOT_SUPPORTED`.
+- **Code:** `src/nvidia/src/rmapi/r620_translate.rs` (`CMD_CLK_DOMAINS_GET_CONTROL`, `clk_domains_control_copy`,
+  `decode_single_reply`).
+- **Status:** open.
+
 ### SD-165: without GSP-RM, `0x800294` follows the Tesla fuse alone, and an unreadable fuse word gives no brand
 
 - **Stock:** 580.178.04 `_nv030821rm` leaves a board with the Tesla fuse (`0x21510` bit 0) without the Quadro and NVS
@@ -4401,7 +4604,7 @@ Existing entries keep their original numbers.
   list and whose VBIOS does not have the bit. A Tesla M4, M6, M40 or M60 is perhaps such a board: we have no VBIOS of
   them. `nvidia-smi` shows `Tesla` on both.
 - **Code:** `src/nvidia/src/rmapi/brand_caps.rs` (`from_attach`), comment `stock divergence SD-165`; `gpuFlags` bit 4 in
-  `rmapi/system.rs` (`GpuTable::attached`).
+  `rmapi/system.rs` (`GpuTable::attached`); `GR_GET_INFO` `MAXCLIPS` in `src/nvidia/src/rmapi/gpu.rs` (`GpuFacts::gr_max_clips`).
 - **Status:** open.
 
 ### SD-136: the clock event reasons and the power capping time come from nvdriver's own clock governor
@@ -4753,7 +4956,7 @@ Existing entries keep their original numbers.
   keeps its last speed after an unload, and the stage 12 line of the PMU power log has a value other than 0.
 - **Code:** `src/nvidia/kernel/pmu_bringup.rs` (`FanSession`, `pmu_fan_group_set`, `teardown_gv100_pmu_fan`,
   `cleanup`), comments `stock divergence SD-135`.
-- **Status:** open. Nothing starts a fan session yet.
+- **Status:** open.
 
 ### SD-161: a GA10x GPU's BAR1 availability leaves out the static BAR1 prefix, and RUSD's memory sections follow the escape
 
@@ -4779,9 +4982,14 @@ Existing entries keep their original numbers.
   free = total first), then at the end of each escape, close or GPU release that changed video memory, and of each
   allocation and free the kernel side makes for itself outside an escape (a modeset scanout buffer, an HMM root),
   instead of inside each allocation and free. A section already published with the same values is not written again.
-  A GPU without a dynamic window (a ReBAR GPU on 1:1 static BAR1) gets no `bar1MemoryInfo`: stock's static-BAR1
-  formula (VA free plus the static map's size less the PMA memory in use) is not modelled, the section keeps
-  timestamp 0, and 620 userspace tries its read 100,000 times before it falls back to `FB_GET_INFO`.
+  A GPU whose static BAR1 covers all client video memory (ReBAR) answers stock's static-BAR1 formula, the aperture's
+  free VA plus the static map's size less the video memory in use (`gpu::static_bar1_stats`); its `bar1MemoryInfo` is
+  written with `pmaMemoryInfo`. Stock also has mappings outside the static one (the console, buffers of another kind
+  in pages below 2 MiB) and counts them; nvdriver maps everything through the static one. On an RTX 4090 with
+  615.71.09 they came to less than 1.4 MiB in two recordings and to 4.5 to 5.6 MiB in eight others (from
+  `nvidia-smi -q`, which shows whole MiB). A static BAR1 that does not cover the client memory gets no
+  `bar1MemoryInfo`: the section keeps timestamp 0, and 620 userspace tries its read 100,000 times before it falls back
+  to `FB_GET_INFO`.
 - **Why:** 620.85.02's Vulkan budget (`libnvidia-glcore`, the function at `0xac1860`) counts `bar1Size -
   bar1AvailSize` as the BAR1 heap's usage and gives it a budget of the heap size less that usage less a reserve.
   With the prefix counted, usage started at 106 MiB, and after a second device's mappings the budget fell to the
@@ -4791,10 +4999,11 @@ Existing entries keep their original numbers.
 - **Suspect it when:** a program maps more device-local host-visible memory than the window has room for while
   `BAR1_AVAIL_SIZE` or the Vulkan budget still shows space (the values can claim up to `static_end` - 2688 KiB more
   than the window can map; the map then fails with `NV_ERR_NO_MEMORY`, as a full BAR1 does on stock); nvidia-smi's
-  BAR1 use differs from stock on a GA10x GPU; a ReBAR GPU's BAR1 budget queries are slow.
-- **Code:** `src/nvidia/src/rmapi/gpu.rs` (`bar1_stats`), `src/nvidia/src/rmapi/rusd.rs` (`write_section`),
-  `src/nvidia/kernel/gsp_route.rs` (`bar1_stats`, `rusd_write_bar1`, `rusd_write_pma`, `rusd_mem_refresh`),
-  comments `stock divergence SD-161`.
+  BAR1 use differs from stock on a GA10x GPU by more than those mappings.
+- **Code:** `src/nvidia/src/rmapi/gpu.rs` (`bar1_stats`, `static_bar1_stats`),
+  `src/nvidia/src/rmapi/rusd.rs` (`write_section`),
+  `src/nvidia/kernel/gsp_route.rs` (`static_bar1`, `bar1_stats`, `rusd_write_bar1`, `rusd_write_pma`,
+  `rusd_mem_refresh`), comments `stock divergence SD-161`.
 
 ### SD-164: a link of a GV100 whose peer has stopped is reported as down without reading its register
 
@@ -4825,7 +5034,7 @@ Existing entries keep their original numbers.
   query without one gives OK with the list unchanged.
 - **nvdriver:** gives NOT_SUPPORTED, with the parameters unchanged, to every list that stock's copy and handler
   accept. It refuses a NULL list, a zero count and a list the copy refuses with INVALID_ARGUMENT, as stock does, but
-  only after the handle lookup. It also applies the copy's 1 MiB limit to kernel callers. A serialized request with
+  only after the handle lookup. The copy's 1 MiB limit applies only to userspace callers. A serialized request with
   valid handles and the expected parameter size gets LIB_RM_VERSION_MISMATCH before the list check.
 - **Why:** nvdriver has no model of the power-gating controller. Its supported-engine mask starts as `0x1ffff7` in
   `_nv021616rm` and loses bits through Lpwr and PMU state that is not settled
@@ -4834,8 +5043,7 @@ Existing entries keep their original numbers.
   and it sends that only after `0x20801704` succeeds, which stock 580 does not export.
 - **Stock's likely reason:** not applicable.
 - **Suspect it when:** a tool on Maxwell, Pascal or Volta reports that ELPG, MSCG or another power-gating feature
-  cannot be queried or changed, or a kernel client gets INVALID_ARGUMENT from one of these two controls for a list of
-  more than 87381 entries.
+  cannot be queried or changed.
 - **Code:** `src/nvidia/src/rmapi/gpu.rs` (`powergating_parameter_list`, comment `stock divergence SD-166`).
 - **Status:** open.
 
@@ -4858,16 +5066,19 @@ Existing entries keep their original numbers.
 - **Code:** `src/nvidia/kernel/gsp_route.rs` (`bif_get_data_r620_on_580`).
 - **Status:** open.
 
-### SD-194: `MSENC_GET_CAPS_V2` of a GV100 is refused while one of its inputs is not read
+### SD-194: `MSENC_GET_CAPS_V2` of a Maxwell, Pascal or GV100 GPU is refused while one of its inputs is not read
 
-- **Stock:** `_nv046437rm` builds the 5 capability bytes of each NVENC engine from fuse id `0xff000026` and from the
-  VBIOS values that `_nv037435rm` stored (BIT `'B'` flags and, from GPU+`0x608`, bits of register `0x22408`).
-  `_nv022247rm` returns the first table and NV_OK. It also does so with no VBIOS object or no BIT `'B'` version 2 token.
-- **nvdriver:** the same bytes. NOT_SUPPORTED if a register or the PROM could not be read (the next open reads it
-  again), or if the PROM has no BIT `'B'` version 2 token.
+- **Stock:** `_nv046437rm` builds the 5 capability bytes of each NVENC engine from fuse id `0xff000026` (`0x21610` bit 0
+  in `_nv029002rm`..`_nv029006rm`) and from the VBIOS values that `_nv037435rm` stored (BIT `'B'` flags and, on Pascal
+  `_nv031120rm` and GV100 `_nv031121rm` via GPU+`0x608`, bits 29 and 31 of register `0x22408`; Maxwell's `_nv031119rm`
+  returns 0). `_nv022247rm` returns the first table and NV_OK (or NOT_SUPPORTED on `GM108`/`GP108` with no MSENC engine).
+  It also does so with no VBIOS object or no BIT `'B'` version 2 token.
+- **nvdriver:** the same bytes, reading the BIT `'B'` flags from the ACPI `_ROM` image when available or from the BAR0
+  PROM window (falling back to ACPI `_ROM` if BAR0 faults). Returns NOT_SUPPORTED if a required register or both VBIOS
+  sources could not be read (the next open retries PROM), or if the VBIOS has no BIT `'B'` version 2 token.
 - **Why:** nvdriver does not answer from an input that it did not read.
 - **Stock's likely reason:** Guess: its own VBIOS image is a condition of its start.
-- **Suspect it when:** a program on a GV100 gets NOT_SUPPORTED from `0x00801b02`.
+- **Suspect it when:** a program on a Maxwell, Pascal or GV100 GPU gets NOT_SUPPORTED from `0x00801b02`.
 - **Code:** `src/nvidia/src/rmapi/gpu.rs` (comment `stock divergence SD-194`).
 - **Status:** open.
 
@@ -4972,15 +5183,17 @@ Existing entries keep their original numbers.
 
 ### SD-209: Pascal `GR_GET_INFO` answers 8 clip rectangles on every board
 
-- **Stock:** index 0 (`MAXCLIPS`) is 8 or 1 by a board property that `_nv030821rm` takes from fuses and the VBIOS
-  (`_nv033663rm` sets the value). Stock 580.178.04 answers 1 on two Tesla P100 (`10de:15f8`), and, emulated with
-  the public trace and VBIOS, for a Tesla P40.
-- **nvdriver:** answers 8 on every Pascal GPU.
-- **Why:** nvdriver does not read that board property.
+- **Stock:** index 0 (`MAXCLIPS`) is 8 or 1 by a board property (`OBJGPU+0x541b`, `bIsQuadroGeneric`) that `_nv030821rm`
+  takes from fuses and the VBIOS (`_nv033663rm` sets `0x1604` to 8 when set, 1 otherwise). Stock 580.178.04 answers 1 on
+  two Tesla P100 (`10de:15f8`), and, emulated with the public trace and VBIOS, for a Tesla P40.
+- **nvdriver:** `GpuFacts::gr_max_clips` derives `MAXCLIPS` from `brand_caps::QUADRO` (`brand_caps::from_attach`) across
+  Maxwell, Pascal, and Volta (remaining VBIOS/PRI-fault brand-fuse differences are tracked in `SD-165`).
+- **Why:** historically nvdriver did not wire `brand_caps::QUADRO` into `fill_gr_info`.
 - **Stock's likely reason:** Guess: the value separates product classes of one chip.
-- **Suspect it when:** a program on a Pascal GPU gets another clip rectangle limit than with stock.
-- **Code:** `src/nvidia/src/rmapi/gpu.rs` (`pascal_gr_info`, comment `stock divergence SD-209`).
-- **Status:** open.
+- **Suspect it when:** a program on a pre-GSP GPU gets another clip rectangle limit than with stock (check `SD-165` if
+  a Tesla board has VBIOS `OBJVBIOS+0x534` bit 1 clear or an unreadable brand fuse).
+- **Code:** `src/nvidia/src/rmapi/gpu.rs` (`GpuFacts::gr_max_clips`, `fill_gr_info`).
+- **Status:** Closed (derives `MAXCLIPS` from `brand_caps::QUADRO` in `fill_gr_info`).
 
 ### SD-207: the InfoROM checksum validation is decided when the InfoROM is read, and some layouts stay unknown
 

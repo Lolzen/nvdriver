@@ -2630,8 +2630,9 @@ u32 nv_rs_uvm_hmm_resolved(u32 gpu_id, u64 va_space, u64 address, bool write, u6
     (void)gpu_id; (void)va_space; (void)address; (void)write; (void)dma; (void)video;
     (void)writable; (void)requeue; (void)page_ok; (void)slot; return 0;
 }
-bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write) {
-    (void)state; (void)gpu_id; (void)va_space; (void)address; (void)write; return false;
+bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write,
+                               bool *pageable) {
+    (void)state; (void)gpu_id; (void)va_space; (void)address; (void)write; (void)pageable; return false;
 }
 bool nv_rs_uvm_hmm_recheck(u32 gpu_id, u64 va_space, u64 address, bool page_ok) {
     (void)gpu_id; (void)va_space; (void)address; (void)page_ok; return false;
@@ -2705,6 +2706,7 @@ static void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m) { (void)m;
 static u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem) {
     (void)m; (void)devmem; return 0;
 }
+static void nv_rs_hmm_notifier_settle(struct nv_rs_hmm_notifier *notifier) { (void)notifier; }
 static u64 nv_rs_hmm_devmem_hmm_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset) {
     (void)devmem; (void)offset; return 0;
 }

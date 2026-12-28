@@ -149,11 +149,13 @@ impl SlotState {
 
 /// One GPU's published buffer. `used` and `gpu_id` name the GPU and are set only under the fault service mutex;
 /// `hmm` (counted in [`HMM_SERVICERS`]: mode 3 services pageable faults on this GPU, H3d) is cleared without it as
-/// well ([`kchan_broken`]). All three may be read without it. `st` is read and written only under it.
+/// well ([`kchan_broken`]), which then sets `lost`. All four may be read without it. `st` is read and written only
+/// under it.
 pub(crate) struct Slot {
     used: AtomicBool,
     gpu_id: AtomicU32,
     hmm: AtomicBool,
+    lost: AtomicBool,
     st: UnsafeCell<SlotState>,
 }
 
@@ -166,6 +168,7 @@ const EMPTY_SLOT: Slot = Slot {
     used: AtomicBool::new(false),
     gpu_id: AtomicU32::new(0),
     hmm: AtomicBool::new(false),
+    lost: AtomicBool::new(false),
     st: UnsafeCell::new(SlotState::NONE),
 };
 
@@ -207,6 +210,7 @@ pub(crate) fn published(gpu_id: u32) -> bool {
 fn claim(_l: &FaultService, gpu_id: u32) -> Option<&'static Slot> {
     let slot = SLOTS.iter().find(|s| !s.used.load(Ordering::Relaxed))?;
     slot.gpu_id.store(gpu_id, Ordering::Relaxed);
+    slot.lost.store(false, Ordering::Relaxed);
     slot.used.store(true, Ordering::Release);
     Some(slot)
 }
@@ -230,6 +234,15 @@ fn hmm_on(slot: &Slot) {
 fn hmm_off(slot: &Slot) {
     if slot.hmm.swap(false, Ordering::AcqRel) {
         HMM_SERVICERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The pageable-fault service of a GPU whose UVM kernel channel broke, off: `lost` first, so a caller that finds the
+/// service off for that reason also finds why ([`service_lost`]). Without the service on, nothing was lost.
+fn hmm_lost(slot: &Slot) {
+    if slot.hmm.load(Ordering::Acquire) {
+        slot.lost.store(true, Ordering::Release);
+        hmm_off(slot);
     }
 }
 
@@ -260,8 +273,15 @@ pub(crate) fn gpu_hmm(gpu_id: u32) -> bool {
 /// mapping is released here. Idempotent, and lock-free: a push of the pass itself may report it.
 pub(crate) fn kchan_broken(gpu_id: u32) {
     if let Some(slot) = slot_of(gpu_id) {
-        hmm_off(slot);
+        hmm_lost(slot);
     }
+}
+
+/// Whether the GPU `gpu_id` serviced pageable faults until its UVM kernel channel broke ([`kchan_broken`]): no fault of
+/// it is serviced any more, until its next boot builds the channel and publishes the buffer again. False once the
+/// buffer is withdrawn with the GPU.
+pub(crate) fn service_lost(gpu_id: u32) -> bool {
+    slot_of(gpu_id).is_some_and(|s| s.lost.load(Ordering::Acquire))
 }
 
 /// Whether a GPU services faults on pageable addresses ([`HMM_SERVICERS`]).
@@ -519,8 +539,8 @@ impl ServiceIo for Hw<'_> {
     /// cancel path, uvm_gpu_replayable_faults.c, logs only a failed push or wait), and a program faulting in a loop
     /// would otherwise fill the kernel log with fault addresses at info level.
     ///
-    /// A completed precise cancel also releases HMM's failed answer for its page at the end of the first pass
-    /// without an error ([`crate::uvm_node::r620_hmm_cancelled`], [`crate::uvm_node::r620_hmm_pass_ended`]).
+    /// A completed precise cancel also releases HMM's failed answer for its page at the end of the first complete pass
+    /// ([`crate::uvm_node::r620_hmm_cancelled`], [`crate::uvm_node::r620_hmm_pass_ended`]).
     fn event(&mut self, e: Event<'_>) {
         if let Event::Cancelled(f, how) = e {
             if let rs::Cancel::Va(va_space) = how {
@@ -725,7 +745,7 @@ fn poll(vram: bool, only: Option<u32>) -> u32 {
         // defensive: `push_on` revokes at once when it breaks the channel; a GPU disabled another way must not keep
         // advertising pageable faults
         if !crate::uvm_kchan::ready_gpu(gpu_id) {
-            hmm_off(slot);
+            hmm_lost(slot);
             // its pass does not run again: its deferred pages give their slots back to the other GPUs
             crate::uvm_node::r620_hmm_gpu_skipped(gpu_id);
             continue;
@@ -754,9 +774,7 @@ fn poll(vram: bool, only: Option<u32>) -> u32 {
         if pass.progress() {
             PROGRESS.store(true, Ordering::Relaxed);
         }
-        // a pass that ended early may not have cancelled another engine's fault on a page whose cancel completed:
-        // that page's failed answer stays for the next pass
-        crate::uvm_node::r620_hmm_pass_ended(gpu_id, pass.result.is_ok());
+        crate::uvm_node::r620_hmm_pass_ended(gpu_id, &pass);
         if let Err(e) = pass.result {
             service_error(
                 st.pci,
@@ -1184,6 +1202,31 @@ pub(crate) mod tests {
             withdraw(slot);
             assert!(slot_of(g.gpu_id).is_none());
             assert!(channel_retained(g, 1, 3, 0xb000), "no buffer: the registration goes on without a table");
+        });
+    }
+
+    /// A channel that breaks while the GPU services pageable faults loses that service until the buffer is withdrawn;
+    /// one that breaks before the service was on, and a teardown, lose nothing.
+    #[test]
+    fn a_broken_channel_loses_the_service_until_the_next_boot() {
+        crate::ga10x_objects::tests::with_ram_backed_test_gpu(0x0007_0096, 0x8a0_0000, 64, false, |g| {
+            for (end, broken) in [(close as fn(u32), false), (kchan_broken, true)] {
+                // SAFETY: as in `a_reused_gr_token_owes_the_old_channels_flush`.
+                let svc = Heap::into_raw(unsafe { Heap::<Service>::zeroed() }.unwrap());
+                let slot = publish(g, svc);
+                kchan_broken(g.gpu_id);
+                assert!(!service_lost(g.gpu_id), "the service was not on");
+                hmm_on(slot);
+                assert!(!service_lost(g.gpu_id));
+                end(g.gpu_id);
+                assert!(!gpu_hmm(g.gpu_id));
+                assert_eq!(service_lost(g.gpu_id), broken);
+                // the teardown that follows keeps the answer until the buffer goes
+                close(g.gpu_id);
+                assert_eq!(service_lost(g.gpu_id), broken);
+                withdraw(slot);
+                assert!(!service_lost(g.gpu_id));
+            }
         });
     }
 

@@ -1331,7 +1331,8 @@ pub fn check(p: &Path) -> Option<Violation> {
                 let below = matches!(s, TryTakeBelow(_));
                 if held[..n].iter().flatten().any(|h| {
                     if below {
-                        *h == l || violates_leaf(*h, l)
+                        // the rank, not the name: `managed_sem`'s two modes are one lock
+                        h.rank() == l.rank() || violates_leaf(*h, l)
                     } else {
                         violates_order_or_leaf(*h, l)
                     }
