@@ -17,7 +17,7 @@ pub const PREFERRED_CHANGES: usize = POLICY_SPANS + 1;
 
 /// Spans one file keeps. A set that would need more answers [`PolicyFull`] (stock's `NV_ERR_NO_MEMORY` from a policy
 /// node it cannot allocate).
-pub const POLICY_SPANS: usize = 64;
+pub const POLICY_SPANS: usize = 512;
 
 /// `uvm_va_policy_t` as HMM uses it. All-zero is the default policy: no preferred location, `NUMA_NO_NODE`, accessed
 /// by nobody.
@@ -266,28 +266,18 @@ impl HmmPolicies {
         nid: i32,
         out: &mut [[u64; 2]],
     ) -> usize {
-        let mut equal = [0u8; POLICY_SPANS];
-        let mut n = 0;
-        for (i, s) in self.spans.iter().enumerate() {
-            if s.used != 0
-                && s.start <= end
-                && start <= s.end
-                && s.policy.preferred_equal(Some(location), nid)
-            {
-                equal[n] = i as u8;
-                n += 1;
-            }
-        }
-        // by start (spans are disjoint)
-        for i in 1..n {
-            let mut j = i;
-            while j > 0
-                && self.spans[equal[j - 1] as usize].start > self.spans[equal[j] as usize].start
-            {
-                equal.swap(j - 1, j);
-                j -= 1;
-            }
-        }
+        // the first span at or after `from` that has it already (spans are disjoint)
+        let next_equal = |from: u64| {
+            self.spans
+                .iter()
+                .filter(|s| {
+                    s.used != 0
+                        && s.start <= end
+                        && from <= s.end
+                        && s.policy.preferred_equal(Some(location), nid)
+                })
+                .min_by_key(|s| s.start)
+        };
         let mut count = 0;
         let mut push = |first: u64, last: u64| {
             if let Some(slot) = out.get_mut(count) {
@@ -296,13 +286,12 @@ impl HmmPolicies {
             count += 1;
         };
         let mut cursor = start;
-        for &k in &equal[..n] {
-            let s = &self.spans[k as usize];
+        while let Some(s) = next_equal(cursor) {
             if s.start > cursor {
                 push(cursor, s.start - 1);
             }
             match s.end.checked_add(1) {
-                Some(next) if s.end < end => cursor = cursor.max(next),
+                Some(next) if s.end < end => cursor = next,
                 _ => return count,
             }
         }

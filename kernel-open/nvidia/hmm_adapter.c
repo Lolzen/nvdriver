@@ -291,8 +291,10 @@ static int nv_rs_hmm_vma_walk(struct mm_struct *mm, u64 start, u64 length, bool 
         stop = min(end, vm_end);
         /* hmm_make_resident_cpu: write access on a VM_WRITE VMA; a VM_IO or VM_PFNMAP one is populated for write */
         err = populate ? nv_rs_hmm_populate_vma(vma, addr, stop, writable || special, special) : 0;
+        /* stock populates the latter with uvm_populate_pageable_vma and returns its error; hmm_range_fault answers any
+         * failed fault of another VMA with -EFAULT (hmm_vma_fault) */
         if (err)
-            return err;
+            return special ? err : -EFAULT;
         addr = stop;
     }
     return 0;

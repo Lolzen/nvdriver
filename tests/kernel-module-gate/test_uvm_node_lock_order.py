@@ -2570,6 +2570,10 @@ static unsigned int bitmap_weight(const unsigned long *src, unsigned int nbits) 
         w += test_bit(i, src);
     return w;
 }
+static void bitmap_and(unsigned long *dst, const unsigned long *a, const unsigned long *b, unsigned int nbits) {
+    for (unsigned int i = 0; i < (nbits + 63) / 64; i++)
+        dst[i] = a[i] & b[i];
+}
 static void bitmap_or(unsigned long *dst, const unsigned long *a, const unsigned long *b, unsigned int nbits) {
     for (unsigned int i = 0; i < (nbits + 63) / 64; i++)
         dst[i] = a[i] | b[i];
@@ -2667,11 +2671,12 @@ bool nv_rs_uvm_hmm_policy_cpu(const void *table, u32 gpu_id, u64 address, bool c
 void nv_rs_uvm_hmm_region_prepare(void *file, u32 gpu_id, u64 va_space, u64 window, unsigned long *pages) {
     (void)file; (void)gpu_id; (void)va_space; (void)window; (void)pages;
 }
-void nv_rs_uvm_hmm_region_mapped(void *file, u32 gpu_id, u64 va_space, u64 window, const unsigned long *pages,
+bool nv_rs_uvm_hmm_region_mapped(void *file, u32 gpu_id, u64 va_space, u64 window, const unsigned long *pages,
                                  const unsigned long *faulted, const unsigned long *written, const u64 *vid,
                                  bool writable, struct nv_rs_hmm_pte_slot *slots, unsigned long *mapped) {
     (void)file; (void)gpu_id; (void)va_space; (void)window; (void)pages; (void)faulted; (void)written; (void)vid;
     (void)writable; (void)slots; (void)mapped;
+    return true;
 }
 void nv_rs_uvm_hmm_service_pages(const void *table, bool to_cpu, u32 gpu_id, u64 address, u64 start, u64 last,
                                  bool resident_anywhere, const unsigned long *resident,
@@ -3806,7 +3811,9 @@ static void *kvmalloc(size_t sz, int flags) {{
     return calloc(1, sz);
 }}
 static void kvfree(const void *p) {{
-    assert(p != NULL);
+    /* a no-op as in the kernel: a file without a policy table frees NULL */
+    if (!p)
+        return;
     kvfree_calls++;
     free((void *)p);
 }}

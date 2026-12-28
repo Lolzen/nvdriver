@@ -9127,7 +9127,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_region_prepare(
 /// `uvm_va_block_map` pushes a region's PTEs. A page whose PTE was written gets its slot in `slots` (64 bytes each)
 /// and its bit in `mapped`, which the caller gives empty; of those, the deferred faults of the pages in `faulted` (a
 /// write's in `written`) are answered as [`nv_rs_uvm_hmm_resolved`]: mapped, or queued again when the invalidate was
-/// not confirmed. The masks and arrays go by the page's place in the window.
+/// not confirmed, which is also the answer (false). The masks and arrays go by the page's place in the window.
 ///
 /// # Safety
 /// The caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock`; the masks are valid, `mapped` writable
@@ -9146,14 +9146,14 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_region_mapped(
     writable: bool,
     slots: *mut [u64; 8],
     mapped: *mut nv_rs_core::uvm::managed::PageMask,
-) {
+) -> bool {
     use nv_rs_core::uvm::managed::{PAGE_SIZE, PAGES_PER_BLOCK};
 
     // SAFETY: the masks are valid and `mapped` is none of the others (`# Safety`).
     let (pages, faulted, written, mapped) = unsafe { (&*pages, &*faulted, &*written, &mut *mapped) };
     // SAFETY: the caller holds `nv_rs_uvm_lock`.
     let Some((tree, _)) = (unsafe { hmm_region_tree(file, gpu_id, va_space) }) else {
-        return;
+        return true;
     };
     for i in 0..PAGES_PER_BLOCK {
         if !pages.test(i) {
@@ -9175,7 +9175,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_region_mapped(
         }
     }
     if mapped.is_empty() {
-        return;
+        return true;
     }
     // SAFETY: the caller holds the RM API node lock.
     let confirmed = unsafe { with_rmapi_lock(|| tree.flush_tlb_checked().is_ok()) };
@@ -9197,6 +9197,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_region_mapped(
             }
         }
     });
+    confirmed
 }
 
 /// Maps `page` of `tree` at `dma` ([`put_hmm_pte`]) and invalidates the tree's TLB: whether that was confirmed.

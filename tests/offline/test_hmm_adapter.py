@@ -1561,9 +1561,9 @@ static void test_vma_check_and_make_resident_cpu(void)
     assert(mock_last_gup_flags == FOLL_WRITE);
     assert(mock_pages[10].refcount == 0 && mock_pages[11].refcount == 0);
 
-    /* Short GUP must put_page all returned pages and return -ENOMEM. */
+    /* Short GUP must put_page all returned pages; as hmm_range_fault, any failure is -EFAULT. */
     mock_gup_override = 1;
-    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x2000) == -ENOMEM);
+    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x2000) == -EFAULT);
     assert(mock_pages[10].refcount == 0);
     mock_gup_override = -999;
 
@@ -1578,9 +1578,10 @@ static void test_vma_check_and_make_resident_cpu(void)
     assert(nv_rs_hmm_page_ready(&mm, 0x10000, false) == -EFAULT);
     mock_gup_override = -999;
 
-    /* Fault OOM propagates -ENOMEM. */
+    /* Fault OOM: -EFAULT too, but the PFNMAP VMA, populated without hmm_range_fault, gives -ENOMEM. */
     mock_handle_fault_ret = VM_FAULT_OOM;
-    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x1000) == -ENOMEM);
+    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x1000) == -EFAULT);
+    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x12000, 0x1000) == -ENOMEM);
     mock_handle_fault_ret = 0;
 }
 
