@@ -1335,11 +1335,12 @@ static int nv_rs_pm_system_suspend(struct device *dev, u32 action)
         nv_rs_ga10x_sleep_perf_boosts(nv_rs_pdev_gpu_id(pdev), true);
         return 0;
     }
-    /* Raw-mode compressible surfaces (ga10x_raw_compr, stock divergence SD-109): neither the save nor the teardown
-     * keeps their compression state, so the sleep is refused whichever path it would take. */
-    if (owner && nv_rs_ga10x_raw_compr_live(nv_rs_pdev_gpu_id(pdev))) {
+    /* Raw-mode compressible surfaces (ga10x_raw_compr, stock divergence SD-109): only the save keeps their compression
+     * state, not the teardown. */
+    if (owner && nv_rs_ga10x_raw_compr_live(nv_rs_pdev_gpu_id(pdev)) && !nv_rs_pm_can_save(pdev, owner)) {
         nv_rs_gate_open(dev);
-        dev_warn(dev, "system sleep refused: raw-mode compressible surfaces are live\n");
+        dev_warn(dev, "system sleep refused: compressed video memory is live, and this sleep does not save the GPU "
+                 "(sleep_save_vram)\n");
         return -EBUSY;
     }
     if (owner && nv_rs_pm_saved(pdev, owner, action == NV_RS_PM_ACTION_HIBERNATE)) {

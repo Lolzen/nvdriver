@@ -40,6 +40,36 @@ pub const STATIC_CONFIG_BYTES: usize = 40;
 /// `{ NvU32 subdevInstance; NvBool bZbcSurfacesExist; }` (8 bytes), 620.85.02 `{ NvBool bZbcSurfacesExist; }`.
 pub const CMD_SET_ZBC_REFERENCED: u32 = 0x0080_200a;
 
+/// `NV2080_CTRL_CMD_INTERNAL_MEMSYS_PROGRAM_RAW_COMPRESSION_MODE` `{ NvBool bRawMode; }` (`ctrl2080internal.h`, the
+/// same in 580.178.04 and 615.71.09), on the internal subdevice. Stock turns raw mode off while a sleep restore writes
+/// video memory back, and on again after it (`fbsrBegin_GA100`, `fbsrEnd_GA100`, `fbsr_ga100.c:56-108`).
+pub const CMD_PROGRAM_RAW_MODE: u32 = 0x2080_0a6f;
+
+/// `NV0080_CTRL_CMD_FB_GET_COMPBIT_STORE_INFO` on the internal device: the compression backing store.
+pub const CMD_GET_COMPBIT_STORE_INFO: u32 = 0x0080_1306;
+/// The most bytes [`compbit_store_query`] asks for.
+pub const COMPBIT_STORE_INFO_BYTES: usize = 88;
+
+/// What stock asks of [`CMD_GET_COMPBIT_STORE_INFO`] to size the memory GSP-RM saves itself into for a sleep
+/// (`_memmgrAllocFbsrReservedRanges`, `mem_mgr_pwr_mgmt.c`): the bytes of the parameters, and where in them is the
+/// size to add. `None`: GSP-RM does not save the store.
+/// - 580.178.04 (`:340-360`): `Size` (0 of 80 bytes), when the GPU supports RTD3 GCOFF or `preserve`.
+/// - 615.71.09 and later, `gmc` (`:365-385`): `cbcRegionSize` (80 of 88 bytes), only with `preserve`.
+///
+/// `preserve` is `bPreserveComptagBackingStoreOnSuspend`, which GSP-RM hears of at its boot
+/// (`NVGMC_SI_FEATURE_FLAGS_PRESERVE_VIDEO_MEM_ALLOCS`, `kernel_gsp.c:5170`).
+pub const fn compbit_store_query(
+    gmc: bool,
+    gcoff_rtd3: bool,
+    preserve: bool,
+) -> Option<(usize, usize)> {
+    match (gmc, gcoff_rtd3, preserve) {
+        (true, _, true) => Some((COMPBIT_STORE_INFO_BYTES, 80)),
+        (false, true, _) | (false, _, true) => Some((80, 0)),
+        _ => None,
+    }
+}
+
 /// `NV_MMU_VER2_PTE_COMPTAGLINE` (55:36).
 pub const PTE_V2_COMPTAGLINE_SHIFT: u32 = 36;
 /// The comptagline field of a raw-mode compressible PTE: 1 (`kern_gmmu.c:980-984`).
@@ -242,6 +272,35 @@ mod tests {
             Some([1, 0, 0, 0, 0, 0, 0, 0])
         );
         assert_eq!(zbc_referenced_params(4, true), None);
+    }
+
+    /// The two releases ask under different conditions and read a different field.
+    #[test]
+    fn the_saved_compression_store_has_the_size_stock_adds() {
+        for gcoff in [false, true] {
+            assert_eq!(compbit_store_query(true, gcoff, false), None);
+            assert_eq!(compbit_store_query(true, gcoff, true), Some((88, 80)));
+            assert_eq!(compbit_store_query(false, gcoff, true), Some((80, 0)));
+        }
+        assert_eq!(compbit_store_query(false, true, false), Some((80, 0)));
+        assert_eq!(compbit_store_query(false, false, false), None);
+        // GSP-RM's own tables have these sizes
+        let sizes = |methods: &[crate::rmapi::control_table::ControlMethod]| {
+            [CMD_GET_COMPBIT_STORE_INFO, CMD_PROGRAM_RAW_MODE]
+                .map(|id| methods.iter().find(|m| m.id == id).map(|m| m.param_size))
+        };
+        assert_eq!(
+            sizes(&crate::rmapi::control_table::METHODS),
+            [Some(80), Some(1)]
+        );
+        for profile in crate::profile::PROFILES {
+            assert_eq!(
+                sizes(profile.tables.methods),
+                [Some(88), Some(1)],
+                "{}",
+                profile.version
+            );
+        }
     }
 
     #[test]

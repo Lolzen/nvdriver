@@ -1286,6 +1286,12 @@ impl RawCompr {
     }
 }
 
+/// The module parameter `ga10x_raw_compr`.
+pub(crate) fn raw_compr_enabled() -> bool {
+    // SAFETY: reads a module parameter that does not change after the load.
+    unsafe { nv_rs_ga10x_raw_compr_enabled() }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SubdevCtrlErr {
     Transport,
@@ -1492,8 +1498,7 @@ impl Ga10xGpu {
         use nv_rs_core::gpu::raw_compr::{CMD_MEMSYS_GET_STATIC_CONFIG, MemsysCompr, STATIC_CONFIG_BYTES};
         // A reopen keeps the count of surfaces that are still live, and the CPU-zero mark.
         (self.raw_compr.usable, self.raw_compr.page_size) = (false, 0);
-        // SAFETY: reads a module parameter.
-        if !unsafe { nv_rs_ga10x_raw_compr_enabled() } || self.mem.v3 || self.mem.zero_fb {
+        if !raw_compr_enabled() || self.mem.v3 || self.mem.zero_fb {
             return;
         }
         let (c, s) = (self.mem.info.client, self.mem.info.subdevice);
@@ -4984,14 +4989,20 @@ impl Ga10xGpu {
     #[inline(never)]
     fn sleep_allocate_gsp(&mut self, ids: [u32; 3], gcoff: bool, heap_end: u64) -> Result<ga10x_gsp::HeapRequest, i32> {
         let [client, device, _] = ids;
-        // NV0080_CTRL_CMD_FB_GET_COMPBIT_STORE_INFO, `Size` first; stock saves the store when RTD3 GCOFF is supported,
-        // 615 only when it told GSP-RM to preserve it (`PRESERVE_VIDEO_MEM_ALLOCS`), which nvdriver does not
-        let mut store = [0u8; 80];
-        let ask = gcoff && !self.gmc();
-        if ask && self.rm_control_with_copyback(client, device, 0x0080_1306, &mut store)? != (0, true) {
-            return Err(EIO);
+        use nv_rs_core::gpu::raw_compr::{CMD_GET_COMPBIT_STORE_INFO, COMPBIT_STORE_INFO_BYTES, compbit_store_query};
+        // SAFETY: the GSP lives as long as `self`; no other reference to it is held across the call.
+        let preserve = unsafe { (*self.gsp).preserves_comptags() };
+        let mut comptag_bytes = 0;
+        if let Some((bytes, at)) = compbit_store_query(self.gmc(), gcoff, preserve) {
+            let mut store = [0u8; COMPBIT_STORE_INFO_BYTES];
+            let store = store.get_mut(..bytes).ok_or(EINVAL)?;
+            if self.rm_control_with_copyback(client, device, CMD_GET_COMPBIT_STORE_INFO, store)? != (0, true) {
+                return Err(EIO);
+            }
+            comptag_bytes = fw::rd64(store, at).map_err(|_| EINVAL)?;
+            let msg = b"sleep: compression backing store to save (bytes)\0";
+            ga10x_gsp::note(self.pci, msg, comptag_bytes, 0, 0, 0);
         }
-        let comptag_bytes = fw::rd64(&store, 0).unwrap_or(0);
         if comptag_bytes >= 1 << 30 {
             return Err(EINVAL);
         }
@@ -5057,16 +5068,31 @@ impl Ga10xGpu {
     /// Stops or restarts the scheduling of the channels that still run, those of the kernel side
     /// (`kfifoStateUnload_IMPL`, `kfifoStateLoad_IMPL`: `INTERNAL_FIFO_TOGGLE_ACTIVE_CHANNEL_SCHEDULING`).
     pub(crate) fn sleep_kernel_channels(&mut self, stop: bool) -> Result<(), i32> {
+        self.sleep_switch(0x2080_0ac3, stop, b"sleep: kernel channels (stop, status or errno)\0")
+    }
+
+    /// Raw-mode compression, off while the restore writes video memory back: a physical write in raw mode changes the
+    /// compression state of what it writes (`fbsrBegin_GA100`, `fbsrEnd_GA100`). Nothing to do without that mode.
+    pub(crate) fn sleep_raw_mode(&mut self, on: bool) -> Result<(), i32> {
+        if !self.raw_compr.usable {
+            return Ok(());
+        }
+        let cmd = nv_rs_core::gpu::raw_compr::CMD_PROGRAM_RAW_MODE;
+        self.sleep_switch(cmd, on, b"sleep: raw compression mode (on, status or errno)\0")
+    }
+
+    /// Whether a sleep keeps the memory of the live compressible surfaces: GSP-RM saves their backing store, or there
+    /// are none.
+    pub(crate) fn sleep_keeps_compression(&self) -> bool {
+        // SAFETY: the GSP lives as long as `self`; no other reference to it is held here.
+        self.raw_compr.surfaces == 0 || (!self.gsp.is_null() && unsafe { (*self.gsp).preserves_comptags() })
+    }
+
+    /// Sends `cmd`, whose only parameter is an `NvBool`, to the internal subdevice.
+    fn sleep_switch(&mut self, cmd: u32, value: bool, msg: &'static [u8]) -> Result<(), i32> {
         let (client, subdevice) = (self.mem.info.client, self.mem.info.subdevice);
-        let status = self.rm_control(client, subdevice, 0x2080_0ac3, &mut [u8::from(stop)]);
-        ga10x_gsp::note(
-            self.pci,
-            b"sleep: kernel channels (stop, status or errno)\0",
-            u64::from(stop),
-            status.map_or_else(|e| e as u64, u64::from),
-            0,
-            0,
-        );
+        let status = self.rm_control(client, subdevice, cmd, &mut [u8::from(value)]);
+        ga10x_gsp::note(self.pci, msg, u64::from(value), status.map_or_else(|e| e as u64, u64::from), 0, 0);
         if status? == 0 { Ok(()) } else { Err(EIO) }
     }
 
@@ -7135,8 +7161,7 @@ pub extern "C" fn nv_rs_ga10x_asleep(gpu_id: u32) -> bool {
 }
 
 /// Whether `gpu_id` has live raw-mode compressible surfaces (`ga10x_raw_compr`, stock divergence SD-109): a system
-/// sleep is refused while it does, on every suspend path (their compression state is neither saved nor torn down
-/// safely).
+/// sleep that would tear the GPU down instead of saving it is refused while it does.
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
 pub extern "C" fn nv_rs_ga10x_raw_compr_live(gpu_id: u32) -> bool {

@@ -70,7 +70,8 @@ module_param(ga10x_raw_compr, bool, 0444);
 MODULE_PARM_DESC(ga10x_raw_compr,
                  "GA10x/AD10x on GSP-RM: when GSP-RM runs raw-mode comptags, keep the compressible kind stock grants to "
                  "video memory (e.g. CU_MEM_ALLOCATION_COMP_GENERIC), with its comptagline in GPU page tables; such "
-                 "memory has no CPU, BAR1, dma-buf or peer mapping and blocks system sleep (default: 0, downgraded)");
+                 "memory has no CPU, BAR1, dma-buf or peer mapping and blocks a system sleep without sleep_save_vram "
+                 "(default: 0, downgraded)");
 
 bool nv_rs_ga10x_raw_compr_enabled(void);
 bool nv_rs_ga10x_raw_compr_enabled(void)

@@ -423,6 +423,7 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
     let t0 = ga10x_gsp::now_ns();
     g.sleep_gsp(false)?;
     let t1 = ga10x_gsp::now_ns();
+    g.sleep_raw_mode(false)?;
     let pages = restore_kernel_side(g, &mut saved.area)?;
     let t2 = ga10x_gsp::now_ns();
     crate::ga10x_events::sleep(g, false)?;
@@ -431,6 +432,7 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
         saved.client.abandon(g.gpu_id);
         return Err(e);
     }
+    g.sleep_raw_mode(true)?;
     let t3 = ga10x_gsp::now_ns();
     ga10x_gsp::note(
         g.pci,
@@ -459,10 +461,9 @@ pub(crate) fn sleep(g: &mut Ga10xGpu, hibernate: bool) -> i32 {
     if slot.is_some() {
         return EINVAL; // one GPU at a time
     }
-    // Raw-mode compressible surfaces (`ga10x_raw_compr`, stock divergence SD-109): their compression state is not
-    // saved, and stock turns raw mode off while it writes video memory back (`fbsr_ga100.c:56-108`). Neither is here.
-    if g.raw_compr.surfaces != 0 {
-        let msg = b"sleep: refused, raw-mode compressible surfaces live (count)\0";
+    // Raw-mode compressible surfaces (`ga10x_raw_compr`, stock divergence SD-109) are lost without their state.
+    if !g.sleep_keeps_compression() {
+        let msg = b"sleep: refused, GSP-RM does not save the state of raw-mode compressible surfaces (count)\0";
         ga10x_gsp::error(g.pci, msg, u64::from(g.raw_compr.surfaces), 0, 0, 0);
         return ga10x_gsp::EBUSY;
     }
