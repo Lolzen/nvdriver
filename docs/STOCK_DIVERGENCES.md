@@ -4808,9 +4808,10 @@ Existing entries keep their original numbers.
   free VA plus the static map's size less the video memory in use (`gpu::static_bar1_stats`); its `bar1MemoryInfo` is
   written with `pmaMemoryInfo`. Stock also has mappings outside the static one (the console, buffers of another kind
   in pages below 2 MiB) and counts them; nvdriver maps everything through the static one. On an RTX 4090 with
-  615.71.09 they came to at most 0.4 MiB in two recordings and to 4 to 4.6 MiB in eight others. A static BAR1 that
-  does not cover the client memory gets no `bar1MemoryInfo`: the section keeps timestamp 0, and 620 userspace tries
-  its read 100,000 times before it falls back to `FB_GET_INFO`.
+  615.71.09 they came to less than 1.4 MiB in two recordings and to 4.5 to 5.6 MiB in eight others (from
+  `nvidia-smi -q`, which shows whole MiB). A static BAR1 that does not cover the client memory gets no
+  `bar1MemoryInfo`: the section keeps timestamp 0, and 620 userspace tries its read 100,000 times before it falls back
+  to `FB_GET_INFO`.
 - **Why:** 620.85.02's Vulkan budget (`libnvidia-glcore`, the function at `0xac1860`) counts `bar1Size -
   bar1AvailSize` as the BAR1 heap's usage and gives it a budget of the heap size less that usage less a reserve.
   With the prefix counted, usage started at 106 MiB, and after a second device's mappings the budget fell to the
@@ -4824,8 +4825,7 @@ Existing entries keep their original numbers.
 - **Code:** `src/nvidia/src/rmapi/gpu.rs` (`bar1_stats`, `static_bar1_stats`),
   `src/nvidia/src/rmapi/rusd.rs` (`write_section`),
   `src/nvidia/kernel/gsp_route.rs` (`static_bar1`, `bar1_stats`, `rusd_write_bar1`, `rusd_write_pma`,
-  `rusd_mem_refresh`),
-  comments `stock divergence SD-161`.
+  `rusd_mem_refresh`), comments `stock divergence SD-161`.
 
 ### SD-164: a link of a GV100 whose peer has stopped is reported as down without reading its register
 
