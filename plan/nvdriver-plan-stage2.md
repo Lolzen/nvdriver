@@ -1,6 +1,6 @@
 ---
 title: "nvdriver: Plan von master bis Stage 2 (615.71.09, RTX 4090)"
-subtitle: "Stand 28.12.2026, master 27c112b0"
+subtitle: "Stand 28.12.2026, master bb9688ab"
 ---
 
 **Ziel:** 615.71.09 auf der RTX 4090 (AD102) erst in **Stage 1**, dann in **Stage 2** belegt und alltagstauglich.
@@ -24,7 +24,7 @@ timeline
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 28.12.** Sechs PRs sind offen (Abschnitt 1), S3 für AD10x ist in master (#3712). Stage 1 und S3 sind auf der
+> **Stand 28.12.** Vier PRs sind offen (Abschnitt 1), S3 für AD10x ist in master (#3712). Stage 1 und S3 sind auf der
 > RTX 4090 mit dem alten Stand von `staging` bestanden, vom neuen erst Compute 615-2 (eigene Datei: `staging.md`). Es
 > fehlen derselbe Lauf mit einem reinen master-Build (**M4**) und Stage 2 mit Desktop (**E10**).
 
@@ -49,8 +49,6 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | PR | Inhalt | Es fehlt |
 |---|---|---|
 | #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | JoshyDo |
-| #3150 | Beim Take durch Stock bleibt nichts geschuldet | Merge; JoshyDo: Lauf auf einer V100 (E14) |
-| #3536 | 615- und 621-Clients in `nvidia_rs_modeset` | Merge |
 | #3709 | Race zwischen Migration und CPU-Invalidation | Merge |
 | #3741 | verlorener Fault-Service (#2978 LL2, SD-92), #2994 | Merge |
 | #3817 | Compute-Reste 615-2, belegtes BAR1 bei ReBAR (SD-161, SD-177) | Review |
@@ -67,7 +65,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 | `review/uvm-hmm-pageable-policy` | H4f-3: Policy-Ioctls | master mergen |
 | auf `staging` | S3 mit HMM | #2975 |
 | auf `staging` | HMM-Migration in Blöcken | H4f-3 |
-| `pr/desktop-stage2-profiles` | Stage 2 in Installer und Reload | #3536 |
+| `pr/desktop-stage2-profiles` | Stage 2 in Installer und Reload | – (#3536 gemergt) |
 
 </div>
 </div>
@@ -79,10 +77,10 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | Bereich | PRs |
 |---|---|
-| Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017 |
+| Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017, #3150 |
 | HMM | #2243, #2364, #2517, #2537, #2704, #2978, #3047 |
 | 615, S3, Doku | #3538, #3594, #3574, #3712 |
-| RC-Notifier, PRIME-Export | #3151, #3537 |
+| RC-Notifier, PRIME-Export, nvkms 615/621 | #3151, #3537, #3536 |
 
 **Zurückgestellt:** der Rest von #2140 (natives V100-Retain ohne VA-Space-Prüfung), ohne Hardware nicht belegbar.
 
@@ -206,6 +204,7 @@ Diese Arbeit hängt an keinem PR und keinem Meilenstein und kann jederzeit begin
 | `nvidia-smi -q`: BAR1 belegt | 524 MiB mit Desktop | auf der Karte wie Stock bis auf rund 5 MiB eigene Abbildungen (SD-161) |
 | S3 mit mehreren GPUs (#3712) | sichert jede | sichert eine; mit `s2idle_keep_gpu=1` kann eine GPU, die an bleibt, den Platz belegen |
 | `FB_STATS_GET`: Besitzer | einzeln | ein Block (SD-177) |
+| Freigabe eines InfoROM-Objekts ohne Bestätigung von GSP-RM (#3817) | noch prüfen | Objekt ist weg, kein zweiter Versuch; Aufräumen mit dem Client |
 
 </div>
 <div class="spalte">

@@ -4,8 +4,8 @@ subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 28.12.2026"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf da51cbd8, Basis ist master 27c112b0, alle drei Gates sind grün. Er wurde am 28.12. aus den aktuellen PR-Ständen neu
-gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief davon erst Compute 615-2 (mit 89160e02). Der Hauptplan ist
+auf 78c5962a, Basis ist master bb9688ab, alle drei Gates sind grün. Der alte Stand vor dem Neubau vom 28.12. heißt
+`staging-4b7278a5`. Auf Hardware lief vom neuen erst Compute 615-2 (mit 89160e02). Der Hauptplan ist
 `nvdriver-plan-stage2.md`.
 
 ## 1. Inhalt
@@ -15,12 +15,10 @@ gebaut; der alte Stand heißt `staging-4b7278a5`. Auf Hardware lief davon erst C
 
 | Offener PR | Branch | Stand |
 |---|---|---|
-| #2975 | `pr/uvm-r620-mode3-lock` | 0ba1a6de |
-| #3150 | `pr/uvm-fault-take-owed` | 0ea7b9dd |
-| #3536 | `pr/nvkms-client-615` | 3a672204 |
+| #2975 | `pr/uvm-r620-mode3-lock` | d7f07834 |
 | #3709 | `pr/uvm-hmm-migrate-invalidate` | a42d3570 |
 | #3741 | `pr/uvm-lost-service` | 9b8b6f3b |
-| #3817 (Compute-Reste 615-2) | `pr/compute-615-memory` | 64172470 |
+| #3817 (Compute-Reste 615-2) | `pr/compute-615-memory` | 593f1760 |
 
 </div>
 <div class="spalte">
@@ -49,6 +47,9 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 | Compute-Reste 615-2 (`FB_STATS_GET`, `0x20801320`, `0x90e70113`) | auf der 4090 bestanden (28.12., `nv615`), PR #3817 offen |
 | Belegtes BAR1 bei ReBAR (SD-161), auch in #3817 | auf der 4090 bestanden (28.12.): 387 MiB bei 388 MiB belegtem Speicher |
 | Bei Compute 615-2 nicht dabei: `0x3d0f`, `0xc640`, `0x402c`, `gpuFlags` | offen, Tabelle im Hauptplan, Abschnitt 6 |
+| Follow-up zu #2975: abgelehnte Faults altern je Durchgang statt nach Zeit | offen (Review 6525010827) |
+| Follow-up zu #2975: die zweite Prüfung vor dem Ablehnen kann auf Datenträger warten und hält den Worker aller GPUs auf | offen (Review 6525185451) |
+| Follow-up zu #2975: `test_uvm_hmm_end_invalidate.py` soll das echte `nv_rs_uvm_hmm_cleared` prüfen | offen (Review 6525185451) |
 | Dokumentierte und undokumentierte Abweichungen von Stock prüfen | offen, unabhängig von den PRs (Hauptplan, Abschnitt 6) |
 | Stage-2-Desktop (E10) | braucht die Karte |
 
@@ -100,7 +101,7 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 |---|---|
 | `src/nvidia/Makefile`, Exportliste | Liste der Zielseite plus die neuen Namen |
 | #2975 und #3741: `uvm_r620.rs`, `poll` | `hmm_lost(slot)` und danach `r620_hmm_gpu_skipped(gpu_id)` |
-| #2975-Follow-up und #3150: `test_uvm_fault_worker.py` | Stubs für das Poll-Intervall (c5bc3d6a) |
+| #2975-Follow-up und master: `test_uvm_fault_worker.py` | Stubs für das Poll-Intervall (c5bc3d6a) |
 | S3 mit HMM: `Saved` in `sleep_copy.rs` | kein weiteres Feld, sonst ruft der Rust-Teil `memcpy` auf |
 | H4f-3: Zielbaum | `UVM_MIGRATE` nimmt auch eine GPU mit zurückgezogenem Fault-Service (scheitert dann), ein Accessed-By-Mapping nicht |
 | H4f-3: `UVM_MIGRATE` in `va_space.rs` | Prüfungen einzeln lassen, damit der Status stimmt; die Policy-Ioctls nehmen `pageable_span` |

@@ -11,7 +11,7 @@ STAND = "28.12.2026"
 PHASEN = [
     ("Phase 2a · Stage-1-PRs", [
         ("Gemergte Serien (Warteschlange, Serie A, RC, Installer)", 100, 6, ""),
-        ("Offen im Review: #2975, #3150, #3709, #3741", 95, 2, "Freigabe der Reviewer, Merge"),
+        ("Offen im Review: #2975, #3709, #3741", 96, 2, "Freigabe von JoshyDo (#2975), Merge"),
         ("Follow-ups", 60, 2, "Code fertig; PRs öffnen, Review, Merge"),
     ]),
     ("Phase 2b · Lücken in Stage 1", [
@@ -28,8 +28,8 @@ PHASEN = [
         ("PARITY Stage 1", 25, 2, "Field Report da; PARITY-Doku"),
     ]),
     ("Phase 3 · Stage 2 für 615", [
-        ("nvkms 615/621: #3536; PRIME gemergt", 95, 3, "Merge"),
-        ("Desktop-Skripte für Profile", 70, 1, "Code fertig; PR nach #3536"),
+        ("nvkms 615/621 und PRIME", 100, 3, ""),
+        ("Desktop-Skripte für Profile", 70, 1, "Code fertig; PR öffnen"),
         ("Evidenz Stage 2", 15, 3, "nvt29 bestanden; Desktop-Lauf E10, nvsuite"),
         ("PARITY Stage 2, Daily Driver", 0, 2, "nach E10"),
     ]),
