@@ -21,7 +21,7 @@ The notifier itself (nv_rs_hmm_invalidate, hmm_adapter.c) reports an unmap of th
 A page that failed because its block could not be made (no notifier then) is not held against the mapping a denial finds
 (nv_rs_uvm_hmm_deny): the denial makes the block first, and confirms the failure only when that fails again. One that
 hmm_range_fault failed for (past the end of a mapped file) is looked up again by the denial, and resolved again when it
-is there now.
+is there now; the denial does not wait for one that has to be read first.
 """
 
 import os
@@ -342,9 +342,14 @@ RETIRE_FIXTURE = r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+typedef uint32_t u32;
 typedef uint64_t u64;
+#define PAGE_SHIFT 12
+#define PAGE_SIZE (1UL << PAGE_SHIFT)
+#define NV_RS_HMM_BLOCK_SIZE (2ULL << 20)
 struct nv_rs_hmm_block {
     unsigned gpu_id, slot[2];
+    u64 va_space, start;
     void *dev;
     bool mapped[2], held[2];
     u64 dma[2], pfn[2], stale_dma[2], stale_pfn[2];
@@ -354,16 +359,20 @@ struct nv_rs_hmm_block {
 static bool test_and_set_bit(u64 i, bool *bits) { bool old = bits[i]; bits[i] = true; return old; }
 static bool test_and_clear_bit(u64 i, bool *bits) { bool old = bits[i]; bits[i] = false; return old; }
 
-static unsigned clears[2], flushes, gets[2], pfn_puts[2], unmaps[2];
+static unsigned clears[2], cleared[2], flushes, gets[2], pfn_puts[2], unmaps[2];
 static bool nv_rs_uvm_hmm_clear_pte(const unsigned *slot, unsigned gpu_id)
 {
     clears[*slot]++;
     return *slot != 1 || clears[1] > 1;
 }
-/* the deferred-page notification of the real one (nv_rs_uvm_hmm_unmapped) has nothing to resolve here */
-static bool nv_rs_uvm_hmm_cleared(struct nv_rs_hmm_block *block, u64 i)
+/* the deferred page's answer is withdrawn once its PTE was cleared, not when the clear failed */
+static void nv_rs_uvm_hmm_unmapped(u32 gpu_id, u64 va_space, u64 address, u64 size)
 {
-    return nv_rs_uvm_hmm_clear_pte(&block->slot[i], block->gpu_id);
+    u64 i = (address - 0x40000000) >> PAGE_SHIFT;
+
+    assert(gpu_id == 3 && va_space == 0x7000 && address == 0x40000000 + (i << PAGE_SHIFT) && size == PAGE_SIZE);
+    assert(i < 2 && clears[i] == i + 1);
+    cleared[i]++;
 }
 static bool nv_rs_uvm_hmm_tlb_invalidate(unsigned gpu_id)
 {
@@ -389,6 +398,7 @@ RETIRE_CHECKS = r"""
 int main(void)
 {
     struct nv_rs_hmm_block b = {
+        .gpu_id = 3, .va_space = 0x7000, .start = 0x40001000,
         .slot = {0, 1}, .mapped = {true, true}, .dma = {20, 21}, .pfn = {10, 11},
     };
     /* A confirmed flush releases only the page whose PTE was cleared. */
@@ -397,13 +407,15 @@ int main(void)
     assert(unmaps[0] == 1 && pfn_puts[0] == 1);
     assert(b.mapped[1] && b.held[1] && b.dma[1] == 21 && b.pfn[1] == 11);
     assert(gets[1] == 1 && !unmaps[1] && !pfn_puts[1]);
+    assert(cleared[0] == 1 && !cleared[1]);
 
     /* The second PTE now clears, but its flush fails. Retry the flush alone before releasing the page. */
     assert(!nv_rs_uvm_hmm_retire_pass(&b, 0, 1));
+    assert(cleared[0] == 1 && cleared[1] == 1);
     assert(flushes == 2 && !b.mapped[1] && b.held[1] && b.dma[1] == 21 && b.pfn[1] == 11);
     assert(!unmaps[1] && !pfn_puts[1]);
     assert(nv_rs_uvm_hmm_retire_pass(&b, 0, 1));
-    assert(flushes == 3 && clears[0] == 1 && clears[1] == 2);
+    assert(flushes == 3 && clears[0] == 1 && clears[1] == 2 && cleared[0] == 1 && cleared[1] == 1);
     assert(!b.mapped[1] && !b.held[1] && !b.dma[1] && !b.pfn[1]);
     for (unsigned i = 0; i < 2; i++)
         assert(gets[i] == 1 && pfn_puts[i] == 1 && unmaps[i] == 1);
@@ -518,15 +530,20 @@ static bool look_up(u64 losses)
     return nv_rs_uvm_hmm_block_live(block, losses);
 }
 
+/* the notifier's answer; `sequence` is what it left the interval's at, 5 when a lookup under way has to be retried */
+static unsigned long sequence;
 static bool notify(enum mmu_notifier_event event, void *by, bool blockable)
 {
-    struct nv_rs_hmm_notifier n = { .cookie = (u64)(uintptr_t)block };
+    struct nv_rs_hmm_notifier n = { .mni.seq = 1, .cookie = (u64)(uintptr_t)block };
+    bool done;
     struct mmu_notifier_range range = {
         .start = 0x3ff00000, .end = 0x40003000, .event = event, .owner = by, .blockable = blockable,
     };
 
     gone = retired = 0;
-    return nv_rs_hmm_invalidate(&n.mni, &range, 5);
+    done = nv_rs_hmm_invalidate(&n.mni, &range, 5);
+    sequence = n.mni.seq;
+    return done;
 }
 
 int main(void)
@@ -540,14 +557,14 @@ int main(void)
     nv_rs_uvm_hmm_tree_gone(3, 0x7000);
     assert(!look_up(0) && notify(MMU_NOTIFY_UNMAP, NULL, true) && !gone && retired == 1);
     assert(look_up(1) && notify(MMU_NOTIFY_UNMAP, NULL, true));
-    assert(gone == 1 && retired == 1 && gone_start == 0x40000000 && gone_end == 0x40003000);
+    assert(gone == 1 && retired == 1 && gone_start == 0x40000000 && gone_end == 0x40003000 && sequence == 5);
     /* the mapping stays: the pages are retired, nothing is reported */
     for (unsigned i = 0; i < sizeof(others) / sizeof(others[0]); i++)
-        assert(notify(others[i], NULL, true) && !gone && retired == 1);
+        assert(notify(others[i], NULL, true) && !gone && retired == 1 && sequence == 5);
     /* the driver's own migration, the mm's release, and a range that may not block */
-    assert(notify(MMU_NOTIFY_MIGRATE, &owner, true) && !gone && !retired);
-    assert(notify(MMU_NOTIFY_RELEASE, NULL, true) && !gone && !retired);
-    assert(!notify(MMU_NOTIFY_CLEAR, NULL, false) && !gone && !retired);
+    assert(notify(MMU_NOTIFY_MIGRATE, &owner, true) && !gone && !retired && sequence == 5);
+    assert(notify(MMU_NOTIFY_RELEASE, NULL, true) && !gone && !retired && sequence == 1);
+    assert(!notify(MMU_NOTIFY_CLEAR, NULL, false) && !gone && !retired && sequence == 1);
     /* its tree went: another process's tree may have its name, so only the block's pages are retired */
     nv_rs_uvm_hmm_tree_gone(3, 0x7000);
     assert(notify(MMU_NOTIFY_UNMAP, NULL, true) && !gone && retired == 1);
@@ -703,8 +720,9 @@ static bool nv_rs_rmapi_node_trylock(void)
 static void nv_rs_rmapi_node_unlock(void) { assert(node_locked); node_locked = false; }
 static bool mmap_read_trylock(struct mm_struct *m) { assert(!m->locked); m->locked = !m->busy; return m->locked; }
 static void mmap_read_unlock(struct mm_struct *m) { assert(m->locked); m->locked = false; }
-static struct mm_struct *nv_rs_uvm_mm_retain(struct nv_rs_uvm_handle *h) { return h->mm; }
-static void nv_rs_uvm_mm_release(struct nv_rs_uvm_handle *h) { assert(h == &file); }
+static unsigned mm_retained;
+static struct mm_struct *nv_rs_uvm_mm_retain(struct nv_rs_uvm_handle *h) { mm_retained++; return h->mm; }
+static void nv_rs_uvm_mm_release(struct nv_rs_uvm_handle *h) { assert(h == &file && mm_retained); mm_retained--; }
 
 static int nv_rs_hmm_vma_check(struct mm_struct *m, u64 addr, u64 *start, u64 *end, bool *writable, bool *io_pfnmap)
 {
@@ -749,19 +767,27 @@ static int nv_rs_uvm_mm_notifier_ensure(struct nv_rs_uvm_handle *va, struct mm_s
 static bool nv_rs_hmm_must_use_sysmem(struct mm_struct *m, u64 addr) { return true; }
 static void nv_rs_hmm_devmem_free_page(struct nv_rs_hmm_devmem *devmem, u64 vid) { assert(false); }
 static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { }
-/* hmm_range_fault for the page, with the mmap_lock alone held: it may do I/O */
+/* hmm_range_fault for the page (its resolution), or a look at it that does not wait for its read (the denial), with
+ * the mmap_lock alone held */
+static bool denying, write_failed;
 static int page_err = -EFAULT;
 static unsigned lookups;
 static int nv_rs_hmm_range_fault(void *notifier, u64 addr, u64 n, bool write, u64 *pfn, unsigned long *seq)
 {
     assert(mm.locked && !node_locked && !nv_rs_uvm_lock.locked && !nv_rs_uvm_hmm_block_mutex.locked);
-    assert(addr == 0x40001000 && n == 1);
+    assert(addr == 0x40001000 && n == 1 && !denying);
+    return page_err;
+}
+static int nv_rs_hmm_page_ready(struct mm_struct *m, u64 addr, bool write)
+{
+    assert(m == &mm && m->locked && !node_locked && !nv_rs_uvm_lock.locked && !nv_rs_uvm_hmm_block_mutex.locked);
+    assert(addr == 0x40001000 && write == write_failed && denying);
     lookups++;
     return page_err;
 }
 
 /* one failed page to confirm; what the recheck was told, and the cancels */
-static bool denied, write_failed, in_va_range;
+static bool denied, in_va_range;
 static unsigned rechecks, cancels;
 static bool told_ok;
 static bool nv_rs_uvm_hmm_next_denied(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write,
@@ -811,8 +837,10 @@ static void deny(bool write)
     rechecks = cancels = blocks_tried = lookups = 0;
     denied = true;
     write_failed = write;
+    denying = true;
     nv_rs_uvm_hmm_deny();
-    assert(!node_locked && !mm.locked && !nv_rs_uvm_lock.locked && !nv_rs_uvm_hmm_block_mutex.locked);
+    denying = false;
+    assert(!node_locked && !mm.locked && !nv_rs_uvm_lock.locked && !nv_rs_uvm_hmm_block_mutex.locked && !mm_retained);
 }
 
 int main(void)
@@ -847,7 +875,7 @@ int main(void)
     page_err = 0;
     deny(false);
     assert(lookups == 1 && rechecks == 1 && told_ok && !cancels);
-    /* the page changes while it is looked up: neither confirmed nor resolved again */
+    /* the page has to be read first: not waited for, neither confirmed nor resolved again */
     page_err = -EBUSY;
     deny(false);
     assert(lookups == 1 && !rechecks && !cancels);
@@ -932,7 +960,7 @@ class HmmEndInvalidateTest(unittest.TestCase):
 
     def test_confirmed_flush_retries_failed_pte_clear_before_release(self):
         source = SOURCE.read_text(encoding="utf-8")
-        helpers = ("stale_drop", "page_drop", "page_hold", "retire_unmap", "retire_release", "retire_pass")
+        helpers = ("cleared", "stale_drop", "page_drop", "page_hold", "retire_unmap", "retire_release", "retire_pass")
         self.run_fixture((RETIRE_FIXTURE, *(function(source, "nv_rs_uvm_hmm_" + h) for h in helpers), RETIRE_CHECKS))
 
     def test_an_invalidation_during_the_end_waits_while_the_gpu_can_confirm(self):

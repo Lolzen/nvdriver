@@ -200,6 +200,11 @@ MOCK_HEADERS: dict[str, str] = {
         static inline void bitmap_copy(unsigned long *dst, const unsigned long *src, unsigned int nbits) {
             memcpy(dst, src, BITS_TO_LONGS(nbits) * sizeof(unsigned long));
         }
+        static inline void bitmap_and(unsigned long *dst, const unsigned long *a, const unsigned long *b,
+                                      unsigned int nbits) {
+            for (unsigned int i = 0; i < BITS_TO_LONGS(nbits); i++)
+                dst[i] = a[i] & b[i];
+        }
         static inline void bitmap_or(unsigned long *dst, const unsigned long *a, const unsigned long *b,
                                      unsigned int nbits) {
             for (unsigned int i = 0; i < BITS_TO_LONGS(nbits); i++)
@@ -2125,6 +2130,11 @@ MOCK_SUPPORT_C = textwrap.dedent(
         M.hmm_vma_eligible_calls++;
         return M.hmm_vma_eligible_rc;
     }
+    int nv_rs_hmm_page_ready(struct mm_struct *mm, u64 addr, bool write)
+    {
+        (void)mm; (void)addr; (void)write;
+        return M.hmm_range_fault_rc;
+    }
     int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages,
                               bool write, u64 *pfns, unsigned long *seq)
     {
@@ -2386,12 +2396,13 @@ MOCK_SUPPORT_C = textwrap.dedent(
     {
         (void)file; (void)gpu_id; (void)va_space; (void)window; (void)pages;
     }
-    void nv_rs_uvm_hmm_region_mapped(void *file, u32 gpu_id, u64 va_space, u64 window, const unsigned long *pages,
+    bool nv_rs_uvm_hmm_region_mapped(void *file, u32 gpu_id, u64 va_space, u64 window, const unsigned long *pages,
                                      const unsigned long *faulted, const unsigned long *written, const u64 *vid,
                                      bool writable, struct nv_rs_hmm_pte_slot *slots, unsigned long *mapped)
     {
         (void)file; (void)gpu_id; (void)va_space; (void)window; (void)pages; (void)faulted; (void)written;
         (void)vid; (void)writable; (void)slots; (void)mapped;
+        return true;
     }
     int nv_rs_uvm_hmm_copy_pages(u32 gpu_id, u32 count, const u64 *sys, const u64 *vid, bool to_video)
     {

@@ -292,6 +292,7 @@ MOCK_MM_H = r"""
 #define FAULT_FLAG_WRITE 0x01U
 #define FAULT_FLAG_REMOTE 0x80U
 #define FOLL_WRITE 0x01U
+#define FOLL_NOWAIT 0x20U
 
 #define VM_FAULT_OOM 0x0001U
 #define VM_FAULT_SIGBUS 0x0002U
@@ -1560,15 +1561,27 @@ static void test_vma_check_and_make_resident_cpu(void)
     assert(mock_last_gup_flags == FOLL_WRITE);
     assert(mock_pages[10].refcount == 0 && mock_pages[11].refcount == 0);
 
-    /* Short GUP must put_page all returned pages and return -ENOMEM. */
+    /* Short GUP must put_page all returned pages; as hmm_range_fault, any failure is -EFAULT. */
     mock_gup_override = 1;
-    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x2000) == -ENOMEM);
+    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x2000) == -EFAULT);
     assert(mock_pages[10].refcount == 0);
     mock_gup_override = -999;
 
-    /* Fault OOM propagates -ENOMEM. */
+    /* A look at one page does not wait for its read, and keeps no reference. */
+    mock_gup_calls = 0;
+    assert(nv_rs_hmm_page_ready(&mm, 0x10000, true) == 0);
+    assert(mock_gup_calls == 1 && mock_last_gup_flags == (FOLL_NOWAIT | FOLL_WRITE) && mock_pages[10].refcount == 0);
+    assert(nv_rs_hmm_page_ready(&mm, 0x10000, false) == 0 && mock_last_gup_flags == FOLL_NOWAIT);
+    mock_gup_override = 0;
+    assert(nv_rs_hmm_page_ready(&mm, 0x10000, false) == -EBUSY);
+    mock_gup_override = -EFAULT;
+    assert(nv_rs_hmm_page_ready(&mm, 0x10000, false) == -EFAULT);
+    mock_gup_override = -999;
+
+    /* Fault OOM: -EFAULT too, but the PFNMAP VMA, populated without hmm_range_fault, gives -ENOMEM. */
     mock_handle_fault_ret = VM_FAULT_OOM;
-    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x1000) == -ENOMEM);
+    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x1000) == -EFAULT);
+    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x12000, 0x1000) == -ENOMEM);
     mock_handle_fault_ret = 0;
 }
 
@@ -2153,6 +2166,7 @@ int main(void)
     assert(nv_rs_hmm_range_fault(NULL, 0, 1, false, &pfn, &seq) == -EOPNOTSUPP);
     assert(nv_rs_hmm_range_snapshot(NULL, 0, 1, &pfn, &seq) == -EOPNOTSUPP);
     assert(nv_rs_hmm_pfn_present(0) == false);
+    assert(nv_rs_hmm_page_ready(&mm, 0, false) == -EOPNOTSUPP);
     assert(nv_rs_hmm_read_retry(NULL, 0) == true);
     assert(nv_rs_hmm_pfn_writable(0) == false);
     nv_rs_hmm_pfn_get(0);

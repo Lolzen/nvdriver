@@ -291,8 +291,10 @@ static int nv_rs_hmm_vma_walk(struct mm_struct *mm, u64 start, u64 length, bool 
         stop = min(end, vm_end);
         /* hmm_make_resident_cpu: write access on a VM_WRITE VMA; a VM_IO or VM_PFNMAP one is populated for write */
         err = populate ? nv_rs_hmm_populate_vma(vma, addr, stop, writable || special, special) : 0;
+        /* stock populates the latter with uvm_populate_pageable_vma and returns its error; hmm_range_fault answers any
+         * failed fault of another VMA with -EFAULT (hmm_vma_fault) */
         if (err)
-            return err;
+            return special ? err : -EFAULT;
         addr = stop;
     }
     return 0;
@@ -345,6 +347,19 @@ int nv_rs_hmm_range_snapshot(struct nv_rs_hmm_notifier *notifier, u64 start, u64
                              unsigned long *seq)
 {
     return nv_rs_hmm_range_walk(notifier, start, npages, 0, pfns, seq);
+}
+
+int nv_rs_hmm_page_ready(struct mm_struct *mm, u64 addr, bool write)
+{
+    struct page *page;
+    long got = nv_rs_get_user_pages_remote(mm, (unsigned long)addr, 1, FOLL_NOWAIT | (write ? FOLL_WRITE : 0), &page);
+
+    if (got < 0)
+        return (int)got;
+    if (!got)
+        return -EBUSY;
+    put_page(page);
+    return 0;
 }
 
 bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned long seq)
@@ -477,6 +492,11 @@ int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 np
 
 int nv_rs_hmm_range_snapshot(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, u64 *pfns,
                              unsigned long *seq)
+{
+    return -EOPNOTSUPP;
+}
+
+int nv_rs_hmm_page_ready(struct mm_struct *mm, u64 addr, bool write)
 {
     return -EOPNOTSUPP;
 }

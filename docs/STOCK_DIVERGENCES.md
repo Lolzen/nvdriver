@@ -724,7 +724,7 @@ Existing entries keep their original numbers.
 - **Status:** open. Measured on an RTX 4090, 6 driver loads per build: beside a program that allocates and frees 4 GiB in
   a loop, `GPU_GET_ID` waits 0.08 ms at most (96 ms before, stock 131 ms).
 
-### SD-279: pageable memory's policy acts after its locks, maps no other GPU after a fault, has room for 64 spans
+### SD-279: pageable memory's policy acts after its locks, maps no other GPU after a fault, has room for 512 spans
 - **Stock:** for a range that no VA range covers (`UVM_API_RANGE_TYPE_CDMM`, `uvm_policy.c:60-104`,
   open-gpu-kernel-modules 615.71.09), `UVM_SET_PREFERRED_LOCATION` and `UVM_SET_ACCESSED_BY` split the HMM blocks'
   policy at the range's ends (`uvm_hmm_set_preferred_location`, `uvm_hmm.c:1122-1198`; `uvm_hmm_set_accessed_by`,
@@ -736,7 +736,7 @@ Existing entries keep their original numbers.
   when the kernel has no memory.
 - **nvdriver:** the six ioctls make stock's checks in stock's order: the VA space's half under the ioctl's locks, the
   VMA half, then the processor checks' answer, then the caller's mm for a preferred location, after them in
-  `nv_rs_uvm_hmm_policy_api`, as `UVM_MIGRATE` (SD-172). The policy goes into a per-file table of 64 spans of equal
+  `nv_rs_uvm_hmm_policy_api`, as `UVM_MIGRATE` (SD-172). The policy goes into a per-file table of 512 spans of equal
   policy (`HmmPolicies`); a set that would need more fails with `NV_ERR_NO_MEMORY` and changes nothing. A policy
   notifier over the hull of every span set so far drops the policy where an unmap or a clear invalidation goes; with
   no span free to split one, the part of that span past the invalidated range goes too. A GPU fault picks residency
@@ -753,18 +753,16 @@ Existing entries keep their original numbers.
      stock's fails: the GPU has no page tree in the VA space, a block cannot be created, an invalidation keeps changing
      the block, the PTE table is missing, or the TLB invalidate is not confirmed. A page the GPU maps already is not
      mapped again, so a read-only mapping is not raised to read-write (nvidia_rs keeps no permission per PTE).
-  3. After a GPU fault, only the faulting GPU is mapped: stock's fault service maps the other accessed-by processors
+  3. After a GPU fault, only the faulting GPU is mapped, and after a CPU fault no GPU: stock's fault service maps the other accessed-by processors
      too (`uvm_va_block_add_mappings_after_migration`). After a `UVM_MIGRATE` to a GPU, no other GPU is mapped
      (nvidia_rs has no peer mappings).
-  4. The residency choice has no thrashing pin (nvidia_rs detects no thrashing) and learns a page's CPU residency
-     only on the fault path and at an accessed-by mapping: stock's `update_residency_info` from access counters and
-     tools also learns it, and a `UVM_MIGRATE` to the CPU makes every page of the span known, where here only those an
-     accessed-by GPU maps. A page known nowhere here counts as resident nowhere, and an accessed-by GPU's fault
-     migrates it where stock maps it in system memory. The residency is per GPU block, read across the file's blocks.
-     The pages prefetched with a fault come from the same residency, and no page is left out of them for thrashing. A
-     page the GPU maps in system memory is not among them: it stays there until a CPU invalidation retires that
-     mapping and the GPU faults again, where stock's prefetch moves it.
-  5. More than 64 spans with different policies in one VA space give `NV_ERR_NO_MEMORY` where stock has room.
+  4. The residency choice has no thrashing pin (nvidia_rs detects no thrashing) and learns a page's CPU residency at
+     faults, at accessed-by mappings and at a `UVM_MIGRATE` to the CPU, not from access counters and tools as stock's
+     `update_residency_info` does. A page known nowhere here counts as resident nowhere, and an accessed-by GPU's
+     fault migrates it where stock maps it in system memory. The residency is per GPU block, read across the file's
+     blocks, so it goes with a GPU's page tree, and a VA space without one learns none. The pages prefetched with a
+     fault come from the same residency, and no page is left out of them for thrashing.
+  5. More than 512 spans with different policies in one VA space give `NV_ERR_NO_MEMORY` where stock has room.
 - **Why:** the ioctls answer as stock's from the first step, so CUDA's `cudaMemAdvise` on `malloc` memory sees the
   statuses it expects while the effects are built. A fixed table needs no allocation under the policy lock, which the
   notifier's invalidate takes and where nothing may sleep.
@@ -1480,7 +1478,7 @@ Existing entries keep their original numbers.
   `vid_area_ending`, `get_hmm`); `src/nvidia/kernel/uvm_node.rs` (`nv_rs_uvm_hmm_gpu_flushable`).
 - **Status:** open.
 
-### SD-172: `UVM_MIGRATE` over pageable memory runs after the ioctl's locks, a page at a time
+### SD-172: `UVM_MIGRATE` over pageable memory runs after the ioctl's locks, a block at a time
 - **Stock:** `uvm_api_migrate` (`uvm_migrate.c:839-1066`, open-gpu-kernel-modules 615.71.09) holds the VA space's
   mm (`mmap_lock`) and the VA space lock for the whole call. A range that no VA range covers is
   `UVM_API_RANGE_TYPE_CDMM` (`uvm_policy.c:60-104`) and goes through `uvm_hmm_migrate_ranges` (`uvm_hmm.c:3464-3510`):
@@ -1489,13 +1487,16 @@ Existing entries keep their original numbers.
   which fails any fault with `-EFAULT`. The semaphore of an asynchronous call is released before the VA space lock is
   dropped.
 - **nvdriver:** the checks under the RM API node lock and `nv_rs_uvm_lock` are stock's; the rest runs after both are
-  dropped, with the mm retained (`nv_rs_uvm_hmm_migrate_api`). Three differences:
+  dropped, with the mm retained (`nv_rs_uvm_hmm_migrate_api`). Two differences:
   1. With `uvm_hmm_migration=1` and a GPU destination (HMM H4f-2), the VMAs of the whole span are checked first, as
      the CPU side does (`nv_rs_hmm_vma_eligible_range`: a PROT_NONE, userfaultfd-armed or `/dev/nvidia-uvm` VMA gives
-     `NV_ERR_INVALID_ADDRESS`); then each 4 KiB page moves on its own (`nv_rs_uvm_hmm_migrate_gpu_page`), where stock
-     moves up to a 2 MiB block per `migrate_vma_setup`. Each page's device page is pre-allocated, then the
-     `mmap_lock` taken again, the VMA checked again, and the page migrated and mapped on the destination GPU as a GPU
-     fault's (HMM H4c, `nv_rs_uvm_hmm_migrate`), read-write and atomic when the VMA is writable, else read-only (stock
+     `NV_ERR_INVALID_ADDRESS`); then the pages of each VMA's part of a 2 MiB block move together, as stock's: one
+     `migrate_vma_setup`, one copy, their PTEs with one TLB invalidate (`nv_rs_uvm_hmm_migrate_gpu_block`), a system
+     page the GPU maps already unmapped first. A page left behind (not isolated with the others, held by an
+     unconfirmed invalidate, say, or every page without memory for the block's state) is tried on its own
+     (`nv_rs_uvm_hmm_migrate_gpu_page`). The device pages are pre-allocated, then the
+     `mmap_lock` taken again, the VMA checked again, and the pages migrated and mapped on the destination GPU as a GPU
+     fault's (HMM H4c, `nv_rs_uvm_hmm_region_migrate`, `nv_rs_uvm_hmm_migrate`), read-write and atomic when the VMA is writable, else read-only (stock
      maps the destination `UVM_PROT_READ_WRITE_ATOMIC` for an unmapped page, `uvm_migrate.c:93-100`). A page that
      does not move is made resident on the CPU (`nv_rs_hmm_make_resident_cpu` for that page), as stock's
      `hmm_make_resident_cpu` fallbacks (`uvm_hmm.c:3343-3351`, `:3401-3411`), but without a GPU mapping: the GPU maps
@@ -1559,8 +1560,7 @@ Existing entries keep their original numbers.
      - a page that `uvm_hmm_must_use_sysmem` keeps in system memory (not anonymous, for example a readable
        file-backed mapping; COW-shared after `fork()`; `VM_IO`, `VM_PFNMAP`, `VM_MIXEDMAP`, hugetlb or DAX), as
        stock's;
-     - a system page the destination GPU maps already (H3), and a page another GPU's or file's mapping of which could
-       not be confirmed gone: stock unmaps them and moves the page;
+     - a page of which a mapping of this or another GPU, or of another file, could not be confirmed gone;
      - a page whose migration found the RM API node lock or `nv_rs_uvm_lock` busy 100 times, each after the
        `mmap_lock` went and 1 ms passed: stock waits for its locks. The HMM block mutex
        (`nv_rs_uvm_hmm_block_mutex`) is not tried: the ioctl waits for it, as stock for its block lock.
@@ -1578,7 +1578,7 @@ Existing entries keep their original numbers.
        on the CPU; stock's VA space lock keeps the GPU VA space for the whole call;
      - the pages not reached once the entry gate is closing for system sleep (SD-39): the call stops with `NV_OK`
        rather than hold the closer past its 12 s. A fatal signal ends it with `NV_ERR_BUSY_RETRY`, and the VA space's
-       mm file closing with `NV_ERR_INVALID_ADDRESS`; stock checks neither, and moves up to 2 MiB per step.
+       mm file closing with `NV_ERR_INVALID_ADDRESS`; stock checks neither.
      A VA space initialized before any GPU serviced pageable faults has no MMU notifier from `UVM_INITIALIZE`: the
      ioctl registers it before the `mmap_lock`, as the fault worker does (`nv_rs_uvm_mm_notifier_ensure`, one caller
      at a time per VA space, the others taking its outcome); if that fails, the VA space stops advertising pageable
@@ -1598,10 +1598,7 @@ Existing entries keep their original numbers.
      prefetch of untouched memory to the GPU (all 4096 pages); with `uvm_disable_sam_migration=0` all 4096 pages are
      device-private after each of them, and in system memory again after a prefetch to the CPU. No `AccessedBy` GPU is
      mapped after the migration (`uvm_va_block_add_mappings_after_migration`): nvidia_rs keeps no HMM policy.
-  2. The CPU side populates each VMA as `uvm_populate_pageable_vma` does (`handle_mm_fault`, then
-     `get_user_pages_remote`), so a failed page gives that function's status (for example `NV_ERR_NO_MEMORY`) where
-     stock's `hmm_range_fault` gives `NV_ERR_INVALID_ADDRESS`.
-  3. Between the checks and the work, and between one page and the next, no UVM lock is held. A semaphore pool freed meanwhile makes the release fail
+  2. Between the checks and the work, and between one block or page and the next, no UVM lock is held. A semaphore pool freed meanwhile makes the release fail
      with `NV_ERR_INVALID_ADDRESS`, also when the file has allocated another pool at the same address since: the
      release writes only to the pool allocation the checks found (`nv_rs_uvm_file_semaphore_serial`). A VA range
      created over the span meanwhile no longer stops the population (a VMA of `/dev/nvidia-uvm` does: it fails with
@@ -1609,18 +1606,17 @@ Existing entries keep their original numbers.
      (`NV_ERR_INVALID_ADDRESS`), the pages before it moved.
 - **Why:** the RM API node lock and `nv_rs_uvm_lock` are taken under the `mmap_lock` elsewhere (`mmap`, `munmap`'s
   `.close`), and a device page's `migrate_to_ram` needs the RM API node lock; the population has to run without them,
-  and the migration only tries them under the `mmap_lock`, as the fault worker's does. The H4c migration it reuses
-  moves one page per call and pre-allocates its device page without the `mmap_lock`.
+  and the migration only tries them under the `mmap_lock`, as the fault worker's does.
 - **Stock's likely reason:** its VA space lock is a rwsem below the `mmap_lock` (`uvm_va_space_mm.h`'s lock order).
-- **Suspect it when:** `cudaMemPrefetchAsync` of `malloc()` memory to a GPU is slow (a page at a time) or leaves
+- **Suspect it when:** `cudaMemPrefetchAsync` of `malloc()` memory to a GPU leaves
   pages in system memory under contention with `uvm_hmm_migration=1`, or a waiter on its semaphore expects pages on
   the GPU that stayed in system memory (success, or a released semaphore, does not prove GPU residency); a prefetch
   returns `NV_OK` early around a system sleep or a GPU VA space's removal or replacement, or `NV_ERR_RC_ERROR` after a
-  TLB invalidate that timed out; a prefetch to the CPU
-  returns `NV_ERR_NO_MEMORY` where stock returns `NV_ERR_INVALID_ADDRESS`; a prefetch races a `cudaFree` of its
+  TLB invalidate that timed out; a prefetch races a `cudaFree` of its
   semaphore's pool or a mapping over the same span.
 - **Code:** `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_hmm_migrate_api`, `nv_rs_uvm_hmm_migrate_gpu_range`,
-  `nv_rs_uvm_hmm_migrate_stop`, `nv_rs_uvm_hmm_migrate_gpu_page`, `nv_rs_uvm_mm_notifier_ensure`,
+  `nv_rs_uvm_hmm_migrate_stop`, `nv_rs_uvm_hmm_migrate_gpu_block`, `nv_rs_uvm_hmm_migrate_gpu_page`,
+  `nv_rs_uvm_mm_notifier_ensure`,
   `NV_RS_UVM_HMM_MIGRATE_TRIES`, comment `stock divergence SD-172`); `kernel-open/nvidia/entry_gate.c`
   (`nv_rs_gate_closing`);
   `kernel-open/nvidia/hmm_adapter.c` (`nv_rs_hmm_make_resident_cpu`, `nv_rs_hmm_vma_eligible_range`); test
@@ -1628,7 +1624,8 @@ Existing entries keep their original numbers.
   `src/nvidia/kernel/uvm_node.rs` (`nv_rs_uvm_hmm_migrate_target`, `nv_rs_uvm_hmm_migrated_prepare`,
   `nv_rs_uvm_hmm_migrated_map`, `nv_rs_uvm_hmm_migrated_check`, `nv_rs_uvm_file_semaphore_serial`, `nv_rs_uvm_file_semaphore_release`);
   `src/nvidia/src/uvm/va_space.rs` (`VaSpace::migrate`).
-- **Status:** open (the per-page migration and its CPU fallbacks).
+- **Status:** open (the locks and the CPU fallbacks). Closed: the migration a page at a time, and `NV_ERR_NO_MEMORY`
+  for a page the CPU side could not populate, now `NV_ERR_INVALID_ADDRESS` as `hmm_range_fault` gives.
 
 ### SD-173: a push on the UVM kernel channel is waited for 4 s, not until it completes
 
@@ -1697,12 +1694,15 @@ Existing entries keep their original numbers.
   is cancelled precisely at the GPU's next fault on it, one replay later than stock cancels it. A failure is decided
   under locks the worker drops before that fault comes back, so the fault is cancelled only once the worker has checked
   the page again, in two steps. First, under the VA space's `mmap_lock` alone, which it keeps to the end of the cancel,
-  it looks at the VMA and at the page itself with `hmm_range_fault` (`nv_rs_uvm_hmm_denial_check`; both may reclaim or
-  wait for I/O, so the other locks are not held yet). Then it takes the RM API node lock and `nv_rs_uvm_lock` too,
-  checks under all three whether the address is pageable (`nv_rs_uvm_hmm_recheck`), and cancels while it still holds
-  them. All three are only tried; while one is busy the fault is replayed and asks again. The GPU's pass that cancels
-  the fault runs under the same locks, as stock flushes, refetches and cancels under the `mmap_lock` and the VA space
-  lock it decided under (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in 580.178.04). An
+  it looks at the VMA and at the page itself (`nv_rs_uvm_hmm_denial_check`; both may reclaim, so the other locks are
+  not held yet). A page that has to be read first is not waited for (`nv_rs_hmm_page_ready`, `FOLL_NOWAIT`), so that
+  read does not hold up the worker, which serves every GPU: it is started, and the fault is replayed until the page is
+  there or fails. Stock's bottom half serves one GPU and waits. Then the worker takes the RM API node lock and
+  `nv_rs_uvm_lock` too, checks under all three whether the address is pageable (`nv_rs_uvm_hmm_recheck`), and cancels
+  while it still holds them. All three are only tried; while one is busy the fault is replayed and asks again. The GPU's
+  pass that cancels the fault runs under the same locks, as stock flushes, refetches and cancels under the `mmap_lock`
+  and the VA space lock it decided under (`service_fault_batch_for_cancel`, uvm_gpu_replayable_faults.c:2058-2064 in
+  580.178.04). An
   address that was not pageable when the check began skips the first step, so no HMM block is made for it. A page that
   is serviceable by then (a VMA there that allows the access, the page behind it, no VA range covering the address,
   which `pageable_fault` refuses and the check confirms the failure for, and the GPU still servicing pageable faults) is
@@ -1718,7 +1718,7 @@ Existing entries keep their original numbers.
   not held by these locks, so one that grows between the check and the cancel does not save the fault; stock has the
   same window. A page whose block could not be made (no memory) has no notifier, so its failure is not held against the
   mapping a check finds: the check first tries to make the block (`nv_rs_uvm_hmm_denial_check`) and confirms the failure
-  when there is still no memory for it. With the block there, `hmm_range_fault` decides: a page it finds is resolved
+  when there is still no memory for it. With the block there, the look at the page decides: a page it finds is resolved
   again, one it does not find (past the end of a mapped file, say) has its failure confirmed and its fault cancelled.
   The `mmap_lock` is held from that try to the end of the cancel, so the mapping it tried is the one it answers for. UVM
   ioctls wait
@@ -2406,7 +2406,7 @@ Existing entries keep their original numbers.
   procfs interface nvidia-sleep.sh uses, which nvdriver does not have.
   Once this wait ran out for one GPU, every GPU that closes the gate later in the same attempt refuses too, before it
   is touched. Any other failure of a device that suspends in parallel does not stop them, as in stock.
-  A pageable `UVM_MIGRATE` to a GPU, which moves a page at a time (SD-172), stops at its next page once the gate is
+  A pageable `UVM_MIGRATE` to a GPU, which moves a 2 MiB block at a time (SD-172), stops at its next block once the gate is
   closing (`nv_rs_gate_closing`), so it does not hold the closer for longer than one page.
   Opening the control or the UVM node does not wait: the control node is a misc device, and so is the UVM node unless
   it stands in for stock's `nvidia-uvm` (`uvm_sysfs_compat`). A sleeper would hold the kernel's `misc_mtx`, and these
