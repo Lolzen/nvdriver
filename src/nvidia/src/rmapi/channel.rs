@@ -824,6 +824,15 @@ pub trait Engine {
         self.scrub_video_memory(gpu, offset, bytes, runlists)
     }
 
+    /// Whether a clean grant on `gpu` may keep a compressible kind in raw mode (`ga10x_raw_compr`, stock divergence
+    /// SD-109): its CE scrubber is up and has zeroed every freed frame itself, with no CPU fallback.
+    fn raw_compr_grant_ok(&mut self, _gpu: u32) -> bool {
+        false
+    }
+
+    /// A raw-mode compressible (ZBC) surface of `gpu` came (`live`) or went (`memmgrSetZbcReferenced`).
+    fn raw_compr_surface(&mut self, _gpu: u32, _live: bool) {}
+
     /// Background scrub when a VRAM extent is freed (`pmaFreePages` -> `scrubSubmitPages`).
     ///
     /// The default is a no-op. A GSP-RM GPU with an active CE scrubber does not use this:
@@ -1774,6 +1783,18 @@ pub fn release_video_final<A: RmAlloc>(
     };
     scrub_freed_video(memory, engine, gpu, offset, bytes, scatter_id);
     memory.release_video_scatter(backing);
+    video_released(engine, gpu, backing);
+}
+
+/// The last reference of the video memory `backing` went (`memmgrFreeHal_GM107`, `mem_mgr_gm107.c:521-532`): a
+/// compressible surface leaves the engine's count of raw-mode surfaces (`Engine::raw_compr_surface`), which counts only
+/// those it counted at the grant.
+pub fn video_released(engine: &mut dyn Engine, gpu: u32, backing: Backing) {
+    if let Backing::Video { pte_kind, .. } = backing
+        && crate::gpu::raw_compr::compressible(pte_kind)
+    {
+        engine.raw_compr_surface(gpu, false);
+    }
 }
 
 /// [`release_video_final`] once no live memory handle or export pin still holds

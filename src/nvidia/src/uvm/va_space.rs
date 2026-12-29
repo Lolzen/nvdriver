@@ -292,6 +292,8 @@ impl GpuProperties {
     /// does not add 512M or 256G to `page_sizes`.
     pub const fn for_arch_impl(id: u8, uuid: [u8; 16], arch: u32, implementation: u32) -> Self {
         let mut props = Self::volta(id, uuid);
+        // `uvm_hal_turing_arch_init_properties` and later (580.178.04): post-L2 compression; 620 no longer checks it
+        props.plc_supported = arch >= 0x160;
         match arch {
             0x110 | 0x120 => {
                 props.scoped_atomics_supported = false;
@@ -557,6 +559,7 @@ pub trait Backend {
     fn external_layout_supported(
         &self,
         _gpu_va_space: u64,
+        _base: u64,
         _memory: &RmUserObject,
         _length: u64,
         _offset: u64,
@@ -570,13 +573,21 @@ pub trait Backend {
     fn external_alloc_access(
         &mut self,
         gpu_va_space: u64,
+        base: u64,
         memory: &RmUserObject,
         length: u64,
         offset: u64,
         attributes: &MappingAttributes,
     ) -> Result<NvStatus, Unavailable> {
         Ok(
-            match self.external_layout_supported(gpu_va_space, memory, length, offset, attributes) {
+            match self.external_layout_supported(
+                gpu_va_space,
+                base,
+                memory,
+                length,
+                offset,
+                attributes,
+            ) {
                 Ok(true) => status::OK,
                 Ok(false) => status::NOT_SUPPORTED,
                 Err(st) => st,
@@ -2587,7 +2598,8 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
         if !offset.is_multiple_of(PAGE_SIZE_4K) {
             return Ok(Err(status::INVALID_ARGUMENT));
         }
-        let access = backend.external_alloc_access(token, memory, length, offset, &attributes)?;
+        let access =
+            backend.external_alloc_access(token, base, memory, length, offset, &attributes)?;
         if access != status::OK {
             return Ok(Err(access));
         }
@@ -2764,9 +2776,9 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
                         else {
                             break;
                         };
-                        match backend
-                            .external_layout_supported(target, &memory, length, offset, &attrs)
-                        {
+                        match backend.external_layout_supported(
+                            target, base, &memory, length, offset, &attrs,
+                        ) {
                             Ok(false) => {
                                 // A resumed scan can have earlier mappings to roll back.
                                 result = status::NOT_SUPPORTED;

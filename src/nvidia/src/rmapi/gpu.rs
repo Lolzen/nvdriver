@@ -3320,6 +3320,10 @@ pub struct GpuFacts {
     /// ZERO_FB SoC, with the SDM display present (true) or iGPU alone (false).
     /// None until confirmed by GSP, and for discrete GPUs.
     pub zero_fb_display: Option<bool>,
+    /// `ga10x_raw_compr=1` took effect on this GSP-RM GPU: GSP-RM runs raw-mode comptags, and video memory may keep a
+    /// compressible kind (`crate::gpu::raw_compr`, stock divergence SD-109). Such memory has no CPU, BAR1 or peer
+    /// view here.
+    pub raw_compr: bool,
 }
 
 /// What is known of the copy-engine class update of KernelCE StateLoad.
@@ -3560,6 +3564,7 @@ impl GpuFacts {
             primary_device: false,
             mobile: false,
             zero_fb_display: None,
+            raw_compr: false,
             boot0,
             pci_device_id: device_id,
             pci_subsystem_id: subsystem_id,
@@ -7563,17 +7568,18 @@ pub const P2P_OBJECTS: usize = 8;
 pub const P2P_LINKS: usize = 32;
 
 /// What a clean scrub grant does with a compressible PTE kind.
-/// Physical CE memset does not clear the compression bit cache. Until a virtual `0x09`
-/// scrub exists, `COMPR_REQUIRED` fails closed and `COMPR_ANY` downgrades without a VRAM write.
-/// Stock divergence SD-109.
+/// With `raw_ok` (`ga10x_raw_compr=1` on a GPU whose GSP-RM runs raw-mode comptags, and the CE scrubber that zeroed
+/// the frames has never fallen back to CPU writes) the kind stays, as stock's physical scrub keeps it in raw mode
+/// (`crate::gpu::raw_compr`). Otherwise `COMPR_REQUIRED` fails closed and `COMPR_ANY` downgrades without a VRAM
+/// write. Stock divergence SD-109.
 enum ComprPolicy {
     Reject,
     Downgrade,
     Keep,
 }
 
-fn clean_grant_compr(pte_kind: u8, compr_req: u32) -> ComprPolicy {
-    if !matches!(pte_kind, 0x08..=0x0e) {
+fn clean_grant_compr(pte_kind: u8, compr_req: u32, raw_ok: bool) -> ComprPolicy {
+    if !matches!(pte_kind, 0x08..=0x0e) || raw_ok {
         return ComprPolicy::Keep;
     }
     if compr_req == 1 {
@@ -7603,20 +7609,55 @@ mod compr_policy {
 
     #[test]
     fn required_compressible_kind_fails_closed() {
-        assert!(matches!(clean_grant_compr(0x08, 1), ComprPolicy::Reject));
-        assert!(matches!(clean_grant_compr(0x0e, 1), ComprPolicy::Reject));
+        assert!(matches!(
+            clean_grant_compr(0x08, 1, false),
+            ComprPolicy::Reject
+        ));
+        assert!(matches!(
+            clean_grant_compr(0x0e, 1, false),
+            ComprPolicy::Reject
+        ));
     }
 
     #[test]
     fn optional_compressible_kind_downgrades() {
-        assert!(matches!(clean_grant_compr(0x09, 0), ComprPolicy::Downgrade));
-        assert!(matches!(clean_grant_compr(0x09, 2), ComprPolicy::Downgrade));
+        assert!(matches!(
+            clean_grant_compr(0x09, 0, false),
+            ComprPolicy::Downgrade
+        ));
+        assert!(matches!(
+            clean_grant_compr(0x09, 2, false),
+            ComprPolicy::Downgrade
+        ));
     }
 
     #[test]
     fn uncompressed_kind_is_left_alone() {
-        assert!(matches!(clean_grant_compr(0x06, 1), ComprPolicy::Keep));
-        assert!(matches!(clean_grant_compr(0x00, 0), ComprPolicy::Keep));
+        assert!(matches!(
+            clean_grant_compr(0x06, 1, false),
+            ComprPolicy::Keep
+        ));
+        assert!(matches!(
+            clean_grant_compr(0x00, 0, false),
+            ComprPolicy::Keep
+        ));
+        assert!(matches!(
+            clean_grant_compr(0x06, 2, true),
+            ComprPolicy::Keep
+        ));
+    }
+
+    /// `ga10x_raw_compr=1` on a raw-mode GPU: stock's grant (`kmemsysAllocComprResources_KERNEL`), REQUIRED and ANY.
+    #[test]
+    fn a_raw_mode_grant_keeps_the_compressible_kind() {
+        for kind in 0x08..=0x0e {
+            for req in [1, 2, 3] {
+                assert!(matches!(
+                    clean_grant_compr(kind, req, true),
+                    ComprPolicy::Keep
+                ));
+            }
+        }
     }
 }
 
@@ -13592,13 +13633,14 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         let Some(device) = self.device_above(object) else {
             return status::INVALID_OBJECT_PARENT;
         };
-        let (region, turing_plus, geom) = match self.gpus.facts_mut(device.gpu_id) {
+        let (region, turing_plus, geom, raw_compr) = match self.gpus.facts_mut(device.gpu_id) {
             Some(facts) if facts.boot0 != 0 => (
                 facts.video,
                 !facts.is_gv100() && facts.arch()[0] >= 0x160,
                 facts.page_geometry(),
+                facts.raw_compr,
             ),
-            _ => (None, false, memory::PageGeometry::V2_DEFAULT),
+            _ => (None, false, memory::PageGeometry::V2_DEFAULT, false),
         };
         let Some(region) = region else {
             // No memory manager heap for this GPU (the first open has not built one).
@@ -13681,9 +13723,12 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         let mut pte_kind = granted.pte_kind;
         let scrub_res = if skip_vram_scrub {
             // Clean grant: the frames finished scrubbing before they were handed out.
-            // Spec 5.2 lines 697-698. Do not write VRAM. A compressible kind still cannot
-            // be handed out: physical CE memset does not clear the compression bit cache.
-            match clean_grant_compr(pte_kind, compr_req) {
+            // Spec 5.2 lines 697-698. Do not write VRAM. A compressible kind is handed out only in raw mode, where
+            // the physical CE memset that zeroed the frames also cleared their compression state (SD-109).
+            let raw_ok = raw_compr
+                && crate::gpu::raw_compr::compressible(pte_kind)
+                && self.engine.raw_compr_grant_ok(gpu_id);
+            match clean_grant_compr(pte_kind, compr_req, raw_ok) {
                 ComprPolicy::Reject => Err(status::NOT_SUPPORTED),
                 ComprPolicy::Downgrade => {
                     pte_kind = downgrade_compressible(&mut reply);
@@ -13704,7 +13749,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             // `COMPR_REQUIRED` (`compr_req == 1`) continues to fail closed.
             if scrub_res == Err(status::NOT_SUPPORTED)
                 && matches!(
-                    clean_grant_compr(pte_kind, compr_req),
+                    clean_grant_compr(pte_kind, compr_req, false),
                     ComprPolicy::Downgrade
                 )
             {
@@ -13758,6 +13803,11 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 .memory
                 .track_video(object.client, object.handle, params, turing_plus);
             copy_block(&mut params[..memory::PARAMS], &reply);
+            // A ZBC surface for `memmgrSetZbcReferenced` (`mem_mgr_gm107.c:448-468`); released in
+            // `channel::release_video_final`.
+            if raw_compr && crate::gpu::raw_compr::compressible(pte_kind) {
+                self.engine.raw_compr_surface(gpu_id, true);
+            }
         } else {
             self.classes.memory.free_scatter_id(granted.scatter_id);
         }
@@ -14308,10 +14358,11 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
 
     /// `memCtrlCmdGetSurfacePhysAttrLvm_IMPL` -> `memdescFillMemdescForPhysAttr` (620.85.02 `mem_ctrl.c:278`,
     /// `mem_desc.c`): `memOffset` (+0) in, the GPU's (`AT_GPU`) address of that byte out: a video memory offset, or
-    /// the DMA address the GPU uses for system memory. Then the PTE kind (+8), compression offset and format (+12,
-    /// +16; no comptags here: 0), aperture (+20), GPU and P2P cache attributes (+24, +28) and the bytes contiguous
-    /// from `memOffset` (+40), which stock caps at the end of the 4 KiB page for a discontiguous descriptor.
-    /// `mmuContext` (+32) is not read, as in stock.
+    /// the DMA address the GPU uses for system memory. Then the PTE kind (+8), compression offset (+12: 0, also
+    /// for a compressible kind, whose comptags follow the physical address: `memmgrGetKindComprForGpu_KERNEL`) and
+    /// format (+16: 1 for a compressible kind, `_memmgrGetSurfaceComprInfo`), aperture (+20), GPU and P2P cache
+    /// attributes (+24, +28) and the bytes contiguous from `memOffset` (+40), which stock caps at the end of the 4 KiB
+    /// page for a discontiguous descriptor. `mmuContext` (+32) is not read, as in stock.
     fn surface_phys_attr(&mut self, object: &ObjectRef, params: &mut [u8]) -> NvStatus {
         let Some(mem) = self.classes.memory.find(object.client, object.handle) else {
             return status::NOT_SUPPORTED;
@@ -14382,13 +14433,20 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         crate::le::idx::put_u64(params, 0, address);
         put(params, 8, kind);
         put(params, 12, 0);
-        put(params, 16, 0);
+        put(params, 16, u32::from(self.compressed_video(&mem)));
         put(params, 20, aperture);
         put(params, 24, cache);
         // `_gpuP2PCacheAttrib` stays NV_MEMORY_UNCACHED from `memdescCreate`
         put(params, 28, 2);
         crate::le::idx::put_u64(params, 40, segment);
         status::OK
+    }
+
+    /// Whether `mem` is video memory that kept a compressible kind on Turing or later, where its comptags follow the
+    /// physical address (`kmemsysAllocComprResources_KERNEL`).
+    fn compressed_video(&self, mem: &memory::Object) -> bool {
+        matches!(mem.backing, Backing::Video { pte_kind, .. } if memory::is_turing_compressible_kind(pte_kind))
+            && (self.gpus.facts(mem.gpu)).is_some_and(|f| !f.is_gv100() && f.arch()[0] >= 0x160)
     }
 
     /// The GPU's DMA addresses of byte 0 and of byte `offset` of system memory `pages`.
@@ -16877,14 +16935,21 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             let Some(mem) = self.classes.memory.find(object.client, object.handle) else {
                 return status::OBJECT_NOT_FOUND;
             };
+            // `memCtrlCmdGetSurfaceInfoLvm_IMPL`: both follow the granted `COMPR_REQUIRED`
+            let compressed = self.compressed_video(&mem);
+            let coverage = match mem.backing {
+                // 64 KiB units of the contiguous segment, which is one 4 KiB page of discontiguous memory
+                Backing::Video { scatter_id: 0, .. } if compressed => (mem.size >> 16) as u32,
+                _ => 0,
+            };
             let mut i = 0;
             while i < count {
                 let idx = get(self.nested, i * 8);
                 let val = match idx {
-                    1 => 0, // ATTRS (uncompressed, non-tiled)
+                    1 => u32::from(compressed) << 1, // ATTRS: `ATTRS_COMPR`, never `ATTRS_ZCULL`
                     2 => mem.size as u32,
                     3 => (mem.size >> 32) as u32,
-                    5 => 0, // COMPR_COVERAGE
+                    5 => coverage, // COMPR_COVERAGE
                     7 => {
                         let pages = mem.size >> 12;
                         if pages > u32::MAX as u64 {
