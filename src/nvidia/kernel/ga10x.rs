@@ -7273,6 +7273,7 @@ fn vid_area_ending(gpu_id: u32) {
     // SAFETY: under the RM API node lock, as the caller holds.
     unsafe { nv_rs_uvm_vid_area_ending(gpu_id) };
     HMM_REACHABLE.store(0, Ordering::Release);
+    crate::ga10x_scrub::sleep_copy::forget_left(gpu_id);
 }
 
 /// The GA10x GPU `gpu_id` for HMM's copies and TLB invalidates (`hmm_push`, `nv_rs_uvm_hmm_tlb_invalidate`): as
@@ -7572,6 +7573,14 @@ pub extern "C" fn nv_rs_ga10x_sleep_end(gpu_id: u32) -> bool {
 pub extern "C" fn nv_rs_ga10x_sleep_discard(gpu_id: u32) {
     let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
     crate::ga10x_scrub::sleep_copy::discard(gpu_id);
+}
+
+/// The page of `gpu_id`'s video memory at `vram` as a sleep that failed had saved it, null without one: for the HMM
+/// pages that the GPU can no longer copy back. The caller holds the RM API node's lock, and uses the page under it.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_ga10x_sleep_saved_page(gpu_id: u32, vram: u64) -> *const c_void {
+    crate::ga10x_scrub::sleep_copy::saved_page(gpu_id, vram)
 }
 
 /// Whether `gpu_id` sleeps with its state saved.

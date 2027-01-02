@@ -226,6 +226,8 @@ struct Asleep(core::cell::UnsafeCell<Option<(u32, Saved)>>);
 // SAFETY: used only under the RM API node's lock.
 unsafe impl Sync for Asleep {}
 static ASLEEP: Asleep = Asleep(core::cell::UnsafeCell::new(None));
+/// What is left of a sleep that failed while the GPU cannot copy its memory itself ([`leave`]).
+static LEFT: Asleep = Asleep(core::cell::UnsafeCell::new(None));
 
 /// Reservation slot protected by `NodeLockGuard`, tracking a per-attempt token across the
 /// unlocked `SleepBuffer` allocation window so overlapping or superseded attempts never clobber
@@ -468,6 +470,46 @@ fn hmm_wakes(g: &Ga10xGpu) -> bool {
     !crate::uvm_r620::gpu_hmm(g.gpu_id) || crate::ga10x::hmm_wakes(g.gpu_id)
 }
 
+/// Keeps `saved` for the teardown that follows a failed sleep. The UVM kernel channel still sleeps, so the GPU cannot
+/// copy the pages back that HMM moved to its video memory, and nothing can change them there either: [`saved_page`] has
+/// them. The caller holds the RM API node's lock.
+#[inline(never)]
+fn leave(gpu_id: u32, saved: Saved) {
+    // SAFETY: the caller's lock.
+    unsafe { *LEFT.0.get() = Some((gpu_id, saved)) };
+}
+
+/// Ends [`leave`]: the teardown of `gpu_id` has moved its HMM pages. The caller holds the RM API node's lock.
+pub(crate) fn forget_left(gpu_id: u32) {
+    // SAFETY: the caller's lock.
+    let slot = unsafe { &mut *LEFT.0.get() };
+    drop(slot.take_if(|(id, _)| *id == gpu_id));
+}
+
+/// The 4 KiB that lay at `vram` when a sleep of `gpu_id` failed, null without them. Valid as long as the caller holds
+/// the RM API node's lock.
+pub(crate) fn saved_page(gpu_id: u32, vram: u64) -> *const c_void {
+    // SAFETY: the caller's lock.
+    let left = unsafe { &mut *LEFT.0.get() }.as_mut().filter(|(id, _)| *id == gpu_id);
+    left.and_then(|(_, saved)| {
+        let at = offset_in(saved.used.runs(), vram)?;
+        saved.client.page(at).ok()
+    })
+    .map_or(core::ptr::null(), |words| words.as_ptr().cast())
+}
+
+/// Where `vram` lies in a buffer that holds `runs` one after the other.
+fn offset_in(runs: impl Iterator<Item = Extent>, vram: u64) -> Option<u64> {
+    let mut before = 0u64;
+    for run in runs {
+        if run.base <= vram && vram <= run.last {
+            return before.checked_add(vram - run.base);
+        }
+        before = before.checked_add(run.last - run.base + 1)?;
+    }
+    None
+}
+
 /// Lets the programs of a GPU go on that was not saved. The teardown that follows can still copy pages out of its video
 /// memory.
 fn go_on(g: &mut Ga10xGpu) {
@@ -478,7 +520,7 @@ fn go_on(g: &mut Ga10xGpu) {
 }
 
 /// Pauses the programs, saves the used video memory and lets GSP-RM save itself. After an error the GPU has to be torn
-/// down, which ends the programs.
+/// down, which ends the programs. Their HMM pages come back: the GPU copies them, or they are [`leave`]t.
 #[inline(never)]
 fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
     let floor = g.mem.int_floor;
@@ -487,7 +529,7 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
         return Err(ga10x_gsp::EBUSY); // it did not get quiet before the freeze, or a program came later
     }
     let reserved = take_reserved(g.gpu_id).filter(|s| s.area.bytes == area_bytes);
-    let Saved { client, mut used, mut area, mut request, .. } = reserved.ok_or(ENOMEM)?;
+    let Saved { client, mut used, area, mut request, .. } = reserved.ok_or(ENOMEM)?;
     // this allocates nothing: the programs are frozen, and a failure here would end them
     let bytes = used.fill(g.gpu_id).ok_or(ENOMEM)?;
     ga10x_gsp::note(
@@ -521,13 +563,14 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
         go_on(g);
         return Err(e);
     }
+    let mut saved = Saved { client, used, area, request, pte_clears };
     let stopped = crate::ga10x_events::sleep(g, true)
         .and_then(|()| g.sleep_kernel_channels(true))
         .and_then(|()| {
             // their state went to memory only now
             for page in g.sleep_channel_pages() {
                 if page >= floor && page < floor + area_bytes {
-                    g.mem.window_read_page(page, area.page(page - floor)?)?;
+                    g.mem.window_read_page(page, saved.area.page(page - floor)?)?;
                 }
             }
             Ok(())
@@ -539,11 +582,17 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
         // needs a restart.
         if channels.and(events).is_ok() {
             go_on(g);
+        } else {
+            leave(g.gpu_id, saved);
         }
         return Err(e);
     }
-    g.sleep_gsp(true)?;
-    Ok(Saved { client, used, area, request, pte_clears })
+    if let Err(e) = g.sleep_gsp(true) {
+        // GSP-RM may have stopped halfway: nothing tells whether its channels would run again, so none is started
+        leave(g.gpu_id, saved);
+        return Err(e);
+    }
+    Ok(saved)
 }
 
 /// Puts the pages in use of the kernel side's area back. The BAR0 window takes 0.4 ms for a page, so only the top of the
@@ -591,8 +640,10 @@ fn restore_kernel_side(g: &mut Ga10xGpu, area: &mut SleepBuffer) -> Result<u64, 
 
 /// Boots GSP-RM from where it saved itself, puts the used video memory back and lets the programs go on. The kernel
 /// side's area returns through the BAR0 window first: the page tables of BAR1 and the copy engine's channel are in it.
+/// `slot` holds what was saved, and after an error still does unless the GPU has it again or may still read it.
 #[inline(never)]
-fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
+fn restore(g: &mut Ga10xGpu, slot: &mut Option<Saved>) -> Result<(), i32> {
+    let saved = slot.as_mut().ok_or(EINVAL)?;
     let t0 = ga10x_gsp::now_ns();
     g.sleep_gsp(false)?;
     let t1 = ga10x_gsp::now_ns();
@@ -601,9 +652,14 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
     crate::ga10x_events::sleep(g, false)?;
     g.sleep_kernel_channels(false)?;
     if let Err(e) = copy_runs(g, saved.used.runs(), &saved.client, false) {
-        saved.client.abandon(g.gpu_id);
+        if let Some(saved) = slot.take() {
+            saved.client.abandon(g.gpu_id);
+        }
         return Err(e);
     }
+    let pte_clears_before = saved.pte_clears;
+    // from here on the GPU copies its memory itself, and the saved copy would become stale; freed at the end
+    let _returned = slot.take();
     crate::uvm_kchan::wake(g.gpu_id);
     let t3 = ga10x_gsp::now_ns();
     ga10x_gsp::note(
@@ -614,7 +670,7 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
         (t2 - t1) / 1000,
         (t3 - t2) / 1000,
     );
-    if saved.pte_clears != pte_clears(g.gpu_id) {
+    if pte_clears_before != pte_clears(g.gpu_id) {
         return Err(crate::pci::ESTALE); // a restored table may map a page that the kernel has taken back
     }
     crate::ga10x::zero_heap_after_sleep(g);
@@ -685,9 +741,13 @@ pub(crate) fn wake(g: &mut Ga10xGpu, powered: bool) -> i32 {
     if !powered {
         return EIO;
     }
-    match restore(g, saved) {
+    let mut saved = Some(saved);
+    match restore(g, &mut saved) {
         Ok(()) => 0,
         Err(e) => {
+            if let Some(saved) = saved {
+                leave(g.gpu_id, saved);
+            }
             ga10x_gsp::error(g.pci, b"sleep: not restored, the programs are lost (errno)\0", e as u64, 0, 0, 0);
             e
         }
@@ -767,6 +827,22 @@ mod tests {
         assert_eq!(buf.page(u64::MAX - 0xfff), Err(EINVAL));
         buf.bytes = 0x1800;
         assert_eq!(buf.page(0x1000), Err(EINVAL));
+    }
+
+    #[test]
+    fn a_page_lies_after_the_runs_before_its_own() {
+        let runs = [(0x10_0000, 0x10_2fff), (0x20_0000, 0x20_0fff), (0x40_0000, 0x5f_ffff)];
+        let at = |vram| offset_in(runs.iter().map(|&(base, last)| Extent { base, last }), vram);
+        assert_eq!(at(0x10_0000), Some(0));
+        assert_eq!(at(0x10_2000), Some(0x2000));
+        assert_eq!(at(0x20_0000), Some(0x3000));
+        assert_eq!(at(0x40_0000), Some(0x4000));
+        assert_eq!(at(0x5f_f000), Some(0x20_3000));
+        // free memory was not saved
+        assert_eq!([at(0xf_f000), at(0x10_3000), at(0x20_1000), at(0x60_0000)], [None; 4]);
+        // nothing is left of a sleep that did not fail
+        assert!(saved_page(7, 0x10_0000).is_null());
+        forget_left(7);
     }
 
     #[test]
