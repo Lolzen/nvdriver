@@ -3428,7 +3428,8 @@ See the [V100-SXM2 field report](FIELD-REPORT-v100-sxm2-dbi.md) for measurements
   video memory is exported to another device as a dma-buf (RM exports; not the PRIME path of the DRM driver). A GPU
   with the replayable fault service (`uvm_r620_faults`) is saved too (not run on hardware yet): the buffer is flushed
   and the service pauses, as in `uvm_suspend`, which ignores a failed flush too; here the service clears what such a
-  flush left in the buffer and flushes again before it goes on. When the kernel takes a page back from the GPU during
+  flush left in the buffer and flushes again before it goes on. If one of the two flushes breaks the driver's copy
+  channel, no pageable fault can be serviced any more, and the restore fails. When the kernel takes a page back during
   the sleep, after the programs are frozen, and the page's table is in video memory, the restored table would still
   map it: the restore fails then. With its table in system memory the page stays allocated until the GPU is back and
   has confirmed a TLB invalidate. When a sleep or a restore fails so that the GPU can no longer copy, the pages that

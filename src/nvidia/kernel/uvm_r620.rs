@@ -132,6 +132,8 @@ struct SlotState {
     closed: bool,
     /// The GPU sleeps with its state saved ([`sleep`]): no pass takes it until [`wake`].
     asleep: bool,
+    /// [`service_lost`] when that sleep began, before its flush.
+    lost_before_sleep: bool,
 }
 
 impl SlotState {
@@ -145,6 +147,7 @@ impl SlotState {
         userd_vram: false,
         closed: false,
         asleep: false,
+        lost_before_sleep: false,
     };
 }
 
@@ -682,6 +685,7 @@ pub(crate) fn link(g: &mut Ga10xGpu) {
             userd_vram,
             closed: false,
             asleep: false,
+            lost_before_sleep: false,
         };
         if hmm {
             hmm_on(slot);
@@ -798,6 +802,7 @@ pub(crate) fn sleep(g: &Ga10xGpu) {
     if st.asleep {
         return;
     }
+    st.lost_before_sleep = service_lost(g.gpu_id);
     if !st.svc.is_null() {
         // SAFETY: a published slot's `svc` is its live `Service`, a heap allocation of its own, reached only under the
         // fault service mutex held here.
@@ -810,16 +815,17 @@ pub(crate) fn sleep(g: &Ga10xGpu) {
 
 /// After it (`uvm_resume`: `fault_buffer_reinit_replayable_faults`), before the programs' channels run: GET and PUT are
 /// read back, prefetch faults enabled, and the passes go on. A flush that [`sleep`] still owes is done first, when the
-/// UVM kernel channel is awake. The caller holds the RM API node lock.
+/// UVM kernel channel is awake. False when the GPU lost the service of pageable faults since [`sleep`] began: the push
+/// of one of the two flushes broke that channel ([`service_lost`]). The caller holds the RM API node lock.
 #[inline(never)]
-pub(crate) fn wake(g: &Ga10xGpu) {
+pub(crate) fn wake(g: &Ga10xGpu) -> bool {
     let lock = FaultService::lock();
     let Some(slot) = slot_of(g.gpu_id) else {
-        return;
+        return true;
     };
     let st = state(&lock, slot);
     if !core::mem::take(&mut st.asleep) || st.svc.is_null() {
-        return;
+        return true;
     }
     // SAFETY: as in `sleep`.
     let svc = unsafe { &mut *st.svc };
@@ -837,6 +843,7 @@ pub(crate) fn wake(g: &Ga10xGpu) {
         u64::from(started),
         0,
     );
+    st.lost_before_sleep || !service_lost(g.gpu_id)
 }
 
 /// The GPU `gpu_id` leaves the fault service: a pass in progress ends before, none starts after, and the pageable-fault

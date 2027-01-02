@@ -567,7 +567,7 @@ pub(crate) fn saved_page(gpu_id: u32, vram: u64) -> *const c_void {
 pub(crate) fn go_on(g: &mut Ga10xGpu, reachable: bool) {
     crate::uvm_kchan::wake(g.gpu_id);
     if reachable {
-        crate::uvm_r620::wake(g);
+        let _ = crate::uvm_r620::wake(g); // there is no saved copy to keep
         if g.user_channels_off {
             let _ = g.pause_user_channels(false);
         }
@@ -723,11 +723,15 @@ fn restore(g: &mut Ga10xGpu, slot: &mut Option<Saved>, reading: &mut bool) -> Re
     go_on_restored(g, slot)
 }
 
-/// The end of [`restore`]: the GPU has its memory back. Until every check has passed nothing that could change that
-/// memory runs, neither the UVM kernel channel nor the fault service nor the programs, so after an error `slot` still
-/// holds the same data for the teardown. Then the saved copy is let go, as it would become stale. When the programs'
-/// channels do not start again some may have run, and only the GPU has the data: the UVM kernel channel stays awake to
-/// copy it back in the teardown, while the channels are stopped for good and the fault service pauses.
+/// The end of [`restore`]: the GPU has its memory back. Until every check has passed the programs do not run, so after
+/// an error `slot` still holds the same data for the teardown. The last check needs the UVM kernel channel and the
+/// fault service awake. When a flush of this sleep broke that channel, the GPU can no longer copy the pages back that
+/// HMM moved to its video memory, and its programs' faults would wait forever, so the restore fails while the saved
+/// copy is there. A channel that broke before the sleep ends no program now.
+///
+/// Then the saved copy is let go, as it would become stale. When the programs' channels do not start again some may
+/// have run, and only the GPU has the data: the UVM kernel channel stays awake to copy it back in the teardown, while
+/// the channels are stopped for good and the fault service pauses.
 #[inline(never)]
 fn go_on_restored(g: &mut Ga10xGpu, slot: &mut Option<Saved>) -> Result<(), i32> {
     if slot.as_ref().ok_or(EINVAL)?.pte_clears != pte_clears(g.gpu_id) {
@@ -737,9 +741,12 @@ fn go_on_restored(g: &mut Ga10xGpu, slot: &mut Option<Saved>) -> Result<(), i32>
     if !hmm_wakes(g) {
         return Err(EIO);
     }
-    let _returned = slot.take(); // freed at the end
     crate::uvm_kchan::wake(g.gpu_id);
-    crate::uvm_r620::wake(g);
+    if !crate::uvm_r620::wake(g) {
+        crate::uvm_r620::sleep(g);
+        return Err(EIO);
+    }
+    let _returned = slot.take(); // freed at the end
     let on = g.pause_user_channels(false);
     if on.is_err() {
         g.stop_user_channels();
@@ -1053,6 +1060,9 @@ mod tests {
             assert!(slot.is_some() && sleeps(GPU));
             // SAFETY: the test GPU has no PCI device; its registers are the fixture's until they are switched off.
             unsafe { fixture_gsp_regs(true) };
+            assert_eq!(go_on_restored(g(), &mut slot), Err(EIO));
+            assert!(slot.is_some() && sleeps(GPU), "the service was lost during the sleep");
+            // it sleeps again, so now the service was lost before the sleep
             let on = go_on_restored(g(), &mut slot);
             // SAFETY: as above.
             unsafe { fixture_gsp_regs(false) };
