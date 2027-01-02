@@ -378,7 +378,7 @@ impl HmmPolicies {
         nid: i32,
     ) -> Result<(), PolicyFull> {
         let nid = if location.is_some() { nid } else { -1 };
-        self.update(start, end, |p| p.set_preferred(location, nid))
+        self.update(start, end, location.is_some(), |p| p.set_preferred(location, nid))
     }
 
     /// `UVM_SET_ACCESSED_BY` (`set`) or `UVM_UNSET_ACCESSED_BY` of `processor` over `[start, end]`
@@ -391,7 +391,7 @@ impl HmmPolicies {
         processor: ProcessorId,
         set: bool,
     ) -> Result<(), PolicyFull> {
-        self.update(start, end, |p| p.set_accessed_by(processor, set))
+        self.update(start, end, set, |p| p.set_accessed_by(processor, set))
     }
 
     /// `UVM_UNREGISTER_GPU` of GPU `gpu`: it is the preferred location of no span and accesses none any more
@@ -455,8 +455,9 @@ impl HmmPolicies {
         }
     }
 
-    /// Spans a set over `[start, end]` takes beyond those it has: the splits at its ends and its holes.
-    fn needed(&self, start: u64, end: u64) -> usize {
+    /// Spans a change over `[start, end]` takes beyond those it has: the splits at its ends and, when it `fill`s, its
+    /// holes (a removal leaves a hole at the default policy, which takes no span).
+    fn needed(&self, start: u64, end: u64, fill: bool) -> usize {
         let at_start = self
             .spans
             .iter()
@@ -469,7 +470,10 @@ impl HmmPolicies {
             .count();
         let mut holes = 0;
         let mut cursor = start;
-        while let Some(hole_end) = self.hole(&mut cursor, end) {
+        while fill {
+            let Some(hole_end) = self.hole(&mut cursor, end) else {
+                break;
+            };
             holes += 1;
             match hole_end.checked_add(1) {
                 Some(next) if hole_end < end => cursor = next,
@@ -529,19 +533,20 @@ impl HmmPolicies {
         true
     }
 
-    /// `uvm_va_policy_set_range`: the spans over `[start, end]` split at its ends and its holes filled with the default
-    /// policy, `f` applied to each, then default spans dropped and equal neighbours merged.
+    /// `uvm_va_policy_set_range`: the spans over `[start, end]` split at its ends and, when `fill`, its holes filled
+    /// with the default policy, `f` applied to each, then default spans dropped and equal neighbours merged.
     fn update(
         &mut self,
         start: u64,
         end: u64,
+        fill: bool,
         f: impl Fn(&mut HmmPolicy),
     ) -> Result<(), PolicyFull> {
         if start > end {
             return Ok(());
         }
         let free = self.spans.len() - self.len();
-        if self.needed(start, end) > free {
+        if self.needed(start, end, fill) > free {
             return Err(PolicyFull);
         }
         // the slots were counted: these succeed
@@ -550,7 +555,10 @@ impl HmmPolicies {
             self.split_at(after);
         }
         let mut cursor = start;
-        while let Some(hole_end) = self.hole(&mut cursor, end) {
+        while fill {
+            let Some(hole_end) = self.hole(&mut cursor, end) else {
+                break;
+            };
             let Some(slot) = self.free_slot() else {
                 break;
             };

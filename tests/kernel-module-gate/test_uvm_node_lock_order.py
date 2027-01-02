@@ -3867,8 +3867,8 @@ static bool nv_rs_uvm_hmm_policy_take(void *st, struct nv_rs_uvm_hmm_policy_call
     abort();
 }}
 static void nv_rs_uvm_hmm_policy_api(struct nv_rs_uvm_handle *h, u8 *buf, size_t off,
-                                     const struct nv_rs_uvm_hmm_policy_call *call) {{
-    (void)h; (void)buf; (void)off; (void)call;
+                                     const struct nv_rs_uvm_hmm_policy_call *call, u64 gen) {{
+    (void)h; (void)buf; (void)off; (void)call; (void)gen;
     abort();
 }}
 /* a VA space's policy notifier, which no file here has */

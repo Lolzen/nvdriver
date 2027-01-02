@@ -202,6 +202,21 @@ fn a_full_table_refuses_a_set_that_needs_a_span() {
     );
 }
 
+/// An unset takes a span only where it splits one at an end: over the gaps between full spans it needs none, so it
+/// succeeds on a full table (stock's unset allocates nothing), where a set over the same gaps is refused.
+#[test]
+fn an_unset_across_gaps_fits_a_full_table() {
+    let mut p = HmmPolicies::EMPTY;
+    fill(&mut p);
+    let (s, e) = span(0, 2 * POLICY_SPANS as u64 - 1);
+    assert_eq!(
+        p.set_preferred_location(s, e, Some(ProcessorId::Gpu(0)), -1),
+        Err(PolicyFull)
+    );
+    p.set_preferred_location(s, e, None, -1).unwrap();
+    assert!(p.is_empty());
+}
+
 /// With no span free, an unmap that would split a span drops the span's part past the unmapped range as well.
 #[test]
 fn an_unmap_never_fails_on_a_full_table() {

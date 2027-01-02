@@ -567,9 +567,9 @@ static bool nv_rs_uvm_hmm_policy_take(void *file, struct nv_rs_uvm_hmm_policy_ca
     abort();
 }
 static void nv_rs_uvm_hmm_policy_api(struct nv_rs_uvm_handle *handle, u8 *buf, size_t status_off,
-                                     const struct nv_rs_uvm_hmm_policy_call *call)
+                                     const struct nv_rs_uvm_hmm_policy_call *call, u64 gen)
 {
-    (void)handle; (void)buf; (void)status_off; (void)call;
+    (void)handle; (void)buf; (void)status_off; (void)call; (void)gen;
     abort();
 }
 /* REGISTER_GPU's retain_gpu -> retain_parent_slot: the pending GPUs first, then the new one. */
