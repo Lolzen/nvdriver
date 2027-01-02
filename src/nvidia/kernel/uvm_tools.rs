@@ -135,8 +135,8 @@ pub unsafe extern "C" fn nv_rs_uvm_tools_migration(
     let Some(gpu) = event_gpu(gpu_id) else {
         return;
     };
-    // SAFETY: both point to two readable values, as the caller promises.
     let (cpu_times, gpu_times) =
+        // SAFETY: both point to two readable values, as the caller promises.
         unsafe { ([*cpu_times, *cpu_times.add(1)], [*gpu_times, *gpu_times.add(1)]) };
     let event = Event::Migration { gpu, to_gpu, node, cause, address, bytes, cpu_times, gpu_times };
     record(&event, ptr::null(), mm);

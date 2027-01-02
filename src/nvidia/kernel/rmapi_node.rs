@@ -3198,6 +3198,7 @@ pub(crate) unsafe fn gpu_id_of_minor(minor: u8) -> Option<u32> {
 /// The device-node minor of `gpu_id`, the inverse of [`gpu_id_of_minor`] (`GpuProperties::id` of a UVM-registered GPU).
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn minor_of_gpu_id(gpu_id: u32) -> Option<u8> {
+    // SAFETY: the caller holds the RM API node's lock, which guards `RMAPI_NODE_PTR` and the node it points to.
     unsafe {
         let ptr = RMAPI_NODE_PTR;
         if ptr.is_null() {

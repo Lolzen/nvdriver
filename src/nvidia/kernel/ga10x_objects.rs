@@ -7007,7 +7007,9 @@ pub(crate) mod tests {
                     (g.gr_global_pa[9], g.gr_global_size[9]) = (0x4000_0000, 0x1000);
                     if vf_res { g.vf.slots[Gfid::new(1).unwrap()].reservation = Some(&RES); }
                     let mut client = false;
-                    let r = internal_gr_channel_run(g, GOLD, 0, 0, [0; 3], 0x3000, 0x4000, 1, 0x5000, 0x1000, &mut client);
+                    let r = internal_gr_channel_run(
+                        g, GOLD, None, 0, 0, [0; 3], 0x3000, 0x4000, 1, 0x5000, 0x1000, &mut client,
+                    );
                     let prep = g.prepare_fecs_event_for_vgpu_host();
                     (r, g.golden_fecs_promoted, prep, g.gr_global_pa[9], g.mem.int_used)
                 })
