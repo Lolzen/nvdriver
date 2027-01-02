@@ -405,16 +405,26 @@ pub fn native_body_applies(abi: Abi, cmd: u32, size: u32) -> bool {
         // 320 bytes in 615/620/621, keeping `NvU8 state` at offset 0 where `0` is `UNSUPPORTED`
         // (`subdevice_ctrl_gpu_kernel.c:3291-3295`), so nvdriver's body (`gpu::fabric_probe_info`: `state` only)
         // matches both.
+        // `0x2080_2216` (`RC_PAUSE_WATCHDOG`, CPU-RM local, no parameters) is new in 615; nvdriver's body is
+        // `krcWatchdogChangeState_IMPL`'s of 615.71.09 (`kernel_rc::change_state`).
         // `0x0041_0103` (`GET_SURFACE_PHYS_ATTR`, CPU-RM local) is not in 580's table; nvdriver's body is the
         // 620.85.02 one (`gpu::surface_phys_attr`).
+        // the memory limits' bodies (`memacct`) are 615.71.09's; 580 has no such commands.
         Abi::Gmc => {
             !gss_legacy(abi, cmd)
                 && if cmd == crate::rmapi::gpu::CMD_GPU_GET_FABRIC_PROBE_STATE {
                     size == crate::rmapi::r620_translate::SIZE_620_GPU_FABRIC_PROBE_INFO as u32
                 } else if cmd == crate::rmapi::memory::CMD_MEM_SURFACE_PHYS_ATTR {
                     size == crate::rmapi::memory::SURFACE_PHYS_ATTR_PARAMS
+                } else if cmd == crate::rmapi::providers::kernel_rc::CMD_RC_PAUSE_WATCHDOG {
+                    size == 0
                 } else {
-                    crate::rmapi::server::control_info_in(Abi::R580, cmd)
+                    let of = if crate::rmapi::memacct::is_control(cmd) {
+                        abi
+                    } else {
+                        Abi::R580
+                    };
+                    crate::rmapi::server::control_info_in(of, cmd)
                         .is_some_and(|m| m.param_size == size)
                 }
         }

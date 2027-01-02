@@ -53,6 +53,7 @@ unsafe extern "C" {
     fn nv_rs_rmapi_os_kernel_address(token: u64) -> u64;
     fn nv_rs_rmapi_reclaimable_pool_pages() -> u64;
     fn nv_rs_rusd_schedule(ms: u32);
+    fn nv_rs_rc_watchdog_schedule();
     fn nv_rs_rmapi_os_page_dma_batch(
         gpu_id: u32,
         token: u64,
@@ -4499,15 +4500,15 @@ fn gsp_vf_voltage_control(cmd: u32) -> bool {
 /// copies 624 bytes from its own OBJVBIOS or returns `NOT_SUPPORTED` when it has none (580
 /// `gsp_ga10x.bin` task image VA `0x1445054`, 620 `0x134ca34`). The pre-GSP zero record must not
 /// stand in for that refusal.
-/// Also every control of `GF100_SUBDEVICE_INFOROM` (`0x90e7`): the object lives in GSP-RM ([`gsp_only`]), and the
-/// controls carry `ROUTE_TO_PHYSICAL` (flags `0x58`).
+/// Also every control of `GF100_SUBDEVICE_INFOROM` (`0x90e7`) and `NV40_I2C` (`0x402c`): the objects live in GSP-RM
+/// ([`gsp_only`]), and the controls carry `ROUTE_TO_PHYSICAL` (flags `0x58` and `0x48`).
 /// The pre-GSP answers are GV100-only defaults (300 W; `INVALID_STATE`; NOT_READY for `0x90e7_0113`; a local
 /// NOT_SUPPORTED for `0x2080_e0af`; a local OK for the 12-byte `0x2080_206f`) and must not replace GSP-RM's
 /// status or copyback.
 #[inline]
 fn gsp_not_supported_is_final(class: u32, cmd: u32) -> bool {
     ((0x2080_a610..=0x2080_a61f).contains(&cmd) && cmd != 0x2080_a613)
-        || class == CLASS_SUBDEVICE_INFOROM
+        || matches!(class, CLASS_SUBDEVICE_INFOROM | CLASS_NV40_I2C)
         || (class == 0x2080
             && (matches!(
                 cmd,
@@ -5563,6 +5564,11 @@ pub(crate) fn pre_for_file(
         // `kernel_watchdog_ctrl.c:89-160`, `g_subdevice_nvoc.c:11648-11746`): flags 0x8/0x18/0x118 (no ROUTE_TO_PHYSICAL);
         // handled 100% by CPU-RM `ControlNode`, never forwarded to GSP-RM.
         cmd if m.class == 0x2080 && is_host_watchdog_control(cmd) => {
+            if cmd == nv_rs_core::rmapi::gpu::CMD_RC_ENABLE_WATCHDOG {
+                // the first look finds the request that the node is about to note
+                // SAFETY: the call only queues a work item
+                unsafe { nv_rs_rc_watchdog_schedule() };
+            }
             return None;
         }
         // NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION (20 B: event @ +0, action @ +4):
@@ -7875,7 +7881,7 @@ pub(crate) fn post(
         // NV_ESC_RM_ALLOC_OBJECT (NVOS05: hRoot, hParent, hNew, hClass, status at +0x10) allocates through the same
         // server path as 0x2b, without parameters. NV2081_BINAPI and NV2082_BINAPI_PRIVILEGED take optional ones
         // (`RS_OPTIONAL` in resource_list.h), so their GSP-RM object is made here as for 0x2b, with the same rollback.
-        // NV20_SUBDEVICE_DIAG and GF100_SUBDEVICE_INFOROM take none at all.
+        // NV20_SUBDEVICE_DIAG, GF100_SUBDEVICE_INFOROM and NV40_I2C take none at all.
         0x28 if top.len() >= 0x14 => {
             let (client, parent, object, class) = (rd(top, 0), rd(top, 4), rd(top, 8), rd(top, 12));
             if rd(top, 0x10) != 0 || !gsp_subdevice_api(class) {
@@ -8416,6 +8422,10 @@ fn map_dma_ga10x(
                 return Err((ST_INVALID_ARGUMENT, 0, true));
             };
             let kind = gpu_pte_kind(g, kind);
+            // Raw-mode compression (`ga10x_raw_compr`, stock divergence SD-109): comptagline 1 in each PTE of a
+            // compressible kind (`kgmmuFieldSetKindCompTags_IMPL`), and the mapping starts on a compression page
+            // (`dmaUpdateVASpace_GF100`, INVALID_ARGUMENT).
+            let comptagline = raw_compr_ptes(g, kind, va).map_err(|st| (st, 0, true))?;
             let empty_backing = nv_rs_core::rmapi::memory::backing_is_empty(mem.backing);
             // An empty backing names no frames, so its only valid PTE is the SMSKED_MESSAGE kind
             // whose address the GPU ignores. An explicit or virtual kind override that resolves
@@ -8457,7 +8467,7 @@ fn map_dma_ga10x(
                             return Err(nv_rs_abi::NvStatus(ST_INVALID_ARGUMENT));
                         }
                         let chunk_pages = chunk.div_ceil(0x1000);
-                        if let Err((_, partial)) = g.mem.map4k_range_vram_flags_tracked(
+                        if let Err((_, partial)) = g.mem.map4k_range_vram_ctl_tracked(
                             root,
                             va + delta,
                             phys,
@@ -8465,6 +8475,7 @@ fn map_dma_ga10x(
                             kind,
                             read_only,
                             volatile,
+                            comptagline,
                         ) {
                             written_pages = mapped_pages.saturating_add(partial);
                             return Err(nv_rs_abi::NvStatus(ST_NO_MEMORY));
@@ -9972,10 +9983,16 @@ fn pre_free_virtual_sparse(
 /// board's InfoROM has a black box, `NOT_SUPPORTED` on an RTX 4090.
 const CLASS_SUBDEVICE_INFOROM: u32 = 0x90e7;
 
+/// `NV40_I2C` (`I2cApi`, `RS_FLAGS_ALLOC_RPC_TO_PHYS_RM` in the 580.178.04 and 615.71.09 resource_list.h; no
+/// parameters, `i2capiConstruct_IMPL` is empty). Its controls (`0x402c_xxxx`) are ROUTE_TO_PHYSICAL (flags `0x48`). The
+/// two transactions that name a caller's buffer (`0x402c_0102`, `0x402c_0105`) are not forwarded: stock divergence
+/// SD-294.
+const CLASS_NV40_I2C: u32 = nv_rs_core::rmapi::gpu::CLASS_NV40_I2C;
+
 /// The subdevice API objects GSP-RM makes itself, which 0x2b and 0x28 both allocate: NV2081_BINAPI,
-/// NV2082_BINAPI_PRIVILEGED, NV20_SUBDEVICE_DIAG and GF100_SUBDEVICE_INFOROM.
+/// NV2082_BINAPI_PRIVILEGED, NV20_SUBDEVICE_DIAG, GF100_SUBDEVICE_INFOROM and NV40_I2C.
 fn gsp_subdevice_api(class: u32) -> bool {
-    matches!(class, 0x2081 | 0x2082 | 0x208f | CLASS_SUBDEVICE_INFOROM)
+    matches!(class, 0x2081 | 0x2082 | 0x208f | CLASS_SUBDEVICE_INFOROM | CLASS_NV40_I2C)
 }
 
 /// The classes that live in GSP-RM on Turing–Blackwell GPUs (nvdriver keeps a placeholder for the handle).
@@ -10452,8 +10469,8 @@ fn post_alloc(
         // NV2081_BINAPI and NV2082_BINAPI_PRIVILEGED (both `RS_FLAGS_ALLOC_RPC_TO_PHYS_RM` in the 580.178.04 and
         // 615.71.09 resource_list.h; the privileged one's administrator check, `RS_FLAGS_ALLOC_PRIVILEGED`, is done by
         // the server's class flags before this), NV20_SUBDEVICE_DIAG (0x208f, `RS_FLAGS_ALLOC_RPC_TO_ALL`; its controls
-        // are ROUTE_TO_PHYSICAL, e.g. `0x208f_1105` GPU_VERIFY_INFOROM), GF100_SUBDEVICE_INFOROM, KEPLER_DEVICE_VGPU
-        // (0xa080, Open-IOV / VGX vGPU config),
+        // are ROUTE_TO_PHYSICAL, e.g. `0x208f_1105` GPU_VERIFY_INFOROM), GF100_SUBDEVICE_INFOROM, NV40_I2C,
+        // KEPLER_DEVICE_VGPU (0xa080, Open-IOV / VGX vGPU config),
         // Display RM classes (0x0073 DispCommon, NvDisplay *70, DispSfUser *71,
         // DispCapabilities *73, Core/Window/WindowImm/CursorImm channels, DispSw, AnyChannel),
         // and ZBC (0x9096).
@@ -11296,6 +11313,19 @@ pub(crate) fn post_nvpcf_events(node: &Node) {
         &mut kcb_ring_full,
         u64::MAX,
     );
+}
+
+/// Posts what the video memory limits have to say (`memacctTryCharge` and `memacctReleaseCharge`): with the process
+/// charged as info32, to the subdevices of the GPU. The caller holds the RM API node's lock.
+pub(crate) fn post_memacct_events(node: &mut Node) {
+    while let Some(note) = node.classes.memory.memacct.take_note() {
+        let Some(g) = ga10x::get(note.gpu) else {
+            continue;
+        };
+        let d = Delivery::list(note.pid, 0);
+        let mut kcb_ring_full = false;
+        notify_subdevices(g, note.gpu, &node.classes, note.index, &d, &mut kcb_ring_full, u64::MAX);
+    }
 }
 
 /// Drops the nonstall action records of `client`, but only on the GPUs this session was authorized
@@ -16314,6 +16344,42 @@ pub(crate) fn scrub_active(gpu: u32) -> bool {
     ga10x::get(gpu).is_some_and(|g| crate::ga10x_scrub::is_active(g))
 }
 
+/// The comptagline bits of the video-memory PTEs of a mapping of `kind` at `va` on `g`: 0 unless the kind is
+/// compressible and raw-mode compression is on. `Err(INVALID_ARGUMENT)`: a compressible mapping that does not start on
+/// a compression page.
+fn raw_compr_ptes(g: &Ga10xGpu, kind: u8, va: u64) -> Result<u64, u32> {
+    use nv_rs_core::gpu::raw_compr::{map_va_ok, pte_comptagline};
+    if !g.raw_compr.usable {
+        return Ok(0);
+    }
+    if !map_va_ok(kind, va, g.raw_compr.page_size) {
+        return Err(ST_INVALID_ARGUMENT);
+    }
+    Ok(pte_comptagline(kind))
+}
+
+/// Whether `kind` is compressible and video memory of `gpu` runs raw-mode compression (`ga10x_raw_compr`).
+pub(crate) fn raw_compr_kind(gpu: u32, kind: u8) -> bool {
+    nv_rs_core::gpu::raw_compr::compressible(kind) && ga10x::get(gpu).is_some_and(|g| g.raw_compr.usable)
+}
+
+/// Whether a mapping of `kind` at `va` starts on a compression page of `gpu` ([`raw_compr_ptes`]'s check).
+pub(crate) fn raw_compr_map_ok(gpu: u32, kind: u8, va: u64) -> bool {
+    ga10x::get(gpu).is_none_or(|g| nv_rs_core::gpu::raw_compr::map_va_ok(kind, va, g.raw_compr.page_size))
+}
+
+/// [`ga10x::RawCompr::grant_ok`]. `false` for a non-GA10x gpu.
+pub(crate) fn raw_compr_grant_ok(gpu: u32) -> bool {
+    ga10x::get(gpu).is_some_and(|g| g.raw_compr.grant_ok(crate::ga10x_scrub::is_active(g)))
+}
+
+/// [`ga10x::Ga10xGpu::raw_compr_surface`].
+pub(crate) fn raw_compr_surface(gpu: u32, live: bool) {
+    if let Some(g) = ga10x::get(gpu) {
+        g.raw_compr_surface(live);
+    }
+}
+
 pub(crate) fn scrub_submit(gpu: u32, base: u64, bytes: u64) -> bool {
     ga10x::get(gpu).is_some_and(|g| crate::ga10x_scrub::submit_range(g, base, bytes).is_ok())
 }
@@ -18199,21 +18265,34 @@ mod tests {
         }
     }
 
-    /// NV20_SUBDEVICE_DIAG and GF100_SUBDEVICE_INFOROM live in GSP-RM like the binary-API objects, and the InfoROM
-    /// check and the black-box queries on them are routed there.
+    /// NV20_SUBDEVICE_DIAG, GF100_SUBDEVICE_INFOROM and NV40_I2C live in GSP-RM like the binary-API objects, and the
+    /// InfoROM check, the black-box queries and the I2C port queries on them are routed there; the I2C transactions,
+    /// which name a caller's buffer, are not.
     #[test]
     fn subdevice_diag_objects_live_in_gsp_rm() {
         use nv_rs_core::rmapi::server::{control_info, gsp_host_side_control};
-        for class in [0x2081, 0x2082, 0x208f, CLASS_SUBDEVICE_INFOROM] {
+        for class in [0x2081, 0x2082, 0x208f, CLASS_SUBDEVICE_INFOROM, CLASS_NV40_I2C] {
             assert!(gsp_only(class), "{class:#x}");
         }
         assert!(!gsp_only(0x2080));
-        for cmd in [0x208f_1105, 0x90e7_0113, 0x90e7_0119] {
+        use nv_rs_core::gpu::gsp_pointer_controls::{ga10x_route_forwards_flat, holds_user_pointer};
+        use nv_rs_core::gpu::gsp_rpc::GspAbiVersion;
+        for abi in [GspAbiVersion::R580, GspAbiVersion::R620] {
+            for cmd in 0x402c_0101..=0x402c_0105u32 {
+                let flat = ga10x_route_forwards_flat(cmd, true) && !holds_user_pointer(abi, cmd);
+                assert_eq!(flat, !matches!(cmd, 0x402c_0102 | 0x402c_0105), "{cmd:#x}");
+            }
+        }
+        for cmd in [0x208f_1105, 0x90e7_0113, 0x90e7_0119, 0x402c_0101, 0x402c_0103, 0x402c_0104] {
             let info = control_info(cmd).unwrap();
             assert_eq!(info.flags & 0x40, 0x40, "{cmd:#x}");
             assert!(!gsp_host_side_control(cmd), "{cmd:#x}");
             // GSP-RM's NOT_SUPPORTED reaches the client instead of the GV100's NOT_READY for 0x90e70113
-            assert_eq!(gsp_not_supported_is_final(cmd >> 16, cmd), cmd >> 16 == CLASS_SUBDEVICE_INFOROM);
+            let class = cmd >> 16;
+            assert_eq!(
+                gsp_not_supported_is_final(class, cmd),
+                matches!(class, CLASS_SUBDEVICE_INFOROM | CLASS_NV40_I2C)
+            );
             assert!(validate(cmd, info.param_size as usize, false, false, None).is_ok(), "{cmd:#x}");
         }
     }
@@ -18252,12 +18331,17 @@ mod tests {
         }
     }
 
-    /// NVML's InfoROM object is allocated in GSP-RM, without parameters.
+    /// NVML's InfoROM object and an I2C object are allocated in GSP-RM, without parameters.
     #[test]
-    fn post_alloc_creates_the_inforom_object_in_gsp_rm() {
+    fn post_alloc_creates_the_inforom_and_i2c_objects_in_gsp_rm() {
+        post_alloc_creates_in_gsp_rm(CLASS_SUBDEVICE_INFOROM);
+        post_alloc_creates_in_gsp_rm(CLASS_NV40_I2C);
+    }
+
+    fn post_alloc_creates_in_gsp_rm(class: u32) {
         use nv_rs_core::gpu::gsp_rpc::RM_ALLOC_HEADER_BYTES as H;
         let (gpu, client) = (0x0007_0017u32, 0xc1e0_0017u32);
-        let (subdevice, inforom) = (0x2080_0017u32, 0x90e7_0017u32);
+        let (subdevice, object) = (0x2080_0017u32, 0x90e7_0017u32);
         assert!(add(Mirror {
             gpu,
             owner: 1,
@@ -18272,21 +18356,21 @@ mod tests {
         // the RM server records the object before `post_alloc`
         assert!(node
             .classes
-            .insert_entry(binary_api_entry(gpu, client, subdevice, inforom, CLASS_SUBDEVICE_INFOROM))
+            .insert_entry(binary_api_entry(gpu, client, subdevice, object, class))
             .is_ok());
         let (st, sent) = crate::ga10x_gsp::with_test_rm_replies(&[(fw::function::GSP_RM_ALLOC, &reply)], |gsp| {
             let st = ga10x::with_test_control_gpu(gpu, gsp, || {
-                post_alloc(&mut node, client, subdevice, inforom, CLASS_SUBDEVICE_INFOROM, &mut [], 1)
+                post_alloc(&mut node, client, subdevice, object, class, &mut [], 1)
             });
             (st, gsp.test_cmdq_payload(0, H))
         });
-        let mirrored = find_slot(client, inforom).is_some();
+        let mirrored = find_slot(client, object).is_some();
         drop_client(gpu, client);
         assert_eq!(st, Some(0));
         assert!(mirrored); // its controls find GSP-RM's object
         assert_eq!(
             [rd(&sent, 0), rd(&sent, 4), rd(&sent, 8), rd(&sent, 12)],
-            [client, subdevice, inforom, CLASS_SUBDEVICE_INFOROM]
+            [client, subdevice, object, class]
         );
     }
 
@@ -18296,7 +18380,7 @@ mod tests {
     fn post_alloc_refuses_a_subdevice_api_object_without_a_mirrored_parent() {
         let (gpu, client) = (0x0007_0018u32, 0xc1e0_0018u32);
         let (subdevice, object) = (0x2080_0018u32, 0x90e7_0018u32);
-        for class in [0x2081, 0x2082, 0x208f, CLASS_SUBDEVICE_INFOROM] {
+        for class in [0x2081, 0x2082, 0x208f, CLASS_SUBDEVICE_INFOROM, CLASS_NV40_I2C] {
             let mut node = Node::new();
             assert!(node
                 .classes
@@ -26539,6 +26623,65 @@ mod tests {
                 resource_locks: [0; 3],
             })
             .unwrap();
+    }
+
+    /// The memory limits' notifications go to the armed subdevices of their GPU, with the process as info32, and are
+    /// taken once; those of a GPU that is gone are dropped.
+    #[test]
+    fn memory_limit_notifications_reach_the_armed_subdevice() {
+        use nv_rs_core::rmapi::event::{Request, Source, CLASS_OS_EVENT};
+        use nv_rs_core::rmapi::memacct::{NOTIFIER_RETURNED_BELOW_SOFT_LIMIT, NOTIFIER_SOFT_LIMIT_EXCEEDED};
+
+        let (gpu, client, sub, file) = (0x2_9400u32, 0xc1d0_9401u32, 0x9401_0002u32, 0xbbbb_0003u64);
+        let mut node = Node::new();
+        insert_test_entry(&mut node.classes, client, gpu, sub, nv_rs_core::rmapi::gpu::Kind::Subdevice, 0);
+        let mut esc = [0u8; 16];
+        wr(&mut esc, 0, client);
+        wr(&mut esc, 4, 0x0080_0001);
+        wr(&mut esc, 8, 20);
+        node.classes.events.alloc_os_event(file, &mut esc).unwrap();
+        let lookup = |_src: u32| Some((Source::Subdevice, gpu));
+        let armed = [(0x6001_0001u32, NOTIFIER_SOFT_LIMIT_EXCEEDED), (0x6001_0002, NOTIFIER_RETURNED_BELOW_SOFT_LIMIT)];
+        for (handle, index) in armed {
+            let mut p = [0u8; 24];
+            wr(&mut p, 0, client);
+            wr(&mut p, 4, sub);
+            wr(&mut p, 8, CLASS_OS_EVENT);
+            wr(&mut p, 12, index);
+            wr(&mut p, 16, 20);
+            let mut req = Request {
+                client,
+                handle,
+                class: CLASS_OS_EVENT,
+                kernel: false,
+                kernel_cb_ex: None,
+                params: &mut p,
+            };
+            assert_eq!(node.classes.events.construct(&mut req, &lookup).0, 0);
+            assert_eq!(record_notify_action(gpu, client, sub, index, 2, true), 0);
+        }
+        let exceed = |node: &mut Node, gpu: u32| {
+            let memacct = &mut node.classes.memory.memacct;
+            assert_eq!(memacct.set(gpu, 30, 10, 100).0, 0);
+            let charge = memacct.charge(gpu, 4711, 50, 1, [30].into_iter()).unwrap().unwrap();
+            memacct.attach(charge, 0);
+            memacct.release(0);
+        };
+        let _ = take_posted_event_data();
+        crate::ga10x_gsp::with_test_enodev_transport(false, |gsp| {
+            ga10x::with_test_control_gpu(gpu, gsp, || {
+                exceed(&mut node, gpu + 1);
+                exceed(&mut node, gpu);
+                post_memacct_events(&mut node);
+                assert_eq!(
+                    take_posted_event_data(),
+                    armed.map(|(handle, index)| (file, handle, index, 4711, 0)).to_vec()
+                );
+                post_memacct_events(&mut node);
+                assert!(take_posted_event_data().is_empty());
+                forget_gpu(gpu, Some(&mut nv_rs_core::gpu_nice::GpuNiceTable::new()));
+            });
+        });
     }
 
     #[test]

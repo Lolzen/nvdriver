@@ -1097,6 +1097,21 @@ pub(crate) unsafe fn update_ga10x_video_region(
     }
 }
 
+/// Whether video memory of this GA10x GPU may keep a compressible kind (`ga10x_raw_compr`, stock divergence SD-109).
+/// The caller holds the RM API node's lock.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn ga10x_raw_compr(gpu_id: u32, on: bool) {
+    // SAFETY: the caller holds the RM API node's lock, which guards `RMAPI_NODE_PTR` and the node it points to.
+    let node_ptr = unsafe { RMAPI_NODE_PTR };
+    if node_ptr.is_null() {
+        return;
+    }
+    // SAFETY: non-null, and the node lock keeps the node alive and unaliased for this store.
+    if let Some(facts) = unsafe { (*node_ptr).gpus.facts_mut(gpu_id) } {
+        facts.raw_compr = on;
+    }
+}
+
 /// ACPI NVPCF notify `0xc0` (`rm_acpi_nvpcf_notify`). The caller holds the RM API node's lock.
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn ga10x_nvpcf_event() {
@@ -2568,6 +2583,42 @@ pub(crate) unsafe fn fail_channels_locked(
     crate::gsp_route::fail_channels(g, node.map(|n| &n.classes), why);
 }
 
+/// Whether the RC watchdog is to check the GPU.
+///
+/// # Safety
+/// The caller holds `nv_rs_rmapi_node_lock` and no reference to the node.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn watchdog_checks(gpu_id: u32) -> bool {
+    // SAFETY: the caller's contract
+    let node = unsafe { live_rmapi_node_mut() };
+    node.and_then(|node| node.gpus.facts(gpu_id))
+        .is_some_and(|gpu| gpu.props.watchdog.checks())
+}
+
+/// Whether a client has the RC watchdog enabled on any GPU, paused or not.
+///
+/// # Safety
+/// As [`watchdog_checks`].
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn any_watchdog_enabled() -> bool {
+    // SAFETY: the caller's contract
+    let node = unsafe { live_rmapi_node_mut() };
+    node.is_some_and(|node| node.gpus.any_watchdog_enabled())
+}
+
+/// Notes whether the RC watchdog's channel is up on the GPU, for `NV2080_CTRL_CMD_RC_GET_WATCHDOG_INFO`.
+///
+/// # Safety
+/// As [`watchdog_checks`].
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn set_watchdog_initialized(gpu_id: u32, up: bool) {
+    // SAFETY: the caller's contract
+    let node = unsafe { live_rmapi_node_mut() };
+    if let Some(gpu) = node.and_then(|node| node.gpus.facts_mut(gpu_id)) {
+        gpu.props.watchdog.set_initialized(up);
+    }
+}
+
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) fn bar1_dynamic_stats(gpu_id: u32) -> Option<(u64, u64)> {
     unsafe {
@@ -3144,6 +3195,18 @@ pub(crate) unsafe fn gpu_id_of_minor(minor: u8) -> Option<u32> {
     }
 }
 
+/// The device-node minor of `gpu_id`, the inverse of [`gpu_id_of_minor`] (`GpuProperties::id` of a UVM-registered GPU).
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn minor_of_gpu_id(gpu_id: u32) -> Option<u8> {
+    unsafe {
+        let ptr = RMAPI_NODE_PTR;
+        if ptr.is_null() {
+            return None;
+        }
+        (&*ptr).gpus.minor_of(gpu_id).and_then(|minor| u8::try_from(minor).ok())
+    }
+}
+
 /// Returns the `NV2080_CTRL_MC_ARCH_INFO_ARCHITECTURE_*` code for `minor` (0 if unknown).
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn gpu_arch_of_minor(minor: u8) -> u32 {
@@ -3427,6 +3490,20 @@ impl ExternalMemory {
         return u64::from(crate::gsp_route::uvm_memory_kind(gpu, gpu, block as u8));
         #[cfg(nv_rs_edu_guest)]
         block
+    }
+
+    /// Video memory of `gpu` recorded with `pte_kind`, for tests.
+    #[cfg(test)]
+    pub(crate) fn test_video(gpu: u32, pte_kind: u8) -> Self {
+        Self {
+            is_video: true,
+            gpu,
+            address: 0x2000_0000,
+            size: 0x20_0000,
+            pte_kind,
+            device_read_only: false,
+            gpu_cacheable: true,
+        }
     }
 
     /// The PTE kind of the memory when `gpu` maps it (`memdescGetPteKindForGpu`). The bridge returns it as it is;
@@ -16884,9 +16961,6 @@ unsafe fn rc_recover_fault_inner(
             ptr::write(diag_out.add(2), eng_st);
         }
         if let Some((chid, tsg_id, _rl, notified)) = res {
-            static mut RC_WD: nv_rs_core::gpu::rc_watchdog::RcWatchdog =
-                nv_rs_core::gpu::rc_watchdog::RcWatchdog::new();
-            let _ = (&mut *ptr::addr_of_mut!(RC_WD)).poll_channel(0, chid, xid_code, false);
             if !ch_out.is_null() {
                 ptr::write(ch_out, chid);
             }
@@ -22566,9 +22640,14 @@ pub unsafe extern "C" fn nv_rs_rmapi_execute(
         let run = || run_owed(None);
         #[cfg(nv_rs_edu_guest)]
         let run = || {
-            execute(
+            let result = execute(
                 node, owner, file_owner, admin, control_node, gpu_access, escape, top, top_length, params, params_length, nested, nested_length, writes, write_count, os_desc, build_major,
-            )
+            );
+            #[cfg(not(nv_rs_edu_guest))]
+            if valid(node) {
+                crate::gsp_route::post_memacct_events(&mut *node);
+            }
+            result
         };
         #[cfg(not(nv_rs_edu_guest))]
         if matches!(escape, 0x2a | 0x2b | 0x4a) && nv_rs_rmapi_evict_mapped_enabled() {
@@ -24345,6 +24424,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_close(node: *mut Node, owner: u64) -> i32 {
             // show what their memory gave back
             crate::gsp_route::rusd_reconcile(&mut *node);
             crate::gsp_route::rusd_mem_refresh(&mut *node);
+            crate::gsp_route::post_memacct_events(&mut *node);
             drop(fast_sync_guard);
             #[cfg(not(feature = "host"))]
             crate::uvm_interface_ffi::notify_backing_retirement();
@@ -26046,11 +26126,16 @@ pub unsafe extern "C" fn nv_rs_rmapi_resolve_dmabuf_object(
             offset: vram_offset,
             bytes,
             scatter_id,
+            pte_kind,
             ..
         } = obj.backing
         else {
             return status::NOT_SUPPORTED.0;
         };
+        // An importer reads the pieces through BAR1: stock divergence SD-109.
+        if nv_rs_core::rmapi::memory::raw_compr_no_cpu_view((&*node).gpus.facts(obj.gpu), pte_kind) {
+            return status::NOT_SUPPORTED.0;
+        }
         let Some(end_in_obj) = offset.checked_add(size) else {
             return status::INVALID_ARGUMENT.0;
         };

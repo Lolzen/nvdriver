@@ -79,7 +79,7 @@ static int misc_register(struct miscdevice *dev)
 #define NV_RS_CLASS_CREATE_NO_OWNER
 #define KERNEL_VERSION(a, b, c) (((a) << 16) + ((b) << 8) + (c))
 #define LINUX_VERSION_CODE KERNEL_VERSION(6, 4, 0)
-enum { REGION = 1, CDEV = 2, DEVICE = 4 };
+enum { REGION = 1, CDEV = 2, DEVICE = 4, TOOLS = 8 };
 typedef uint32_t dev_t_fixture;
 #define dev_t dev_t_fixture
 struct file_operations { int unused; };
@@ -146,6 +146,19 @@ static void device_unregister(struct device *dev)
     assert(dev == &fixture_device && live == (REGION | CDEV | DEVICE));
     live &= ~DEVICE;
 }
+static int nv_rs_uvm_tools_node_add(dev_t dev)
+{
+    assert(dev == (237u << 20 | 1) && live == (REGION | CDEV | DEVICE));
+    if (fails())
+        return -ENOMEM;
+    live |= TOOLS;
+    return 0;
+}
+static void nv_rs_uvm_tools_node_del(void)
+{
+    assert(live == (REGION | CDEV | DEVICE | TOOLS));
+    live &= ~TOOLS;
+}
 static int sysfs_create_link_nowarn(struct kobject *parent, struct kobject *target, const char *name)
 {
     (void)parent; (void)target;
@@ -178,7 +191,8 @@ int main(int argc, char **argv)
            (int)nv_rs_sysfs_nvidia_uvm_linked, fixture_link_calls, (int)uvm_sysfs_compat,
            (unsigned int)nv_rs_uvm_device.mode);
     /* One device or the other, and a failed step leaves nothing behind. */
-    assert(live == (nv_rs_uvm_chardev ? REGION | CDEV | DEVICE : 0));
+    assert((live & ~TOOLS) == (nv_rs_uvm_chardev ? REGION | CDEV | DEVICE : 0));
+    assert(!(live & TOOLS) == (!nv_rs_uvm_chardev || fixture_fail == 5));
     printf("chardev=%%d misc=%%d\n", nv_rs_uvm_chardev != NULL, fixture_misc_calls);
     if (nv_rs_uvm_chardev) {
         nv_rs_uvm_chardev_destroy();
@@ -271,6 +285,10 @@ class UvmSysfsCompatDefault(unittest.TestCase):
                 state = self.run_init(owns=1, fail_step=fail_step, misc_result=-16)
                 self.assertEqual(state, {"rc": -16, "linked": 0, "calls": 0, "param": 1, "mode": 0o600,
                                          "chardev": 0, "misc": 1})
+
+    def test_failed_tools_device_keeps_the_uvm_device(self):
+        state = self.run_init(owns=1, fail_step=5)
+        self.assertEqual(state, {"rc": 0, "linked": 1, "calls": 1, "param": 1, "mode": 0o600, "chardev": 1, "misc": 0})
 
     def test_scripts_know_the_node_in_both_subsystems(self):
         for name in ("tools/install_desktop_boot.sh", "packaging/arch/62-nvdriver-dev.rules"):

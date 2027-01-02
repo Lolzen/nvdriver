@@ -538,6 +538,9 @@ static fixture_irq_regs_fn irq_regs;
 void fixture_irq_regs(fixture_irq_regs_fn model) { irq_regs = model; }
 bool nv_rs_ga10x_events_enabled(void) { return irq_regs != NULL; }
 bool nv_rs_uvm_kchan_enabled(void) { return false; }
+static _Thread_local bool raw_compr_enabled; /* of the test that sets it */
+bool nv_rs_ga10x_raw_compr_enabled(void) { return raw_compr_enabled; }
+void nv_rs_test_raw_compr_set(bool on) { raw_compr_enabled = on; }
 static const char *ga10x_nvlink = "off";
 const char *nv_rs_ga10x_nvlink(void) { return ga10x_nvlink; }
 void fixture_set_ga10x_nvlink(const char *value);
@@ -841,6 +844,8 @@ bool nv_rs_rmapi_lock_is_contended(void) { return false; }
 void nv_rs_rusd_schedule(u32 ms) { (void)ms; }
 u64 nv_rs_rmapi_reclaimable_pool_pages(void) { return 0x1230; }
 void nv_rs_channel_sample_schedule(void) {}
+void nv_rs_rc_watchdog_schedule(void) {}
+int nv_rs_ga10x_pci_info(void *pci, void *info) { (void)pci; (void)info; return -19; }
 bool nv_rs_pci_is_suspended(void *) { return false; }
 static _Thread_local struct {
     int rc;
@@ -1319,6 +1324,7 @@ u32 nv_rs_rmapi_os_pid_ns_nr(u64 handle) { return (u32)handle; }
 long nv_rs_test_pid_refs(void) { return test_pid_refs; }
 bool nv_rs_rmapi_userd_block_available(u32, u32, u64) { return false; }
 void nv_rs_uvm_fault_poll_r620(bool on) { (void)on; }
+bool nv_rs_uvm_tools_active(void) { return false; }
 static _Thread_local bool fail_next_uvm_procfs_add;
 static _Thread_local bool skip_uvm_procfs_add;
 static _Thread_local u32 uvm_procfs_add_calls;
@@ -1453,6 +1459,9 @@ CURRENT_TASK_STUB(u64, nv_rs_current_start_time, start_time)
 CURRENT_TASK_STUB(u32, nv_rs_current_uid, uid)
 /* no task set up: a client gets no OS security token (NO_EUID) */
 u32 nv_rs_current_euid(void) { return test_current_task.active ? test_current_task.uid : (u32)-1; }
+/* no misc controller: no memory limits */
+bool nv_rs_cgroups_enabled(void) { return false; }
+u64 nv_rs_cgroup_id(int fd, u32 up) { (void)fd; (void)up; return 0; }
 CURRENT_TASK_STUB(int, nv_rs_current_nice, nice)
 CURRENT_TASK_STUB(bool, nv_rs_current_has_desktop_cap, has_desktop_cap)
 void nv_rs_current_comm(uint8_t *out, size_t len) { if (len) out[0] = 0; }
@@ -2100,6 +2109,7 @@ int nv_rs_irq_close_lost(void *irq)
 }
 UNEXPECTED_KERNEL_CALL(u64, nv_rs_os_cpu_clock, u32)
 UNEXPECTED_KERNEL_CALL(int, nv_rs_pci_bar1_wc_map, void *, u64, u64, u64)
+UNEXPECTED_KERNEL_CALL(void, nv_rs_uvm_tools_record, const void *, const void *, const void *)
 UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_put_tgid, void *)
 /* A failing BAR1 window read (`fixture_bar1_read_fails`): `nv_rs_pci_bar1_wc_read64` returns the code while set. */
 static int bar1_read_rc;

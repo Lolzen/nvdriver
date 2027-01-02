@@ -29,6 +29,7 @@ MOCK_TYPES_H = r"""
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -54,6 +55,7 @@ typedef unsigned int vm_fault_t;
 #define IS_ALIGNED(x, a) (((x) & ((typeof(x))(a) - 1)) == 0)
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define min_t(type, a, b) ((type)(a) < (type)(b) ? (type)(a) : (type)(b))
+#define struct_size(p, member, count) (sizeof(*(p)) + sizeof((p)->member[0]) * (size_t)(count))
 #define READ_ONCE(x) (*(const volatile typeof(x) *)&(x))
 #define WRITE_ONCE(x, v) (*(volatile typeof(x) *)&(x) = (v))
 
@@ -233,6 +235,7 @@ void *mock_alloc(size_t size, int zero);
 void mock_free(const void *p);
 static inline void *kzalloc(size_t size, gfp_t gfp) { (void)gfp; return mock_alloc(size, 1); }
 static inline void *kmalloc(size_t size, gfp_t gfp) { (void)gfp; return mock_alloc(size, 0); }
+static inline void *kvzalloc(size_t size, gfp_t gfp) { (void)gfp; return mock_alloc(size, 1); }
 static inline void *kmalloc_array(size_t n, size_t size, gfp_t gfp) { (void)gfp; return mock_alloc(n * size, 0); }
 static inline void *kvmalloc_array(size_t n, size_t size, gfp_t gfp) { (void)gfp; return mock_alloc(n * size, 0); }
 static inline void kfree(const void *p) { mock_free(p); }
@@ -288,9 +291,12 @@ MOCK_MM_H = r"""
 #define VM_MIXEDMAP 0x10000000UL
 #define VM_HUGETLB 0x00400000UL
 
+#define NUMA_NO_NODE (-1)
+
 #define FAULT_FLAG_WRITE 0x01U
 #define FAULT_FLAG_REMOTE 0x80U
 #define FOLL_WRITE 0x01U
+#define FOLL_NOWAIT 0x20U
 
 #define VM_FAULT_OOM 0x0001U
 #define VM_FAULT_SIGBUS 0x0002U
@@ -336,8 +342,11 @@ struct vm_area_struct {
     bool uvm_managed;
 };
 
+static inline int page_to_nid(const struct page *page) { (void)page; return 0; }
+
 struct vm_fault {
     struct vm_area_struct *vma;
+    unsigned int flags;
     unsigned long address;
     struct page *page;
 };
@@ -382,6 +391,7 @@ enum mmu_notifier_event {
     MMU_NOTIFY_RELEASE = 2,
     MMU_NOTIFY_MIGRATE = 3,
     MMU_NOTIFY_EXCLUSIVE = 4,
+    MMU_NOTIFY_CLEAR = 5,
 };
 
 struct mmu_notifier_range {
@@ -429,6 +439,7 @@ MOCK_HMM_H = r"""
 
 #define HMM_PFN_VALID (1ULL << 63)
 #define HMM_PFN_WRITE (1ULL << 62)
+#define HMM_PFN_ERROR (1ULL << 61)
 #define HMM_PFN_REQ_FAULT (1UL << 0)
 #define HMM_PFN_REQ_WRITE (1UL << 1)
 #define HMM_PFN_MASK ((1ULL << 52) - 1ULL)
@@ -489,9 +500,46 @@ static inline unsigned long find_next_bit(const unsigned long *addr, unsigned lo
     return size;
 }
 
+static inline unsigned long find_first_bit(const unsigned long *addr, unsigned long size)
+{
+    return find_next_bit(addr, size, 0);
+}
+
+static inline unsigned long find_last_bit(const unsigned long *addr, unsigned long size)
+{
+    unsigned long last = size;
+    for (unsigned long i = find_first_bit(addr, size); i < size; i = find_next_bit(addr, size, i + 1))
+        last = i;
+    return last;
+}
+
+static inline unsigned int bitmap_weight(const unsigned long *addr, unsigned long size)
+{
+    unsigned int weight = 0;
+    for (unsigned long i = find_first_bit(addr, size); i < size; i = find_next_bit(addr, size, i + 1))
+        weight++;
+    return weight;
+}
+
+static inline void bitmap_zero(unsigned long *addr, unsigned long size)
+{
+    for (unsigned long i = 0; i < BITS_TO_LONGS(size); i++)
+        addr[i] = 0;
+}
+
 static inline void __set_bit(unsigned long nr, unsigned long *addr)
 {
     addr[nr / BITS_PER_LONG] |= (1UL << (nr % BITS_PER_LONG));
+}
+
+static inline void set_bit(unsigned long nr, unsigned long *addr)
+{
+    __set_bit(nr, addr);
+}
+
+static inline void clear_bit(unsigned long nr, unsigned long *addr)
+{
+    addr[nr / BITS_PER_LONG] &= ~(1UL << (nr % BITS_PER_LONG));
 }
 
 static inline bool __test_and_clear_bit(unsigned long nr, unsigned long *addr)
@@ -659,6 +707,7 @@ HARNESS_FULL_C = r"""
 
 #include "hmm_adapter.h"
 #include "uvm_node.h"
+#include "uvm_tools_adapter.h"
 
 void *nv_rs_uvm_dev_get(u32 gpu_id);
 int nv_rs_rmapi_node_trylock(void);
@@ -1021,9 +1070,12 @@ void mmu_interval_notifier_remove(struct mmu_interval_notifier *mni)
     mock_mni_remove_calls++;
 }
 
+/* the policy notifier takes no nv_rs_hmm_mutex: nothing reads its sequence */
+static bool mock_set_seq_unlocked = false;
+
 void mmu_interval_set_seq(struct mmu_interval_notifier *mni, unsigned long cur_seq)
 {
-    assert(mock_hmm_mutex_depth > 0);
+    assert(mock_set_seq_unlocked ? mock_hmm_mutex_depth == 0 : mock_hmm_mutex_depth > 0);
     mni->invalidate_seq = cur_seq;
 }
 
@@ -1079,6 +1131,19 @@ void nv_rs_uvm_hmm_vma_unmapped(u64 cookie, u64 start, u64 end)
     mock_uvm_unmapped_cookie = cookie;
     mock_uvm_unmapped_start = start;
     mock_uvm_unmapped_end = end;
+}
+
+static int mock_policy_unmapped_calls = 0;
+static u64 mock_policy_unmapped_cookie = 0;
+static u64 mock_policy_unmapped_start = 0;
+static u64 mock_policy_unmapped_last = 0;
+
+void nv_rs_uvm_hmm_policy_unmapped(u64 cookie, u64 start, u64 last)
+{
+    mock_policy_unmapped_calls++;
+    mock_policy_unmapped_cookie = cookie;
+    mock_policy_unmapped_start = start;
+    mock_policy_unmapped_last = last;
 }
 
 /* ---------------- Devmem / memremap / migrate mocks ---------------- */
@@ -1153,13 +1218,25 @@ void nv_rs_rmapi_node_unlock(void)
 
 static int mock_retire_calls = 0;
 static bool mock_retire_results[4] = { true, true, true, true };
-bool nv_rs_uvm_hmm_cpu_fault_retire(void *block, u64 address)
+static u32 mock_last_retire_pages = 0;
+bool nv_rs_uvm_hmm_cpu_fault_retire(void *block, u64 address, const unsigned long *pages)
 {
     (void)block;
     (void)address;
     assert(mock_hmm_mutex_depth > 0);
+    /* 0: the faulting page alone */
+    mock_last_retire_pages = pages ? bitmap_weight(pages, 512) : 0;
     int idx = mock_retire_calls++;
     return idx < 4 ? mock_retire_results[idx] : true;
+}
+
+/* The pages that go back with the faulting one: the whole VMA. */
+void nv_rs_uvm_hmm_cpu_fault_pages(void *block, u64 address, u64 vm_start, u64 vm_end, unsigned long *pages)
+{
+    assert(block != NULL && mock_hmm_mutex_depth > 0);
+    assert(address >= vm_start && address < vm_end);
+    for (u64 addr = vm_start; addr < vm_end; addr += PAGE_SIZE)
+        set_bit((addr >> PAGE_SHIFT) & 511UL, pages);
 }
 
 static int mock_copy_calls = 0;
@@ -1182,40 +1259,110 @@ int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_vi
     return mock_copy_ret;
 }
 
+static u32 mock_last_copy_count = 0;
+
+int nv_rs_uvm_hmm_copy_pages(u32 gpu_id, u32 count, const u64 *sys, const u64 *vid, bool to_video)
+{
+    (void)gpu_id;
+    assert(count > 0 && mock_rmapi_lock_depth > 0);
+    mock_copy_calls++;
+    mock_last_copy_count = count;
+    mock_last_copy_dst = to_video ? vid[0] : sys[0];
+    mock_last_copy_src = to_video ? sys[0] : vid[0];
+    mock_last_copy_dst_video = to_video;
+    mock_last_copy_src_video = !to_video;
+    for (u32 i = 1; i < count; i++)
+        assert(vid[i] == vid[0] + (u64)i * PAGE_SIZE && sys[i] != sys[i - 1]);
+    return mock_copy_ret;
+}
+
+/* uvm_tools_adapter.c: the CPU fault is told before its copy, the migration after a copy that worked */
+static bool mock_tools_fault_told = false;
+static int mock_tools_migrations = 0;
+
+int nv_rs_uvm_tools_copy_pages(struct nv_rs_uvm_copy_times *times, u32 gpu_id, u32 count, const u64 *sys,
+                               const u64 *vid, bool to_video)
+{
+    int err;
+
+    assert(mock_tools_fault_told);
+    mock_tools_fault_told = false;
+    err = nv_rs_uvm_hmm_copy_pages(gpu_id, count, sys, vid, to_video);
+    times->taken = !err;
+    return err;
+}
+
+void nv_rs_uvm_tools_page_moved(struct nv_rs_uvm_copy_times *times, const struct mm_struct *mm, u32 gpu_id,
+                                bool to_gpu, int node, u8 cause, u64 address)
+{
+    (void)mm; (void)gpu_id;
+    assert(times->taken && !to_gpu && node == 0 && !(address & (PAGE_SIZE - 1)));
+    assert(cause == NV_RS_UVM_CAUSE_COHERENCE || cause == NV_RS_UVM_CAUSE_PREFETCH);
+    times->size += PAGE_SIZE;
+}
+
+void nv_rs_uvm_tools_pages_moved(struct nv_rs_uvm_copy_times *times, const struct mm_struct *mm, u32 gpu_id,
+                                 bool to_gpu)
+{
+    (void)mm; (void)gpu_id; (void)to_gpu;
+    mock_tools_migrations += times->size != 0;
+    times->size = 0;
+}
+
+void nv_rs_uvm_tools_cpu_fault(const struct mm_struct *mm, u64 address, bool write)
+{
+    (void)mm; (void)address; (void)write;
+    assert(mock_rmapi_lock_depth > 0 && !mock_tools_fault_told);
+    mock_tools_fault_told = true;
+}
+
 static int mock_migrate_setup_ret = 0;
+/* the first page's entry; a page after it has the next PFN */
 static unsigned long mock_migrate_setup_src = 0;
+/* a page the kernel does not isolate */
+static unsigned long mock_migrate_setup_skip = ~0UL;
 static int mock_migrate_pages_calls = 0;
 static int mock_migrate_finalize_calls = 0;
 static bool mock_migrate_pages_drop_flag = false;
+
+static unsigned long mock_migrate_npages(const struct migrate_vma *args)
+{
+    return (args->end - args->start) >> PAGE_SHIFT;
+}
 
 int migrate_vma_setup(struct migrate_vma *args)
 {
     if (mock_migrate_setup_ret < 0)
         return mock_migrate_setup_ret;
-    *args->src = mock_migrate_setup_src;
+    for (unsigned long i = 0; i < mock_migrate_npages(args); i++) {
+        args->src[i] = mock_migrate_setup_src;
+        if (args->src[i] & MIGRATE_PFN_VALID)
+            args->src[i] += i << MIGRATE_PFN_SHIFT;
+        if (i == mock_migrate_setup_skip)
+            args->src[i] &= ~MIGRATE_PFN_MIGRATE;
+    }
     return 0;
 }
 
 void migrate_vma_pages(struct migrate_vma *args)
 {
     mock_migrate_pages_calls++;
-    if (mock_migrate_pages_drop_flag)
-        *args->src &= ~MIGRATE_PFN_MIGRATE;
+    for (unsigned long i = 0; mock_migrate_pages_drop_flag && i < mock_migrate_npages(args); i++)
+        args->src[i] &= ~MIGRATE_PFN_MIGRATE;
 }
 
 void migrate_vma_finalize(struct migrate_vma *args)
 {
     mock_migrate_finalize_calls++;
-    if (*args->dst) {
-        struct page *dp = migrate_pfn_to_page(*args->dst);
+    for (unsigned long i = 0; i < mock_migrate_npages(args); i++) {
+        struct page *dp = migrate_pfn_to_page(args->dst[i]);
+        struct page *sp = migrate_pfn_to_page(args->src[i]);
+
         if (dp && dp->locked)
             unlock_page(dp);
-        if (dp && dp->refcount > 0 && !(*args->src & MIGRATE_PFN_MIGRATE))
+        if (dp && dp->refcount > 0 && !(args->src[i] & MIGRATE_PFN_MIGRATE))
             put_page(dp);
-    }
-    if ((*args->src & MIGRATE_PFN_MIGRATE) && *args->dst) {
-        struct page *sp = migrate_pfn_to_page(*args->src);
-        if (sp && sp->is_zone_device && sp->refcount > 0)
+        if (dp && sp && (args->src[i] & MIGRATE_PFN_MIGRATE) && sp->is_zone_device && sp->refcount > 0)
             put_page(sp);
     }
 }
@@ -1377,6 +1524,45 @@ static void test_notifier_and_invalidate(void)
     assert(mock_live_allocs == 0);
 }
 
+/* Only an unmap or a clear takes the policy, its end inclusive; every event is served, blockable or not. */
+static void test_policy_notifier(void)
+{
+    struct mm_struct mm = { 0 };
+    struct nv_rs_hmm_notifier *n = NULL;
+    struct mmu_notifier_range r = {
+        .start = 0x3000, .end = 0x5000, .event = MMU_NOTIFY_UNMAP, .blockable = false,
+    };
+
+    assert(nv_rs_hmm_policy_notifier_insert(NULL, 0x1000, 0x1000, 1, &n) == -EINVAL);
+    mock_mni_insert_ret = -ENOMEM;
+    assert(nv_rs_hmm_policy_notifier_insert(&mm, 0x1000, 0x8000, 0xcafeULL, &n) == -ENOMEM);
+    assert(n == NULL && mock_live_allocs == 0);
+    mock_mni_insert_ret = 0;
+    assert(nv_rs_hmm_policy_notifier_insert(&mm, 0x1000, 0x8000, 0xcafeULL, &n) == 0 && n != NULL);
+
+    mock_set_seq_unlocked = true;
+    mock_uvm_invalidate_calls = 0;
+    mock_policy_unmapped_calls = 0;
+    assert(mock_last_mni->ops->invalidate(mock_last_mni, &r, 21) == true);
+    assert(mock_last_mni->invalidate_seq == 21 && mock_policy_unmapped_calls == 1);
+    assert(mock_policy_unmapped_cookie == 0xcafeULL);
+    assert(mock_policy_unmapped_start == 0x3000 && mock_policy_unmapped_last == 0x4fff);
+
+    r.event = MMU_NOTIFY_CLEAR;
+    r.blockable = true;
+    assert(mock_last_mni->ops->invalidate(mock_last_mni, &r, 22) == true);
+    assert(mock_policy_unmapped_calls == 2);
+
+    r.event = MMU_NOTIFY_MIGRATE;
+    assert(mock_last_mni->ops->invalidate(mock_last_mni, &r, 23) == true);
+    assert(mock_last_mni->invalidate_seq == 23 && mock_policy_unmapped_calls == 2);
+    assert(mock_uvm_invalidate_calls == 0);
+    mock_set_seq_unlocked = false;
+
+    nv_rs_hmm_notifier_remove(n);
+    assert(mock_live_allocs == 0);
+}
+
 static void test_vma_check_and_make_resident_cpu(void)
 {
     struct mm_struct mm = { 0 };
@@ -1423,15 +1609,27 @@ static void test_vma_check_and_make_resident_cpu(void)
     assert(mock_last_gup_flags == FOLL_WRITE);
     assert(mock_pages[10].refcount == 0 && mock_pages[11].refcount == 0);
 
-    /* Short GUP must put_page all returned pages and return -ENOMEM. */
+    /* Short GUP must put_page all returned pages; as hmm_range_fault, any failure is -EFAULT. */
     mock_gup_override = 1;
-    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x2000) == -ENOMEM);
+    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x2000) == -EFAULT);
     assert(mock_pages[10].refcount == 0);
     mock_gup_override = -999;
 
-    /* Fault OOM propagates -ENOMEM. */
+    /* A look at one page does not wait for its read, and keeps no reference. */
+    mock_gup_calls = 0;
+    assert(nv_rs_hmm_page_ready(&mm, 0x10000, true) == 0);
+    assert(mock_gup_calls == 1 && mock_last_gup_flags == (FOLL_NOWAIT | FOLL_WRITE) && mock_pages[10].refcount == 0);
+    assert(nv_rs_hmm_page_ready(&mm, 0x10000, false) == 0 && mock_last_gup_flags == FOLL_NOWAIT);
+    mock_gup_override = 0;
+    assert(nv_rs_hmm_page_ready(&mm, 0x10000, false) == -EBUSY);
+    mock_gup_override = -EFAULT;
+    assert(nv_rs_hmm_page_ready(&mm, 0x10000, false) == -EFAULT);
+    mock_gup_override = -999;
+
+    /* Fault OOM: -EFAULT too, but the PFNMAP VMA, populated without hmm_range_fault, gives -ENOMEM. */
     mock_handle_fault_ret = VM_FAULT_OOM;
-    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x1000) == -ENOMEM);
+    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x10000, 0x1000) == -EFAULT);
+    assert(nv_rs_hmm_make_resident_cpu(&mm, 0x12000, 0x1000) == -ENOMEM);
     mock_handle_fault_ret = 0;
 }
 
@@ -1458,6 +1656,14 @@ static void test_range_fault_pfn_and_dma(void)
     assert(mock_last_hmm_default_flags == (HMM_PFN_REQ_FAULT | HMM_PFN_REQ_WRITE));
     assert(nv_rs_hmm_pfn_writable(pfns[0]));
     assert(!nv_rs_hmm_pfn_writable(20ULL));
+
+    /* A snapshot asks for no fault. */
+    mock_read_begin_seq = 78;
+    assert(nv_rs_hmm_range_snapshot(NULL, 0x1000, 1, pfns, &seq) == -EINVAL);
+    assert(nv_rs_hmm_range_snapshot(n, 0x1000, 2, pfns, &seq) == 0);
+    assert(seq == 78 && mock_last_hmm_default_flags == 0);
+    assert(nv_rs_hmm_pfn_present(pfns[0]) && !nv_rs_hmm_pfn_writable(pfns[0]));
+    assert(!nv_rs_hmm_pfn_present(20ULL) && !nv_rs_hmm_pfn_present(20ULL | HMM_PFN_VALID | HMM_PFN_ERROR));
 
     assert(nv_rs_hmm_read_retry(NULL, 77) == true);
     mock_read_retry_ret = false;
@@ -1612,55 +1818,63 @@ static void test_migration_and_kept_release(void)
         .vm_start = 0x40000, .vm_end = 0x42000, .vm_flags = VM_READ | VM_WRITE, .vm_mm = &mm,
     };
 
-    m = nv_rs_hmm_migration_alloc();
+    m = nv_rs_hmm_migration_alloc(2);
     assert(m != NULL);
 
+    /* More pages than there is room for. */
+    assert(nv_rs_hmm_migrate_setup(m, &mm, 0x40000, 3) == -EINVAL);
+
     /* Missing VMA -> -EFAULT. */
-    assert(nv_rs_hmm_migrate_setup(m, dm, &mm, 0x10000, &block_a) == -EFAULT);
+    assert(nv_rs_hmm_migrate_setup(m, &mm, 0x10000, 1) == -EFAULT);
 
     /* Empty anon page -> COPY, src_dma maps ZERO_PAGE(0). */
     mock_migrate_setup_ret = 0;
     mock_migrate_setup_src = MIGRATE_PFN_MIGRATE;
-    assert(nv_rs_hmm_migrate_setup(m, dm, &mm, 0x40000, &block_a) == NV_RS_HMM_MIGRATE_COPY);
+    assert(nv_rs_hmm_migrate_setup(m, &mm, 0x40000, 1) == 0);
+    assert(nv_rs_hmm_migrate_kind(m, 0, dm, &block_a) == NV_RS_HMM_MIGRATE_COPY);
     void *dev = NULL;
-    u64 dma = nv_rs_hmm_migrate_src_dma(m, 5, &dev);
+    u64 dma = nv_rs_hmm_migrate_src_dma(m, 0, 5, &dev);
     assert(dma == 0x10000000ULL + PFN_PHYS(1) && dev == &mock_dev);
     nv_rs_hmm_dma_unmap(dev, dma);
 
     /* Allocate dst page, set up dst, then drop_dst -> returns page to root and drops module pin. */
     u64 off = 0;
     assert(nv_rs_hmm_devmem_alloc_page(dm, &off) == 0);
-    nv_rs_hmm_migrate_dst(m, dm, off);
+    nv_rs_hmm_migrate_dst(m, 0, dm, off);
     assert(mock_this_module.refcount == 1);
-    nv_rs_hmm_migrate_drop_dst(m);
+    nv_rs_hmm_migrate_drop_dst(m, 0);
     assert(mock_this_module.refcount == 0);
     nv_rs_hmm_migrate_finalize(m);
 
-    /* Enabled nv_rs_hmm_migrate_commit: cleared MIGRATE_PFN_MIGRATE returns false and frees dst page. */
+    /* Enabled nv_rs_hmm_migrate_commit: a page whose MIGRATE_PFN_MIGRATE is cleared did not move; its dst goes. */
     assert(nv_rs_hmm_devmem_alloc_page(dm, &off) == 0);
     mock_migrate_setup_src = MIGRATE_PFN_MIGRATE;
-    assert(nv_rs_hmm_migrate_setup(m, dm, &mm, 0x40000, &block_a) == NV_RS_HMM_MIGRATE_COPY);
-    nv_rs_hmm_migrate_dst(m, dm, off);
+    assert(nv_rs_hmm_migrate_setup(m, &mm, 0x40000, 1) == 0);
+    assert(nv_rs_hmm_migrate_kind(m, 0, dm, &block_a) == NV_RS_HMM_MIGRATE_COPY);
+    nv_rs_hmm_migrate_dst(m, 0, dm, off);
     assert(mock_this_module.refcount == 1);
     mock_migrate_pages_calls = 0;
     mock_migrate_finalize_calls = 0;
     mock_migrate_pages_drop_flag = true;
-    assert(!nv_rs_hmm_migrate_commit(m));
+    nv_rs_hmm_migrate_commit(m);
+    assert(!nv_rs_hmm_migrate_moved(m, 0));
     assert(mock_migrate_pages_calls == 1);
     nv_rs_hmm_migrate_finalize(m);
     mock_migrate_pages_drop_flag = false;
     assert(mock_migrate_finalize_calls == 1 && mock_this_module.refcount == 0);
     assert(pfn_to_page(nv_rs_hmm_devmem_pfn(dm, off))->refcount == 0);
 
-    /* Enabled nv_rs_hmm_migrate_commit: preserved MIGRATE_PFN_MIGRATE returns true and commits dst page. */
+    /* Enabled nv_rs_hmm_migrate_commit: a page that keeps MIGRATE_PFN_MIGRATE moved; its dst stays. */
     assert(nv_rs_hmm_devmem_alloc_page(dm, &off) == 0);
     mock_migrate_setup_src = MIGRATE_PFN_MIGRATE;
-    assert(nv_rs_hmm_migrate_setup(m, dm, &mm, 0x40000, &block_a) == NV_RS_HMM_MIGRATE_COPY);
-    nv_rs_hmm_migrate_dst(m, dm, off);
+    assert(nv_rs_hmm_migrate_setup(m, &mm, 0x40000, 1) == 0);
+    assert(nv_rs_hmm_migrate_kind(m, 0, dm, &block_a) == NV_RS_HMM_MIGRATE_COPY);
+    nv_rs_hmm_migrate_dst(m, 0, dm, off);
     assert(mock_this_module.refcount == 1);
     mock_migrate_pages_calls = 0;
     mock_migrate_finalize_calls = 0;
-    assert(nv_rs_hmm_migrate_commit(m));
+    nv_rs_hmm_migrate_commit(m);
+    assert(nv_rs_hmm_migrate_moved(m, 0));
     assert(mock_migrate_pages_calls == 1);
     nv_rs_hmm_migrate_finalize(m);
     assert(mock_migrate_finalize_calls == 1 && mock_this_module.refcount == 1);
@@ -1674,14 +1888,16 @@ static void test_migration_and_kept_release(void)
     struct page *sp = &mock_pages[30];
     sp->refcount = 1;
     mock_migrate_setup_src = migrate_pfn(sp->pfn) | MIGRATE_PFN_MIGRATE;
-    assert(nv_rs_hmm_migrate_setup(m, dm, &mm, 0x40000, &block_a) == NV_RS_HMM_MIGRATE_COPY);
-    assert(nv_rs_hmm_migrate_reserve_keep(m));
-    dma = nv_rs_hmm_migrate_src_dma(m, 5, &dev);
+    assert(nv_rs_hmm_migrate_setup(m, &mm, 0x40000, 1) == 0);
+    assert(nv_rs_hmm_migrate_kind(m, 0, dm, &block_a) == NV_RS_HMM_MIGRATE_COPY);
+    assert(nv_rs_hmm_migrate_reserve_keep(m, 1));
+    dma = nv_rs_hmm_migrate_src_dma(m, 0, 5, &dev);
     assert(dma != 0 && mock_active_dma_maps == 1);
-    nv_rs_hmm_migrate_dst(m, dm, off);
+    nv_rs_hmm_migrate_dst(m, 0, dm, off);
     nv_rs_hmm_devmem_set_block(dm, off, &block_a);
-    nv_rs_hmm_migrate_keep(m, 5, dev, dma);
-    nv_rs_hmm_migrate_drop_dst(m);
+    nv_rs_hmm_migrate_keep_page(m, 0, dev, dma);
+    nv_rs_hmm_migrate_keep(m, 5);
+    nv_rs_hmm_migrate_drop_dst(m, 0);
     nv_rs_hmm_migrate_finalize(m);
     /* Page and its DMA mapping stay live (extra refcount + module pin). */
     assert(mock_active_dma_maps == 1 && sp->refcount == 2 && mock_this_module.refcount == 1);
@@ -1695,22 +1911,35 @@ static void test_migration_and_kept_release(void)
     nv_rs_hmm_kept_release(5);
     assert(mock_active_dma_maps == 0 && mock_dma_unmap_calls == 1 && sp->refcount == 1 && mock_this_module.refcount == 0);
 
+    /* Two pages: the one the kernel does not isolate is NONE, the other COPY. */
+    mock_migrate_setup_src = MIGRATE_PFN_MIGRATE;
+    mock_migrate_setup_skip = 1;
+    assert(nv_rs_hmm_migrate_setup(m, &mm, 0x40000, 2) == 0);
+    assert(nv_rs_hmm_migrate_kind(m, 0, dm, &block_a) == NV_RS_HMM_MIGRATE_COPY);
+    assert(nv_rs_hmm_migrate_kind(m, 1, dm, &block_a) == NV_RS_HMM_MIGRATE_NONE);
+    nv_rs_hmm_migrate_finalize(m);
+    mock_migrate_setup_skip = ~0UL;
+
     /* Same-devmem page belonging to block_a returns SAME; belonging to block_b returns NONE. */
     u64 pfn_dev = nv_rs_hmm_devmem_pfn(dm, 0);
     nv_rs_hmm_devmem_set_block(dm, 0, &block_a);
     mock_migrate_setup_src = migrate_pfn(pfn_dev) | MIGRATE_PFN_MIGRATE;
-    assert(nv_rs_hmm_migrate_setup(m, dm, &mm, 0x40000, &block_a) == NV_RS_HMM_MIGRATE_SAME);
-    assert(nv_rs_hmm_migrate_same_offset(m, dm) == 0);
+    assert(nv_rs_hmm_migrate_setup(m, &mm, 0x40000, 1) == 0);
+    assert(nv_rs_hmm_migrate_kind(m, 0, dm, &block_a) == NV_RS_HMM_MIGRATE_SAME);
+    assert(nv_rs_hmm_migrate_same_offset(m, 0, dm) == 0);
     nv_rs_hmm_migrate_finalize(m);
 
-    assert(nv_rs_hmm_migrate_setup(m, dm, &mm, 0x40000, &block_b) == NV_RS_HMM_MIGRATE_NONE);
+    assert(nv_rs_hmm_migrate_setup(m, &mm, 0x40000, 1) == 0);
+    assert(nv_rs_hmm_migrate_kind(m, 0, dm, &block_b) == NV_RS_HMM_MIGRATE_NONE);
     nv_rs_hmm_migrate_finalize(m);
 
     /* Unlink matching block clears zone_device_data, wrong block leaves it alone. */
     u64 hpfn = nv_rs_hmm_devmem_hmm_pfn(dm, 0);
     nv_rs_hmm_pfn_unlink(hpfn, &block_b);
     assert(pfn_to_page(pfn_dev)->zone_device_data == &block_a);
+    assert(nv_rs_hmm_pfn_linked(hpfn, &block_a) && !nv_rs_hmm_pfn_linked(hpfn, &block_b));
     nv_rs_hmm_pfn_unlink(hpfn, &block_a);
+    assert(!nv_rs_hmm_pfn_linked(hpfn, &block_a) && !nv_rs_hmm_pfn_linked(0, NULL));
     assert(pfn_to_page(pfn_dev)->zone_device_data == NULL);
 
     nv_rs_hmm_migration_free(m);
@@ -1734,6 +1963,67 @@ static bool evict_match_all(void *b, u64 hpfn, void *ctx)
     (void)hpfn;
     (void)ctx;
     return true;
+}
+
+/* A CPU fault in an anonymous VMA takes the pages around it along: one copy, one retire of all of them. */
+static void test_migrate_to_ram_region(void)
+{
+    struct mm_struct mm = { 0 };
+    struct nv_rs_hmm_devmem *dm = NULL;
+    struct page *pg[3];
+    int block = 1;
+    u64 off = 0;
+
+    mock_res_next = 0;
+    assert(nv_rs_hmm_devmem_get(7, 2ULL << 20, &dm) == 0);
+    assert(nv_rs_hmm_devmem_add_root(dm, nv_rs_hmm_root_alloc(), 0, 78) == 0);
+    for (int i = 0; i < 3; i++) {
+        assert(nv_rs_hmm_devmem_alloc_page(dm, &off) == 0 && off == (u64)i * PAGE_SIZE);
+        pg[i] = pfn_to_page(nv_rs_hmm_devmem_pfn(dm, off));
+        pg[i]->refcount = 1;
+        pg[i]->zone_device_data = &block;
+        __module_get(THIS_MODULE);
+    }
+
+    struct vm_area_struct vma = {
+        .vm_start = 0x50000, .vm_end = 0x53000, .vm_flags = VM_READ | VM_WRITE, .vm_mm = &mm, .anonymous = true,
+    };
+    struct vm_fault vmf = { .vma = &vma, .address = 0x51000, .page = pg[1] };
+    const struct dev_pagemap_ops *ops = pg[1]->pgmap->ops;
+
+    /* An unconfirmed copy keeps both ends of every page until the GPU stops. */
+    mock_retire_calls = 0;
+    mock_copy_calls = 0;
+    mock_copy_ret = -ETIMEDOUT;
+    mock_migrate_setup_ret = 0;
+    mock_migrate_setup_src = migrate_pfn(page_to_pfn(pg[0])) | MIGRATE_PFN_MIGRATE;
+    assert(ops->migrate_to_ram(&vmf) == VM_FAULT_SIGBUS);
+    assert(mock_retire_calls == 2 && mock_last_retire_pages == 3);
+    assert(mock_copy_calls == 1 && mock_last_copy_count == 3 && mock_active_dma_maps == 3);
+    for (int i = 0; i < 3; i++)
+        assert(pg[i]->refcount == 2);
+    nv_rs_hmm_kept_release(7);
+    assert(mock_active_dma_maps == 0);
+
+    /* A page that cannot be isolated with the faulting one stays where it is. */
+    mock_retire_calls = 0;
+    mock_copy_calls = 0;
+    mock_copy_ret = 0;
+    mock_migrate_setup_skip = 2;
+    assert(ops->migrate_to_ram(&vmf) == 0);
+    assert(mock_retire_calls == 2 && mock_last_retire_pages == 2);
+    assert(mock_copy_calls == 1 && mock_last_copy_count == 2 && mock_active_dma_maps == 0);
+    assert(!mock_last_copy_dst_video && mock_last_copy_src_video && mock_last_copy_src == 0);
+    assert(pg[0]->refcount == 0 && pg[1]->refcount == 0 && pg[2]->refcount == 1);
+    mock_migrate_setup_skip = ~0UL;
+    put_page(pg[2]);
+    assert(mock_this_module.refcount == 0);
+
+    u32 handle = 0;
+    assert(nv_rs_hmm_devmem_take_empty_root(dm, &off, &handle) && handle == 78);
+    nv_rs_hmm_devmem_put(dm);
+    nv_rs_hmm_devmem_exit();
+    assert(mock_live_allocs == 0);
 }
 
 static void test_migrate_to_ram_and_evict(void)
@@ -1800,6 +2090,7 @@ static void test_migrate_to_ram_and_evict(void)
     assert(dev_pg->refcount == 1 && mock_active_dma_maps == 0);
 
     /* 5. Happy path migrate_to_ram: retires twice, copies VRAM->sysmem, migrates, frees dev_pg. */
+    mock_tools_migrations = 0;
     mock_retire_calls = 0;
     mock_copy_calls = 0;
     mock_copy_ret = 0;
@@ -1807,6 +2098,7 @@ static void test_migrate_to_ram_and_evict(void)
     mock_migrate_pages_calls = 0;
     assert(ops->migrate_to_ram(&vmf) == 0);
     assert(mock_retire_calls == 2 && mock_copy_calls == 1 && mock_migrate_pages_calls == 1);
+    assert(mock_tools_migrations == 1);
     assert(!mock_last_copy_dst_video && mock_last_copy_src_video && mock_last_copy_src == off);
     assert(dev_pg->refcount == 0 && mock_this_module.refcount == 0 && mock_active_dma_maps == 0);
 
@@ -1863,11 +2155,13 @@ int main(void)
     test_vma_range_valid();
     test_register_mm();
     test_notifier_and_invalidate();
+    test_policy_notifier();
     test_vma_check_and_make_resident_cpu();
     test_range_fault_pfn_and_dma();
     test_devmem_roots_and_reuse();
     test_must_use_sysmem();
     test_migration_and_kept_release();
+    test_migrate_to_ram_region();
     test_migrate_to_ram_and_evict();
     assert(mock_hmm_mutex_depth == 0);
     assert(mock_rmapi_lock_depth == 0);
@@ -1914,11 +2208,15 @@ int main(void)
     assert(nv_rs_hmm_register_mm(&mm) == -EOPNOTSUPP);
     assert(nv_rs_hmm_register_mm_try(&mm) == -EOPNOTSUPP);
     assert(nv_rs_hmm_notifier_insert(&mm, 0, 4096, 1, &n) == -EOPNOTSUPP);
+    assert(nv_rs_hmm_policy_notifier_insert(&mm, 0, 4096, 1, &n) == -EOPNOTSUPP);
     nv_rs_hmm_notifier_remove(NULL);
     assert(nv_rs_hmm_vma_check(&mm, 0, NULL, NULL, NULL, NULL) == -EOPNOTSUPP);
     assert(nv_rs_hmm_make_resident_cpu(&mm, 0, 4096) == -EOPNOTSUPP);
     assert(nv_rs_hmm_vma_eligible_range(&mm, 0, 4096) == -EOPNOTSUPP);
     assert(nv_rs_hmm_range_fault(NULL, 0, 1, false, &pfn, &seq) == -EOPNOTSUPP);
+    assert(nv_rs_hmm_range_snapshot(NULL, 0, 1, &pfn, &seq) == -EOPNOTSUPP);
+    assert(nv_rs_hmm_pfn_present(0) == false);
+    assert(nv_rs_hmm_page_ready(&mm, 0, false) == -EOPNOTSUPP);
     assert(nv_rs_hmm_read_retry(NULL, 0) == true);
     assert(nv_rs_hmm_pfn_writable(0) == false);
     nv_rs_hmm_pfn_get(0);
@@ -1940,14 +2238,17 @@ int main(void)
     nv_rs_hmm_devmem_free_page(NULL, 0);
     assert(nv_rs_hmm_devmem_take_empty_root(NULL, &off, &handle) == false);
     assert(nv_rs_hmm_must_use_sysmem(&mm, 0) == true);
-    assert(nv_rs_hmm_migration_alloc() == NULL);
+    assert(nv_rs_hmm_migration_alloc(1) == NULL);
     nv_rs_hmm_migration_free(NULL);
-    assert(nv_rs_hmm_migrate_setup(NULL, NULL, &mm, 0, NULL) == -EOPNOTSUPP);
-    assert(nv_rs_hmm_migrate_reserve_keep(NULL) == false);
-    assert(nv_rs_hmm_migrate_src_dma(NULL, 0, &dev) == 0);
-    assert(nv_rs_hmm_migrate_commit(NULL) == false);
+    assert(nv_rs_hmm_migrate_setup(NULL, &mm, 0, 1) == -EOPNOTSUPP);
+    assert(nv_rs_hmm_migrate_kind(NULL, 0, NULL, NULL) == NV_RS_HMM_MIGRATE_NONE);
+    assert(nv_rs_hmm_migrate_reserve_keep(NULL, 1) == false);
+    assert(nv_rs_hmm_migrate_src_dma(NULL, 0, 0, &dev) == 0);
+    nv_rs_hmm_migrate_commit(NULL);
+    assert(nv_rs_hmm_migrate_moved(NULL, 0) == false);
+    assert(nv_rs_hmm_pfn_linked(0, NULL) == false);
     assert(nv_rs_hmm_devmem_evict(NULL, NULL, NULL, false) == 0);
-    assert(nv_rs_hmm_migrate_same_offset(NULL, NULL) == 0);
+    assert(nv_rs_hmm_migrate_same_offset(NULL, 0, NULL) == 0);
     assert(nv_rs_hmm_devmem_hmm_pfn(NULL, 0) == 0);
     nv_rs_hmm_kept_release(0);
     nv_rs_hmm_devmem_exit();

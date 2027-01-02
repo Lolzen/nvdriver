@@ -3,7 +3,7 @@
 //! the locks it takes tracked.
 extern crate std;
 
-use super::hmm_faults::{DeferredPages, PageKey, State};
+use super::hmm_faults::{DeferredPages, PageKey, State, FAILED_AGE_NS};
 use super::r620_faults::{
     self as rf, decode, Aperture, DecodeCtx, FaultHw, FaultType, GmmuStaticInfo, InstanceEntry,
     Lookup, ProbeIo, Unfit, ENTRY_BYTES, GMMU_REGISTER_FAULT_BUFFER_CMD,
@@ -399,6 +399,7 @@ fn a_registration_removes_only_its_own_entry() {
     assert!(t.insert(1, entry(0x11_0000, 0xb000), false));
     assert_eq!(t.remove_registration(1, 0xa000), None);
     assert_eq!(t.entries(), [entry(0x11_0000, 0xb000)]);
+    assert!(!t.has_va_space(0xa000) && t.has_va_space(0xb000));
     assert_eq!(t.remove_registration(2, 0xb000), None);
     assert_eq!(
         t.remove_registration(1, 0xb000),
@@ -566,6 +567,9 @@ struct Gpu {
     block_calls: Vec<(u64, u64, BlockPageMask, u32)>,
     /// Recorded `Event::Serviced` emissions: `(pdb, fault_address)`.
     serviced_events: Vec<(u64, u64)>,
+    /// `Some`: [`ServiceIo::records_faults`], and what came of it: `(batch, Some((pdb, address, merged)))` for an
+    /// [`Event::Fault`], `(batch, None)` for an [`Event::Replayed`].
+    tool_events: Option<Vec<(u32, Option<(u64, u64, bool)>)>>,
     /// Number of hardware `read_put` register reads (distinguishes `FlushMode::UpdatePut` vs `CachedPut`).
     read_put_calls: u32,
 }
@@ -620,6 +624,7 @@ impl Gpu {
             hmm: None,
             block_calls: Vec::new(),
             serviced_events: Vec::new(),
+            tool_events: None,
             read_put_calls: 0,
         }
     }
@@ -1032,6 +1037,25 @@ impl ServiceIo for Gpu {
             }
             _ => {}
         }
+        let event = match e {
+            Event::Fault {
+                fault,
+                pdb,
+                batch,
+                merged,
+            } => (batch, Some((pdb, fault.fault_address, merged))),
+            Event::Replayed(batch) => (batch, None),
+            _ => return,
+        };
+        if let Some(events) = &mut self.tool_events {
+            events.push(event);
+        } else {
+            assert_eq!(event.1, None, "a fault event nobody asked for");
+        }
+    }
+
+    fn records_faults(&self) -> bool {
+        self.tool_events.is_some()
     }
 }
 
@@ -1059,6 +1083,7 @@ struct Harness {
     gpu: Gpu,
     st: ServiceState,
     w: Box<Work>,
+    now_ns: u64,
 }
 
 impl Harness {
@@ -1074,6 +1099,7 @@ impl Harness {
             gpu,
             st,
             w: Box::default(),
+            now_ns: 0,
         }
     }
 
@@ -1081,11 +1107,11 @@ impl Harness {
         let (st, w) = (&mut self.st, &mut *self.w);
         let table = self.gpu.table.clone();
         let pass = self.gpu.locked(|g, l| service_pass(g, l, st, w, &table));
-        // `uvm_r620::poll` after each complete pass (`uvm_node::r620_hmm_pass_ended`)
-        if let Some(hmm) = self.gpu.hmm.as_mut()
-            && pass.complete()
-        {
-            hmm.pass_ended(0);
+        // `uvm_r620::poll` after each pass (`uvm_node::r620_hmm_pass_ended`), one `FAILED_AGE_NS` after the last one
+        self.now_ns += FAILED_AGE_NS;
+        let now = self.now_ns;
+        if let Some(hmm) = self.gpu.hmm.as_mut() {
+            hmm.after_pass(0, now, &pass);
         }
         pass
     }
@@ -1813,6 +1839,36 @@ fn a_fault_in_an_own_managed_block_is_mapped_invalidated_and_replayed() {
     assert!(h.gpu.mapped.contains(&(PDB, BLOCK)));
 }
 
+/// The events a reader of `/dev/nvidia-uvm-tools` gets: each fault before its replay with the number of its batch,
+/// the entry merged into another marked, and one of another uTLB that asks for more as a fault of its own.
+#[test]
+fn every_fault_and_replay_is_told_to_the_tools() {
+    let mut h = harness3(64, vec![entry(KNOWN, PDB)], vec![(PDB, blocks(&[BLOCK]))]);
+    h.gpu.tool_events = Some(Vec::new());
+    h.gpu.fault(pending(1, KNOWN, BLOCK + 0x3000, READ), 0);
+    h.gpu.fault(pending(2, KNOWN, BLOCK + 0x3000, READ), 0);
+    let mut other = pending(3, KNOWN, BLOCK + 0x3000, WRITE);
+    (other.client, other.gpc) = (0, 1);
+    h.gpu.fault(other, 0);
+    assert!(h.pass().result.is_ok());
+    let events = h.gpu.tool_events.replace(Vec::new()).unwrap();
+    let batch = events[0].0;
+    let fault = |merged| (batch, Some((PDB, BLOCK + 0x3000, merged)));
+    let faults: Vec<_> = events.iter().filter(|e| e.1.is_some()).copied().collect();
+    assert_eq!(
+        faults,
+        [fault(false), fault(false), fault(true)],
+        "{events:?}"
+    );
+    assert_eq!(events.last(), Some(&(batch, None)));
+
+    h.gpu.fault(pending(4, KNOWN, BLOCK + 0x5000, READ), 0);
+    assert!(h.pass().result.is_ok());
+    let events = h.gpu.tool_events.take().unwrap();
+    assert!(events.iter().all(|e| e.0 == batch + 1), "{events:?}");
+    assert_eq!(events[0].1, Some((PDB, BLOCK + 0x5000, false)));
+}
+
 #[test]
 fn a_full_deferred_batch_preserves_service_order() {
     // Two channels of one VA space fault on each page, highest page first. A write must lead a read, and
@@ -1858,6 +1914,7 @@ fn a_deferred_fault_is_replayed_neither_cancelled_nor_mapped() {
     // one batch: the two faults on the page are one entry (`fetch_fault_buffer_merge_entry`), and the pass ended after
     // the batch's replay
     assert!(p.deferred);
+    assert!(!p.progress(), "the poller waits for the driver's answer");
     assert_eq!(p.batches, 1);
     assert_eq!(h.w.num_deferred, 1);
     assert!(h.st.stats.serviced >= 1);
@@ -1875,9 +1932,18 @@ fn a_deferred_fault_is_replayed_neither_cancelled_nor_mapped() {
     let p = h.pass();
     assert!(p.result.is_ok());
     assert!(!p.deferred);
+    assert!(p.progress());
     assert_eq!(h.gpu.cancelled.len(), 3);
     assert!(h.gpu.cancelled.iter().all(|(_, c)| *c == Cancel::Va(PDB)));
     assert!(h.gpu.pending.is_empty());
+    // nothing fetched, and a pass that ended with an error whatever it fetched, are no progress
+    let idle = h.pass();
+    assert!(!idle.progress());
+    let failed = Pass {
+        result: Err(ServiceError::SpinGaveUp),
+        ..p
+    };
+    assert!(!failed.progress());
 }
 
 #[test]

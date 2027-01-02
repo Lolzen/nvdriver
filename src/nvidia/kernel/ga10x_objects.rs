@@ -17,6 +17,7 @@ use crate::kernel_vec::KernelVec;
 use nv_rs_core::gpu::channel_idle::{Activity, Status};
 use nv_rs_core::gpu::ga10x_gsp as fw;
 use nv_rs_core::gpu::gsp_xid::ChannelProcess;
+use nv_rs_core::gpu::rc_watchdog;
 use nv_rs_core::uvm::channel_stop::{self, ChannelStop};
 
 unsafe extern "C" {
@@ -2511,6 +2512,8 @@ pub(crate) fn channel_layout(g: &Ga10xGpu) -> nv_rs_core::gpu::gsp_gmc::rm_layou
 
 // ---- GR contexts ----
 
+pub(crate) mod watchdog;
+
 const GOLD_DEVICE: u32 = 0xcaf0_0000;
 const GOLD_SUBDEV: u32 = 0xcaf0_0001;
 const GOLD_GROUP: u32 = 0xcaf0_0002;
@@ -2539,6 +2542,17 @@ const GR_SCRUBBER: GrHandles = GrHandles {
     gr: 0xdada_0046,
 };
 
+/// What makes a GR channel of the driver's own one that runs: the page of system memory with its pushbuffers and its
+/// GPFIFO of `rc_watchdog::GPFIFO_ENTRIES` entries, mapped at [`WORK_VA`], and the class of its object.
+#[derive(Clone, Copy)]
+struct GrWork {
+    page: u64,
+    class: u32,
+}
+
+/// Above the context buffers' addresses, and below 2^40, which a GPFIFO entry can name.
+const WORK_VA: u64 = 0x2_0000_0000;
+
 /// A golden attempt's pool ranges (main, patch, instance and USERD) and separate system method buffer.
 /// `held` records possible firmware use. Only a failed client free leaves a held attempt in g.golden_held.
 #[derive(Clone, Copy)]
@@ -2548,6 +2562,13 @@ pub(crate) struct GoldenTemps {
     pages: [(u64, u64); 4],
     mthd: u64,
     mthd_size: u64,
+}
+
+impl GoldenTemps {
+    /// The channel's USERD.
+    fn userd(&self) -> u64 {
+        self.pages[3].0
+    }
 }
 
 /// The golden context. Before any client's GR context, NVIDIA's kernel side makes one GR channel of its own during
@@ -2588,7 +2609,7 @@ fn golden(g: &mut Ga10xGpu) -> Result<(), i32> {
     if g.golden_done {
         return Ok(());
     }
-    let (r, t) = internal_gr_channel(g, GOLD);
+    let (r, t) = internal_gr_channel(g, GOLD, None);
     if r.is_ok() {
         g.golden_done = true;
         g.gr_global_init = true;
@@ -2618,7 +2639,7 @@ fn gr_scrubber_start(g: &mut Ga10xGpu) {
     if g.gr_scrubber || g.is_zero_fb() || !needs_gr_scrubber(id.architecture, id.implementation) {
         return;
     }
-    let (r, t) = internal_gr_channel(g, GR_SCRUBBER);
+    let (r, t) = internal_gr_channel(g, GR_SCRUBBER, None);
     let r = r.and_then(|()| {
         g.rm_control(GR_SCRUBBER.client, GOLD_DEVICE, CMD_KGR_INIT_BUG4208224_WAR, &mut [0])
     });
@@ -2663,9 +2684,9 @@ pub(crate) fn gr_scrubber_stop(g: &mut Ga10xGpu) {
 /// `NV0080_CTRL_CMD_INTERNAL_KGR_INIT_BUG4208224_WAR` (ctrl0080internal.h): NvBool bTeardown.
 const CMD_KGR_INIT_BUG4208224_WAR: u32 = 0x0080_2046;
 
-/// A GR channel of the driver's own with a 3D object, and the memory it uses.
+/// A GR channel of the driver's own, and the memory it uses: with a 3D object and never given work, or with `work`.
 #[inline(never)]
-fn internal_gr_channel(g: &mut Ga10xGpu, h: GrHandles) -> (Result<(), i32>, GoldenTemps) {
+fn internal_gr_channel(g: &mut Ga10xGpu, h: GrHandles, work: Option<GrWork>) -> (Result<(), i32>, GoldenTemps) {
     let ctx = g.ctx_sizes();
     let main = g.mem.alloc(ctx[0], 0x1000);
     let patch = g.mem.alloc(ctx[2], 0x1000);
@@ -2695,6 +2716,7 @@ fn internal_gr_channel(g: &mut Ga10xGpu, h: GrHandles) -> (Result<(), i32>, Gold
             internal_gr_channel_run(
                 g,
                 h,
+                work,
                 main,
                 patch,
                 ctx,
@@ -2784,6 +2806,7 @@ fn golden_release(g: &mut Ga10xGpu, h: GrHandles, t: GoldenTemps) {
 fn internal_gr_channel_run(
     g: &mut Ga10xGpu,
     h: GrHandles,
+    work: Option<GrWork>,
     main: u64,
     patch: u64,
     ctx: [u64; 3],
@@ -2795,6 +2818,7 @@ fn internal_gr_channel_run(
     client: &mut bool,
 ) -> Result<(), i32> {
     let (chan_class, gr_class) = g.golden_classes();
+    let gr_class = work.map_or(gr_class, |work| work.class);
     // VAs as NVIDIA's kernel side used: main, patch, bundle CB, pagepool, attribute CB, RTV, FECS event, priv access
     // map (not mapped), unrestricted priv access map
     const GID: [u16; 9] = [0, 2, 3, 4, 5, 6, 9, 10, 11];
@@ -2887,6 +2911,9 @@ fn internal_gr_channel_run(
             off += 0x1000;
         }
     }
+    if let Some(work) = work {
+        g.mem.map4k(root, WORK_VA, work.page, true)?;
+    }
     g.mem.tlb_invalidate(0)?;
     // the channel (as NVIDIA's: GPFIFO none, 0x20 entries, flags PAGE_FIXED + ChID, PRIVILEGED; engine GR0)
     {
@@ -2894,7 +2921,13 @@ fn internal_gr_channel_run(
         let p = &mut pb.get()[..l.bytes];
         fw::zero(p);
         let e = |_| EINVAL;
-        fw::wr32(p, 0x10, 0x20).map_err(e)?;
+        if work.is_some() {
+            let gpfifo = WORK_VA + u64::from(rc_watchdog::slot_offset(0));
+            fw::wr64(p, 0x08, gpfifo).map_err(e)?;
+            fw::wr32(p, 0x10, rc_watchdog::GPFIFO_ENTRIES).map_err(e)?;
+        } else {
+            fw::wr32(p, 0x10, 0x20).map_err(e)?;
+        }
         fw::wr32(
             p,
             0x14,
@@ -2976,7 +3009,7 @@ fn internal_gr_channel_run(
             return fail(g, b"golden: promote (status)\0", st);
         }
     }
-    // the 3D object: GSP-RM captures the golden context
+    // the object: with the golden channel's 3D one GSP-RM captures the golden context
     let st = g.rm_alloc(h.client, h.chan, h.gr, gr_class, &mut [])?;
     ga10x_gsp::note(
         g.pci,
@@ -3904,7 +3937,11 @@ pub(crate) fn ptimer(g: &Ga10xGpu) -> u64 {
     if g.mem.hw_gone() {
         return u64::MAX; // `tmrGetCurrentTimeEx_IMPL` of a GPU that is not attached
     }
-    let r = g.mem.regs;
+    ptimer_regs(g.mem.regs)
+}
+
+/// The time in the PTIMER registers of a GPU that is attached.
+pub(crate) fn ptimer_regs(r: ga10x_gsp::Regs) -> u64 {
     loop {
         let hi = r.rd(0x9410);
         let lo = r.rd(0x9400);
@@ -3913,7 +3950,6 @@ pub(crate) fn ptimer(g: &Ga10xGpu) -> u64 {
         }
     }
 }
-
 
 /// Builds the `NV_VIRTUAL_FUNCTION_DOORBELL` work-submit token for `(runlist, chid)` across
 /// Turing through Blackwell (`kfifoGenerateWorkSubmitTokenHal_{TU102,GA100,GB100,GB202}`).

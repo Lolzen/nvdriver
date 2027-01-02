@@ -1,8 +1,8 @@
 """reload_stage1.sh installs and loads nvidia_rs.ko and the modeset bridge as a pair: a bridge that does not load
-against the core is refused before anything is replaced or torn down, both files are written before either replaces
-the installed one and both are renamed into place as a pair (nv_rs_publish_pair), and a failed teardown restores the
-bridge the surviving old core ran with, which must be the running build. A running Stage 2 is restored only from
-installed modules that are the running builds (nv_rs_module_runs_file)."""
+against the core is refused before anything is replaced or torn down, both files are written before the teardown and
+renamed into place as a pair (nv_rs_publish_pair) once the kernel has loaded the whole stack, and a failed teardown
+restores the bridge the surviving old core ran with, which must be the running build. A running Stage 2 is restored
+only from installed modules that are the running builds (nv_rs_module_runs_file)."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from test_check_module_pair import consumer, provider
-from test_desktop_reload_signature import HOOKS, replaced, run_reload
+from test_desktop_reload_signature import HOOKS, PAIR_PASSES, replaced, run_reload
 from test_uninstall_unbind_order import sandbox_works
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,10 +49,92 @@ class ReloadPairTests(unittest.TestCase):
     def test_a_matching_pair_is_written_in_full_before_either_file_is_replaced(self):
         result, ops = self.reload(provider(("nv_rs_modeset_op", 0x1234ABCD)))
         self.assertTrue(replaced(ops), result.stdout + result.stderr)
-        self.assertTrue(any(op.endswith("/.nvidia_rs_modeset_bridge.ko.new") for op in ops), ops)
-        # The sandbox's install only records, so the rename of the first file fails and nothing is torn down.
-        self.assertIn("cannot rename the new modules", result.stderr)
-        self.assertFalse(any(op.startswith(("rmmod", "insmod")) for op in ops), ops)
+        staged = [i for i, op in enumerate(ops) if op.endswith("/.nvidia_rs_modeset_bridge.ko.new")]
+        self.assertTrue(staged, ops)
+        # both are there before the display manager stops and the first module is loaded
+        torn_down = [i for i, op in enumerate(ops) if op.startswith(("rmmod", "insmod", "systemctl stop"))]
+        self.assertTrue(torn_down, ops)
+        self.assertLess(staged[0], torn_down[0])
+
+
+# The kernel of the runs below: insmod notes what the next boot would load then and refuses the module REFUSE names;
+# install writes. nvidia_rs drives the GPU once it is loaded.
+LOADS = HOOKS + PAIR_PASSES + r'''
+MODS="/usr/lib/modules/$(uname -r)/updates/nvidia-rs"
+installed() { cat "$MODS/nvidia_rs.ko" 2>/dev/null; echo -n +; cat "$MODS/nvidia_rs_modeset_bridge.ko" 2>/dev/null; }
+install() { echo "install $*" >> /work/ops; command install "$@"; }
+insmod() {
+    echo "insmod $(basename "$1") $(tr ' ' '\n' <<< "$*" | grep pci_target=): $(installed)" >> /work/ops
+    [ "$(basename "$1")" != "@REFUSE@" ] || return 1
+}
+mv() {
+    case "@NO_RENAME@ $*" in "1 "*"/.nvidia_rs.ko.new "*) return 1 ;; esac
+    command mv "$@"
+}
+lsmod() { echo "nvidia_drm 0 0"; }
+mknod() { touch "$3"; }
+# the reload's own EXIT trap, and then what it left behind
+at_end() {
+    eval "$AT_EXIT"
+    echo "end: $(installed); running bridge: $(cat /run/nvidia-rs-running-bridge.ko 2>/dev/null)" >> /work/ops
+}
+trap() {
+    if [ "${!#}" = EXIT ]; then AT_EXIT=$1; builtin trap at_end EXIT; else builtin trap "$@"; fi
+}
+'''
+
+
+@unittest.skipUnless(sandbox_works(), "requires bubblewrap and a usable namespace")
+class PublishAfterLoadTests(unittest.TestCase):
+    """The boot entries keep loading the previous modules until the kernel has loaded the whole new stack."""
+
+    def reload(self, refuse="", no_rename="", **options):
+        hooks = LOADS.replace("@REFUSE@", refuse).replace("@NO_RENAME@", no_rename)
+        result, ops = run_reload("quiet", bridge=b"new bridge", core=b"new core", hooks=hooks,
+                                 installed={"nvidia_rs.ko": b"old core", "nvidia_rs_modeset_bridge.ko": b"old bridge"},
+                                 driver=("0000:0d:00.0",), **options)
+        return result, [op for op in ops if op.startswith(("insmod", "end:"))]
+
+    def test_a_loaded_stack_replaces_the_installed_modules_last(self):
+        result, ops = self.reload()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(ops, [
+            "insmod nvidia_rs.ko pci_target=0000:0d:00.0: old core+old bridge",
+            "insmod nvidia_rs_modeset_bridge.ko : old core+old bridge",
+            "insmod nvidia-modeset.ko : old core+old bridge",
+            "insmod nvidia-drm.ko : old core+old bridge",
+            "end: new core+new bridge; running bridge: ",
+        ])
+
+    def test_a_refused_core_is_not_installed(self):
+        result, ops = self.reload(refuse="nvidia_rs.ko")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(ops[-1], "end: old core+old bridge; running bridge: ")
+        self.assertIn("the nvidia_rs entries still load the previous modules", result.stderr)
+
+    def test_a_core_whose_stack_does_not_load_is_not_installed(self):
+        for module in ("nvidia_rs_modeset_bridge.ko", "nvidia-modeset.ko", "nvidia-drm.ko"):
+            with self.subTest(module=module):
+                result, ops = self.reload(refuse=module)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(ops[-1].startswith("end: old core+old bridge;"), ops)
+
+    def test_modules_that_run_but_cannot_be_installed_are_reported(self):
+        result, ops = self.reload(no_rename="1")
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn("the next boot loads the previous nvidia_rs.ko and bridge", result.stderr)
+        # the next reload restores the running bridge from its copy
+        self.assertEqual(ops[-1], "end: old core+old bridge; running bridge: new bridge")
+
+    def test_an_installed_core_that_cannot_be_checked_stops_before_the_teardown(self):
+        hooks = LOADS.replace("*check_module_pair.py*) return 0",
+                              '*check_module_pair.py*"/updates/nvidia-rs/nvidia_rs.ko"*) return 2 ;;\n'
+                              '    *check_module_pair.py*) return 0')
+        result, ops = run_reload("quiet", bridge=b"new bridge", core=b"new core", hooks=hooks,
+                                 installed={"nvidia_rs.ko": b"old core", "nvidia_rs_modeset_bridge.ko": b"old bridge"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cannot check whether", result.stderr)
+        self.assertFalse([op for op in ops if op.startswith(("install", "insmod", "systemctl stop"))], ops)
 
 
 @unittest.skipUnless(shutil.which("as") and shutil.which("ld") and shutil.which("objcopy") and shutil.which("readelf"),
@@ -232,7 +314,7 @@ class PublishPairTests(unittest.TestCase):
     def test_the_reload_asks_which_core_goes_with_the_installed_files(self):
         source = (ROOT / "tools/reload_stage1.sh").read_text()
         call = source[source.index('nv_rs_publish_pair "${MOD_DIR}/nvidia_rs.ko"'):]
-        self.assertIn("0644 core_goes_with_installed", call[:call.index("PUBLISHED=$?")])
+        self.assertRegex(call[:call.index("rc=$?")], r"0644 \\\n +core_goes_with_installed")
         check = source[source.index("core_goes_with_installed() {"):]
         check = check[:check.index("\n}\n")]
         self.assertIn('core_goes_with_modules "$1" "$2" || return $?', check)
@@ -243,7 +325,7 @@ class PublishPairTests(unittest.TestCase):
         self.assertIn('nv_rs_core_goes_with "${STAGE2_MODESET_KO}" "$2"', check)
         # nvidia_rs_drm.ko imports from the core and from nvidia_rs_modeset.ko
         self.assertIn('nv_rs_core_goes_with "${STAGE2_DRM_KO}" "$2" "${STAGE2_MODESET_KO}"', check)
-        self.assertIn('"${PUBLISHED}" -eq 3', source)
+        self.assertIn("\n        3)\n", call)
 
     def test_a_reload_without_a_repository_core_takes_the_kept_one_that_goes_with_the_bridge(self):
         source = (ROOT / "tools/reload_stage1.sh").read_text()
@@ -270,22 +352,14 @@ class PublishPairTests(unittest.TestCase):
         check = source.index('nv_rs_check_module_pair "${STAGE2_DRM_KO}" "${RS_KO}" "${DRM_PAIR}" "${STAGE2_MODESET_KO}"')
         self.assertLess(check, source.index("nv_rs_finish_uninterrupted"))
 
-    def test_the_running_bridge_is_copied_to_run_before_the_installed_one_is_replaced(self):
-        source = (ROOT / "tools/reload_stage1.sh").read_text()
-        copy = source.index('cp -- "${OLD_BRIDGE_KO}" "${NV_RS_RUNNING_BRIDGE}.new"')
-        guard = source[source.rindex("\nif ", 0, copy):copy]
-        self.assertIn('nv_rs_module_runs_file nvidia_rs_modeset_bridge "${OLD_BRIDGE_KO}"', guard)
-        self.assertLess(copy, source.index("nv_rs_finish_uninterrupted /run"))
-        self.assertLess(copy, source.index('nv_rs_publish_pair "${MOD_DIR}/nvidia_rs.ko"'))
-
-    def test_a_restored_old_bridge_is_kept_in_run_for_the_next_reload(self):
+    def test_a_restored_bridge_is_kept_in_run_for_the_next_reload(self):
         source = (ROOT / "tools/reload_stage1.sh").read_text()
         restore = source[source.index("restore_module() {"):]
         restore = restore[:restore.index("        nvidia_modeset)")]
-        self.assertIn('cp -- "${OLD_BRIDGE_KO}" "${NV_RS_RUNNING_BRIDGE}.new"', restore)
-        start = source[source.index('OLD_BRIDGE_KO=""\n'):source.index("# That copy is only a recovery")]
+        self.assertIn('keep_running_bridge "${OLD_BRIDGE_KO}"', restore)
+        self.assertIn('keep_running_bridge "${BRIDGE_KO}"', restore)
+        start = source[source.index('OLD_BRIDGE_KO=""\n'):source.index("# Either file is only a recovery")]
         self.assertIn('nv_rs_module_runs_file nvidia_rs_modeset_bridge "${NV_RS_RUNNING_BRIDGE}"', start)
-        self.assertLess(source.index('rm -f -- "${NV_RS_RUNNING_BRIDGE}"\n'), source.index("=== Reload complete ==="))
 
     def test_the_reload_cleans_the_copies_beside_the_targets_on_exit_but_not_the_kept_core(self):
         source = (ROOT / "tools/reload_stage1.sh").read_text()
@@ -324,7 +398,7 @@ class RestoreBridgeTests(unittest.TestCase):
         """Runs restore_module in a private directory, with the bridge files and the /run copy inside it; paths in
         the result and in `refused` are relative to it."""
         source = (ROOT / "tools/reload_stage1.sh").read_text()
-        start = source.index("restore_module() {")
+        start = source.index("keep_running_bridge() {")
         restore_fn = source[start:source.index("\nbind_nvidia_rs()", start)]
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
@@ -333,10 +407,12 @@ class RestoreBridgeTests(unittest.TestCase):
                 (work / old_bridge).write_bytes(b"old bridge")
             (work / "run").mkdir()
             running = work / "run/running-bridge.ko"
+            (work / "stage").mkdir()
+            (work / "stage/bridge.ko").write_bytes(b"new bridge")
             refused_cases = "".join(f"        {work / path}) return 1 ;;\n" for path in refused)
             script = (
                 f"OLD_CORE={old_core}\nOLD_BRIDGE_KO=\"{work / old_bridge if old_bridge else ''}\"\n"
-                f"BRIDGE_KO=/stage/bridge.ko\nNV_RS_RUNNING_BRIDGE=\"{running}\"\n"
+                f"BRIDGE_KO=\"{work}/stage/bridge.ko\"\nNV_RS_RUNNING_BRIDGE=\"{running}\"\n"
                 f'insmod() {{\n    echo "insmod $*"\n    case "$1" in\n{refused_cases}    esac\n}}\n'
                 f"{restore_fn}\nrc=0; restore_module nvidia_rs_modeset_bridge || rc=$?\necho rc=$rc\n"
             )
@@ -355,11 +431,11 @@ class RestoreBridgeTests(unittest.TestCase):
 
     def test_the_old_core_gets_the_new_bridge_when_the_kernel_refuses_its_own(self):
         self.assertEqual(self.restore(1, refused=["running/bridge.ko"]),
-                         ["insmod running/bridge.ko", "insmod /stage/bridge.ko", "rc=0"])
-        self.assertIsNone(self.running_copy)
+                         ["insmod running/bridge.ko", "insmod stage/bridge.ko", "rc=0"])
+        self.assertEqual(self.running_copy, b"new bridge")
 
     def test_without_an_installed_bridge_the_old_core_gets_the_new_one(self):
-        self.assertEqual(self.restore(1, old_bridge=""), ["insmod /stage/bridge.ko", "rc=0"])
+        self.assertEqual(self.restore(1, old_bridge=""), ["insmod stage/bridge.ko", "rc=0"])
 
     def test_a_running_stage2_is_restored_from_its_checked_copies(self):
         source = (ROOT / "tools/reload_stage1.sh").read_text()
@@ -370,10 +446,11 @@ class RestoreBridgeTests(unittest.TestCase):
         self.assertNotIn("${MOD_DIR}", restore_fn)
 
     def test_the_new_core_gets_the_bridge_checked_against_it(self):
-        self.assertEqual(self.restore(0), ["insmod /stage/bridge.ko", "rc=0"])
+        self.assertEqual(self.restore(0), ["insmod stage/bridge.ko", "rc=0"])
+        # it runs before it is installed (publish_modules)
+        self.assertEqual(self.running_copy, b"new bridge")
+        self.assertEqual(self.restore(0, refused=["stage/bridge.ko"]), ["insmod stage/bridge.ko", "rc=1"])
         self.assertIsNone(self.running_copy)
-        # an absolute path stays as it is (`Path.__truediv__`)
-        self.assertEqual(self.restore(0, refused=["/stage/bridge.ko"]), ["insmod /stage/bridge.ko", "rc=1"])
 
 
 @unittest.skipUnless(sandbox_works(), "requires bubblewrap and a usable namespace")

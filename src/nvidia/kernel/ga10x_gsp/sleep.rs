@@ -78,6 +78,15 @@ impl Ga10xGsp {
         (self.turing() || fsp::boots_through_cot(self.fw_family)) && !fw::is_zero_fb_family(self.fw_family)
     }
 
+    /// `bPreserveComptagBackingStoreOnSuspend`: GSP-RM is told at its boot to save the compression backing store with
+    /// itself. Stock sets it wherever it keeps video memory over a sleep (`osinit.c:960-971`); here only the opt-in
+    /// `ga10x_raw_compr` has compressed memory to keep (stock divergence SD-109), on GPUs that can run raw mode and
+    /// save themselves.
+    pub(crate) fn preserves_comptags(&self) -> bool {
+        use nv_rs_core::gpu::gsp_boot::GspFirmwareChipFamily::{Ad10x, Ga10x};
+        self.gmc && matches!(self.fw_family, Ga10x | Ad10x) && crate::ga10x::raw_compr_enabled()
+    }
+
     /// Of the GPUs that [`Self::saves_itself`] names, those whose WPR2 Booter saves and restores.
     fn sleeps_through_booter(&self) -> bool {
         !fsp::boots_through_cot(self.fw_family)
@@ -419,6 +428,30 @@ mod tests {
         ] {
             (gsp.gmc, gsp.fw_family) = (gmc, family);
             assert_eq!((gsp.saves_itself(), gsp.sleep_supported()), (saves, sleeps), "615 {gmc}, {family:?}");
+        }
+    }
+
+    /// GSP-RM is told to save the compression backing store only with the opt-in, where it has raw mode and saves
+    /// itself.
+    #[test]
+    fn gsp_rm_keeps_the_compression_store_only_with_the_opt_in() {
+        unsafe extern "C" {
+            fn nv_rs_test_raw_compr_set(on: bool);
+        }
+        let mut state = alloc_state().unwrap();
+        let gsp = state.get();
+        for on in [false, true] {
+            // SAFETY: sets a flag of the test fixture, for this thread only.
+            unsafe { nv_rs_test_raw_compr_set(on) };
+            for (gmc, family, keeps) in [
+                (false, Family::Ad10x, false),
+                (true, Family::Ga10x, on),
+                (true, Family::Ad10x, on),
+                (true, Family::Gb20x, false),
+            ] {
+                (gsp.gmc, gsp.fw_family) = (gmc, family);
+                assert_eq!(gsp.preserves_comptags(), keeps, "opt-in {on}, 615 {gmc}, {family:?}");
+            }
         }
     }
 

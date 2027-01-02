@@ -29,10 +29,10 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KVER="$(uname -r)"
 DEST_DIR="/lib/modules/${KVER}/updates/nvidia-rs"
-PCI_BDF="${NV_RS_PCI_TARGET:-0000:01:00.0}"
 # shellcheck source=tools/desktop_release.sh
 . "${REPO_ROOT}/tools/desktop_release.sh"
 nv_rs_desktop_lock || exit 1
+PCI_BDF="${NV_RS_PCI_TARGET:-$(nv_rs_saved_target)}"
 nv_rs_desktop_release "${KVER}"
 echo "Installed driver release: ${NV_RS_RELEASE} (Stage 1 form ${NV_RS_FORM})"
 INIT_SYSTEM="$(nv_rs_init_system)"
@@ -378,6 +378,9 @@ if [ -d /sys/module/nvidia_rs ]; then
 fi
 
 echo "=== 4. Installing early boot loader (/usr/local/sbin/nvidia-rs-boot.sh, started by ${INIT_SYSTEM}) ==="
+# The hook runs this copy: the checkout may be gone, or on a file system that is not mounted yet, when it starts.
+install -m 0755 "${REPO_ROOT}/tools/bind_dev_nodes.sh" "$(nv_rs_staged /usr/local/sbin/nvidia-rs-bind-dev-nodes)"
+nv_rs_publish /usr/local/sbin/nvidia-rs-bind-dev-nodes 0755
 {
     cat <<'EOF'
 #!/usr/bin/env bash
@@ -550,6 +553,16 @@ if command -v udevadm >/dev/null 2>&1; then
 fi
 if [ -e /dev/nvidia-rs-uvm ] && [ ! -e /dev/nvidia-uvm ]; then
     ln -sf nvidia-rs-uvm /dev/nvidia-uvm
+fi
+
+# The kernel makes no nodes for the nvidia-caps minors, and no udev rule does. libcuda opens nvidia-cap1 and
+# nvidia-cap2 for its MIG monitor session (0xc640) and goes without the session when they are missing. The helper
+# refuses once stock nvidia-drm is loaded, so it runs before the modules below. The nodes tell whether it worked: it
+# skips them without an error when nvidia_rs did not register nvidia-caps. A boot goes on without them.
+/usr/local/sbin/nvidia-rs-bind-dev-nodes --bind --only nvidiactl || true
+if [ ! -c /dev/nvidia-caps/nvidia-cap1 ] || [ ! -c /dev/nvidia-caps/nvidia-cap2 ]; then
+    echo "nvidia-rs-boot: the /dev/nvidia-caps nodes are missing or incomplete;" \
+        "CUDA may start without its MIG monitor session" >&2
 fi
 
 if [ "$STAGE" = "stage1" ]; then

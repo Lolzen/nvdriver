@@ -98,6 +98,8 @@ unsafe extern "C" {
     /// Retires the UVM page tables in the GPU's kernel-side video memory (uvm_node.c); before `mem.fini`.
     fn nv_rs_uvm_vid_area_ending(gpu_id: u32);
     fn nv_rs_gsp_sleep_selftest() -> bool;
+    /// `ga10x_raw_compr` (ga10x_adapter.c).
+    fn nv_rs_ga10x_raw_compr_enabled() -> bool;
     fn nv_rs_rmapi_pause_user_mappings(gpu_id: u32, pause: bool);
     /// `uvm_node.c`: waits for an HMM invalidation still using the GPU's record, after it left its slot.
     fn nv_rs_uvm_gpu_unpublished(gpu_id: u32);
@@ -1344,6 +1346,8 @@ pub(crate) struct Ga10xGpu {
     pub golden_held: GoldenTemps,
     /// The TU10x GR scrubber channel is up in GSP-RM (`ga10x_objects::gr_scrubber_start`).
     pub gr_scrubber: bool,
+    /// The RC watchdog's channel.
+    pub(crate) watchdog: crate::ga10x_objects::watchdog::Watchdog,
     /// Runlist of each RM engine type (`NV2080_ENGINE_TYPE`: GR0 1, COPY0.. 9..), from GSP-RM's device info.
     pub runlist: [u8; 0x40],
     pub runlist_valid: [bool; 0x40],
@@ -1501,12 +1505,44 @@ pub(crate) struct Ga10xGpu {
     mig_partitionable_start: u64,
     mig_partitionable_end: u64,
     mig_mem_sizes: nv_rs_core::gpu::mig_partitions::MigPartitionMemSizes,
+    /// Raw-mode compression (`ga10x_raw_compr`, stock divergence SD-109). All-zero: off.
+    pub raw_compr: RawCompr,
     /// `ga10x_nvlink=status`: the kernel side's KernelNvlink, set at each boot ([`Self::nvlink_probe`]); all-zero is
     /// absent, and `GET_NVLINK_CAPS`/`GET_NVLINK_STATUS` then go to GSP-RM as before.
     pub nvlink: nvlink_gsp_ctrl::KernelNvlinkLite,
     /// Test-only slot for `ga10x_kchan` unit tests (no runtime consumers bound yet on this branch).
     #[cfg(test)]
     pub(crate) test_kchan: crate::ga10x_kchan::KernelCeChannel,
+}
+
+/// Raw-mode compression on this GPU (`nv_rs_core::gpu::raw_compr`, stock divergence SD-109).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RawCompr {
+    /// `ga10x_raw_compr=1` and GSP-RM's static config is the raw mode [`MemsysCompr::raw_mode_usable`] takes.
+    ///
+    /// [`MemsysCompr::raw_mode_usable`]: nv_rs_core::gpu::raw_compr::MemsysCompr::raw_mode_usable
+    pub usable: bool,
+    /// `comprPageSize`: a compressible mapping starts on a multiple of it.
+    pub page_size: u32,
+    /// Live compressible surfaces (`zbcSurfaces`).
+    pub surfaces: u32,
+    /// A frame of this GPU was zeroed by the CPU instead of the copy engine (`ga10x_scrub::cpu_zero`): a clean grant
+    /// no longer keeps a compressible kind, for as long as the GPU lives.
+    pub cpu_zeroed: bool,
+}
+
+impl RawCompr {
+    /// Whether a clean grant (frames the copy engine scrubbed) keeps a compressible kind: raw mode is usable, the
+    /// scrubber is up (`scrub_active`) and no frame was ever zeroed another way.
+    pub(crate) fn grant_ok(&self, scrub_active: bool) -> bool {
+        self.usable && scrub_active && !self.cpu_zeroed
+    }
+}
+
+/// The module parameter `ga10x_raw_compr`.
+pub(crate) fn raw_compr_enabled() -> bool {
+    // SAFETY: reads a module parameter that does not change after the load.
+    unsafe { nv_rs_ga10x_raw_compr_enabled() }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1704,6 +1740,74 @@ impl Ga10xGpu {
         match nv_rs_core::rmapi::server::control_info(cmd) {
             Some(m) => m.param_size as usize == bytes,
             None => self.gmc(),
+        }
+    }
+
+    /// `ga10x_raw_compr=1`: asks GSP-RM's memory-system static config (`kmemsysInitStaticConfig`) whether it runs
+    /// raw-mode comptags, before the facts are published. Not on MMU version 3 (Hopper and later have another
+    /// comptag format) or a GPU without video memory.
+    #[inline(never)]
+    pub(crate) fn probe_raw_compr(&mut self) {
+        use nv_rs_core::gpu::raw_compr::{CMD_MEMSYS_GET_STATIC_CONFIG, MemsysCompr, STATIC_CONFIG_BYTES};
+        // A reopen keeps the count of surfaces that are still live, and the CPU-zero mark.
+        (self.raw_compr.usable, self.raw_compr.page_size) = (false, 0);
+        if !raw_compr_enabled() || self.mem.v3 || self.mem.zero_fb {
+            return;
+        }
+        let (c, s) = (self.mem.info.client, self.mem.info.subdevice);
+        let r = self.rm_control_in_scratch(c, s, CMD_MEMSYS_GET_STATIC_CONFIG, STATIC_CONFIG_BYTES, |_| Ok(()));
+        let (st, compr) = match r {
+            Ok((st, reply)) => (st, reply.and_then(MemsysCompr::decode)),
+            Err((e, _)) => (e as u32, None),
+        };
+        let compr = compr.unwrap_or_default();
+        if compr.raw_mode_usable() {
+            self.raw_compr.usable = true;
+            self.raw_compr.page_size = compr.page_size;
+        }
+        let flags = u64::from(compr.one_to_one)
+            | u64::from(compr.raw_mode) << 1
+            | u64::from(compr.disable_compbit_backing) << 2;
+        ga10x_gsp::note(
+            self.pci,
+            b"raw compression: (on, status, 1:1|raw<<1|no backing<<2, compression page)\0",
+            u64::from(self.raw_compr.usable),
+            u64::from(st),
+            flags,
+            u64::from(compr.page_size),
+        );
+    }
+
+    /// A raw-mode compressible surface came (`live`) or went: on the first and the last, tells GSP-RM through
+    /// `NV0080_CTRL_CMD_INTERNAL_MEMSYS_SET_ZBC_REFERENCED`, as `memmgrSetZbcReferenced` does
+    /// (`mem_mgr_gm107.c:172-226`). Stock sends it on the allocating client's device and fails the allocation when it
+    /// fails; this is the kernel's own device, and a failure is only logged (stock divergence SD-109).
+    #[inline(never)]
+    pub(crate) fn raw_compr_surface(&mut self, live: bool) {
+        use nv_rs_core::gpu::raw_compr::{CMD_SET_ZBC_REFERENCED, zbc_referenced_params, zbc_transition};
+        if !self.raw_compr.usable && self.raw_compr.surfaces == 0 {
+            return;
+        }
+        let Some(exist) = zbc_transition(&mut self.raw_compr.surfaces, live) else {
+            return;
+        };
+        let bytes = nv_rs_core::rmapi::server::control_info(CMD_SET_ZBC_REFERENCED)
+            .map_or(0, |m| m.param_size as usize);
+        let Some(params) = zbc_referenced_params(bytes, exist) else {
+            return;
+        };
+        let (c, d) = (self.mem.info.client, self.mem.info.device);
+        let r = self.rm_control_in_scratch(c, d, CMD_SET_ZBC_REFERENCED, bytes, |p| {
+            nv_rs_core::le::idx::copy(p, &params[..p.len()]);
+            Ok(())
+        });
+        let st = match r {
+            Ok((st, _)) => u64::from(st),
+            Err((e, _)) => e as u64,
+        };
+        if st != 0 {
+            let msg = b"raw compression: ZBC referenced not set (exist, status)\0";
+            ga10x_gsp::error(self.pci, msg, u64::from(exist), st, 0, 0);
         }
     }
 
@@ -2561,6 +2665,27 @@ impl Ga10xGpu {
             // flags are plain data read by value.
             unsafe { (*self.gsp).recovery.flags.action() }
         }
+    }
+
+    /// Records `chid` as the RC watchdog's channel, 0 for none. A later RC event for it is
+    /// [`Self::watchdog_rc_pending`].
+    pub(crate) fn watch_watchdog(&mut self, chid: u32) {
+        if !self.gsp.is_null() {
+            // SAFETY: the GSP lives as long as `self`; no other reference to it is held here.
+            let gsp = unsafe { &mut *self.gsp };
+            (gsp.watchdog_chid, gsp.watchdog_rc) = (chid, false);
+        }
+    }
+
+    pub(crate) fn watchdog_rc_pending(&self) -> bool {
+        // SAFETY: the GSP lives as long as `self`; one plain field is read, and no reference outlives the expression.
+        !self.gsp.is_null() && unsafe { (*self.gsp).watchdog_rc }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_watchdog_rc_for_test(&mut self) {
+        // SAFETY: the test's GSP lives as long as `self`; no other reference to it is held here.
+        unsafe { (*self.gsp).watchdog_rc = true };
     }
 
     pub(crate) fn scrub_rc_pending(&self) -> bool {
@@ -5383,14 +5508,20 @@ impl Ga10xGpu {
     #[inline(never)]
     fn sleep_allocate_gsp(&mut self, ids: [u32; 3], gcoff: bool, heap_end: u64) -> Result<ga10x_gsp::HeapRequest, i32> {
         let [client, device, _] = ids;
-        // NV0080_CTRL_CMD_FB_GET_COMPBIT_STORE_INFO, `Size` first; stock saves the store when RTD3 GCOFF is supported,
-        // 615 only when it told GSP-RM to preserve it (`PRESERVE_VIDEO_MEM_ALLOCS`), which nvdriver does not
-        let mut store = [0u8; 80];
-        let ask = gcoff && !self.gmc();
-        if ask && self.rm_control_with_copyback(client, device, 0x0080_1306, &mut store)? != (0, true) {
-            return Err(EIO);
+        use nv_rs_core::gpu::raw_compr::{CMD_GET_COMPBIT_STORE_INFO, COMPBIT_STORE_INFO_BYTES, compbit_store_query};
+        // SAFETY: the GSP lives as long as `self`; no other reference to it is held across the call.
+        let preserve = unsafe { (*self.gsp).preserves_comptags() };
+        let mut comptag_bytes = 0;
+        if let Some((bytes, at)) = compbit_store_query(self.gmc(), gcoff, preserve) {
+            let mut store = [0u8; COMPBIT_STORE_INFO_BYTES];
+            let store = store.get_mut(..bytes).ok_or(EINVAL)?;
+            if self.rm_control_with_copyback(client, device, CMD_GET_COMPBIT_STORE_INFO, store)? != (0, true) {
+                return Err(EIO);
+            }
+            comptag_bytes = fw::rd64(store, at).map_err(|_| EINVAL)?;
+            let msg = b"sleep: compression backing store to save (bytes)\0";
+            ga10x_gsp::note(self.pci, msg, comptag_bytes, 0, 0, 0);
         }
-        let comptag_bytes = fw::rd64(&store, 0).unwrap_or(0);
         if comptag_bytes >= 1 << 30 {
             return Err(EINVAL);
         }
@@ -5456,16 +5587,31 @@ impl Ga10xGpu {
     /// Stops or restarts the scheduling of the channels that still run, those of the kernel side
     /// (`kfifoStateUnload_IMPL`, `kfifoStateLoad_IMPL`: `INTERNAL_FIFO_TOGGLE_ACTIVE_CHANNEL_SCHEDULING`).
     pub(crate) fn sleep_kernel_channels(&mut self, stop: bool) -> Result<(), i32> {
+        self.sleep_switch(0x2080_0ac3, stop, b"sleep: kernel channels (stop, status or errno)\0")
+    }
+
+    /// Raw-mode compression, off while the restore writes video memory back: a physical write in raw mode changes the
+    /// compression state of what it writes (`fbsrBegin_GA100`, `fbsrEnd_GA100`). Nothing to do without that mode.
+    pub(crate) fn sleep_raw_mode(&mut self, on: bool) -> Result<(), i32> {
+        if !self.raw_compr.usable {
+            return Ok(());
+        }
+        let cmd = nv_rs_core::gpu::raw_compr::CMD_PROGRAM_RAW_MODE;
+        self.sleep_switch(cmd, on, b"sleep: raw compression mode (on, status or errno)\0")
+    }
+
+    /// Whether a sleep keeps the memory of the live compressible surfaces: GSP-RM saves their backing store, or there
+    /// are none.
+    pub(crate) fn sleep_keeps_compression(&self) -> bool {
+        // SAFETY: the GSP lives as long as `self`; no other reference to it is held here.
+        self.raw_compr.surfaces == 0 || (!self.gsp.is_null() && unsafe { (*self.gsp).preserves_comptags() })
+    }
+
+    /// Sends `cmd`, whose only parameter is an `NvBool`, to the internal subdevice.
+    fn sleep_switch(&mut self, cmd: u32, value: bool, msg: &'static [u8]) -> Result<(), i32> {
         let (client, subdevice) = (self.mem.info.client, self.mem.info.subdevice);
-        let status = self.rm_control(client, subdevice, 0x2080_0ac3, &mut [u8::from(stop)]);
-        ga10x_gsp::note(
-            self.pci,
-            b"sleep: kernel channels (stop, status or errno)\0",
-            u64::from(stop),
-            status.map_or_else(|e| e as u64, u64::from),
-            0,
-            0,
-        );
+        let status = self.rm_control(client, subdevice, cmd, &mut [u8::from(value)]);
+        ga10x_gsp::note(self.pci, msg, u64::from(value), status.map_or_else(|e| e as u64, u64::from), 0, 0);
         if status? == 0 { Ok(()) } else { Err(EIO) }
     }
 
@@ -5486,6 +5632,14 @@ impl Ga10xGpu {
     pub(crate) fn sleep_powered_on(&mut self) {
         // SAFETY: the GSP lives as long as `self`; no other reference to it is held here.
         unsafe { (*self.gsp).sleep_adopt_dma_generation() };
+    }
+
+    /// Frees the RC watchdog's channel before a sleep or the teardown. After a sleep the next second's look makes a new
+    /// one. The caller holds `nv_rs_rmapi_node_lock` and no reference to the node.
+    pub(crate) fn stop_watchdog(&mut self) {
+        crate::ga10x_objects::watchdog::stop(self);
+        // SAFETY: the caller's contract
+        unsafe { crate::rmapi_node::set_watchdog_initialized(self.gpu_id, false) };
     }
 
     /// The pages in the kernel side's area that a copy engine changes when its channel leaves the engine: the instance
@@ -7075,6 +7229,7 @@ impl Ga10xGpu {
         self.hwmon_i2c_alloc_uncertain = false;
         crate::uvm_r620::unlink(self);
         crate::uvm_kchan::tear_down(self);
+        self.stop_watchdog();
         crate::ga10x_objects::gr_scrubber_stop(self);
         crate::ga10x_events::stop(self, true);
         let down = crate::ga10x_scrub::teardown(self);
@@ -7433,8 +7588,8 @@ pub extern "C" fn nv_rs_ga10x_sleep_outgrown(gpu_id: u32) -> bool {
 }
 
 /// Transitions `gpu_id`'s slot `ACTIVE -> SLEEPING` with `SeqCst` and drains all in-flight
-/// lockless `with_active_events_irq` readers before sleep save touches interrupts or powers
-/// down the GPU. Caller holds the RM API node lock.
+/// lockless `with_active_events_irq` readers, and every HMM invalidation that got the GPU before,
+/// before sleep save touches interrupts or powers down the GPU. Caller holds the RM API node lock.
 fn begin_sleep_save(gpu_id: u32) -> Option<(&'static Slot, &'static mut Ga10xGpu)> {
     for s in SLOTS.iter() {
         if s.gpu_id.load(Ordering::Acquire) != gpu_id {
@@ -7445,6 +7600,8 @@ fn begin_sleep_save(gpu_id: u32) -> Option<(&'static Slot, &'static mut Ga10xGpu
             .is_ok()
         {
             s.drain_irq_readers();
+            // SAFETY: waits for a mutex that ranks below the caller's lock.
+            unsafe { nv_rs_uvm_gpu_unpublished(gpu_id) };
             let p = s.gpu.load(Ordering::Relaxed);
             if p.is_null() {
                 s.state.store(ACTIVE, Ordering::SeqCst);
@@ -7577,15 +7734,22 @@ pub extern "C" fn nv_rs_ga10x_not_back(gpu_id: u32) -> bool {
     nv_rs_ga10x_asleep(gpu_id) || with_active_events_irq(gpu_id, |ev| ev.is_sleep_quiesced()) == Some(true)
 }
 
-/// Whether GSP-RM can save its state on `gpu_id`, and nothing uses the GPU without the RM API node's lock, as the
-/// replayable fault service does (`uvm_r620_faults`, off by default).
+/// Whether `gpu_id` has live raw-mode compressible surfaces (`ga10x_raw_compr`, stock divergence SD-109): a system
+/// sleep that would tear the GPU down instead of saving it is refused while it does.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_ga10x_raw_compr_live(gpu_id: u32) -> bool {
+    let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
+    get(gpu_id).is_some_and(|g| g.raw_compr.surfaces != 0)
+}
+
+/// Whether GSP-RM can save its state on `gpu_id`.
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
 pub extern "C" fn nv_rs_ga10x_sleep_supported(gpu_id: u32) -> bool {
     let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
     // SAFETY: `gsp` is live while the slot is published, which the lock keeps so.
     get(gpu_id).is_some_and(|g| !g.gsp.is_null() && unsafe { (*g.gsp).sleep_supported() })
-        && !crate::uvm_r620::published(gpu_id)
 }
 
 /// Whether the GSP-RM that the driver booted on `gpu_id` still runs. A GPU that lost its power or was reset meanwhile
@@ -8250,6 +8414,27 @@ pub extern "C" fn nv_rs_sample_channels() -> bool {
     any
 }
 
+/// The RC watchdog's look at every GPU, once a second while a client has it enabled on one; whether that is still so.
+/// It does nothing at less than full power or without a running GSP-RM (`krcWatchdogTimerProc`). The caller holds the
+/// RM API node's lock.
+#[unsafe(no_mangle)]
+#[cfg(not(nv_rs_edu_guest))]
+pub extern "C" fn nv_rs_rc_watchdog_tick() -> bool {
+    each_active(|g| {
+        // SAFETY: the adapter handle of a published GPU is live.
+        let asleep = unsafe { nv_rs_pci_is_suspended(g.pci) };
+        // SAFETY: the caller's lock; no reference to the node is held here.
+        let checks = unsafe { crate::rmapi_node::watchdog_checks(g.gpu_id) };
+        if checks && !asleep && g.transport_running() {
+            let up = crate::ga10x_objects::watchdog::tick(g);
+            // SAFETY: as above
+            unsafe { crate::rmapi_node::set_watchdog_initialized(g.gpu_id, up) };
+        }
+    });
+    // SAFETY: as above
+    unsafe { crate::rmapi_node::any_watchdog_enabled() }
+}
+
 /// `f` with the id of every GPU that does not sleep. The caller holds the RM API node's lock.
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) fn for_each_awake(f: impl Fn(u32)) {
@@ -8751,6 +8936,9 @@ fn publish_heap_locked(
                 bar1_mappable_end,
             )
         };
+        g.probe_raw_compr();
+        // SAFETY: `publish_heap_locked` runs with the RM API node's lock held, which `ga10x_raw_compr` needs.
+        unsafe { crate::rmapi_node::ga10x_raw_compr(gpu_id, g.raw_compr.usable) };
         start_client_heap_scrub(gpu_id, g, base, last);
         Some(bar1_state)
     } else {

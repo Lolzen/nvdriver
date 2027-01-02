@@ -298,16 +298,16 @@ fn retire(g: &mut Ga10xGpu) -> bool {
     clean
 }
 
-/// Writes `put` to the channel's `GP_PUT` (USERD) after its GPFIFO entry, as stock `channelFillGpFifo` does
-/// (580.178.04 `channel_utils.c:523-531`, 620.85.02 `:519-527`): one `MEM_WR32` through the CPU's persistent BAR1
-/// mapping of the video-memory USERD (`_memUtilsMapUserd_GM107`) and `osFlushCpuWriteCombineBuffer`, with no read
-/// back and no FB flush. Each read over Thunderbolt costs about 3 us, and this runs on every video-memory free. Done so
-/// on Turing, Ampere and Ada only: before a BAR0 doorbell 580.178.04 also flushes video memory on Hopper and later
-/// (`kbusFlushPcieForBar0Doorbell_GH100`, `channel_utils.c:537`; a stub on the earlier chips). Those chips, and a
-/// USERD page outside the BAR1 window, go through the BAR0 window with a read back and an FB flush:
-/// stock divergence SD-160.
-fn publish_gp_put(g: &mut Ga10xGpu, put: u32) -> Result<(), i32> {
-    let at = g.scrub.userd_pa + USERD_GPPUT_OFF;
+/// Writes `put` to the `GP_PUT` of the channel with its USERD at `userd_pa`, after its GPFIFO entry, as stock
+/// `channelFillGpFifo` does (580.178.04 `channel_utils.c:523-531`, 620.85.02 `:519-527`): one `MEM_WR32` through
+/// the CPU's persistent BAR1 mapping of the video-memory USERD (`_memUtilsMapUserd_GM107`) and
+/// `osFlushCpuWriteCombineBuffer`, with no read back and no FB flush. Each read over Thunderbolt costs about 3 us,
+/// and this runs on every video-memory free. Done so on Turing, Ampere and Ada only: before a BAR0 doorbell
+/// 580.178.04 also flushes video memory on Hopper and later (`kbusFlushPcieForBar0Doorbell_GH100`,
+/// `channel_utils.c:537`; a stub on the earlier chips). Those chips, and a USERD page outside the BAR1 window, go
+/// through the BAR0 window with a read back and an FB flush: stock divergence SD-160.
+pub(crate) fn publish_gp_put(g: &mut Ga10xGpu, userd_pa: u64, put: u32) -> Result<(), i32> {
+    let at = userd_pa + USERD_GPPUT_OFF;
     if g.mem.flush_mode == fw::SysmembarFlush::LegacyUflush && g.mem.wc_wr32(at, put) {
         return Ok(());
     }
@@ -364,7 +364,7 @@ fn submit_push(g: &mut Ga10xGpu, dwords: usize, seq: u32) -> Result<(), i32> {
     fence(Ordering::SeqCst);
 
     let next_put = (g.scrub.gp_put + 1) & (GPFIFO_ENTRIES - 1);
-    publish_gp_put(g, next_put)?;
+    publish_gp_put(g, g.scrub.userd_pa, next_put)?;
     // `kfifoUpdateUsermodeDoorbell` flushes the write-combine buffer again before the doorbell write (620.85.02
     // `kernel_fifo.c:4187`).
     fence(Ordering::SeqCst);
@@ -674,7 +674,7 @@ pub(crate) fn zero_vram(g: &mut Ga10xGpu, phys: u64, bytes: u64) -> Result<(), i
             // while VAS retirement was pending. Wake settlement once more.
             g.scrub.needs_release = true;
         }
-        return g.mem.zero(phys, bytes);
+        return cpu_zero(g, phys, bytes);
     }
 
     let mut cur = phys;
@@ -682,15 +682,15 @@ pub(crate) fn zero_vram(g: &mut Ga10xGpu, phys: u64, bytes: u64) -> Result<(), i
     while rem > 0 {
         let seq = g.scrub.last_submit.wrapping_add(1).max(1);
         let Some((dwords, covered)) = encode_scrub_push(g, cur, rem, seq) else {
-            return g.mem.zero(cur, rem);
+            return cpu_zero(g, cur, rem);
         };
         if dwords == 0 || covered == 0 {
-            return g.mem.zero(cur, rem);
+            return cpu_zero(g, cur, rem);
         }
         if let Err(e) = drain_for(g, 1, GPFIFO_ROOM) {
             let _ = retire(g);
             return if !g.scrub.client_live {
-                g.mem.zero(cur, rem)
+                cpu_zero(g, cur, rem)
             } else {
                 Err(e)
             };
@@ -706,7 +706,7 @@ pub(crate) fn zero_vram(g: &mut Ga10xGpu, phys: u64, bytes: u64) -> Result<(), i
             );
             let _ = retire(g);
             return if !g.scrub.client_live {
-                g.mem.zero(cur, rem)
+                cpu_zero(g, cur, rem)
             } else {
                 Err(ETIMEDOUT)
             };
@@ -1117,6 +1117,15 @@ pub(crate) fn submit_noted(
     true
 }
 
+/// Zeroes `[phys, phys + bytes)` with CPU writes (`Ga10xMem::zero`, BAR1 or PRAMIN). Raw-mode compression then stops
+/// keeping the compressible kind on this GPU (`ga10x_raw_compr`, stock divergence SD-109): stock only ever scrubs with
+/// the copy engine's physical memset, and nothing shows that a CPU write through the PITCH BAR1 window leaves a frame
+/// that reads zero through a compressible kind.
+fn cpu_zero(g: &mut Ga10xGpu, phys: u64, bytes: u64) -> Result<(), i32> {
+    g.raw_compr.cpu_zeroed = true;
+    g.mem.zero(phys, bytes)
+}
+
 /// CPU-zero `[phys, phys + bytes)`. Does not start or use the copy engine: a timed-out
 /// CE is the reason this path exists, and waiting on it again is how one timeout used
 /// to stick for the rest of the boot.
@@ -1125,7 +1134,7 @@ pub(crate) fn sync_zero_vram(g: &mut Ga10xGpu, phys: u64, bytes: u64) -> Result<
     if bytes == 0 {
         return Ok(());
     }
-    g.mem.zero(phys, bytes)
+    cpu_zero(g, phys, bytes)
 }
 
 /// After a clean stop, build a new scrub channel. False when the old client is still
@@ -2200,5 +2209,5 @@ pub(crate) mod tests {
 
     /// `NV_PRAMIN`, the BAR0 window into video memory.
     const PRAMIN_TEST: u64 = 0x70_0000;
-    const RING_TEST_AREA: u64 = 0x0100_0000;
+    pub(crate) const RING_TEST_AREA: u64 = 0x0100_0000;
 }

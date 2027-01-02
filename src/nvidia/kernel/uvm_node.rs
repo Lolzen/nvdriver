@@ -194,6 +194,9 @@ const EOPNOTSUPP: i32 = -95;
 /// ioctl's locks (`nv_rs_uvm_hmm_migrate_api`, `NV_RS_UVM_PAGEABLE_MIGRATE_CPU` / `_GPU`), to the CPU or to a GPU.
 const PAGEABLE_MIGRATE_CPU: i32 = 2;
 const PAGEABLE_MIGRATE_GPU: i32 = 3;
+/// [`nv_rs_uvm_file_ioctl`]'s return for a policy ioctl over pageable memory that the C side finishes after the
+/// ioctl's locks (`nv_rs_uvm_hmm_policy_api`, `NV_RS_UVM_PAGEABLE_POLICY`), HMM H4f-3.
+const PAGEABLE_POLICY: i32 = 4;
 
 #[derive(Clone, Copy)]
 struct PtPage {
@@ -3651,6 +3654,13 @@ impl SysmemPageTree {
         self.rollback_pending() || self.refuses_maps()
     }
 
+    /// Whether HMM may map pages into this tree now, while its GPU services pageable faults: it still has its tables,
+    /// is registered and not quarantined. The service is the caller's to read, once ([`PageableService`]).
+    #[cfg(not(nv_rs_edu_guest))]
+    fn takes_hmm_maps(&self) -> bool {
+        !self.vid_lost && self.hold.takes_new_mappings() && !self.is_quarantined()
+    }
+
     #[inline(never)]
     fn retry_pending_big_restore(&mut self) -> Result<(), NvStatus> {
         let Some(mut pending) = self.pending_big_restore else {
@@ -5829,6 +5839,7 @@ unsafe fn retain_parent_slot(
     let slots = unsafe { &mut *ptr::addr_of_mut!(PARENT_GPU_SLOTS) };
     unsafe { procfs_publish_pending(slots, 0, gpu_id_of) };
     let slot = slots.retain(uuid)?;
+    crate::uvm_tools::slot_retained(slot, gpu_id, uuid);
     match slots.retains(slot) {
         1 => {
             unsafe { procfs_publish(slots, slot, gpu_id, uuid) };
@@ -5853,6 +5864,9 @@ unsafe fn release_parent_slot(uuid: &[u8; 16]) {
     };
     let published = slots.is_published(slot);
     slots.release(uuid);
+    if slots.retains(slot) == 0 {
+        crate::uvm_tools::slot_released(slot);
+    }
     if !published {
         return;
     }
@@ -5908,6 +5922,8 @@ struct KernelUvmBackend {
     /// [`Backend::defer_pageable_migrate`]: the GPU VA space token of the GPU the migration goes to, `None` for the
     /// CPU.
     pageable_migrate: Option<Option<u64>>,
+    /// [`Backend::defer_pageable_policy`]: the policy ioctl the C side finishes (HMM H4f-3).
+    pageable_policy: Option<nv_rs_core::uvm::hmm_policy::PolicyRequest>,
 }
 
 impl KernelUvmBackend {
@@ -6073,6 +6089,43 @@ impl KernelUvmBackend {
                 .step_by(16)
                 .all(|k| mmu_v2::is_64k_contiguous_sysmem(&dma_buf[..pages], k))
     }
+}
+
+/// The PTE kind word of an external mapping of `backing` at `base` in `tree`, as `map_external` writes it, or the
+/// status that refuses the mapping. [`Backend::external_layout_supported`] runs the same checks before a replacement
+/// removes the mapping already there.
+///
+/// It is the kind of [`SysmemPageTree::external_leaf_kind`], turned into the PLC-disabled compressible kind for
+/// `EnabledNoPlc` (`nvGpuOpsGetPteKind`, on a peer's mapping too; CUDA asks for it on compressible memory). For memory
+/// its owner keeps compressed in raw mode (`ga10x_raw_compr`, stock divergence SD-109):
+/// - a mapping of the owner carries comptagline 1 (`nvGpuOpsGetExternalAllocPtes`), and `base` must be on a compression
+///   page;
+/// - a peer is refused: the owner's PITCH BAR1 window or a peer aperture would not see it compressed.
+fn external_kind(
+    tree: &SysmemPageTree,
+    backing: &rmapi_node::ExternalMemory,
+    base: u64,
+    attributes: &MappingAttributes,
+) -> Result<u64, NvStatus> {
+    let kind = tree.external_leaf_kind(backing, attributes.format_type)?;
+    let kind = mmu_v2::external_compression_kind(kind, attributes.compression_type)?;
+    #[cfg(not(nv_rs_edu_guest))]
+    if backing.is_video {
+        if is_peer_vram(tree.gpu_id, backing.gpu) {
+            if crate::gsp_route::raw_compr_kind(backing.gpu, backing.pte_kind_on(backing.gpu)) {
+                return Err(status::NOT_SUPPORTED);
+            }
+        } else if crate::gsp_route::raw_compr_kind(backing.gpu, kind as u8) {
+            // a compression page is the unit of its compression state, as for the RM API's maps (`raw_compr_ptes`)
+            if !crate::gsp_route::raw_compr_map_ok(backing.gpu, kind as u8, base) {
+                return Err(status::INVALID_ARGUMENT);
+            }
+            return Ok(kind | nv_rs_core::gpu::raw_compr::RAW_COMPTAGLINE);
+        }
+    }
+    #[cfg(nv_rs_edu_guest)]
+    let _ = base;
+    Ok(kind)
 }
 
 impl Backend for KernelUvmBackend {
@@ -6294,6 +6347,7 @@ impl Backend for KernelUvmBackend {
     fn external_layout_supported(
         &self,
         gpu_va_space: u64,
+        base: u64,
         memory: &RmUserObject,
         length: u64,
         offset: u64,
@@ -6306,17 +6360,14 @@ impl Backend for KernelUvmBackend {
             backing.device_read_only,
             backing.gpu_cacheable,
         )?;
-        if backing.is_video
-            && let Some(tree) = find_tree(gpu_va_space)
-            && tree.v3
-        {
-            return match tree.external_leaf_kind(&backing, attributes.format_type) {
-                Ok(_) => Ok(true),
-                Err(status::NOT_SUPPORTED) => Ok(false),
-                Err(st) => Err(st),
-            };
+        let Some(tree) = find_tree(gpu_va_space) else {
+            return Ok(true);
+        };
+        match external_kind(tree, &backing, base, attributes) {
+            Ok(_) => Ok(true),
+            Err(status::NOT_SUPPORTED) => Ok(false),
+            Err(st) => Err(st),
         }
-        Ok(true)
     }
 
     fn map_external(
@@ -6354,7 +6405,7 @@ impl Backend for KernelUvmBackend {
             Ok(attrs) => attrs,
             Err(st) => return Ok(st),
         };
-        let kind = match tree.external_leaf_kind(&backing, attributes.format_type) {
+        let kind = match external_kind(tree, &backing, base, attributes) {
             Ok(kind) => kind,
             Err(st) => return Ok(st),
         };
@@ -7379,6 +7430,9 @@ impl Backend for KernelUvmBackend {
         Ok(close_eager_range(owner, start, end))
     }
 
+    fn defer_pageable_policy(&mut self, request: nv_rs_core::uvm::hmm_policy::PolicyRequest) {
+        self.pageable_policy = Some(request);
+    }
     fn defer_pageable_migrate(&mut self, gpu_va_space: Option<u64>) {
         self.pageable_migrate = Some(gpu_va_space);
     }
@@ -8744,7 +8798,7 @@ fn with_hmm_deferred<R>(f: impl FnOnce(&mut nv_rs_core::uvm::hmm_faults::Deferre
 /// it failed and while the HMM pass holds that failure confirmed under the locks it depends on
 /// ([`nv_rs_uvm_hmm_recheck`], [`nv_rs_uvm_hmm_cancel_denied`]), [`Serviced::NotManaged`], until the pass in which a
 /// precise cancel of its faults completed ended
-/// ([`r620_hmm_cancelled`], [`r620_hmm_pass_ended`]), or a channel of its VA space was released; any other
+/// ([`r620_hmm_cancelled`], [`r620_hmm_pass_ended`]), or the last channel of its VA space was released; any other
 /// fault is deferred. Whether its address is pageable at all is decided
 /// by the fault worker's HMM pass under `nv_rs_uvm_lock` ([`nv_rs_uvm_hmm_next`]): a fault outside every VA range of a
 /// VA space with its mm and pageable access goes to HMM; any other fails there, managed ranges being mapped eagerly,
@@ -8788,12 +8842,21 @@ pub(crate) fn r620_hmm_cancelled(gpu_id: u32, va_space: u64, address: u64) {
     with_hmm_deferred(|deferred| deferred.cancelled(key));
 }
 
-/// The R620 service pass of `gpu_id` was complete (`uvm_r620::poll`, under the fault service mutex;
-/// [`nv_rs_core::uvm::r620_service::Pass::complete`]): the failed pages whose precise cancel completed since the last
-/// such pass are decided again on their next fault.
+/// The R620 service pass `pass` of `gpu_id` ended (`uvm_r620::poll`, under the fault service mutex). A complete one
+/// ([`nv_rs_core::uvm::r620_service::Pass::complete`]): the failed pages whose precise cancel completed since the last
+/// such pass are decided again on their next fault. Otherwise they stay for the next pass, but after passes that ended
+/// with an error not for ever against the other GPUs' new pages ([`nv_rs_core::uvm::hmm_faults::FAILED_AGE_NS`]).
 #[cfg(not(nv_rs_edu_guest))]
-pub(crate) fn r620_hmm_pass_ended(gpu_id: u32) {
-    with_hmm_deferred(|deferred| deferred.pass_ended(gpu_id));
+pub(crate) fn r620_hmm_pass_ended(gpu_id: u32, pass: &nv_rs_core::uvm::r620_service::Pass) {
+    let now = crate::ga10x_gsp::now_ns();
+    with_hmm_deferred(|deferred| deferred.after_pass(gpu_id, now, pass));
+}
+
+/// Whether a deferred page was mapped for its fault since the last call
+/// ([`nv_rs_core::uvm::hmm_faults::DeferredPages::take_progress`]), for the fault poll worker's pace.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) fn r620_hmm_take_progress() -> bool {
+    with_hmm_deferred(|deferred| deferred.take_progress())
 }
 
 /// The R620 pass skips `gpu_id` for good (its UVM kernel channel cannot push, `uvm_r620::poll` under the fault service
@@ -8804,12 +8867,13 @@ pub(crate) fn r620_hmm_gpu_skipped(gpu_id: u32) {
     with_hmm_deferred(|deferred| deferred.forget_gpu(gpu_id));
 }
 
-/// A channel of the GPU VA space `va_space` on `gpu_id` was released (`uvm_r620::channel_released`): HMM's failed
-/// answers there go, so none outlives the faults it was for or cancels another channel's fault on a page that became
-/// pageable since, and so do its pages still queued or being resolved, whose late failure could otherwise do the same.
+/// A channel of the GPU VA space `va_space` on `gpu_id` was released (`uvm_r620::channel_released`), and with `last`
+/// the instance table has none left of it: HMM's deferred pages there go with the last channel but the mapped ones,
+/// and stay for the others otherwise ([`nv_rs_core::uvm::hmm_faults::DeferredPages::channel_released`]). The caller
+/// holds the RM API node lock, so no failure is confirmed meanwhile ([`nv_rs_uvm_hmm_recheck`]).
 #[cfg(not(nv_rs_edu_guest))]
-pub(crate) fn r620_hmm_channel_released(gpu_id: u32, va_space: u64) {
-    with_hmm_deferred(|deferred| deferred.channel_released(gpu_id, va_space));
+pub(crate) fn r620_hmm_channel_released(gpu_id: u32, va_space: u64, last: bool) {
+    with_hmm_deferred(|deferred| deferred.channel_released(gpu_id, va_space, last));
 }
 
 /// HMM H3c: the PTEs of `[address, address + size)` in the tree `(gpu_id, va_space)` were retired (an invalidation
@@ -9075,6 +9139,59 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_copy(
     }
 }
 
+/// `count` pages copied for HMM migration on `gpu_id`, page `i` between system memory at DMA address `sys[i]` and video
+/// memory at offset `vid[i]`, into video memory with `to_video`: runs contiguous at both ends as one copy
+/// ([`nv_rs_core::gpu::uvm_push::Push::copy_pages`]), in as few pushes as hold them, each waited for before the next.
+/// 0 or a negative errno, after which no page is known to be copied; after `-ETIMEDOUT` the GPU may still access any of
+/// them.
+///
+/// # Safety
+/// Caller holds the RM API node lock; `sys` and `vid` hold `count` entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_copy_pages(
+    gpu_id: u32,
+    count: u32,
+    sys: *const u64,
+    vid: *const u64,
+    to_video: bool,
+) -> i32 {
+    #[cfg(not(nv_rs_edu_guest))]
+    {
+        use nv_rs_core::gpu::uvm_push::{Address, Aperture};
+        let count = count as usize;
+        let page = |i: usize| {
+            // SAFETY: `copy_pages` asks for pages below `count`, which both arrays hold (`# Safety`).
+            let (s, v) = unsafe { (ptr::read(sys.add(i)), ptr::read(vid.add(i))) };
+            let (s, v) = (
+                Address::Physical(Aperture::Sys, s),
+                Address::Physical(Aperture::Vid, v),
+            );
+            if to_video { (v, s) } else { (s, v) }
+        };
+        let mut next = 0usize;
+        while next < count {
+            let mut pushed = next;
+            // SAFETY: the caller holds the RM API node lock.
+            let err = unsafe {
+                hmm_push(gpu_id, |p| {
+                    pushed = p.copy_pages(next, count, nv_rs_core::uvm::managed::PAGE_SIZE, page)?;
+                    Ok(())
+                })
+            };
+            if err != 0 {
+                return err;
+            }
+            next = pushed;
+        }
+        0
+    }
+    #[cfg(nv_rs_edu_guest)]
+    {
+        let _ = (gpu_id, count, sys, vid, to_video);
+        -19 // -ENODEV
+    }
+}
+
 /// `size` bytes (a page, a multiple of 8) of video memory at `offset` on `gpu_id` zeroed and waited for: the device
 /// page of an HMM page that had no source (an untouched anonymous page, which stock also starts zeroed). 0 or a
 /// negative errno.
@@ -9323,6 +9440,16 @@ unsafe fn hmm_tree(gpu_id: u32, va_space: u64) -> Option<(&'static mut SysmemPag
     (tree.owner != KEPT_OWNER && valid(file)).then_some((tree, file))
 }
 
+/// The UVM file whose VA space has the tree `va_space` on `gpu_id` ([`hmm_tree`]); null when it is gone.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn tree_file(gpu_id: u32, va_space: u64) -> *const c_void {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    unsafe { hmm_tree(gpu_id, va_space) }.map_or(ptr::null(), |(_, file)| file.cast_const().cast())
+}
+
 /// HMM H3b-3: the next deferred page for the fault worker's pass (now being resolved), with the file of its VA
 /// space (`state`, the C handle's `state`), the GPU, the VA space's key, its address, whether a write faulted and
 /// whether the VA space lets its pageable memory move (`migrations`).
@@ -9549,7 +9676,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
                 .is_some_and(|tree| write_hmm_pte(tree, key.page, dma, video, writable, slot, &mut written));
         // the deferred mutex is not held across the mapping and its TLB invalidate above (a leaf). The entry can go
         // meanwhile: with its tree, under `nv_rs_uvm_lock`, held here, but also from the R620 side without that lock,
-        // when a channel of its VA space is released (`DeferredPages::channel_released`) or its GPU's pass stops
+        // when the last channel of its VA space is released (`DeferredPages::channel_released`) or its GPU's pass stops
         // (`DeferredPages::forget_gpu`); the answer below is then not recorded (`DeferredPages::resolved` finds no
         // entry), and the GPU's next fault there is resolved again. A retirement clears a PTE under `nv_rs_hmm_lock`
         // ([`nv_rs_uvm_hmm_unmapped`]), also held here
@@ -9576,7 +9703,9 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_resolved(
 
 /// HMM H4f-2: the PTE of a page that a pageable `UVM_MIGRATE` of `file` moved to video memory offset `vid` of `gpu_id`,
 /// in the tree [`nv_rs_uvm_hmm_migrate_target`] gave: [`nv_rs_uvm_hmm_resolved`]'s mapping of a migrated page, with
-/// no deferred fault to answer. A fault of the GPU's on the page meanwhile is the fault worker's, and is left as it is.
+/// no deferred fault to answer. Without `video` (HMM H4f-3c-2), `vid` is instead the dma address of a system page an
+/// accessed-by GPU is mapped to, in the tree [`nv_rs_uvm_hmm_policy_target`] gave. A fault of the GPU's on the page
+/// meanwhile is the fault worker's, and is left as it is.
 /// Returns [`HMM_MAPPED`], [`HMM_WRITTEN`] or [`HMM_NOT_MAPPED`], with `slot` as there, and [`HMM_NO_PTE`] when the
 /// tree is live but the PTE could not be written: stock's `block_migrate_add_mappings` then fails the migration
 /// ([OGKM 615] `uvm_migrate.c:152-197`).
@@ -9593,6 +9722,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_map(
     generation: u64,
     address: u64,
     vid: u64,
+    video: bool,
     writable: bool,
     slot: *mut HmmPteSlot,
 ) -> u32 {
@@ -9608,7 +9738,7 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_map(
     let mapped = tree.is_some_and(|tree| {
         // SAFETY: the caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock` after the page's
         // preparation, and `slot` is null or writable.
-        unsafe { write_hmm_pte(tree, page, vid, true, writable, slot, &mut written) }
+        unsafe { write_hmm_pte(tree, page, vid, video, writable, slot, &mut written) }
     });
     if mapped {
         HMM_MAPPED
@@ -9663,9 +9793,147 @@ pub unsafe extern "C" fn nv_rs_uvm_hmm_migrated_check(
     }
 }
 
-/// Maps `page` of `tree` at `dma` (with `video`, the video memory offset of a device page, mapped cached as every video
-/// memory page), read-only unless `writable`, and invalidates the tree's TLB: whether that was confirmed. `written` is
-/// set once the PTE is in the table, and `slot`, if not null, then holds where it is.
+/// The tree of `file`'s GPU VA space `va_space` on `gpu_id` with its owner, for a region of pages the GPU's faults move
+/// ([`nv_rs_uvm_hmm_region_prepare`]): as [`hmm_page_tree`], while the GPU services pageable faults. That it is the
+/// tree the faults named, and no later one with the same root address, the caller knows from the block
+/// (`nv_rs_uvm_hmm_block_live`, under the same hold of `nv_rs_uvm_lock`).
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn hmm_region_tree(
+    file: *const UvmFile,
+    gpu_id: u32,
+    va_space: u64,
+) -> Option<(&'static mut SysmemPageTree, &'static UvmFile)> {
+    if !crate::uvm_r620::gpu_hmm(gpu_id) {
+        return None;
+    }
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let (tree, owner) = unsafe { hmm_tree(gpu_id, va_space) }?;
+    // SAFETY: `hmm_tree` gives only a live owner.
+    (ptr::eq(owner, file)).then(|| (tree, unsafe { &*owner }))
+}
+
+/// HMM: before the pages `pages` (a bit per page) of the pageable 2 MiB `window` that faults of `gpu_id` move to its
+/// video memory are copied: one that no longer is a pageable address of `file`'s VA space, whose tree is gone say,
+/// leaves `pages`, and the 4 KiB tables of the others exist ([`nv_rs_uvm_hmm_prepare`]).
+///
+/// # Safety
+/// The caller holds the RM API node lock and `nv_rs_uvm_lock`, not `nv_rs_hmm_lock`; `pages` is a valid mask.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_region_prepare(
+    file: *const UvmFile,
+    gpu_id: u32,
+    va_space: u64,
+    window: u64,
+    pages: *mut nv_rs_core::uvm::managed::PageMask,
+) {
+    use nv_rs_core::uvm::managed::{PAGE_SIZE, PAGES_PER_BLOCK};
+
+    // SAFETY: `pages` is a valid mask of the caller's.
+    let pages = unsafe { &mut *pages };
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let Some((tree, owner)) = (unsafe { hmm_region_tree(file, gpu_id, va_space) }) else {
+        pages.clear_all_in_place();
+        return;
+    };
+    let env = environment(owner);
+    for i in 0..PAGES_PER_BLOCK {
+        let page = window + i as u64 * PAGE_SIZE;
+        if !pages.test(i) {
+            continue;
+        }
+        if owner.pageable_fault(&env, page) {
+            // SAFETY: the caller holds the RM API node lock and `nv_rs_uvm_lock`, not `nv_rs_hmm_lock`.
+            unsafe { prepare_hmm_pte(tree, page) };
+        } else {
+            pages.clear(i);
+        }
+    }
+}
+
+/// HMM: the PTEs of the pages `pages` of `window` that moved to the video memory offsets `vid`, after
+/// [`nv_rs_uvm_hmm_region_prepare`] under the same locks, with one TLB invalidate for them all, as
+/// `uvm_va_block_map` pushes a region's PTEs. A page whose PTE was written gets its slot in `slots` (64 bytes each)
+/// and its bit in `mapped`, which the caller gives empty; of those, the deferred faults of the pages in `faulted` (a
+/// write's in `written`) are answered as [`nv_rs_uvm_hmm_resolved`]: mapped, or queued again when the invalidate was
+/// not confirmed, which is also the answer (false). The masks and arrays go by the page's place in the window.
+///
+/// # Safety
+/// The caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock`; the masks are valid, `mapped` writable
+/// and none of the others, `vid` and `slots` have an entry per page of the window.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_region_mapped(
+    file: *const UvmFile,
+    gpu_id: u32,
+    va_space: u64,
+    window: u64,
+    pages: *const nv_rs_core::uvm::managed::PageMask,
+    faulted: *const nv_rs_core::uvm::managed::PageMask,
+    written: *const nv_rs_core::uvm::managed::PageMask,
+    vid: *const u64,
+    writable: bool,
+    slots: *mut [u64; 8],
+    mapped: *mut nv_rs_core::uvm::managed::PageMask,
+) -> bool {
+    use nv_rs_core::uvm::managed::{PAGE_SIZE, PAGES_PER_BLOCK};
+
+    // SAFETY: the masks are valid and `mapped` is none of the others (`# Safety`).
+    let (pages, faulted, written, mapped) = unsafe { (&*pages, &*faulted, &*written, &mut *mapped) };
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let Some((tree, _)) = (unsafe { hmm_region_tree(file, gpu_id, va_space) }) else {
+        return true;
+    };
+    for i in 0..PAGES_PER_BLOCK {
+        if !pages.test(i) {
+            continue;
+        }
+        // SAFETY: the locks as `# Safety`, after the page's preparation; `vid` and `slots` have entry `i`, and a slot
+        // of 64 bytes holds an `HmmPteSlot`.
+        if unsafe {
+            put_hmm_pte(
+                tree,
+                window + i as u64 * PAGE_SIZE,
+                ptr::read(vid.add(i)),
+                true,
+                writable,
+                slots.add(i).cast(),
+            )
+        } {
+            mapped.set(i);
+        }
+    }
+    if mapped.is_empty() {
+        return true;
+    }
+    // SAFETY: the caller holds the RM API node lock.
+    let confirmed = unsafe { with_rmapi_lock(|| tree.flush_tlb_checked().is_ok()) };
+    // the deferred mutex is a leaf, not held across the invalidate, as in `nv_rs_uvm_hmm_resolved`
+    with_hmm_deferred(|deferred| {
+        for i in 0..PAGES_PER_BLOCK {
+            if !mapped.test(i) || !faulted.test(i) {
+                continue;
+            }
+            let key = nv_rs_core::uvm::hmm_faults::PageKey {
+                gpu: gpu_id,
+                va_space,
+                page: window + i as u64 * PAGE_SIZE,
+            };
+            if confirmed {
+                deferred.resolved(key, written.test(i), true);
+            } else {
+                deferred.requeue(key);
+            }
+        }
+    });
+    confirmed
+}
+
+/// Maps `page` of `tree` at `dma` ([`put_hmm_pte`]) and invalidates the tree's TLB: whether that was confirmed.
+/// `written` is set once the PTE is in the table.
 ///
 /// # Safety
 /// The caller holds the RM API node lock, `nv_rs_uvm_lock` and `nv_rs_hmm_lock`, after the page's
@@ -9680,6 +9948,28 @@ unsafe fn write_hmm_pte(
     slot: *mut HmmPteSlot,
     written: &mut bool,
 ) -> bool {
+    // SAFETY: the caller's contract.
+    *written = unsafe { put_hmm_pte(tree, page, dma, video, writable, slot) };
+    // SAFETY: the caller holds the RM API node lock.
+    *written && unsafe { with_rmapi_lock(|| tree.flush_tlb_checked().is_ok()) }
+}
+
+/// The PTE of `page` in `tree` at `dma` (with `video`, the video memory offset of a device page, mapped cached as
+/// every video memory page), read-only unless `writable`, without a TLB invalidate: whether it is in the table. `slot`,
+/// if not null, then holds where it is, whatever becomes of the invalidate, so the invalidation callback still clears
+/// it.
+///
+/// # Safety
+/// As [`write_hmm_pte`].
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn put_hmm_pte(
+    tree: &mut SysmemPageTree,
+    page: u64,
+    dma: u64,
+    video: bool,
+    writable: bool,
+    slot: *mut HmmPteSlot,
+) -> bool {
     let prot = if writable {
         Protection::ReadWriteAtomic
     } else {
@@ -9691,21 +9981,14 @@ unsafe fn write_hmm_pte(
         return false;
     };
     // SAFETY: the caller holds the RM API node lock.
-    unsafe {
-        with_rmapi_lock(|| {
-            if !tree.map_page_4k_at(page, dma, video, prot, video, SplitTlb::Unavailable) {
-                return false;
-            }
-            // the PTE is in the table from here on: its slot goes back even if the flush fails, so the invalidation
-            // callback still clears it
-            *written = true;
-            if !slot.is_null() {
-                // SAFETY: `slot` is writable (the caller's contract).
-                ptr::write(slot, pte);
-            }
-            tree.flush_tlb_checked().is_ok()
-        })
+    if !unsafe { with_rmapi_lock(|| tree.map_page_4k_at(page, dma, video, prot, video, SplitTlb::Unavailable)) } {
+        return false;
     }
+    if !slot.is_null() {
+        // SAFETY: `slot` is writable (the caller's contract).
+        unsafe { ptr::write(slot, pte) };
+    }
+    true
 }
 
 /// Every deferred page an earlier pass of the fault worker took without answering goes back to the queue
@@ -9742,21 +10025,41 @@ fn r620_poll() -> u32 {
 /// The fault poll worker's R620 pass without the RM API node lock (`uvm_node.c`): every GA10x/AD10x replayable buffer
 /// registered with GSP-RM whose pushes need no BAR0 window ([`crate::uvm_r620::poll_without_rm_lock`]), under the
 /// fault service mutex only; a GPU in mode 3 answers its pageable faults under HMM's deferred-pages mutex
-/// ([`r620_hmm_fault`]). Returns the entries fetched.
+/// ([`r620_hmm_fault`]). `uvm_held`: the worker took `nv_rs_uvm_lock` because someone reads UVM events; a pass without
+/// it does nothing while someone does. Returns the entries fetched.
+///
+/// # Safety
+/// The caller holds none of the RM API node lock, the fault service mutex and the deferred-pages mutex, and
+/// `nv_rs_uvm_lock` exactly when `uvm_held`.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_service_r620(uvm_held: bool) -> u32 {
+    crate::uvm_r620::poll_without_rm_lock(uvm_held)
+}
+
+#[cfg(nv_rs_edu_guest)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_service_r620(_uvm_held: bool) -> u32 {
+    0
+}
+
+/// When the fault poll worker (`uvm_node.c`) runs again after the round it began at `start_ns` (`ktime_get_ns`):
+/// [`nv_rs_core::uvm::r620_poll::NextPoll::encode`] of [`crate::uvm_r620::pace`]. Always the jiffy in the EDU guest,
+/// which has no R620 buffer.
 ///
 /// # Safety
 /// The caller holds none of the RM API node lock, `nv_rs_uvm_lock`, the fault service mutex and the deferred-pages
 /// mutex.
 #[cfg(not(nv_rs_edu_guest))]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nv_rs_uvm_service_r620() -> u32 {
-    crate::uvm_r620::poll_without_rm_lock()
+pub unsafe extern "C" fn nv_rs_uvm_fault_pace(start_ns: u64) -> u32 {
+    crate::uvm_r620::pace(start_ns).encode()
 }
 
 #[cfg(nv_rs_edu_guest)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nv_rs_uvm_service_r620() -> u32 {
-    0
+pub unsafe extern "C" fn nv_rs_uvm_fault_pace(_start_ns: u64) -> u32 {
+    nv_rs_core::uvm::r620_poll::NextPoll::Jiffy.encode()
 }
 
 /// `uvm_r620`'s instance table: a channel UVM retained (in the GPU VA space named `va_space`), released, and a GPU VA
@@ -10199,6 +10502,11 @@ pub unsafe extern "C" fn nv_rs_uvm_file_ioctl(
         };
         ptr::write(diagnostic, backend.diagnostic);
         *ptr::addr_of_mut!(CURRENT_UVM_FILE) = 0;
+        if let (Some(request), 0) = (backend.pageable_policy, rc) {
+            // HMM H4f-3: the C side takes it ([`nv_rs_uvm_hmm_policy_take`]) before `nv_rs_uvm_lock` goes
+            *ptr::addr_of_mut!(HMM_POLICY_CALL) = Some((file as usize, HmmPolicyCall::of(request)));
+            return PAGEABLE_POLICY;
+        }
         match backend.pageable_migrate {
             Some(Some(token)) if rc == 0 => {
                 // HMM H4f-2: the C side takes it ([`nv_rs_uvm_hmm_migrate_target`]) before `nv_rs_uvm_lock` goes
@@ -10286,11 +10594,46 @@ unsafe fn hmm_migrate_tree(owner: usize, token: u64) -> Option<(u32, u64, u64)> 
     // SAFETY: the caller holds `nv_rs_uvm_lock`.
     unsafe { hmm_token_tree(owner, token) }
         .filter(|t| match PageableService::of(t.gpu_id) {
-            PageableService::Serving => !t.vid_lost && t.hold.takes_new_mappings() && !t.is_quarantined(),
+            PageableService::Serving => t.takes_hmm_maps(),
             PageableService::Withdrawn => true,
             PageableService::Gone => false,
         })
         .map(|t| (t.gpu_id, t.va_space_key(), t.generation))
+}
+
+/// HMM H4f-3c-2: the page tree of `file`'s GPU VA space on `gpu_id` that an accessed-by mapping goes into, as
+/// [`nv_rs_uvm_hmm_migrate_target`] gives a `UVM_MIGRATE`'s: its key in `va_space` and its creation generation in
+/// `generation`, for [`nv_rs_uvm_hmm_migrated_prepare`] and [`nv_rs_uvm_hmm_migrated_map`]. False when `file` has no
+/// such tree there that takes new maps, or the GPU services no pageable faults: stock maps only a GPU with a GPU VA
+/// space in the VA space (`uvm_va_block_map`).
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`; `file` is an initialized file; the out pointers are writable.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_target(
+    file: *const UvmFile,
+    gpu_id: u32,
+    va_space: *mut u64,
+    generation: *mut u64,
+) -> bool {
+    if !crate::uvm_r620::gpu_hmm(gpu_id) {
+        return false;
+    }
+    // SAFETY: the caller holds `nv_rs_uvm_lock`.
+    let trees = unsafe { &*ptr::addr_of!(PAGE_TREES) };
+    let Some(tree) = trees
+        .iter()
+        .find(|t| t.active && t.owner == file as usize && t.gpu_id == gpu_id && t.takes_hmm_maps())
+    else {
+        return false;
+    };
+    // SAFETY: the caller passes writable out pointers.
+    unsafe {
+        ptr::write(va_space, tree.va_space_key());
+        ptr::write(generation, tree.generation);
+    }
+    true
 }
 
 #[cfg(nv_rs_edu_guest)]
@@ -10352,6 +10695,349 @@ fn take_migrate_target(target: &mut Option<(usize, u32, u64, u64)>, file: usize)
     match target.take() {
         Some((owner, gpu_id, va_space, generation)) if owner == file => Some((gpu_id, va_space, generation)),
         _ => None,
+    }
+}
+
+/// HMM H4f-3: a policy ioctl over pageable memory as the C side carries it from the ioctl to the call's end
+/// (`struct nv_rs_uvm_hmm_policy_call`): `kind` 1 the preferred location (set or unset), 2 accessed-by, 3 read
+/// duplication; `status` the answer of the processor checks, given once the span's VMAs are checked; `processor` as
+/// [`nv_rs_core::uvm::hmm_policy::processor_code`] gives it; `set` for accessed-by; `nid` the preferred CPU node.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HmmPolicyCall {
+    kind: u32,
+    status: u32,
+    processor: u32,
+    set: u32,
+    nid: i32,
+}
+
+impl HmmPolicyCall {
+    fn of(request: nv_rs_core::uvm::hmm_policy::PolicyRequest) -> Self {
+        use nv_rs_core::uvm::hmm_policy::{processor_code, PolicyOp};
+        let (kind, processor, set, nid) = match request.op {
+            PolicyOp::PreferredLocation { location, nid } => (1, processor_code(location), 0, nid),
+            PolicyOp::AccessedBy { processor, set } => (2, processor_code(Some(processor)), u32::from(set), -1),
+            PolicyOp::ReadDuplication => (3, 0, 0, -1),
+        };
+        Self {
+            kind,
+            status: request.status,
+            processor,
+            set,
+            nid,
+        }
+    }
+
+    /// The change the call makes, `None` for one that names no processor it can.
+    fn op(&self) -> Option<nv_rs_core::uvm::hmm_policy::PolicyOp> {
+        use nv_rs_core::uvm::hmm_policy::{processor_of_code, PolicyOp};
+        match self.kind {
+            1 => Some(PolicyOp::PreferredLocation {
+                location: processor_of_code(self.processor),
+                nid: self.nid,
+            }),
+            2 => processor_of_code(self.processor).map(|processor| PolicyOp::AccessedBy {
+                processor,
+                set: self.set != 0,
+            }),
+            3 => Some(PolicyOp::ReadDuplication),
+            _ => None,
+        }
+    }
+}
+
+/// HMM H4f-3: the policy ioctl of the file at `.0` that [`nv_rs_uvm_file_ioctl`] just deferred with
+/// `PAGEABLE_POLICY`, taken by [`nv_rs_uvm_hmm_policy_take`]. Guarded by `nv_rs_uvm_lock`, which the C side holds
+/// from that return until it has taken it.
+static mut HMM_POLICY_CALL: Option<(usize, HmmPolicyCall)> = None;
+
+/// HMM H4f-3: the policy ioctl [`nv_rs_uvm_file_ioctl`] just deferred for `file` with `PAGEABLE_POLICY`, in `call`.
+/// Taken once; false when that call deferred nothing for `file`.
+///
+/// # Safety
+/// The caller holds `nv_rs_uvm_lock`, and has held it since that call returned; `call` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_take(file: *const UvmFile, call: *mut HmmPolicyCall) -> bool {
+    // SAFETY: the caller holds `nv_rs_uvm_lock`, which guards the deferred call.
+    let taken = unsafe { (*ptr::addr_of_mut!(HMM_POLICY_CALL)).take() };
+    match taken {
+        Some((owner, deferred)) if owner == file as usize => {
+            // SAFETY: the caller passes a writable `call`.
+            unsafe { ptr::write(call, deferred) };
+            true
+        }
+        _ => false,
+    }
+}
+
+/// HMM H4f-3: bytes of a file's pageable policy table ([`nv_rs_core::uvm::hmm_policy::HmmPolicies`]), which the C side
+/// allocates zeroed (the empty table) and 8-byte aligned.
+#[unsafe(no_mangle)]
+pub extern "C" fn nv_rs_uvm_hmm_policy_size() -> usize {
+    core::mem::size_of::<nv_rs_core::uvm::hmm_policy::HmmPolicies>()
+}
+
+/// HMM H4f-3: the deferred policy `call` over `[start, start + length)` in `table`
+/// (`uvm_hmm_set_preferred_location` / `uvm_hmm_set_accessed_by`, [OGKM 615] `uvm_hmm.c:1198-1347`): `NV_OK`, or
+/// `NV_ERR_NO_MEMORY` when the table has no span left for it (stock's policy node it cannot allocate) and changed
+/// nothing.
+///
+/// # Safety
+/// `table` is the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, and the caller holds the lock that guards
+/// it; `call` is readable; `length` is not 0 and the span does not wrap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_apply(
+    table: *mut nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    call: *const HmmPolicyCall,
+    start: u64,
+    length: u64,
+) -> u32 {
+    // SAFETY: the caller passes a readable `call`.
+    let call = unsafe { ptr::read(call) };
+    let Some(op) = call.op() else {
+        return status::INVALID_ARGUMENT.0;
+    };
+    // SAFETY: `table` is the file's table, of plain integers that every byte pattern (zeroed: empty) makes valid, under
+    // the caller's lock (`# Safety`).
+    let table = unsafe { &mut *table };
+    match table.apply(op, start, start + (length - 1)) {
+        Ok(()) => status::OK.0,
+        Err(_) => status::NO_MEMORY.0,
+    }
+}
+
+/// HMM H4f-3: the CPU mapping of `[start, last]` went (an unmap or clear invalidation), and its policy in `table` goes
+/// with it (`uvm_va_policy_clear`).
+///
+/// # Safety
+/// As for [`nv_rs_uvm_hmm_policy_apply`]: `table` is the file's table and the caller holds its lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_clear(
+    table: *mut nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    start: u64,
+    last: u64,
+) {
+    // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+    unsafe { (*table).clear(start, last) };
+}
+
+/// HMM H4f-3b: whether a fault of GPU `gpu_id` on the pageable page at `address` leaves it in system memory under the
+/// policy in `table` (`block_select_processor_residency` as [`nv_rs_core::uvm::hmm_policy::select_residency`] reduces
+/// it), where the page is not in that GPU's video memory and `cpu_resident` says whether the VA space knows it in
+/// system memory (stock's HMM block residency). False with no table, or for a GPU that is not registered as a minor
+/// any more (its fault is going away with it).
+///
+/// # Safety
+/// `table` is null or the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, and the caller holds its lock and
+/// the RM API node lock (the GPU's minor).
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_cpu(
+    table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    gpu_id: u32,
+    address: u64,
+    cpu_resident: bool,
+) -> bool {
+    use nv_rs_core::uvm::hmm_policy::{Placement, Resident, select_residency};
+
+    if table.is_null() {
+        return false;
+    }
+    // SAFETY: the caller holds the RM API node lock (`# Safety`), under which the GPU table changes.
+    let Some(minor) = (unsafe { rmapi_node::minor_of_gpu_id(gpu_id) }) else {
+        return false;
+    };
+    // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+    let policy = unsafe { (*table).policy_at(address) };
+    // a page of another GPU's video memory decides as one resident nowhere: neither is accessible without peers, so
+    // both go to the CPU exactly when it is preferred (select_residency)
+    let resident = if cpu_resident {
+        Resident::Cpu
+    } else {
+        Resident::Nowhere
+    };
+    select_residency(&policy, nv_rs_core::uvm::va_space::ProcessorId::Gpu(minor), resident) == Placement::Cpu
+}
+
+/// HMM: the pages one fault service of a pageable 2 MiB block moves to the CPU (`to_cpu`) or to `gpu_id`, for the
+/// faults on `faulted`, the one at `address` among them: those and the pages stock's heuristic prefetches with them,
+/// within `[start, last]` (inclusive, the block within its VMA) and the policy range of `address` in `table`
+/// ([`nv_rs_core::uvm::managed::hmm_service_pages`]). The masks have a bit per page of the 2 MiB window: `resident` the
+/// pages the VA space knows on that processor; `resident_anywhere` whether any page of the block is resident on some
+/// processor. The result goes to `out`; for a GPU that is not registered as a minor any more it is `faulted`.
+///
+/// # Safety
+/// `table` is null or the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, under its lock; the masks are valid,
+/// and `out` is writable and none of the others. Without `to_cpu` the caller holds the RM API node lock (the GPU's
+/// minor).
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_service_pages(
+    table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    to_cpu: bool,
+    gpu_id: u32,
+    address: u64,
+    start: u64,
+    last: u64,
+    resident_anywhere: bool,
+    resident: *const nv_rs_core::uvm::managed::PageMask,
+    faulted: *const nv_rs_core::uvm::managed::PageMask,
+    out: *mut nv_rs_core::uvm::managed::PageMask,
+) {
+    use nv_rs_core::uvm::hmm_policy::HmmPolicy;
+    use nv_rs_core::uvm::managed::{
+        BlockRegion, HmmService, PAGE_SIZE, block_align_down, hmm_service_pages,
+    };
+    use nv_rs_core::uvm::va_space::ProcessorId;
+
+    // SAFETY: the masks are valid and `out` is none of the others (`# Safety`).
+    let (resident, faulted, out) = unsafe { (&*resident, &*faulted, &mut *out) };
+    let processor = if to_cpu {
+        Some(ProcessorId::Cpu)
+    } else {
+        // SAFETY: the caller holds the RM API node lock (`# Safety`), under which the GPU table changes.
+        unsafe { rmapi_node::minor_of_gpu_id(gpu_id) }.map(ProcessorId::Gpu)
+    };
+    let window = block_align_down(address);
+    let (policy, first, last) = if table.is_null() {
+        (HmmPolicy::default(), start, last)
+    } else {
+        // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+        unsafe { (*table).policy_region(address, start, last) }
+    };
+    let page = |a: u64| (a.wrapping_sub(window) / PAGE_SIZE) as usize;
+    // without a processor nothing is prefetched: the region is empty
+    let max_region = match processor {
+        Some(_) if first >= window && first <= last => BlockRegion::new(page(first), page(last) + 1),
+        _ => BlockRegion::new(0, 0),
+    };
+    hmm_service_pages(
+        &HmmService {
+            window,
+            max_region,
+            preferred: policy.preferred_location(),
+            new_residency: processor.unwrap_or(ProcessorId::Cpu),
+            resident_anywhere,
+            resident,
+            faulted,
+        },
+        out,
+    );
+}
+
+/// HMM H4f-3c: the ranges of `[base, base + length)` where `UVM_SET_PREFERRED_LOCATION` to `processor` (with `nid`)
+/// changes the preferred location, read from `table` before the set, written to `out` as `[first, last]` pairs
+/// ([`nv_rs_core::uvm::hmm_policy::HmmPolicies::preferred_changes`]); with no table, the whole range. Returns their
+/// number, of which at most `cap` are written; 0 for no processor or an empty range.
+///
+/// # Safety
+/// `table` is null or the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, under its lock; `out` holds `cap`
+/// pairs.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_changes(
+    table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    base: u64,
+    length: u64,
+    processor: u32,
+    nid: i32,
+    out: *mut [u64; 2],
+    cap: usize,
+) -> usize {
+    let Some(location) = nv_rs_core::uvm::hmm_policy::processor_of_code(processor) else {
+        return 0;
+    };
+    let Some(last) = length.checked_sub(1).and_then(|l| base.checked_add(l)) else {
+        return 0;
+    };
+    // SAFETY: `out` holds `cap` pairs (`# Safety`), which nothing else touches during the call.
+    let out = unsafe { slice::from_raw_parts_mut(out, cap) };
+    if table.is_null() {
+        if let Some(slot) = out.first_mut() {
+            *slot = [base, last];
+        }
+        return 1;
+    }
+    // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+    unsafe { (*table).preferred_changes(base, last, location, nid, out) }
+}
+
+/// HMM H4f-3c-2: the parts of `[base, base + length)` where `UVM_SET_PREFERRED_LOCATION` to `processor` (0 for the
+/// unset; with `nid`) changes the preferred location from a GPU in its own accessed-by, read from `table` before the
+/// set, written to `out` as `[first, last, processor code]`
+/// ([`nv_rs_core::uvm::hmm_policy::HmmPolicies::preferred_accessed_by`]). Returns their number, of which at most `cap`
+/// are written; 0 for an empty range.
+///
+/// # Safety
+/// `table` is null or the file's table as [`nv_rs_uvm_hmm_policy_size`] sizes it, under its lock; `out` holds `cap`
+/// entries.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_old_accessed(
+    table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    base: u64,
+    length: u64,
+    processor: u32,
+    nid: i32,
+    out: *mut [u64; 3],
+    cap: usize,
+) -> usize {
+    let location = nv_rs_core::uvm::hmm_policy::processor_of_code(processor);
+    let Some(last) = length.checked_sub(1).and_then(|l| base.checked_add(l)) else {
+        return 0;
+    };
+    if table.is_null() {
+        return 0;
+    }
+    // SAFETY: `out` holds `cap` entries (`# Safety`), which nothing else touches during the call.
+    let out = unsafe { slice::from_raw_parts_mut(out, cap) };
+    // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+    unsafe { (*table).preferred_accessed_by(base, last, location, nid, out) }
+}
+
+/// HMM H4f-3c-2: the GPUs to map after a `UVM_MIGRATE` made `[base, base + length)` resident on the CPU, per span of
+/// `table`, written to `out` as `[first, last, mask]` with bit n for GPU minor n
+/// ([`nv_rs_core::uvm::hmm_policy::HmmPolicies::accessed_by_gpus`]). Returns their number, of which at most `cap` are
+/// written; 0 without a table or for an empty range.
+///
+/// # Safety
+/// As [`nv_rs_uvm_hmm_policy_old_accessed`].
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_accessed(
+    table: *const nv_rs_core::uvm::hmm_policy::HmmPolicies,
+    base: u64,
+    length: u64,
+    out: *mut [u64; 3],
+    cap: usize,
+) -> usize {
+    let Some(last) = length.checked_sub(1).and_then(|l| base.checked_add(l)) else {
+        return 0;
+    };
+    if table.is_null() {
+        return 0;
+    }
+    // SAFETY: `out` holds `cap` entries (`# Safety`), which nothing else touches during the call.
+    let out = unsafe { slice::from_raw_parts_mut(out, cap) };
+    // SAFETY: `table` is the file's table under the caller's lock (`# Safety`).
+    unsafe { (*table).accessed_by_gpus(base, last, out) }
+}
+
+/// HMM H4f-3c: the `gpu_id` of the GPU a policy processor code names (2 + its minor), 0 for the CPU, none, or a minor
+/// that is not registered.
+///
+/// # Safety
+/// The caller holds the RM API node lock, under which the GPU table changes.
+#[cfg(not(nv_rs_edu_guest))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_hmm_policy_gpu(processor: u32) -> u32 {
+    match nv_rs_core::uvm::hmm_policy::processor_of_code(processor) {
+        // SAFETY: the caller holds the RM API node lock (`# Safety`).
+        Some(nv_rs_core::uvm::va_space::ProcessorId::Gpu(minor)) => unsafe {
+            rmapi_node::gpu_id_of_minor(minor).unwrap_or(0)
+        },
+        _ => 0,
     }
 }
 
@@ -10834,6 +11520,16 @@ pub unsafe extern "C" fn nv_rs_uvm_file_refuse_pageable(file: *mut UvmFile) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_uvm_file_is_mm(file: *mut UvmFile) -> bool {
     unsafe { valid(file) && (&*file).is_mm() }
+}
+
+/// Whether `file` is a VA space (`UVM_FD_VA_SPACE`): `UVM_INITIALIZE` succeeded on it.
+///
+/// # Safety
+/// `file` was initialized; the caller holds the UVM lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_uvm_file_is_va_space(file: *const UvmFile) -> bool {
+    // SAFETY: a valid file is initialized, and the caller's UVM lock keeps it from changing.
+    unsafe { valid(file.cast_mut()) && (&*file).is_va_space() }
 }
 
 /// The mm file bound to `file`'s VA space is closing (`uvm_release_mm` -> `uvm_va_space_mm_unregister` ->
@@ -11340,6 +12036,59 @@ fn retire_page_trees(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `external_kind`, which the replacement preflight (`external_layout_supported`) and `map_external` share: on a
+    /// GPU without raw-mode compression, `EnabledNoPlc` turns a compressible kind into 0x09 and refuses an
+    /// uncompressed one, also for a peer. With raw mode on the owner, its own mappings carry comptagline 1 and a peer
+    /// is refused.
+    #[cfg(not(nv_rs_edu_guest))]
+    #[test]
+    fn external_kind_is_checked_before_a_replacement_and_refuses_a_raw_compressed_peer() {
+        use nv_rs_core::gpu::raw_compr::RAW_COMPTAGLINE;
+        let attrs = |compression_type: u32| MappingAttributes {
+            gpu_uuid: [0; 16],
+            mapping_type: 1,
+            caching_type: 1,
+            format_type: 0,
+            element_bits: 0,
+            compression_type,
+        };
+        let trees = [1u32, 2, 7, 8].map(tree_with_root);
+        let external_kind = |backing: &rmapi_node::ExternalMemory, gpu: u32, base: u64, attrs: &MappingAttributes| {
+            let tree = trees.iter().find(|tree| tree.gpu_id == gpu).unwrap();
+            super::external_kind(tree, backing, base, attrs)
+        };
+        // GPUs 7 and 8 are no GA10x GPU here: the recorded kind as it is, on a peer too
+        let compressible = rmapi_node::ExternalMemory::test_video(7, 0x08);
+        let plain = rmapi_node::ExternalMemory::test_video(7, 0x06);
+        assert_eq!(external_kind(&compressible, 7, 0x20_0000, &attrs(1)), Ok(0x09));
+        assert_eq!(external_kind(&compressible, 7, 0x20_0000, &attrs(0)), Ok(0x08));
+        assert_eq!(external_kind(&plain, 7, 0x20_0000, &attrs(1)), Err(status::INVALID_ARGUMENT));
+        assert_eq!(external_kind(&plain, 7, 0x20_0000, &attrs(0)), Ok(0x06));
+        assert_eq!(external_kind(&compressible, 8, 0x20_0000, &attrs(1)), Ok(0x09));
+        // a peer gets the same EnabledNoPlc check: stock's nvGpuOpsGetPteKind refuses an uncompressed kind
+        assert_eq!(external_kind(&plain, 8, 0x20_0000, &attrs(1)), Err(status::INVALID_ARGUMENT));
+        assert_eq!(external_kind(&plain, 8, 0x20_0000, &attrs(0)), Ok(0x06));
+        crate::ga10x_gsp::with_test_enodev_transport(false, |gsp| {
+            crate::ga10x::with_test_control_gpu(1, gsp, || {
+                let g = crate::ga10x::get(1).unwrap();
+                g.raw_compr.usable = true;
+                g.raw_compr.page_size = 0x1_0000;
+                let raw = rmapi_node::ExternalMemory::test_video(1, 0x08);
+                assert_eq!(external_kind(&raw, 1, 0x20_0000, &attrs(0)), Ok(0x08 | RAW_COMPTAGLINE));
+                assert_eq!(external_kind(&raw, 1, 0x20_0000, &attrs(1)), Ok(0x09 | RAW_COMPTAGLINE));
+                // the peer is refused
+                assert_eq!(external_kind(&raw, 2, 0x20_0000, &attrs(0)), Err(status::NOT_SUPPORTED));
+                // not on a 64 KiB compression page
+                assert_eq!(external_kind(&raw, 1, 0x20_1000, &attrs(0)), Err(status::INVALID_ARGUMENT));
+                let raw_plain = rmapi_node::ExternalMemory::test_video(1, 0x06);
+                assert_eq!(external_kind(&raw_plain, 1, 0x20_1000, &attrs(0)), Ok(0x06));
+                assert_eq!(external_kind(&raw_plain, 2, 0x20_0000, &attrs(0)), Ok(mmu_v2::PTE_KIND_PITCH));
+                assert_eq!(external_kind(&raw_plain, 2, 0x20_0000, &attrs(1)), Err(status::INVALID_ARGUMENT));
+                g.raw_compr.usable = false;
+            });
+        });
+    }
 
     /// HMM end to end: whatever `uvm_node.c` reports (every ModuleConfig bit, `nv_rs_uvm_set_module_config`) and
     /// whether a driver profile is active, [`environment`] is the stock mapping limited to the implemented steps: since
@@ -14716,8 +15465,7 @@ mod tests {
             nv_rs_core::le::idx::put_u32(&mut block, route.status, UNSET);
             file_ioctl(file, route.command, block, route.status, ptr::null_mut(), rm_lock_held)
         };
-        let tools = ioctl::TOOLS_NODE_COMMANDS.iter().filter_map(|&command| ioctl::route_of(command));
-        for route in ioctl::ROUTES.iter().chain(tools) {
+        for route in ioctl::ROUTES.iter() {
             assert_eq!(call(&busy, route, false), (1, UNSET), "{}", route.name);
             let (rc, answer) = call(&busy, route, true);
             assert_eq!(rc, 0, "{}", route.name);
@@ -17707,15 +18455,15 @@ mod tests {
             (5, GPU, 0x11, status::OK),
         ] {
             let mem = pin(handle, gpu, pte_kind);
-            assert_eq!(backend.external_alloc_access(token, &mem, PAGE_4K, 0, &attrs), Ok(expected));
+            assert_eq!(backend.external_alloc_access(token, BASE, &mem, PAGE_4K, 0, &attrs), Ok(expected));
             if expected == status::NOT_SUPPORTED {
                 assert_eq!(backend.map_external(token, &mem, BASE, PAGE_4K, 0, &attrs), Ok(expected));
-                assert_eq!(backend.external_alloc_access(token, &mem, PAGE_4K, 0, &block), Ok(status::OK));
+                assert_eq!(backend.external_alloc_access(token, BASE, &mem, PAGE_4K, 0, &block), Ok(status::OK));
                 let mut v2 = tree_with_root(GPU);
                 v2.token = token + 1;
                 v2.ga10x_leaf = true;
                 page_trees.push(v2);
-                assert_eq!(backend.external_alloc_access(token + 1, &mem, PAGE_4K, 0, &attrs), Ok(status::OK));
+                assert_eq!(backend.external_alloc_access(token + 1, BASE, &mem, PAGE_4K, 0, &attrs), Ok(status::OK));
             }
             assert_eq!(read_pte(find_tree(token).unwrap(), BASE), old);
         }
@@ -17729,14 +18477,14 @@ mod tests {
                     for kind in (1..=5).chain(0xa..=0xe) {
                         let mem = pin(0x100 + u32::from(kind), PEER, kind);
                         let denied = Ok(status::NOT_SUPPORTED);
-                        assert_eq!(backend.external_alloc_access(token, &mem, PAGE_4K, 0, &attrs), denied);
+                        assert_eq!(backend.external_alloc_access(token, BASE, &mem, PAGE_4K, 0, &attrs), denied);
                         assert_eq!(backend.map_external(token, &mem, BASE, PAGE_4K, 0, &attrs), denied);
                         assert_eq!(read_pte(find_tree(token).unwrap(), BASE), old);
-                        assert_eq!(backend.external_alloc_access(token, &mem, PAGE_4K, 0, &block), Ok(status::OK));
+                        assert_eq!(backend.external_alloc_access(token, BASE, &mem, PAGE_4K, 0, &block), Ok(status::OK));
                     }
                     for (handle, owner, kind) in [(6, GPU, 1), (7, PEER, 6), (8, PEER, 8), (9, PEER, 9)] {
                         let mem = pin(handle, owner, kind);
-                        assert_eq!(backend.external_alloc_access(token, &mem, PAGE_4K, 0, &attrs), Ok(status::OK));
+                        assert_eq!(backend.external_alloc_access(token, BASE, &mem, PAGE_4K, 0, &attrs), Ok(status::OK));
                     }
                 });
             });

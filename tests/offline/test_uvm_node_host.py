@@ -81,6 +81,7 @@ MOCK_HEADERS: dict[str, str] = {
         #define min(a, b) ((a) < (b) ? (a) : (b))
         #define max(a, b) ((a) > (b) ? (a) : (b))
         #define min_t(type, a, b) ((type)(a) < (type)(b) ? (type)(a) : (type)(b))
+        #define max_t(type, a, b) ((type)(a) > (type)(b) ? (type)(a) : (type)(b))
         #define container_of(ptr, type, member) \
             ((type *)((char *)(ptr) - offsetof(type, member)))
 
@@ -191,6 +192,49 @@ MOCK_HEADERS: dict[str, str] = {
                     return false;
             }
             return true;
+        }
+
+        static inline void bitmap_clear(unsigned long *map, unsigned int start, unsigned int nbits) {
+            for (unsigned int i = start; i < start + nbits; i++)
+                clear_bit(i, map);
+        }
+        static inline void bitmap_copy(unsigned long *dst, const unsigned long *src, unsigned int nbits) {
+            memcpy(dst, src, BITS_TO_LONGS(nbits) * sizeof(unsigned long));
+        }
+        static inline void bitmap_and(unsigned long *dst, const unsigned long *a, const unsigned long *b,
+                                      unsigned int nbits) {
+            for (unsigned int i = 0; i < BITS_TO_LONGS(nbits); i++)
+                dst[i] = a[i] & b[i];
+        }
+        static inline void bitmap_or(unsigned long *dst, const unsigned long *a, const unsigned long *b,
+                                     unsigned int nbits) {
+            for (unsigned int i = 0; i < BITS_TO_LONGS(nbits); i++)
+                dst[i] = a[i] | b[i];
+        }
+        static inline unsigned long find_next_bit(const unsigned long *map, unsigned long size,
+                                                  unsigned long from) {
+            while (from < size && !test_bit(from, map))
+                from++;
+            return from < size ? from : size;
+        }
+        static inline unsigned long find_first_bit(const unsigned long *map, unsigned long size) {
+            return find_next_bit(map, size, 0);
+        }
+        static inline unsigned long find_last_bit(const unsigned long *map, unsigned long size) {
+            for (unsigned long i = size; i > 0; i--) {
+                if (test_bit(i - 1, map))
+                    return i - 1;
+            }
+            return size;
+        }
+        #define for_each_set_bit(bit, map, size) \
+            for ((bit) = find_first_bit(map, size); (bit) < (size); \
+                 (bit) = find_next_bit(map, size, (bit) + 1))
+        static inline unsigned int bitmap_weight(const unsigned long *map, unsigned int nbits) {
+            unsigned int weight = 0;
+            for (unsigned int i = 0; i < nbits; i++)
+                weight += test_bit(i, map);
+            return weight;
         }
 
         /* ---- Lists ---- */
@@ -493,6 +537,10 @@ MOCK_HEADERS: dict[str, str] = {
             struct class dev_class;
             bool owns_standard_nodes;
             bool devnode_class_null;
+            bool tools_node;
+            int tools_node_add_rc;
+            bool tools_active;
+            bool r620_uvm_held;
             int chrdev_add_rc;
             int device_create_rc;
             int misc_register_rc;
@@ -753,6 +801,10 @@ MOCK_HEADERS: dict[str, str] = {
         static inline void cond_resched(void) {}
         static inline unsigned long totalram_pages(void) { return 262144UL; }
         static inline int numa_mem_id(void) { return 3; }
+        static inline u64 ktime_get_ns(void) { return (u64)M.jiffies_val * 1000000ULL; }
+        static inline void usleep_range(unsigned long min_us, unsigned long max_us) {
+            assert(min_us <= max_us);
+        }
 
         void mock_reset(void);
         void mock_assert_clean_locks(void);
@@ -773,6 +825,7 @@ MOCK_HEADERS: dict[str, str] = {
 
         void *kzalloc(size_t size, gfp_t gfp);
         void *kvmalloc(size_t size, gfp_t gfp);
+        #define kmalloc_array(n, size, gfp) kzalloc((size_t)(n) * (size), gfp)
         void *kvzalloc(size_t size, gfp_t gfp);
         void kfree(const void *p);
         void kvfree(const void *p);
@@ -902,6 +955,7 @@ MOCK_HEADERS: dict[str, str] = {
     "linux/fs.h": '#include "mock_state.h"\n',
     "linux/fs_struct.h": '#include "mock_state.h"\n',
     "linux/jiffies.h": '#include "mock_state.h"\n',
+    "linux/ktime.h": '#include "mock_state.h"\n',
     "linux/log2.h": '#include "mock_state.h"\n',
     "linux/memcontrol.h": '#include "mock_state.h"\n',
     "linux/miscdevice.h": '#include "mock_state.h"\n',
@@ -1840,6 +1894,7 @@ MOCK_SUPPORT_C = textwrap.dedent(
     bool nv_rs_uvm_file_mm_enabled(void *file) { (void)file; return M.file_mm_enabled; }
     bool nv_rs_uvm_file_pageable_access(void *file) { (void)file; return M.file_pageable_access; }
     bool nv_rs_uvm_file_is_mm(void *file) { (void)file; return M.file_is_mm; }
+    bool nv_rs_uvm_file_is_va_space(const void *file) { (void)file; return !M.file_is_mm; }
     void nv_rs_uvm_file_mm_shutdown(void *file) { (void)file; M.file_mm_shutdown_calls++; }
     void nv_rs_uvm_file_refuse_pageable(void *file) { (void)file; M.file_refuse_pageable_calls++; }
     int nv_rs_uvm_file_external_object(void *file, u64 va, u64 len, u32 *client, u32 *object, u64 *offset)
@@ -1910,9 +1965,10 @@ MOCK_SUPPORT_C = textwrap.dedent(
         (void)retry;
         M.queue_backing_reclaim_calls++;
     }
-    u32 nv_rs_uvm_service_r620(void)
+    u32 nv_rs_uvm_service_r620(bool uvm_held)
     {
         M.r620_calls++;
+        M.r620_uvm_held = uvm_held;
         M.r620_saw_mutex_locked = (M.active_mutex_locks != 0);
         M.r620_saw_rmapi_locked = (M.rmapi_node_locked != 0);
         return M.r620_return_raw;
@@ -2125,6 +2181,11 @@ MOCK_SUPPORT_C = textwrap.dedent(
         M.hmm_vma_eligible_calls++;
         return M.hmm_vma_eligible_rc;
     }
+    int nv_rs_hmm_page_ready(struct mm_struct *mm, u64 addr, bool write)
+    {
+        (void)mm; (void)addr; (void)write;
+        return M.hmm_range_fault_rc;
+    }
     int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages,
                               bool write, u64 *pfns, unsigned long *seq)
     {
@@ -2143,6 +2204,22 @@ MOCK_SUPPORT_C = textwrap.dedent(
     void nv_rs_hmm_lock(void) { assert(M.hmm_locked == 0); M.hmm_locked = 1; }
     void nv_rs_hmm_unlock(void) { assert(M.hmm_locked == 1); M.hmm_locked = 0; }
     bool nv_rs_hmm_pfn_writable(u64 hmm_pfn) { return (hmm_pfn & 1ULL) != 0; }
+    bool nv_rs_hmm_pfn_present(u64 hmm_pfn) { return hmm_pfn != 0; }
+    bool nv_rs_hmm_pfn_linked(u64 hmm_pfn, const void *block) { (void)hmm_pfn; (void)block; return false; }
+    int nv_rs_hmm_range_snapshot(struct nv_rs_hmm_notifier *notifier, u64 start, u64 npages, u64 *pfns,
+                                 unsigned long *seq)
+    {
+        (void)notifier; (void)start;
+        memset(pfns, 0, npages * sizeof(*pfns));
+        *seq = M.hmm_fault_seq;
+        return 0;
+    }
+    int nv_rs_hmm_policy_notifier_insert(struct mm_struct *mm, u64 start, u64 length, u64 cookie,
+                                         struct nv_rs_hmm_notifier **out)
+    {
+        (void)mm; (void)start; (void)length; (void)cookie; (void)out;
+        return -ENOMEM;
+    }
     void nv_rs_hmm_pfn_get(u64 hmm_pfn) { (void)hmm_pfn; M.hmm_pfn_get_calls++; }
     void nv_rs_hmm_pfn_put(u64 hmm_pfn)
     {
@@ -2297,8 +2374,9 @@ MOCK_SUPPORT_C = textwrap.dedent(
         (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address;
     }
     u32 nv_rs_uvm_hmm_migrated_map(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address, u64 vid,
-                                   bool writable, struct nv_rs_hmm_pte_slot *slot)
+                                   bool video, bool writable, struct nv_rs_hmm_pte_slot *slot)
     {
+        (void)video;
         (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address; (void)vid; (void)writable; (void)slot;
         return 0;
     }
@@ -2311,6 +2389,76 @@ MOCK_SUPPORT_C = textwrap.dedent(
     {
         (void)file; (void)gpu_id; (void)va_space; (void)tree_gen;
         return false;
+    }
+
+    /* The worker's pace: the next round after a jiffy */
+    u32 nv_rs_uvm_fault_pace(u64 start_ns) { (void)start_ns; return 0; }
+
+    /* The policy of pageable memory: the file has none */
+    struct nv_rs_uvm_hmm_policy_call;
+    bool nv_rs_uvm_hmm_policy_take(void *file, struct nv_rs_uvm_hmm_policy_call *call)
+    {
+        (void)file; (void)call;
+        return false;
+    }
+    size_t nv_rs_uvm_hmm_policy_size(void) { return 64; }
+    u32 nv_rs_uvm_hmm_policy_apply(void *table, const struct nv_rs_uvm_hmm_policy_call *call, u64 start, u64 length)
+    {
+        (void)table; (void)call; (void)start; (void)length;
+        return 0;
+    }
+    void nv_rs_uvm_hmm_policy_clear(void *table, u64 start, u64 last) { (void)table; (void)start; (void)last; }
+    bool nv_rs_uvm_hmm_policy_cpu(const void *table, u32 gpu_id, u64 address, bool cpu_resident)
+    {
+        (void)table; (void)gpu_id; (void)address; (void)cpu_resident;
+        return false;
+    }
+    size_t nv_rs_uvm_hmm_policy_changes(const void *table, u64 base, u64 length, u32 processor, int nid,
+                                        u64 (*out)[2], size_t cap)
+    {
+        (void)table; (void)base; (void)length; (void)processor; (void)nid; (void)out; (void)cap;
+        return 0;
+    }
+    u32 nv_rs_uvm_hmm_policy_gpu(u32 processor) { (void)processor; return 0; }
+    size_t nv_rs_uvm_hmm_policy_old_accessed(const void *table, u64 base, u64 length, u32 processor, int nid,
+                                             u64 (*out)[3], size_t cap)
+    {
+        (void)table; (void)base; (void)length; (void)processor; (void)nid; (void)out; (void)cap;
+        return 0;
+    }
+    size_t nv_rs_uvm_hmm_policy_accessed(const void *table, u64 base, u64 length, u64 (*out)[3], size_t cap)
+    {
+        (void)table; (void)base; (void)length; (void)out; (void)cap;
+        return 0;
+    }
+    bool nv_rs_uvm_hmm_policy_target(void *file, u32 gpu_id, u64 *va_space, u64 *tree_gen)
+    {
+        (void)file; (void)gpu_id; (void)va_space; (void)tree_gen;
+        return false;
+    }
+    void nv_rs_uvm_hmm_service_pages(const void *table, bool to_cpu, u32 gpu_id, u64 address, u64 start, u64 last,
+                                     bool resident_anywhere, const unsigned long *resident,
+                                     const unsigned long *faulted, unsigned long *out)
+    {
+        (void)table; (void)to_cpu; (void)gpu_id; (void)address; (void)start; (void)last;
+        (void)resident_anywhere; (void)resident; (void)faulted; (void)out;
+    }
+    void nv_rs_uvm_hmm_region_prepare(void *file, u32 gpu_id, u64 va_space, u64 window, unsigned long *pages)
+    {
+        (void)file; (void)gpu_id; (void)va_space; (void)window; (void)pages;
+    }
+    bool nv_rs_uvm_hmm_region_mapped(void *file, u32 gpu_id, u64 va_space, u64 window, const unsigned long *pages,
+                                     const unsigned long *faulted, const unsigned long *written, const u64 *vid,
+                                     bool writable, struct nv_rs_hmm_pte_slot *slots, unsigned long *mapped)
+    {
+        (void)file; (void)gpu_id; (void)va_space; (void)window; (void)pages; (void)faulted; (void)written;
+        (void)vid; (void)writable; (void)slots; (void)mapped;
+        return true;
+    }
+    int nv_rs_uvm_hmm_copy_pages(u32 gpu_id, u32 count, const u64 *sys, const u64 *vid, bool to_video)
+    {
+        (void)gpu_id; (void)count; (void)sys; (void)vid; (void)to_video;
+        return -EIO;
     }
 
     /* HMM H4 devmem/migration stubs */
@@ -2343,28 +2491,40 @@ MOCK_SUPPORT_C = textwrap.dedent(
         return false;
     }
     bool nv_rs_hmm_must_use_sysmem(struct mm_struct *mm, u64 addr) { (void)mm; (void)addr; return true; }
-    struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(void) { return NULL; }
+    struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(u32 pages) { (void)pages; return NULL; }
     void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { (void)m; }
-    int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem,
-                                struct mm_struct *mm, u64 addr, const void *block)
+    int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, struct mm_struct *mm, u64 addr, u32 pages)
     {
-        (void)m; (void)devmem; (void)mm; (void)addr; (void)block;
+        (void)m; (void)mm; (void)addr; (void)pages;
+        return -EIO;
+    }
+    int nv_rs_hmm_migrate_kind(const struct nv_rs_hmm_migration *m, u32 i, const struct nv_rs_hmm_devmem *devmem,
+                               const void *block)
+    {
+        (void)m; (void)i; (void)devmem; (void)block;
         return NV_RS_HMM_MIGRATE_NONE;
     }
-    u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, void **dev_out)
+    bool nv_rs_hmm_migrate_moved(const struct nv_rs_hmm_migration *m, u32 i) { (void)m; (void)i; return false; }
+    u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 i, u32 gpu_id, void **dev_out)
     {
-        (void)m; (void)gpu_id; (void)dev_out;
+        (void)m; (void)i; (void)gpu_id; (void)dev_out;
         return 0;
     }
-    void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset)
+    void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, u32 i, struct nv_rs_hmm_devmem *devmem, u64 offset)
     {
-        (void)m; (void)devmem; (void)offset;
+        (void)m; (void)i; (void)devmem; (void)offset;
     }
-    bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m) { (void)m; return false; }
-    void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m) { (void)m; }
-    u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem)
+    int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m, u32 i)
     {
-        (void)m; (void)devmem;
+        (void)m; (void)i;
+        return NUMA_NO_NODE;
+    }
+    void nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m) { (void)m; }
+    void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m) { (void)m; }
+    u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, u32 i,
+                                      const struct nv_rs_hmm_devmem *devmem)
+    {
+        (void)m; (void)i; (void)devmem;
         return 0;
     }
     u64 nv_rs_hmm_devmem_hmm_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset)
@@ -2377,12 +2537,17 @@ MOCK_SUPPORT_C = textwrap.dedent(
         (void)devmem; (void)offset; (void)block;
     }
     void nv_rs_hmm_pfn_unlink(u64 hmm_pfn, void *block) { (void)hmm_pfn; (void)block; }
-    void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m) { (void)m; }
-    void nv_rs_hmm_migrate_keep(struct nv_rs_hmm_migration *m, u32 gpu_id, void *dev, u64 dma)
+    void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m, u32 i) { (void)m; (void)i; }
+    void nv_rs_hmm_migrate_keep(struct nv_rs_hmm_migration *m, u32 gpu_id) { (void)m; (void)gpu_id; }
+    void nv_rs_hmm_migrate_keep_page(struct nv_rs_hmm_migration *m, u32 i, void *dev, u64 dma)
     {
-        (void)m; (void)gpu_id; (void)dev; (void)dma;
+        (void)m; (void)i; (void)dev; (void)dma;
     }
-    bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m) { (void)m; return false; }
+    bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m, u32 pages)
+    {
+        (void)m; (void)pages;
+        return false;
+    }
     void nv_rs_hmm_kept_release(u32 gpu_id) { (void)gpu_id; M.hmm_kept_release_calls++; }
     u32 nv_rs_hmm_devmem_evict(struct nv_rs_hmm_devmem *devmem,
                                bool (*evictable)(void *block, u64 hmm_pfn, void *ctx),
@@ -2403,6 +2568,47 @@ MOCK_SUPPORT_C = textwrap.dedent(
     {
         (void)gpu_id; (void)dst; (void)dst_video; (void)src; (void)src_video; (void)size;
         return -EIO;
+    }
+
+    /* uvm_tools_adapter.c: tests/offline/test_uvm_tools_adapter.py covers it */
+    int nv_rs_uvm_tools_node_add(dev_t devno)
+    {
+        assert(M.chrdev_registered && devno == 0x00c30001u && !M.tools_node);
+        M.tools_node = !M.tools_node_add_rc;
+        return M.tools_node_add_rc;
+    }
+    void nv_rs_uvm_tools_node_del(void)
+    {
+        M.tools_node = false;
+    }
+    struct nv_rs_uvm_copy_times;
+    int nv_rs_uvm_tools_copy(struct nv_rs_uvm_copy_times *times, u32 gpu_id, u64 dst, bool dst_video, u64 src,
+                             bool src_video, u64 size)
+    {
+        (void)times;
+        return nv_rs_uvm_hmm_copy(gpu_id, dst, dst_video, src, src_video, size);
+    }
+    int nv_rs_uvm_tools_copy_pages(struct nv_rs_uvm_copy_times *times, u32 gpu_id, u32 count, const u64 *sys,
+                                   const u64 *vid, bool to_video)
+    {
+        (void)times;
+        return nv_rs_uvm_hmm_copy_pages(gpu_id, count, sys, vid, to_video);
+    }
+    void nv_rs_uvm_tools_page_moved(struct nv_rs_uvm_copy_times *times, const struct mm_struct *mm, u32 gpu_id,
+                                    bool to_gpu, int node, u8 cause, u64 address)
+    {
+        (void)times; (void)mm; (void)gpu_id; (void)to_gpu; (void)node; (void)cause; (void)address;
+    }
+    void nv_rs_uvm_tools_pages_moved(struct nv_rs_uvm_copy_times *times, const struct mm_struct *mm, u32 gpu_id,
+                                     bool to_gpu)
+    {
+        (void)times; (void)mm; (void)gpu_id; (void)to_gpu;
+    }
+    bool nv_rs_uvm_tools_active(void) { return M.tools_active; }
+    void nv_rs_uvm_tools_migrated(const struct nv_rs_uvm_copy_times *times, const struct mm_struct *mm, u32 gpu_id,
+                                  bool to_gpu, int node, u8 cause, u64 address, u64 size)
+    {
+        (void)times; (void)mm; (void)gpu_id; (void)to_gpu; (void)node; (void)cause; (void)address; (void)size;
     }
 
     /* Procfs Rust callbacks */
@@ -2526,7 +2732,7 @@ TEST_HARNESS_C = textwrap.dedent(
     {
         mock_reset();
         assert(nv_rs_uvm_node_init() == 0);
-        assert(M.chrdev_registered && M.sysfs_linked);
+        assert(M.chrdev_registered && M.sysfs_linked && M.tools_node);
         assert(M.last_module_config_bits == 0x7u); /* MMU_NOTIFIERS | CONFIG_HMM | ENABLE_VA_SPACE_MM */
 
         /* R620 refcounting: two registrations keep active until both drop */
@@ -2550,7 +2756,17 @@ TEST_HARNESS_C = textwrap.dedent(
         assert(M.r620_calls == 1);
         assert(M.r620_saw_mutex_locked == false);
         assert(M.r620_saw_rmapi_locked == false);
+        assert(!M.r620_uvm_held);
         assert(M.queue_delayed_calls == q_before + 1);
+
+        /* while someone reads UVM events the pass names the faults' VA spaces, under the UVM lock */
+        M.tools_active = true;
+        q_before = M.queue_delayed_calls;
+        M.last_delayed_work->work.func(&M.last_delayed_work->work);
+        assert(M.r620_calls == 2 && M.r620_uvm_held);
+        assert(M.r620_saw_mutex_locked && !M.r620_saw_rmapi_locked && M.active_mutex_locks == 0);
+        assert(M.queue_delayed_calls == q_before + 1);
+        M.tools_active = false;
 
         /* R620 abandon drops last reference WITHOUT calling cancel_delayed_work_sync */
         nv_rs_uvm_fault_poll_r620_abandon();
@@ -2558,7 +2774,7 @@ TEST_HARNESS_C = textwrap.dedent(
         /* Worker tick sees active==0 and returns immediately without requeue */
         q_before = M.queue_delayed_calls;
         M.last_delayed_work->work.func(&M.last_delayed_work->work);
-        assert(M.r620_calls == 1);
+        assert(M.r620_calls == 2);
         assert(M.queue_delayed_calls == q_before);
 
         /* Legacy worker 16-pass cap for cancelled faults */

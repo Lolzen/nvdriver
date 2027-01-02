@@ -2326,7 +2326,10 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 });
                 status::OK
             }
-            Backing::Video { .. } => {
+            Backing::Video { pte_kind, .. } => {
+                if memory::raw_compr_no_cpu_view(self.gpus.facts(object.gpu), pte_kind) {
+                    return status::NOT_SUPPORTED;
+                }
                 let Some((phys, seg_avail)) = self.classes.memory.video_phys_at(&object, offset)
                 else {
                     return status::INVALID_BASE;
@@ -5996,6 +5999,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             && request.cmd != 0x275
             // NVD_GET_TIMESTAMP reads the engine's CPU clocks
             && request.cmd != client::CMD_NVD_GET_TIMESTAMP
+            // the limits live with the memory objects they count
+            && !crate::rmapi::memacct::is_control(request.cmd)
         {
             if matches!(
                 request.cmd,
@@ -8140,6 +8145,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             nested: &mut [],
         };
         bound.drain_pending_unmap_cleanups();
+        self.classes.memory.memacct.forget_gpu(gpu_id);
         freed
     }
 }
@@ -10746,7 +10752,7 @@ mod version_negotiation_tests {
             ),
             status::OK.0
         );
-        assert_eq!(word(&wd_info, 0), 0);
+        assert_eq!(word(&wd_info, 0), 1);
         assert!(node.server.resource_meta(client, dev).is_some());
         assert!(node.server.resource_meta(client, sub).is_some());
 

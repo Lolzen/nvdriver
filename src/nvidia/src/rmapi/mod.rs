@@ -48,6 +48,7 @@ pub mod l2_layout;
 mod maxwell_limits;
 pub mod maxwell_therm;
 pub mod mem_mapper;
+pub mod memacct;
 pub mod memory;
 pub mod node;
 pub mod nvml_ctrl;

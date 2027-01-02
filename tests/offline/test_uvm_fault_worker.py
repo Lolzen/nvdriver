@@ -83,6 +83,7 @@ static bool nv_rs_rmapi_node_trylock(void)
     return node_locked = true;
 }
 static void nv_rs_rmapi_node_unlock(void) { node_locked = false; }
+/* POLL */
 /* Cancelled faults of stock's rings, and whether their recovery asks to come again. */
 static u32 cancels, delivered;
 /* Passes until the pages that a take left out are mapped. */
@@ -125,9 +126,13 @@ static void nv_rs_rmapi_requeue_replayable_cancelled(u32 gpu, u64 inst, u64 va)
     cancels++;
 }
 static bool nv_rs_rmapi_has_ready_cancelled(void) { assert(node_locked); return cancels != 0; }
-static u32 nv_rs_uvm_service_r620(void) { return 0; }
+static u32 nv_rs_uvm_service_r620(bool uvm_held) { (void)uvm_held; return 0; }
+static bool nv_rs_uvm_tools_active(void) { return false; }
 static bool nv_rs_rmapi_owes_take_backfill(void) { assert(node_locked); return owed_passes != 0; }
 static void nv_rs_uvm_hmm_pass(void) {}
+static u64 ktime_get_ns(void) { return 0; }
+static u32 nv_rs_uvm_fault_pace(u64 start_ns) { (void)start_ns; return NV_RS_UVM_POLL_SHORT | 20; }
+#define usleep_range(min, max) assert(!node_locked && (min) == 20 && (max) == 20 + NV_RS_UVM_POLL_SLACK_US)
 static void nv_rs_uvm_hmm_deny(void) {}
 /* CODE */
 static void tick(void)
@@ -294,12 +299,14 @@ class UvmFaultWorker(unittest.TestCase):
                 function("static void nv_rs_uvm_fault_poll_r620_update_locked(void)"),
                 function("void nv_rs_uvm_fault_poll_r620(bool on)"),
                 function("void nv_rs_uvm_fault_poll_r620_abandon(void)")]
+        poll = part(r"(?:^#define NV_RS_UVM_POLL_\w+ [^\n]+\n)+")
+        source = HARNESS.replace("/* POLL */", poll).replace("/* CODE */", "\n".join(code))
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "uvm_fault_worker"
             subprocess.run(
                 [*cc_cmd(), "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-variable",
                  "-Wno-unused-but-set-variable", "-x", "c", "-", "-o", str(exe)],
-                check=True, text=True, input=HARNESS.replace("/* CODE */", "\n".join(code)),
+                check=True, text=True, input=source,
             )
             run_probe(exe, "uvm_fault_worker")
 

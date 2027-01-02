@@ -148,6 +148,8 @@ pub mod kernel_client {
     pub const STOP: u32 = 0xc1e0_f006;
     /// Dedicated UVM D2H (`GPU_TO_CPU`) kernel copy-engine channel client.
     pub const UVM_D2H: u32 = 0xc1e0_f007;
+    /// The RC watchdog's client (`ga10x_objects::watchdog`).
+    pub const WATCHDOG: u32 = 0xc1e0_f008;
 
     /// Whether `handle` lies in the kernel-client handle range.
     pub const fn contains(handle: u32) -> bool {

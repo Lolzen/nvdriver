@@ -2068,6 +2068,7 @@ typedef struct { unsigned long pgprot; } pgprot_t;
 #define PAGE_SIZE (1UL << PAGE_SHIFT)
 #define ilog2(n) (31 - __builtin_clz(n))
 #define ARCH_KMALLOC_MINALIGN 64
+#define GFP_KERNEL 0
 #define GFP_KERNEL_ACCOUNT 0
 #define __GFP_ZERO 1
 #define __GFP_NOWARN 2
@@ -2595,8 +2596,48 @@ static bool bitmap_empty(const unsigned long *src, unsigned int nbits) {
 }
 static void set_bit(unsigned long nr, unsigned long *addr) { addr[nr / 64] |= 1UL << (nr % 64); }
 static void clear_bit(unsigned long nr, unsigned long *addr) { addr[nr / 64] &= ~(1UL << (nr % 64)); }
+static void bitmap_clear(unsigned long *map, unsigned int start, unsigned int len) {
+    while (len--)
+        clear_bit(start++, map);
+}
 static bool test_bit(unsigned long nr, const unsigned long *addr) {
     return (addr[nr / 64] & (1UL << (nr % 64))) != 0;
+}
+#define for_each_set_bit(bit, addr, size) \
+    for ((bit) = 0; (bit) < (size); (bit)++) \
+        if (test_bit(bit, addr))
+static void bitmap_copy(unsigned long *dst, const unsigned long *src, unsigned int nbits) {
+    memcpy(dst, src, ((nbits + 63) / 64) * sizeof(unsigned long));
+}
+static unsigned long find_first_bit(const unsigned long *addr, unsigned long size) {
+    unsigned long i;
+
+    for (i = 0; i < size && !test_bit(i, addr); i++)
+        ;
+    return i;
+}
+static unsigned long find_last_bit(const unsigned long *addr, unsigned long size) {
+    unsigned long i;
+
+    for (i = size; i-- > 0;)
+        if (test_bit(i, addr))
+            return i;
+    return size;
+}
+static unsigned int bitmap_weight(const unsigned long *src, unsigned int nbits) {
+    unsigned int i, w = 0;
+
+    for (i = 0; i < nbits; i++)
+        w += test_bit(i, src);
+    return w;
+}
+static void bitmap_and(unsigned long *dst, const unsigned long *a, const unsigned long *b, unsigned int nbits) {
+    for (unsigned int i = 0; i < (nbits + 63) / 64; i++)
+        dst[i] = a[i] & b[i];
+}
+static void bitmap_or(unsigned long *dst, const unsigned long *a, const unsigned long *b, unsigned int nbits) {
+    for (unsigned int i = 0; i < (nbits + 63) / 64; i++)
+        dst[i] = a[i] | b[i];
 }
 static int test_and_set_bit(unsigned long nr, unsigned long *addr) {
     int old = test_bit(nr, addr);
@@ -2650,6 +2691,9 @@ static int nv_rs_hmm_range_fault(struct nv_rs_hmm_notifier *n, u64 addr, u32 npa
                                  u64 *pfn, unsigned long *seq) {
     (void)n; (void)addr; (void)npages; (void)write; (void)pfn; (void)seq; return -EFAULT;
 }
+static int nv_rs_hmm_page_ready(struct mm_struct *mm, u64 addr, bool write) {
+    (void)mm; (void)addr; (void)write; return -EFAULT;
+}
 static bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *n, unsigned long seq) {
     (void)n; (void)seq; return true;
 }
@@ -2675,12 +2719,33 @@ void nv_rs_uvm_hmm_migrated_prepare(void *file, u32 gpu_id, u64 va_space, u64 tr
     (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address;
 }
 u32 nv_rs_uvm_hmm_migrated_map(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address, u64 vid,
-                               bool writable, struct nv_rs_hmm_pte_slot *slot) {
-    (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address; (void)vid; (void)writable; (void)slot;
+                               bool video, bool writable, struct nv_rs_hmm_pte_slot *slot) {
+    (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address; (void)vid; (void)video;
+    (void)writable; (void)slot;
     return 0;
 }
 u32 nv_rs_uvm_hmm_migrated_check(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address) {
     (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address; return 2;
+}
+bool nv_rs_uvm_hmm_policy_cpu(const void *table, u32 gpu_id, u64 address, bool cpu_resident) {
+    (void)table; (void)gpu_id; (void)address; (void)cpu_resident; return false;
+}
+void nv_rs_uvm_hmm_region_prepare(void *file, u32 gpu_id, u64 va_space, u64 window, unsigned long *pages) {
+    (void)file; (void)gpu_id; (void)va_space; (void)window; (void)pages;
+}
+bool nv_rs_uvm_hmm_region_mapped(void *file, u32 gpu_id, u64 va_space, u64 window, const unsigned long *pages,
+                                 const unsigned long *faulted, const unsigned long *written, const u64 *vid,
+                                 bool writable, struct nv_rs_hmm_pte_slot *slots, unsigned long *mapped) {
+    (void)file; (void)gpu_id; (void)va_space; (void)window; (void)pages; (void)faulted; (void)written; (void)vid;
+    (void)writable; (void)slots; (void)mapped;
+    return true;
+}
+void nv_rs_uvm_hmm_service_pages(const void *table, bool to_cpu, u32 gpu_id, u64 address, u64 start, u64 last,
+                                 bool resident_anywhere, const unsigned long *resident,
+                                 const unsigned long *faulted, unsigned long *out) {
+    (void)table; (void)to_cpu; (void)gpu_id; (void)address; (void)start; (void)last;
+    (void)resident_anywhere; (void)resident;
+    (void)faulted; (void)out;
 }
 void nv_rs_uvm_file_refuse_pageable(void *file) { (void)file; }
 bool nv_rs_uvm_hmm_next(void **state, u32 *gpu_id, u64 *va_space, u64 *address, bool *write,
@@ -2747,26 +2812,35 @@ static bool nv_rs_hmm_devmem_take_empty_root(struct nv_rs_hmm_devmem *devmem, u6
     (void)devmem; (void)offset; (void)handle; return false;
 }
 static bool nv_rs_hmm_must_use_sysmem(struct mm_struct *mm, u64 addr) { (void)mm; (void)addr; return true; }
-static struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(void) { return NULL; }
+static struct nv_rs_hmm_migration *nv_rs_hmm_migration_alloc(u32 pages) { (void)pages; return NULL; }
 static void nv_rs_hmm_migration_free(struct nv_rs_hmm_migration *m) { (void)m; }
-static int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem,
-                                   struct mm_struct *mm, u64 addr, const void *block) {
-    (void)m; (void)devmem; (void)mm; (void)addr; (void)block; return -EFAULT;
+static int nv_rs_hmm_migrate_setup(struct nv_rs_hmm_migration *m, struct mm_struct *mm, u64 addr, u32 pages) {
+    (void)m; (void)mm; (void)addr; (void)pages; return -EFAULT;
 }
-static void nv_rs_hmm_migrate_keep(struct nv_rs_hmm_migration *m, u32 gpu_id, void *dev, u64 dma) {
-    (void)m; (void)gpu_id; (void)dev; (void)dma;
+static int nv_rs_hmm_migrate_kind(const struct nv_rs_hmm_migration *m, u32 i, const struct nv_rs_hmm_devmem *devmem,
+                                  const void *block) {
+    (void)m; (void)i; (void)devmem; (void)block; return NV_RS_HMM_MIGRATE_NONE;
 }
-static bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m) { (void)m; return false; }
-static u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 gpu_id, void **dev_out) {
-    (void)m; (void)gpu_id; (void)dev_out; return 0;
+static void nv_rs_hmm_migrate_keep_page(struct nv_rs_hmm_migration *m, u32 i, void *dev, u64 dma) {
+    (void)m; (void)i; (void)dev; (void)dma;
 }
-static void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, struct nv_rs_hmm_devmem *devmem, u64 offset) {
-    (void)m; (void)devmem; (void)offset;
+static void nv_rs_hmm_migrate_keep(struct nv_rs_hmm_migration *m, u32 gpu_id) { (void)m; (void)gpu_id; }
+static bool nv_rs_hmm_migrate_reserve_keep(struct nv_rs_hmm_migration *m, u32 pages) {
+    (void)m; (void)pages; return false;
 }
-static bool nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m) { (void)m; return false; }
+static u64 nv_rs_hmm_migrate_src_dma(const struct nv_rs_hmm_migration *m, u32 i, u32 gpu_id, void **dev_out) {
+    (void)m; (void)i; (void)gpu_id; (void)dev_out; return 0;
+}
+static void nv_rs_hmm_migrate_dst(struct nv_rs_hmm_migration *m, u32 i, struct nv_rs_hmm_devmem *devmem, u64 offset) {
+    (void)m; (void)i; (void)devmem; (void)offset;
+}
+static void nv_rs_hmm_migrate_commit(struct nv_rs_hmm_migration *m) { (void)m; }
+static bool nv_rs_hmm_migrate_moved(const struct nv_rs_hmm_migration *m, u32 i) { (void)m; (void)i; return false; }
+static bool nv_rs_hmm_pfn_linked(u64 hmm_pfn, const void *block) { (void)hmm_pfn; (void)block; return false; }
 static void nv_rs_hmm_migrate_finalize(struct nv_rs_hmm_migration *m) { (void)m; }
-static u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, const struct nv_rs_hmm_devmem *devmem) {
-    (void)m; (void)devmem; return 0;
+static u64 nv_rs_hmm_migrate_same_offset(const struct nv_rs_hmm_migration *m, u32 i,
+                                         const struct nv_rs_hmm_devmem *devmem) {
+    (void)m; (void)i; (void)devmem; return 0;
 }
 static void nv_rs_hmm_notifier_settle(struct nv_rs_hmm_notifier *notifier) { (void)notifier; }
 static u64 nv_rs_hmm_devmem_hmm_pfn(const struct nv_rs_hmm_devmem *devmem, u64 offset) {
@@ -2776,7 +2850,7 @@ static void nv_rs_hmm_devmem_set_block(struct nv_rs_hmm_devmem *devmem, u64 offs
     (void)devmem; (void)offset; (void)block;
 }
 static void nv_rs_hmm_pfn_unlink(u64 hmm_pfn, void *block) { (void)hmm_pfn; (void)block; }
-static void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m) { (void)m; }
+static void nv_rs_hmm_migrate_drop_dst(struct nv_rs_hmm_migration *m, u32 i) { (void)m; (void)i; }
 static u32 nv_rs_hmm_devmem_evict(struct nv_rs_hmm_devmem *devmem,
                                   bool (*evictable)(void *block, u64 hmm_pfn, void *ctx), void *ctx, bool rm_locked) {
     (void)devmem; (void)evictable; (void)ctx; (void)rm_locked; return 0;
@@ -2786,6 +2860,26 @@ static int nv_rs_uvm_hmm_vram_root_alloc(u32 gpu_id, u64 *offset, u32 *handle) {
 }
 static void nv_rs_uvm_hmm_vram_root_free(u32 gpu_id, u32 handle) { (void)gpu_id; (void)handle; }
 static bool nv_rs_uvm_hmm_vram_roots_held(u32 gpu_id) { (void)gpu_id; return false; }
+static int nv_rs_uvm_hmm_copy_pages(u32 gpu_id, u32 count, const u64 *sys, const u64 *vid, bool to_video) {
+    (void)gpu_id; (void)count; (void)sys; (void)vid; (void)to_video; return -EFAULT;
+}
+/* uvm_tools_adapter.h, without a tracker: the copy alone */
+struct nv_rs_uvm_copy_times { bool taken; };
+#define NV_RS_UVM_CAUSE_USER 1
+#define NV_RS_UVM_CAUSE_COHERENCE 2
+#define NV_RS_UVM_CAUSE_PREFETCH 3
+#define nv_rs_uvm_tools_copy(times, ...) ((void)(times), nv_rs_uvm_hmm_copy(__VA_ARGS__))
+#define nv_rs_uvm_tools_copy_pages(times, ...) ((void)(times), nv_rs_uvm_hmm_copy_pages(__VA_ARGS__))
+#define nv_rs_uvm_tools_migrated(...) ((void)0)
+#define nv_rs_uvm_tools_pages_moved(...) ((void)0)
+static inline void nv_rs_uvm_tools_page_moved(struct nv_rs_uvm_copy_times *times, const void *mm, u32 gpu_id,
+                                              bool to_gpu, int node, u8 cause, u64 address)
+{
+    (void)times; (void)mm; (void)gpu_id; (void)to_gpu; (void)node; (void)cause; (void)address;
+}
+#define NUMA_NO_NODE (-1)
+static int nv_rs_hmm_migrate_src_node(const struct nv_rs_hmm_migration *m, u32 i) { (void)m; (void)i; return -1; }
+static bool nv_rs_uvm_file_is_va_space(const void *state) { (void)state; return true; }
 static int nv_rs_uvm_hmm_copy(u32 gpu_id, u64 dst, bool dst_video, u64 src, bool src_video, u64 size) {
     (void)gpu_id; (void)dst; (void)dst_video; (void)src; (void)src_video; (void)size; return -EFAULT;
 }
@@ -3575,12 +3669,15 @@ int main(void) {
         unretained_body = c_body(raw_uvm_c, "nv_rs_uvm_mm_unretained")
         ensure_body = c_body(raw_uvm_c, "nv_rs_uvm_mm_notifier_ensure")
         handle_struct = re.search(r"^struct nv_rs_uvm_handle \{.*?^\};", raw_uvm_c, flags=re.M | re.S).group(0)
+        policy_call_struct = re.search(
+            r"^struct nv_rs_uvm_hmm_policy_call \{.*?^\};", raw_uvm_c, flags=re.M | re.S
+        ).group(0)
         fn_cls = c_body(uvm_c, "nv_rs_uvm_cmd_needs_rm_lock")
         macro_defs = "\n".join(
             m.group(0)
             for m in re.finditer(
                 r"^#define\s+NV_RS_UVM_(?:INITIALIZE|MM_INITIALIZE|REGISTER_GPU|MIGRATE|MAP_EXTERNAL_ALLOCATION"
-                r"|EXPORT_DMABUF|PAGEABLE_MIGRATE_(?:CPU|GPU))\b[^\n]*",
+                r"|EXPORT_DMABUF|PAGEABLE_MIGRATE_(?:CPU|GPU)|PAGEABLE_POLICY)\b[^\n]*",
                 raw_uvm_c,
                 flags=re.M,
             )
@@ -3606,6 +3703,7 @@ typedef uint64_t u64;
 #define EBADFD 77
 #define ENOMEM 12
 #define EFAULT 14
+#define EINVAL 22
 #define ERESTARTSYS 512
 #define EINTR 4
 #define EBUSY 16
@@ -3638,6 +3736,7 @@ static struct mm_struct mock_mm;
 static struct task_struct mock_task = {{ &mock_mm }};
 static struct task_struct *current = &mock_task;
 {handle_struct}
+{policy_call_struct}
 /* What the Rust side keeps of a file here: its type (0 none, 1 VA space, 2 mm) and the VA space's mm state. */
 struct mock_state {{ int kind; enum {{ MM_UNBOUND, MM_ALIVE, MM_RELEASED }} mm; int shutdowns; }};
 struct nv_rs_external_map_diagnostic {{
@@ -3794,7 +3893,9 @@ static void *kvmalloc(size_t sz, int flags) {{
     return calloc(1, sz);
 }}
 static void kvfree(const void *p) {{
-    assert(p != NULL);
+    /* a no-op as in the kernel: a file without a policy table frees NULL */
+    if (!p)
+        return;
     kvfree_calls++;
     free((void *)p);
 }}
@@ -3846,6 +3947,21 @@ static bool nv_rs_uvm_hmm_migrate_target(void *st, u32 *gpu_id, u64 *va_space, u
 }}
 static u64 nv_rs_uvm_hmm_migrate_serial(struct nv_rs_uvm_handle *h, const u8 *buf, size_t sz) {{
     (void)h; (void)buf; (void)sz;
+    abort();
+}}
+/* only for a pageable policy ioctl, which the mock ioctl never defers either */
+static bool nv_rs_uvm_hmm_policy_take(void *st, struct nv_rs_uvm_hmm_policy_call *call) {{
+    (void)st; (void)call;
+    abort();
+}}
+static void nv_rs_uvm_hmm_policy_api(struct nv_rs_uvm_handle *h, u8 *buf, size_t off,
+                                     const struct nv_rs_uvm_hmm_policy_call *call) {{
+    (void)h; (void)buf; (void)off; (void)call;
+    abort();
+}}
+/* a VA space's policy notifier, which no file here has */
+static void nv_rs_hmm_notifier_remove(struct nv_rs_hmm_notifier *n) {{
+    (void)n;
     abort();
 }}
 static bool nv_rs_uvm_file_is_mm(void *st) {{ return ((struct mock_state *)st)->kind == 2; }}
