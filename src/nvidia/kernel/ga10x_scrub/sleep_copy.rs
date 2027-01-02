@@ -567,7 +567,10 @@ pub(crate) fn saved_page(gpu_id: u32, vram: u64) -> *const c_void {
 pub(crate) fn go_on(g: &mut Ga10xGpu, reachable: bool) {
     crate::uvm_kchan::wake(g.gpu_id);
     if reachable {
-        let _ = crate::uvm_r620::wake(g); // there is no saved copy to keep
+        // When a flush of this sleep broke the UVM kernel channel, the programs go on all the same, as after such a
+        // failure outside a sleep: there is no saved copy to keep, and programs without pageable memory lose nothing
+        // (SD-190).
+        let _ = crate::uvm_r620::wake(g);
         if g.user_channels_off {
             let _ = g.pause_user_channels(false);
         }
