@@ -1315,12 +1315,15 @@ Existing entries keep their original numbers.
   1. The set-time and migration effects run after the policy is set (or the pages moved) and the mmap_lock is
      dropped, a block at a time, where stock does both under the VA space lock: a fault of the preferred GPU already
      past its residency choice can still map a system page after its unmap, which then stays mapped until its next
-     invalidation. An accessed-by mapping is made only if no invalidation ran since its snapshot. A GPU that another
-     thread unregisters between the checks of a set and the set itself stays in the policy.
+     invalidation. An accessed-by mapping is made only if no invalidation ran since its snapshot. When the GPU does not
+     confirm the unmap, `UVM_SET_PREFERRED_LOCATION` fails with `NV_ERR_RC_ERROR` and the policy stays set, as stock's
+     does after a failed unmap. Its pages stay held: until their CPU mapping goes, the GPU's faults on them fail, and
+     setting the same location again changes nothing and does not try the unmap again.
   2. An accessed-by mapping that cannot be made is left to the GPU's next fault and the call still succeeds, where
      stock's fails: the GPU has no page tree in the VA space, a block cannot be created, an invalidation keeps changing
-     the block, the PTE table is missing, or the TLB invalidate is not confirmed. A page the GPU maps already is not
-     mapped again, so a read-only mapping is not raised to read-write (nvidia_rs keeps no permission per PTE).
+     the block, the page cannot be mapped for DMA, the PTE table is missing, or the TLB invalidate is not confirmed. A
+     page the GPU maps already is not mapped again, so a read-only mapping is not raised to read-write (nvidia_rs keeps
+     no permission per PTE).
   3. After a GPU fault, only the faulting GPU is mapped: stock's fault service maps the other accessed-by processors
      too (`uvm_va_block_add_mappings_after_migration`). After a `UVM_MIGRATE` to a GPU, no other GPU is mapped
      (nvidia_rs has no peer mappings).
@@ -1329,7 +1332,8 @@ Existing entries keep their original numbers.
      tools also learns it, and a `UVM_MIGRATE` to the CPU makes every page of the span known, where here only those an
      accessed-by GPU maps. A page known nowhere here counts as resident nowhere, and an accessed-by GPU's fault
      migrates it where stock maps it in system memory. The residency is per GPU block, read across the file's blocks.
-  5. More than 64 spans with different policies in one VA space give `NV_ERR_NO_MEMORY` where stock has room.
+  5. More than 64 spans with different policies in one VA space give `NV_ERR_NO_MEMORY` where stock has room. The
+     spans are counted before equal neighbours merge, and an unset that cuts one span in its middle needs one more.
 - **Why:** the ioctls answer as stock's from the first step, so CUDA's `cudaMemAdvise` on `malloc` memory sees the
   statuses it expects while the effects are built. A fixed table needs no allocation under the policy lock, which the
   notifier's invalidate takes and where nothing may sleep.
@@ -2368,8 +2372,9 @@ See the [V100-SXM2 field report](FIELD-REPORT-v100-sxm2-dbi.md) for measurements
      off by default. Observed on the 615.71.09 stock driver (`nvdiag` 26 and 27, `/proc/self/pagemap` after each
      step): by default 16 MiB of `mmap()` memory stays in system memory after GPU writes, a prefetch to the GPU and a
      prefetch of untouched memory to the GPU (all 4096 pages); with `uvm_disable_sam_migration=0` all 4096 pages are
-     device-private after each of them, and in system memory again after a prefetch to the CPU. No `AccessedBy` GPU is
-     mapped after the migration (`uvm_va_block_add_mappings_after_migration`): nvidia_rs keeps no HMM policy.
+     device-private after each of them, and in system memory again after a prefetch to the CPU. `AccessedBy` GPUs are
+     mapped after a migration to the CPU only (`uvm_va_block_add_mappings_after_migration`), with the limits SD-5625
+     lists.
   2. The CPU side populates each VMA as `uvm_populate_pageable_vma` does (`handle_mm_fault`, then
      `get_user_pages_remote`), so a failed page gives that function's status (for example `NV_ERR_NO_MEMORY`) where
      stock's `hmm_range_fault` gives `NV_ERR_INVALID_ADDRESS`.

@@ -196,6 +196,16 @@ impl Span {
     const fn contains(&self, address: u64) -> bool {
         self.used != 0 && self.start <= address && address <= self.end
     }
+
+    const fn overlaps(&self, start: u64, end: u64) -> bool {
+        self.used != 0 && self.start <= end && start <= self.end
+    }
+}
+
+/// `policy` with `f` applied.
+fn changed(mut policy: HmmPolicy, f: &impl Fn(&mut HmmPolicy)) -> HmmPolicy {
+    f(&mut policy);
+    policy
 }
 
 /// A file's pageable policy: disjoint spans, none of them with the default policy, no two adjacent ones equal. Plain
@@ -424,59 +434,35 @@ impl HmmPolicies {
     /// (`uvm_va_policy_clear`). Never fails: with no span free to split one that reaches past `end`, the part past
     /// `end` goes too.
     pub fn clear(&mut self, start: u64, end: u64) {
-        if start > end {
-            return;
-        }
-        if !self.split_at(start) {
-            // no span for the part before `start`: that one keeps it, losing what it had past `start`
-            if let Some(s) = self
-                .spans
-                .iter_mut()
-                .find(|s| s.used != 0 && s.start < start && start <= s.end)
-            {
-                s.end = start - 1;
-            }
-        }
-        if let Some(after) = end.checked_add(1) {
-            if !self.split_at(after) {
-                if let Some(s) = self
-                    .spans
-                    .iter_mut()
-                    .find(|s| s.contains(end) && s.end > end)
-                {
-                    s.used = 0;
-                }
-            }
-        }
-        for s in self.spans.iter_mut() {
-            if s.used != 0 && start <= s.start && s.end <= end {
-                s.used = 0;
-            }
+        if start <= end {
+            self.change(start, end, |p| *p = HmmPolicy::default());
         }
     }
 
-    /// Spans a set over `[start, end]` takes beyond those it has: the splits at its ends and its holes.
-    fn needed(&self, start: u64, end: u64) -> usize {
-        let at_start = self
-            .spans
-            .iter()
-            .filter(|s| s.used != 0 && s.start < start && start <= s.end)
-            .count();
-        let at_end = self
-            .spans
-            .iter()
-            .filter(|s| s.contains(end) && s.end > end)
-            .count();
-        let mut holes = 0;
+    /// Spans that `f` over `[start, end]` takes beyond those it frees, counted before equal neighbours merge: the parts
+    /// it cuts off the spans it changes, and, where it gives `filled` holes a policy, those.
+    fn needed(&self, start: u64, end: u64, filled: bool, f: &impl Fn(&mut HmmPolicy)) -> usize {
+        let mut taken = 0;
+        let mut freed = 0;
+        for s in self.spans.iter().filter(|s| s.overlaps(start, end)) {
+            let policy = changed(s.policy, f);
+            if policy == s.policy {
+                continue;
+            }
+            taken += usize::from(s.start < start) + usize::from(s.end > end);
+            if policy == HmmPolicy::default() {
+                freed += 1;
+            }
+        }
         let mut cursor = start;
-        while let Some(hole_end) = self.hole(&mut cursor, end) {
-            holes += 1;
+        while let Some(hole_end) = self.hole(&mut cursor, end).filter(|_| filled) {
+            taken += 1;
             match hole_end.checked_add(1) {
                 Some(next) if hole_end < end => cursor = next,
                 _ => break,
             }
         }
-        at_start + at_end + holes
+        taken.saturating_sub(freed)
     }
 
     /// From `*cursor`, skips the spans that cover it and returns the end of the first hole up to `end`, leaving
@@ -507,30 +493,50 @@ impl HmmPolicies {
         self.spans.iter().position(|s| s.used == 0)
     }
 
-    /// Splits the span that covers `address` and starts before it, so that a span starts at `address`; false when that
-    /// needs a slot and none is free.
-    fn split_at(&mut self, address: u64) -> bool {
-        let Some(i) = self
-            .spans
-            .iter()
-            .position(|s| s.used != 0 && s.start < address && address <= s.end)
-        else {
-            return true;
-        };
-        let Some(free) = self.free_slot() else {
-            return false;
-        };
-        let upper = Span {
-            start: address,
-            ..self.spans[i]
-        };
-        self.spans[free] = upper;
-        self.spans[i].end = address - 1;
-        true
+    /// Puts `span` into a free slot; with none free it is lost.
+    fn add(&mut self, span: Span) {
+        if let Some(free) = self.free_slot() {
+            self.spans[free] = span;
+        }
     }
 
-    /// `uvm_va_policy_set_range`: the spans over `[start, end]` split at its ends and its holes filled with the default
-    /// policy, `f` applied to each, then default spans dropped and equal neighbours merged.
+    /// `f` applied to the policy of the spans over `[start, end]`, each cut at its ends where `f` changes it. Those
+    /// left with the default policy go first, so that the cuts of the others find their slots.
+    fn change(&mut self, start: u64, end: u64, f: impl Fn(&mut HmmPolicy)) {
+        for removes in [true, false] {
+            for i in 0..POLICY_SPANS {
+                let s = self.spans[i];
+                if !s.overlaps(start, end) {
+                    continue;
+                }
+                let policy = changed(s.policy, &f);
+                if policy == s.policy || (policy == HmmPolicy::default()) != removes {
+                    continue;
+                }
+                self.spans[i] = Span {
+                    start: s.start.max(start),
+                    end: s.end.min(end),
+                    used: u64::from(!removes),
+                    policy,
+                };
+                if s.start < start {
+                    self.add(Span {
+                        end: start - 1,
+                        ..s
+                    });
+                }
+                if s.end > end {
+                    self.add(Span {
+                        start: end + 1,
+                        ..s
+                    });
+                }
+            }
+        }
+    }
+
+    /// `uvm_va_policy_set_range`: `f` applied to the policy of `[start, end]`, where a hole has the default one and
+    /// stays a hole if `f` leaves it that (a removal), then equal neighbours merged.
     fn update(
         &mut self,
         start: u64,
@@ -540,34 +546,25 @@ impl HmmPolicies {
         if start > end {
             return Ok(());
         }
+        let hole_policy = changed(HmmPolicy::default(), &f);
+        let filled = hole_policy != HmmPolicy::default();
         let free = self.spans.len() - self.len();
-        if self.needed(start, end) > free {
+        if self.needed(start, end, filled, &f) > free {
             return Err(PolicyFull);
         }
-        // the slots were counted: these succeed
-        self.split_at(start);
-        if let Some(after) = end.checked_add(1) {
-            self.split_at(after);
-        }
+        // the slots were counted: each span finds one
+        self.change(start, end, f);
         let mut cursor = start;
-        while let Some(hole_end) = self.hole(&mut cursor, end) {
-            let Some(slot) = self.free_slot() else {
-                break;
-            };
-            self.spans[slot] = Span {
+        while let Some(hole_end) = self.hole(&mut cursor, end).filter(|_| filled) {
+            self.add(Span {
                 start: cursor,
                 end: hole_end,
                 used: 1,
-                policy: HmmPolicy::default(),
-            };
+                policy: hole_policy,
+            });
             match hole_end.checked_add(1) {
                 Some(next) if hole_end < end => cursor = next,
                 _ => break,
-            }
-        }
-        for s in self.spans.iter_mut() {
-            if s.used != 0 && start <= s.start && s.end <= end {
-                f(&mut s.policy);
             }
         }
         self.normalize();

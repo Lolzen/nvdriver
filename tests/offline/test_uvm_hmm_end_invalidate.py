@@ -202,11 +202,19 @@ static void reset(bool is_published, bool is_reachable, unsigned fail)
 /* the notifier calls it under nv_rs_hmm_lock */
 static void invalidate(struct nv_rs_hmm_block *b, u64 start, u64 end)
 {
+    forgot_map = NULL;
+    forgot_first = forgot_pages = 0;
     nv_rs_hmm_lock();
     nv_rs_uvm_hmm_invalidate((u64)(uintptr_t)b, start, end);
     nv_rs_hmm_unlock();
-    /* the pages it retired, and no others, are no longer known resident on the CPU */
-    assert(forgot_map == b->cpu_resident && forgot_first == b->first && forgot_pages == b->last - b->first + 1);
+    if (start >= b->end || end <= b->start) {
+        assert(!forgot_map);
+        return;
+    }
+    /* the pages it was for, and no others, are no longer known resident on the CPU, also when their retirement was not
+     * confirmed */
+    assert(forgot_map == b->cpu_resident && forgot_first == (max(start, b->start) - b->start) >> PAGE_SHIFT);
+    assert(forgot_pages == (min(end, b->end) - max(start, b->start)) >> PAGE_SHIFT);
 }
 
 static struct nv_rs_hmm_block block_at(u32 gpu_id)

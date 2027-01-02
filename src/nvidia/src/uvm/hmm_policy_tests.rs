@@ -202,6 +202,105 @@ fn a_full_table_refuses_a_set_that_needs_a_span() {
     );
 }
 
+/// Advice taken away needs no span for the holes, which have none before and after, nor for what is left of a span that
+/// loses one end: only a span cut in its middle needs one more.
+#[test]
+fn a_full_table_takes_advice_away() {
+    let mut p = HmmPolicies::EMPTY;
+    for i in 0..POLICY_SPANS as u64 {
+        let (s, e) = span(4 * i, 3);
+        p.set_preferred_location(s, e, Some(ProcessorId::Cpu), -1)
+            .unwrap();
+    }
+    let full = p;
+    let (ms, me) = span(1, 1);
+    assert_eq!(
+        p.set_preferred_location(ms, me, None, -1),
+        Err(PolicyFull),
+        "two spans instead of one"
+    );
+    assert_eq!(p.policy_at(ms).preferred_location(), Some(ProcessorId::Cpu));
+    // the tail of the first span, the whole second one and the head of the third
+    let (s, e) = span(1, 8);
+    p.set_preferred_location(s, e, None, -1).unwrap();
+    assert_eq!(p.len(), POLICY_SPANS - 1);
+    assert_eq!(p.policy_at(A).preferred_location(), Some(ProcessorId::Cpu));
+    assert_eq!(p.policy_at(s), HmmPolicy::default());
+    assert_eq!(p.policy_at(e), HmmPolicy::default());
+    assert_eq!(
+        p.policy_at(e + 1).preferred_location(),
+        Some(ProcessorId::Cpu)
+    );
+    // everything, the holes between the spans included
+    p = full;
+    let (s, e) = span(0, 4 * POLICY_SPANS as u64);
+    p.set_accessed_by(s, e, GPU, false).unwrap();
+    assert_eq!(p.len(), POLICY_SPANS);
+    p.set_preferred_location(s, e, None, -1).unwrap();
+    assert!(p.is_empty());
+}
+
+/// Random sets, removals and unmaps against a plain policy per page; a refused one changes nothing.
+#[test]
+fn the_spans_agree_with_a_policy_per_page() {
+    const PAGES: u64 = 300;
+    const PROCESSORS: [ProcessorId; 3] = [ProcessorId::Cpu, GPU, OTHER];
+    type Model = (Option<ProcessorId>, [bool; 3]);
+    let mut p = HmmPolicies::EMPTY;
+    let mut model: Vec<Model> = vec![(None, [false; 3]); PAGES as usize];
+    let mut seed = 0x1234_5678u64;
+    let mut next = |n: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let mut refused = 0;
+    for _ in 0..3000 {
+        let first = next(PAGES);
+        let pages = 1 + next(6).min(PAGES - first - 1);
+        let (s, e) = span(first, pages);
+        let who = next(3) as usize;
+        let mut wanted = model.clone();
+        let touched = &mut wanted[first as usize..(first + pages) as usize];
+        let done = match next(8) {
+            0..=2 => {
+                touched.iter_mut().for_each(|m| m.0 = Some(PROCESSORS[who]));
+                p.set_preferred_location(s, e, Some(PROCESSORS[who]), -1)
+            }
+            3 => {
+                touched.iter_mut().for_each(|m| m.0 = None);
+                p.set_preferred_location(s, e, None, -1)
+            }
+            4 | 5 => {
+                touched.iter_mut().for_each(|m| m.1[who] = true);
+                p.set_accessed_by(s, e, PROCESSORS[who], true)
+            }
+            6 => {
+                touched.iter_mut().for_each(|m| m.1[who] = false);
+                p.set_accessed_by(s, e, PROCESSORS[who], false)
+            }
+            // an unmap may drop more than its range only when the table is full
+            _ if p.len() < POLICY_SPANS => {
+                touched.fill((None, [false; 3]));
+                p.clear(s, e);
+                Ok(())
+            }
+            _ => continue,
+        };
+        match done {
+            Ok(()) => model = wanted,
+            Err(PolicyFull) => refused += 1,
+        }
+        for (i, m) in model.iter().enumerate() {
+            let at = p.policy_at(A + i as u64 * PAGE);
+            assert_eq!(at.preferred_location(), m.0);
+            assert_eq!(PROCESSORS.map(|who| at.is_accessed_by(who)), m.1);
+        }
+    }
+    assert!(refused > 0, "the table was full at times");
+}
+
 /// With no span free, an unmap that would split a span drops the span's part past the unmapped range as well.
 #[test]
 fn an_unmap_never_fails_on_a_full_table() {
