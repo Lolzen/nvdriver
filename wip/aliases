@@ -57,7 +57,30 @@ nvtests() {
 
 # --- Bauen und Laden -----------------------------------------------------------------------------------------------
 # nvidia_rs und die Bridge für die installierte Stock-Version 615.71.09
-alias nvbuild='cd /home/gee/nvdriver && make modules && make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09; cd - >/dev/null'
+# Was der Kernel nur GPL-Modulen gibt, baut nvdriver seit Januar 2027 nur noch auf Wunsch ein: ohne diese Schalter gibt es
+# weder HMM noch /dev/nvidia-uvm-tools, hwmon, dma-buf und Runtime-PM.
+NV_RS_TEST_KCFLAGS=$(printf -- '-DNV_RS_GPL_%s=1 ' HMM MM_REF MEMCG CLASS_DEVICE SYSFS SRCU DMABUF BUS_NOTIFIER IOMMU \
+    PLATFORM SRIOV FLR PM_RUNTIME HWMON PID_NS TRACEPOINTS)
+unalias nvbuild 2>/dev/null   # bis Januar 2027 ein Alias; in einer offenen Shell bräche er die nächste Zeile
+nvbuild() {
+    ( cd "$NVR" && make modules KCFLAGS="$NV_RS_TEST_KCFLAGS" &&
+        make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09 KCFLAGS="$NV_RS_TEST_KCFLAGS" )
+}
+# nvsichern: packt die Ergebnisse der Tests des ausgecheckten Stands nach /home/gee/nvrs-stand-<Commit>.tar.gz, bevor ein
+# neuer Stand sie überschreibt (nvstaging ruft es auf); schon Gesichertes kommt nicht noch einmal hinein.
+nvsichern() {
+    local ziel marke files
+    marke=/home/gee/.nvrs-gesichert
+    files=$(cd /home/gee && ls -d nvrs-tty25.tar.gz nvrs-diag25.tar.gz nvrs-neu.tar.gz nvrs-punkte.tar.gz nvrs-s3.tar.gz 2>/dev/null |
+        while read -r f; do if [ ! -e "$marke" ] || [ "$f" -nt "$marke" ]; then echo "$f"; fi; done)
+    [ -n "$files" ] || return 0
+    ziel=nvrs-stand-$(git -C "$NVR" rev-parse --short HEAD).tar.gz
+    [ ! -e "/home/gee/$ziel" ] || ziel=${ziel%.tar.gz}-$(date +%m%d-%H%M).tar.gz
+    # shellcheck disable=SC2046,SC2086
+    ( cd /home/gee && tar czf "$ziel.neu" $files && mv "$ziel.neu" "$ziel" ) || { rm -f "/home/gee/$ziel.neu"; return 1; }
+    touch "$marke"
+    echo "bisherige Ergebnisse gesichert: /home/gee/$ziel ($(echo $files))"
+}
 # nvstaging: aktuellen staging holen, auschecken und bauen. Rührt nichts an, solange der Arbeitsbaum geändert ist oder der
 # lokale staging Commits hat, die es auf origin nicht gibt. Die Berichte in reports/ schreibt jeder Build neu: sie werden
 # zurückgesetzt, ihr letzter Stand bleibt als Patch in .git/nvstaging-reports.patch.
@@ -77,12 +100,27 @@ nvstaging() {
         [ -n "$(git -C "$NVR" rev-list -n 1 refs/heads/staging --not --remotes=origin)" ]; then
         echo "nvstaging: der lokale staging hat eigene Commits, die nicht auf origin sind"; return 1
     fi
+    if [ "$(git -C "$NVR" rev-parse HEAD)" != "$(git -C "$NVR" rev-parse origin/staging)" ]; then
+        nvsichern || { echo "nvstaging: die bisherigen Ergebnisse ließen sich nicht sichern, nichts geändert"; return 1; }
+    fi
     git -C "$NVR" checkout -q -B staging origin/staging && nvpull || return 1
     git -C "$NVR" log -1 --format='staging: %h %s'
-    ( cd "$NVR" && make modules && make modeset-bridge NV_RS_MODESET_RELEASE=615.71.09 ) || { echo "nvstaging: Build gescheitert"; return 1; }
+    nvbuild || { echo "nvstaging: Build gescheitert"; return 1; }
+}
+# nvboot: installiert den gebauten Stand für den Start aus dem GRUB-Menü (tools/install_desktop_boot.sh; der Standardeintrag
+# bleibt Stock). Danach neu starten, im GRUB-Menü Stage 1 wählen und nvd39 laufen lassen.
+nvboot() {
+    sudo NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 bash "$NVR/tools/install_desktop_boot.sh" && sync
+}
+# nvhook: der Boot-Hook einer älteren Installation lädt nvidia_rs_dma_retention.ko nicht vor nvidia_rs.ko; damit lehnt das
+# Ladeskript jedes Neuladen ab. Einmal nvboot behebt das.
+nvhook() {
+    ( . "$NVR/tools/desktop_release.sh" && nv_rs_hook_lacks_dma_retention ) || return 0
+    echo "nv615: der installierte Boot-Hook ist älter als dieser Stand, nvboot erneuert ihn"
+    nvboot
 }
 # nv615: staging holen, bauen, neu laden (Desktop endet, Login kommt wieder), Heap/FB_STATS_GET/0x90e70113 gegen Stock
-nv615() { nvstaging && sync && sudo bash "$NVDIAG" reload 25; }
+nv615() { nvstaging && nvhook && sync && sudo bash "$NVDIAG" reload 25; }
 alias nv615stand='cat /home/gee/nvrs-diag25/heap.txt'   # das Ergebnis davon
 # Stage 1 laden (nvidia_rs + Bridge + Stock-nvidia-modeset/-drm), Desktop startet wieder
 alias stage1='NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 sudo -E bash /home/gee/nvdriver/tools/reload_stage1.sh'
@@ -115,6 +153,8 @@ alias nvts3='sync; sudo bash "$NVDIAG" s3'       # S3, alle Fälle nacheinander;
 alias nvts3stand='sudo bash "$NVDIAG" s3 stand'   # was vom S3-Test bestanden ist (nach dem Neustart)
 alias nvttempo='sync; sudo bash "$NVDIAG" tempo' # nur HMM ohne und mit Migration, ein Neustart am Ende (Tempo der Faults) -> nvrs-tempo.tar.gz
 alias nvtneu='sync; sudo bash "$NVDIAG" neu'     # HMM des aktuellen staging ohne und mit Migration, Advise, Kompression -> nvrs-neu.tar.gz
+alias nvtpunkte='sync; sudo bash "$NVDIAG" punkte'   # Neues vom Januar: Watchdog, Speichergrenzen, I2C, UVM-Ereignisse, Kompression, je mit Suspend -> nvrs-punkte.tar.gz
+alias nvtpunktestand='sudo bash "$NVDIAG" punkte stand' # das Ergebnis davon (nach dem Neustart)
 alias nvtneustand='sudo bash "$NVDIAG" neu stand' # das Ergebnis davon (nach dem Neustart)
 alias nvtall='sudo bash "$NVDIAG" tty "12 24" hmm' # 12 und 24, ein Laden, ein Neustart -> nvrs-tty12-24.tar.gz
 alias nvtrest='sudo bash "$NVDIAG" tty "11 14 10"' # mpv-Vulkan, VDPAU, Stress; ein Neustart -> nvrs-tty11-14-10.tar.gz

@@ -6,7 +6,9 @@ every 50 ms on a third buffer. When the file STOP exists it checks every word of
 all launches in the third, prints RESULT and ends. "once" as STOP: fill and check at once, as a new program after the
 sleep. "hmm" as second argument (nvidia_rs with uvm_r620_faults=3, uvm_hmm_migration=1): the same with memory of mmap()
 as well: one buffer only the GPU has written before the sleep, one that the GPU and the CPU have used, and one that the
-GPU touches for the first time after the sleep, so that new faults are needed.
+GPU touches for the first time after the sleep, so that new faults are needed. "compr" as second argument (with
+ga10x_raw_compr=1): the first two buffers are compressible video memory (cuMemCreate with
+CU_MEM_ALLOCATION_COMP_GENERIC), and the allocation must still say so.
 """
 
 import array
@@ -78,6 +80,28 @@ def allocate(size):
     return address.value
 
 
+def compressible(size):
+    """Mapped compressible video memory of `size` bytes, a multiple of 2 MiB; ends the program when CUDA gives none."""
+    device, offered = C.c_int(), C.c_int()
+    cu("cuDeviceGet", C.byref(device), 0)
+    cu("cuDeviceGetAttribute", C.byref(offered), 107, device)  # GENERIC_COMPRESSION_SUPPORTED
+    # CUmemAllocationProp: type PINNED, no handle types, location DEVICE 0, no Win32 data, compressionType GENERIC
+    wanted = (C.c_char * 32).from_buffer_copy(struct.pack("<IIIIQB7x", 1, 0, 1, device.value, 0, 1))
+    got = (C.c_char * 32)()
+    handle, address = C.c_uint64(), C.c_uint64()
+    cu("cuMemCreate", C.byref(handle), C.c_size_t(size), wanted, C.c_uint64(0))
+    cu("cuMemGetAllocationPropertiesFromHandle", got, handle)
+    print(f"INFO compression: offered {offered.value}, the allocation has type {got.raw[24]} (should be 1)", flush=True)
+    if not offered.value or got.raw[24] != 1:
+        print("RESULT FAIL no compressible memory", flush=True)
+        os._exit(1)
+    cu("cuMemAddressReserve", C.byref(address), C.c_size_t(size), C.c_size_t(0), C.c_uint64(0), C.c_uint64(0))
+    cu("cuMemMap", address, C.c_size_t(size), C.c_size_t(0), handle, C.c_uint64(0))
+    access = (C.c_uint32 * 3)(1, device.value, 3)  # DEVICE, read and write
+    cu("cuMemSetAccess", address, C.c_size_t(size), access, C.c_size_t(1))
+    return address.value
+
+
 def launch(function, address, seed, size):
     pointer, word = C.c_uint64(address), C.c_uint32(seed)
     params = (C.c_void_p * 2)(C.addressof(pointer), C.addressof(word))
@@ -137,6 +161,7 @@ def fresh_nonzero(size):
 
 def main():
     stop, hmm = sys.argv[1], sys.argv[2:] == ["hmm"]
+    buffer = compressible if sys.argv[2:] == ["compr"] else allocate
     cu("cuInit", 0)
     device, context, module = C.c_int(), C.c_void_p(), C.c_void_p()
     cu("cuDeviceGet", C.byref(device), 0)
@@ -147,10 +172,10 @@ def main():
     cu("cuModuleGetFunction", C.byref(add_one), module, b"add_one")
     if stop == "once":
         print(f"INFO parts of 1 GiB of new video memory that are not zero: {fresh_nonzero(1 << 30)} of 64", flush=True)
-    first = allocate(BYTES)
+    first = buffer(BYTES)
     if stop != "once":
         allocate(SPACER)
-    second, small = allocate(BYTES), allocate(SMALL)
+    second, small = buffer(BYTES), allocate(SMALL)
     launch(store, first, 0x1000_0000, BYTES)
     launch(store, second, 0x7000_0000, BYTES)
     cu("cuMemsetD32_v2", C.c_uint64(small), 0, C.c_size_t(SMALL // 4))

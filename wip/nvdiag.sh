@@ -665,7 +665,7 @@ case "$1" in
     fi
     nv_health end >> $D/health.txt
     echo "nvdiag22 end" > /dev/kmsg; sleep 1; kill $DPID; wait $DPID 2>/dev/null
-    { cat $D/rc.txt; grep -E 'sleep:|sleep_save_vram|GFW boot|video memory not saved|did not get idle' $D/dmesg.txt | cut -c1-200; } > $D/summary.txt
+    { cat $D/rc.txt; grep -E 'sleep:|RC watchdog|raw compression|sleep_save_vram|GFW boot|video memory not saved|did not get idle' $D/dmesg.txt | cut -c1-200; } > $D/summary.txt
     nv_pack 22$NV_SFX
     ;;
 
@@ -1092,9 +1092,10 @@ tty|reload)
         done
     fi
     TAG=$(echo $LIST | tr ' ' '-')
+    [ "$MODE" = compr ] && TAG="$TAG-compr"
     [ "$MODE" = hmmmig ] && TAG="$TAG-mig"   # keeps the run without migration of the same cases beside it
     # the name a case gives its results: 26 and 27 without migration write nvrs-diagNN-nomig, 41 with it 41-hmm
-    arc() { case "$MODE:$1" in hmm:26|hmm:27) echo "$1-nomig" ;; hmm*:41) echo "$1-hmm" ;; *) echo "$1" ;; esac; }
+    arc() { case "$MODE:$1" in hmm:26|hmm:27) echo "$1-nomig" ;; hmm*:41) echo "$1-hmm" ;; compr:41) echo "$1-compr" ;; *) echo "$1" ;; esac; }
     L=/home/gee/nvrs-tty$TAG.log
     nv_detach "$L" "$@"
     exec > >(tee "$L") 2>&1
@@ -1109,6 +1110,7 @@ tty|reload)
         [ "$MODE" = hmm ] && extra="$(nv_hmm_args)"
         [ "$MODE" = hmmmig ] && extra="$(nv_hmm_args) uvm_hmm_migration=1"
         [ "$MODE" = r620 ] && extra="uvm_kchan=1 uvm_r620_faults=2"
+        [ "$MODE" = compr ] && extra="ga10x_raw_compr=1"
         echo "== Stage 1 laden (NV_RS_EXTRA_ARGS='$extra')"
         if NV_RS_PCI_TARGET=0000:0d:00.0 NV_RS_ALLOW_UNSIGNED=1 NV_RS_EXTRA_ARGS="$extra" \
             timeout 600 bash "$NVR/tools/reload_stage1.sh"; then
@@ -1129,6 +1131,9 @@ tty|reload)
         if [ "$MODE" = r620 ] && { [ "$(cat /sys/module/nvidia_rs/parameters/uvm_kchan 2>/dev/null)" != Y ] ||
             [ "$(cat /sys/module/nvidia_rs/parameters/uvm_r620_faults 2>/dev/null)" != 2 ]; }; then
             fail "uvm_kchan/uvm_r620_faults nicht gesetzt (Build ohne v3-7a?)"
+        fi
+        if [ "$MODE" = compr ] && [ "$(cat /sys/module/nvidia_rs/parameters/ga10x_raw_compr 2>/dev/null)" != Y ]; then
+            fail "ga10x_raw_compr ist nicht Y (Build ohne Kompression?)"
         fi
         dmesg | grep -q "lost RPCs" && fail "GSP-RM hat beim Setup RPCs verloren (dmesg: lost RPCs)"
         echo "srcversion: $(cat /sys/module/nvidia_rs/srcversion 2>/dev/null)"
@@ -1164,7 +1169,7 @@ tty|reload)
     fi
     [ "$FAILED" = 0 ]
     ;;
-rest|tempo|neu)
+rest|tempo|neu|punkte)
     # What the card runs of 2026-12-27 left open, in one go and with one restart at the end: HMM without migration, HMM
     # with migration and the advise captures (40), then the DRM removal (29), whose own archive is written last. A run
     # after which a task hangs in the driver ends the series. /home/gee/nvrs-rest.tar.gz has all of it; it is written
@@ -1172,7 +1177,9 @@ rest|tempo|neu)
     # tempo: only HMM without and with migration, for the time of the fault service (nvrs-tempo.tar.gz).
     # neu: what the current staging adds to HMM (policy on malloc() memory, migration in blocks): 24, 26, 27 and 40
     # without and with migration, and the compression reader (nvrs-neu.tar.gz). "neu stand": only the result so far.
-    if [ "$1" = neu ] && [ "${2:-}" = stand ]; then cat /home/gee/nvrs-neu/ergebnis.txt; exit; fi
+    # punkte: what the staging of 2027-01 adds: 43 (RC watchdog, cgroup limits, I2C, UVM events) and the sleep with the
+    # watchdog on (41), then compressed memory (44) and the sleep with it (41); nvrs-punkte.tar.gz, "punkte stand".
+    case "$1:${2:-}" in neu:stand|punkte:stand) cat "/home/gee/nvrs-$1/ergebnis.txt"; exit ;; esac
     N=$1
     L=/home/gee/nvrs-$N.log
     nv_detach "$L" "$@"
@@ -1221,6 +1228,35 @@ rest|tempo|neu)
         touch "$E/24-26-27-40-mig.fertig"
         dmesg | grep 'uvm r620: fault poll' || echo "keine Zeile 'uvm r620: fault poll'"
         ergebnis; cat "$E/ergebnis.txt"
+        nv_reboot
+        exit
+    fi
+    if [ "$N" = punkte ]; then
+        E=/home/gee/nvrs-punkte; rm -rf "$E"; mkdir -p "$E"; FILES=nvrs-punkte
+        ergebnis() { # what each run and each check of it said, from the logs so far
+            {
+                git -C "$NVR" log -1 --format='Stand: %h %s'
+                for f in 43-41-mig 44-41-compr; do
+                    echo "== $f"
+                    if [ -f "$E/$f.fertig" ]; then
+                        grep -E '^(Fall [0-9]+ rc=|FEHLER|FAIL|OFFEN|RESULT|Ergebnis:|Wachhund|comptag|(probe|s3): |== Ergebnis)' "/home/gee/nvrs-tty$f.log"
+                    else
+                        echo "nicht zu Ende gelaufen"
+                    fi
+                done
+                echo "hochladen: $A"
+            } > "$E/ergebnis.txt" 2>&1
+            chown -R gee: "$E"
+            tar czf "$A" -C /home/gee $FILES "nvrs-$N.log"; chown gee: "$A"; sync
+        }
+        ergebnis
+        export NV_WACHHUND=1
+        lauf 43-41-mig "43 41" hmmmig
+        unset NV_WACHHUND
+        touch "$E/43-41-mig.fertig"; ergebnis
+        lauf 44-41-compr "44 41" compr
+        touch "$E/44-41-compr.fertig"; ergebnis
+        cat "$E/ergebnis.txt"
         nv_reboot
         exit
     fi
@@ -1604,7 +1640,8 @@ rest|tempo|neu)
 41|42)
     # Suspend to RAM with a CUDA program that goes on afterwards (sleep_survive_check.py), on AD10x with GSP-RM 615.
     # 41: without a desktop, sleep_save_vram=1. Loaded with hmmmig the program also uses memory of mmap() on the GPU
-    # (results nvrs-diag41-hmm). 42: with the X server of the login screen, which it starts, and glxgears beside the CUDA
+    # (results nvrs-diag41-hmm), loaded with compr compressed video memory (nvrs-diag41-compr). With NV_WACHHUND=1
+    # another program keeps the RC watchdog enabled meanwhile. 42: with the X server of the login screen, which it starts, and glxgears beside the CUDA
     # program, sleep_save_vram=2. First the kernel's own rehearsal, if it has one (/sys/power/pm_test = devices): every
     # device suspends and resumes, but the machine stays on. Only when everything survived that, 20 s of real suspend to
     # RAM, where the GPU loses its power. After each a new CUDA program. Needs about 12 GiB of free system memory.
@@ -1615,7 +1652,8 @@ rest|tempo|neu)
     [ -w "$PARAM" ] || { echo "nvidia_rs ohne sleep_save_vram"; exit 1; }
     command -v rtcwake >/dev/null || { echo "rtcwake fehlt (util-linux)"; exit 1; }
     N=$FALL; WERT=1; ART=()
-    if [ "$FALL" = 42 ]; then WERT=2; elif nv_hmm_on; then N=41-hmm; ART=(hmm); fi
+    if [ "$FALL" = 42 ]; then WERT=2; elif nv_hmm_on; then N=41-hmm; ART=(hmm)
+    elif [ "$(cat /sys/module/nvidia_rs/parameters/ga10x_raw_compr 2>/dev/null)" = Y ]; then N=41-compr; ART=(compr); fi
     D=/home/gee/nvrs-diag$N; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
     nv_env "$D"
     nv_health before > "$D/health.txt"
@@ -1657,17 +1695,25 @@ rest|tempo|neu)
         return "$rc"
     }
     schlaf() { # schlaf NAME COMMAND...: the program starts, COMMAND sleeps, the program checks its data
-        local name="$1" stop="$D/stop-$1" pid rc=0; shift
+        local name="$1" stop="$D/stop-$1" pid rc=0 wpid=""; shift
         echo "nvdiag$N $name start" > /dev/kmsg
         sudo -u gee timeout 400 python3 -I "$CHECK" "$stop" "${ART[@]}" > "$D/programm-$name.txt" 2>&1 & pid=$!
         for _ in $(seq 1 120); do grep -q '^READY\|^RESULT' "$D/programm-$name.txt" && break; sleep 0.5; done
         grep -q '^READY' "$D/programm-$name.txt" || { echo "$name: Programm nicht bereit" >> "$D/rc.txt"; return 1; }
+        if [ -n "${NV_WACHHUND:-}" ]; then
+            timeout 600 python3 -B "$NVW/rm_points_check.py" watchdog "$stop" > "$D/wachhund-$name.txt" 2>&1 & wpid=$!
+            for _ in $(seq 1 60); do grep -q '^READY\|^RESULT' "$D/wachhund-$name.txt" && break; sleep 0.5; done
+        fi
         sleep 2; free -m > "$D/speicher-$name.txt"
         echo "nvdiag$N $name suspend" > /dev/kmsg; sync
         "$@" >> "$D/schlaf-$name.txt" 2>&1; echo "$name: Schlaf rc=$?" >> "$D/rc.txt"
         echo "nvdiag$N $name resumed" > /dev/kmsg; sync
         sleep 5; nv_health "nach $name" >> "$D/health.txt"
         touch "$stop"; wait "$pid"; echo "$name: Programm rc=$?" >> "$D/rc.txt"; sync
+        if [ -n "$wpid" ]; then
+            wait "$wpid" || rc=1
+            echo "$name: Wachhund $(tail -n 1 "$D/wachhund-$name.txt")" >> "$D/rc.txt"; sync
+        fi
         [ -z "$(nv_stuck)" ] || { echo "$name: Prozess im D-Zustand" >> "$D/rc.txt"; return 1; }
         timeout 60 nvidia-smi > "$D/smi-$name.txt" 2>&1; echo "$name: nvidia-smi rc=$?" >> "$D/rc.txt"
         sudo -u gee timeout 120 python3 -I "$CHECK" once "${ART[@]}" > "$D/neu-$name.txt" 2>&1; echo "$name: neues Programm rc=$?" >> "$D/rc.txt"
@@ -1702,7 +1748,7 @@ rest|tempo|neu)
     {
         cat "$D/rc.txt"
         grep -HE '^(INFO|RESULT)' "$D"/programm-*.txt "$D"/neu-*.txt | sed 's#.*/##'
-        grep -E 'sleep:|sleep_save_vram|GFW boot|ad10x scrubber|uvm r620:|video memory not saved|did not (get idle|return)' "$D/dmesg.txt" | cut -c1-200
+        grep -E 'sleep:|RC watchdog|raw compression|sleep_save_vram|GFW boot|ad10x scrubber|uvm r620:|video memory not saved|did not (get idle|return)' "$D/dmesg.txt" | cut -c1-200
         echo "WARN/BUG/Oops: $(tac "$D/dmesg.txt" | sed "/nvdiag$N .* start/q" | grep -cE 'WARNING|BUG|Oops')"
         echo "taint: $(cat /proc/sys/kernel/tainted)"
         echo "Ergebnis: $([ "$BAD" = 0 ] && echo "RESULT PASS" || echo "RESULT FAIL")"
@@ -1710,6 +1756,58 @@ rest|tempo|neu)
     nv_pack "$N"
     cat "$D/summary.txt"
     echo "fertig: /home/gee/nvrs-diag$N.tar.gz"
+    [ "$BAD" = 0 ]
+    ;;
+43)
+    # What the staging of 2027-01 adds to the RM API and to UVM: RC watchdog, limits on video memory for a cgroup, the
+    # I2C object, the caps nodes (rm_points_check.py, as root) and /dev/nvidia-uvm-tools, whose events of a CUDA program
+    # on malloc() memory uvm_tools_check.py reads (loaded with hmmmig). Under a minute each.
+    nv_preflight
+    D=/home/gee/nvrs-diag43; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    nv_health before > "$D/health.txt"
+    ls -l /dev/nvidia* /dev/nvidia-caps > "$D/knoten.txt" 2>&1
+    echo "nvdiag43 start" > /dev/kmsg
+    BAD=0
+    timeout -k 10 120 python3 -B "$NVW/rm_points_check.py" > "$D/rm.txt" 2>&1; rc=$?
+    echo "rm rc=$rc" >> "$D/rc.txt"; [ "$rc" = 0 ] || BAD=1
+    if [ -n "$(nv_stuck)" ]; then
+        echo "Prozess im D-Zustand, Abbruch" >> "$D/rc.txt"; BAD=1
+    else
+        sudo -u gee timeout -k 10 120 python3 -I "$NVW/uvm_tools_check.py" > "$D/uvm-tools.txt" 2>&1; rc=$?
+        echo "uvm-tools rc=$rc" >> "$D/rc.txt"; [ "$rc" = 0 ] || BAD=1
+    fi
+    echo "nvdiag43 end" > /dev/kmsg
+    nv_health after >> "$D/health.txt"
+    dmesg > "$D/dmesg.txt"
+    nv_pack 43
+    cat "$D/rm.txt" "$D/uvm-tools.txt" "$D/rc.txt"
+    echo "fertig: /home/gee/nvrs-diag43.tar.gz"
+    [ "$BAD" = 0 ]
+    ;;
+44)
+    # Compressed video memory (loaded with ga10x_raw_compr=1): the compression mode, then a CUDA program that fills
+    # compressible memory and reads it back. The sleep with such memory is case 41, loaded the same way.
+    nv_preflight
+    D=/home/gee/nvrs-diag44; rm -rf "$D"; mkdir -p "$D"; chown gee: "$D"
+    nv_env "$D"
+    nv_health before > "$D/health.txt"
+    echo "nvdiag44 start" > /dev/kmsg
+    BAD=0
+    timeout -k 10 60 python3 -B "$NVW/compr_check.py" > "$D/modus.txt" 2>&1; rc=$?
+    echo "modus rc=$rc" >> "$D/rc.txt"; [ "$rc" = 0 ] || BAD=1
+    if [ -n "$(nv_stuck)" ]; then
+        echo "Prozess im D-Zustand, Abbruch" >> "$D/rc.txt"; BAD=1
+    else
+        sudo -u gee timeout -k 10 120 python3 -I "$(nv_helper sleep_survive_check.py)" once compr > "$D/cuda.txt" 2>&1; rc=$?
+        echo "cuda rc=$rc" >> "$D/rc.txt"; [ "$rc" = 0 ] || BAD=1
+    fi
+    echo "nvdiag44 end" > /dev/kmsg
+    nv_health after >> "$D/health.txt"
+    dmesg > "$D/dmesg.txt"
+    nv_pack 44
+    cat "$D/modus.txt" "$D/cuda.txt" "$D/rc.txt"; grep 'raw compression' "$D/dmesg.txt"
+    echo "fertig: /home/gee/nvrs-diag44.tar.gz"
     [ "$BAD" = 0 ]
     ;;
 s3)
@@ -1818,6 +1916,10 @@ Auf der Konsole (TTY, Strg-Alt-F2), lädt Stage 1 selbst, startet danach IMMER n
   nvtneu  HMM des aktuellen staging: 24, 26, 27 und Advise auf malloc() (40), ohne und
          mit Migration, dazu nvkompr; ein Neustart; danach nvtneustand; alles
          in /home/gee/nvrs-neu.tar.gz                                      nur nvdriver
+  nvtpunkte  Neues vom Januar: RC-Watchdog, Speichergrenzen je cgroup, I2C, UVM-Ereignisse,
+         Suspend mit laufendem Watchdog; dann komprimierter Grafikspeicher und
+         Suspend damit; ein Neustart; danach nvtpunktestand; 12 GiB freier RAM;
+         alles in /home/gee/nvrs-punkte.tar.gz                             nur nvdriver
   nvtall 12 und 24 nacheinander, ein Laden (mit Replayable Faults), ein Neustart;
          alles in /home/gee/nvrs-tty12-24.tar.gz                           nur nvdriver
   nvthmm  24, 26, 27 ohne Migration (uvm_r620_faults=3), ein Laden, ein Neustart;
@@ -1886,10 +1988,11 @@ In der laufenden X11-Sitzung (Terminal im Desktop), kein Neustart, testet das ge
   nvt36  dasselbe auf der Konsole ohne Desktop                             nvdriver oder Stock
 Unter Stock heißt das Archiv nvrs-diagNN-stock.tar.gz (Vergleichsbasis), Trace-Schalter entfallen.
 
+nvboot: installiert den gebauten Stand für den Start aus dem GRUB-Menü (Stage 1/2), danach Neustart und nvd39.
 Bauen: nvbuild (nvidia_rs + Bridge 615.71.09). Laden ohne Test: stage1, nv1hmm.
 EOF
     ;;
 *)
-    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|rest|tempo|neu|s3|help (Fälle 1-42)"
+    echo "Aufruf: sudo bash /home/gee/nvdriver/wip/nvdiag.sh <Fall>|tty <Fall> [hmm]|rest|tempo|neu|punkte|s3|help (Fälle 1-44)"
     ;;
 esac
