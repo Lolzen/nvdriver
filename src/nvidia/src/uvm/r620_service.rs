@@ -562,6 +562,11 @@ impl InstanceTable {
         Some(out)
     }
 
+    /// Whether a channel of the GPU VA space `va_space` is entered.
+    pub fn has_va_space(&self, va_space: u64) -> bool {
+        self.entries().iter().any(|e| e.va_space == va_space)
+    }
+
     /// Every entry of the GPU VA space whose page tree is rooted at `pdb` leaves (a tree destroyed with channels still
     /// entered); how many, and whether one of them ran on GR.
     pub fn remove_pdb(&mut self, pdb: u64) -> (u32, bool) {
@@ -1122,7 +1127,7 @@ pub struct Pass {
     /// Faults were pending when the pass began (`uvm_parent_gpu_replayable_faults_pending`).
     pub pending: bool,
     pub batches: u32,
-    /// Entries fetched in this pass: the poller runs again at once while this is not 0.
+    /// Entries fetched in this pass.
     pub fetched: u32,
     /// Replay STARTs the pass pushed, whichever path pushed them (an owed release flush, a precise cancel, a batch's
     /// flush, the closing replay), also when the pass ended with an error: as many as `Stats::replays` gained for them.
@@ -1137,6 +1142,14 @@ pub struct Pass {
 }
 
 impl Pass {
+    /// Whether the pass answered faults, so that the poller runs again at once ([`super::r620_poll`]). Not one that
+    /// deferred any: those come back right after the replay, and until the driver mapped one of them
+    /// (`hmm_faults::DeferredPages::take_progress`) a pass at once would only fetch and replay them again. Nor one that
+    /// ended with an error.
+    pub fn progress(&self) -> bool {
+        self.fetched != 0 && !self.deferred && self.result.is_ok()
+    }
+
     /// The pass ended without an error and not at its work limit. HMM's failed answers whose cancel completed go only
     /// after such a pass ([`super::hmm_faults::DeferredPages::pass_ended`]): another one may have left a fault they are
     /// for. A pass that ended after a batch with deferred faults counts, since a read deferred behind a failed write

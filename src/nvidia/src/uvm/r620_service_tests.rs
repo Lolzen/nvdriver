@@ -3,7 +3,7 @@
 //! the locks it takes tracked.
 extern crate std;
 
-use super::hmm_faults::{DeferredPages, PageKey, State};
+use super::hmm_faults::{DeferredPages, PageKey, State, FAILED_AGE_NS};
 use super::r620_faults::{
     self as rf, decode, Aperture, DecodeCtx, FaultHw, FaultType, GmmuStaticInfo, InstanceEntry,
     Lookup, ProbeIo, Unfit, ENTRY_BYTES, GMMU_REGISTER_FAULT_BUFFER_CMD,
@@ -399,6 +399,7 @@ fn a_registration_removes_only_its_own_entry() {
     assert!(t.insert(1, entry(0x11_0000, 0xb000), false));
     assert_eq!(t.remove_registration(1, 0xa000), None);
     assert_eq!(t.entries(), [entry(0x11_0000, 0xb000)]);
+    assert!(!t.has_va_space(0xa000) && t.has_va_space(0xb000));
     assert_eq!(t.remove_registration(2, 0xb000), None);
     assert_eq!(
         t.remove_registration(1, 0xb000),
@@ -1059,6 +1060,7 @@ struct Harness {
     gpu: Gpu,
     st: ServiceState,
     w: Box<Work>,
+    now_ns: u64,
 }
 
 impl Harness {
@@ -1074,6 +1076,7 @@ impl Harness {
             gpu,
             st,
             w: Box::default(),
+            now_ns: 0,
         }
     }
 
@@ -1081,11 +1084,11 @@ impl Harness {
         let (st, w) = (&mut self.st, &mut *self.w);
         let table = self.gpu.table.clone();
         let pass = self.gpu.locked(|g, l| service_pass(g, l, st, w, &table));
-        // `uvm_r620::poll` after each complete pass (`uvm_node::r620_hmm_pass_ended`)
-        if let Some(hmm) = self.gpu.hmm.as_mut()
-            && pass.complete()
-        {
-            hmm.pass_ended(0);
+        // `uvm_r620::poll` after each pass (`uvm_node::r620_hmm_pass_ended`), one `FAILED_AGE_NS` after the last one
+        self.now_ns += FAILED_AGE_NS;
+        let now = self.now_ns;
+        if let Some(hmm) = self.gpu.hmm.as_mut() {
+            hmm.after_pass(0, now, &pass);
         }
         pass
     }
@@ -1858,6 +1861,7 @@ fn a_deferred_fault_is_replayed_neither_cancelled_nor_mapped() {
     // one batch: the two faults on the page are one entry (`fetch_fault_buffer_merge_entry`), and the pass ended after
     // the batch's replay
     assert!(p.deferred);
+    assert!(!p.progress(), "the poller waits for the driver's answer");
     assert_eq!(p.batches, 1);
     assert_eq!(h.w.num_deferred, 1);
     assert!(h.st.stats.serviced >= 1);
@@ -1875,9 +1879,18 @@ fn a_deferred_fault_is_replayed_neither_cancelled_nor_mapped() {
     let p = h.pass();
     assert!(p.result.is_ok());
     assert!(!p.deferred);
+    assert!(p.progress());
     assert_eq!(h.gpu.cancelled.len(), 3);
     assert!(h.gpu.cancelled.iter().all(|(_, c)| *c == Cancel::Va(PDB)));
     assert!(h.gpu.pending.is_empty());
+    // nothing fetched, and a pass that ended with an error whatever it fetched, are no progress
+    let idle = h.pass();
+    assert!(!idle.progress());
+    let failed = Pass {
+        result: Err(ServiceError::SpinGaveUp),
+        ..p
+    };
+    assert!(!failed.progress());
 }
 
 #[test]
