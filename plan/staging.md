@@ -4,7 +4,7 @@ subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 02.01.2027"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf **549d5595**, am 02.01. von Grund auf neu gebaut, Basis ist master cc6892d7. Build-Gate, Kernel-Units, QEMU-Gäste und
+auf **a9bce51c**, am 02.01. von Grund auf neu gebaut, Basis ist master cc6892d7. Build-Gate, Kernel-Units, QEMU-Gäste und
 der Build mit den GPL-Schaltern sind grün. Auf Hardware lief dieser Stand noch nicht; vom Vorgänger 2a1e95f7 liefen
 `nv615`, `nvtneu` und `nvts3`, die Auswertung steht aus. Der Hauptplan ist `nvdriver-plan-stage2.md`.
 
@@ -22,7 +22,7 @@ alten master und werden gehoben, wenn ihr PR dran ist.
 
 | Thema | Branch | Stand | PR |
 |---|---|---|---|
-| Mode 3 ohne `nv_rs_uvm_lock`, neu auf master | `review/uvm-r620-mode3-pass` | 94a008a0 | #5617, offen; ersetzt #2975 |
+| Mode 3 ohne `nv_rs_uvm_lock`, neu auf master | `review/uvm-r620-mode3-pass` | 7b8a9637 | #5617, offen; ersetzt #2975 |
 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | 998b14b5 | nach #5617 |
 | H4f-3: Policy für Pageable-Speicher | `review/uvm-hmm-pageable-policy` | 198116f4 | nach #5617 |
 | S3 mit HMM | `review/uvm-hmm-saved-sleep` | df977dfe | nach #5617 |
