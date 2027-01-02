@@ -44,6 +44,7 @@ FUNCTIONS = (
     "static bool nv_rs_uvm_hmm_region_span(",
     "static void nv_rs_uvm_hmm_region_drop(",
     "static void nv_rs_uvm_hmm_region_fill(",
+    "static void nv_rs_uvm_hmm_region_told(",
     "static bool nv_rs_uvm_hmm_region_check(",
     "static void nv_rs_uvm_hmm_region_map(",
     "static void nv_rs_uvm_hmm_region_migrate(",
