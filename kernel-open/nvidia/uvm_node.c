@@ -3069,7 +3069,8 @@ static bool nv_rs_uvm_hmm_retire_others(const struct nv_rs_hmm_block *block, u64
  * went (nv_rs_hmm_devmem_dead) or a failed copy leaves the page to H3's system mapping; a copy the GPU may still
  * complete keeps its source page and its destination's video memory (nv_rs_hmm_migrate_keep). Sets d->migrated when the
  * page was answered here. For a page of a pageable UVM_MIGRATE (d->api, HMM H4f-2) the same, with its PTE written
- * without a fault to answer. */
+ * without a fault to answer, and a system page the block's GPU maps already moves too, once that mapping is confirmed
+ * gone. */
 static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
 {
     struct nv_rs_hmm_block *block = d->block;
@@ -3083,7 +3084,11 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
     /* a held page stays where it is until its tree goes (nv_rs_uvm_hmm_page_hold), and a block a CPU invalidation is
      * retiring is not mapped into meanwhile (nv_rs_uvm_hmm_map queues the page again); both under nv_rs_hmm_lock */
     nv_rs_hmm_lock();
-    held = test_bit(page, block->held) || block->invalidating;
+    held = test_bit(page, block->held);
+    /* a UVM_MIGRATE fails as the one that left the page held did: the GPU cannot use it where it is */
+    if (held && d->api)
+        d->err = -EIO;
+    held = held || block->invalidating;
     invalidations = block->invalidations;
     nv_rs_hmm_unlock();
     if (held)
@@ -3146,33 +3151,42 @@ static void nv_rs_uvm_hmm_migrate(struct nv_rs_uvm_deferred *d, bool writable)
      * invalidate retires that one; while it fails the page stays where it is and its fault waits for the next pass */
     nv_rs_hmm_lock();
     /* A translation that is not confirmed gone may still take a GPU write the copy would miss: the page stays in system
-     * memory. This block's own GPU mapping of the system page (H3, perhaps with an invalidate still unconfirmed) is
-     * not retired here: an unconfirmed retire would hold the page, and H3 does not map a held page, so the fault
-     * would fail; H3 answers it instead, mapping the page where it is. A device page of this block (_SAME) is not
-     * copied: its own mapping (a video PTE, perhaps with an invalidate still unconfirmed) is written again below, as
-     * fill_dst_pfn's same_devmem case leaves the page where it is (uvm_hmm.c:2141-2149 [OGKM 615]); H3's
-     * hmm_range_fault would move it back to system memory instead. Another block's that is not confirmed is held
-     * (not -EBUSY: a kept tree's never confirms). */
+     * memory. For a fault, this block's own GPU mapping of the system page (H3, perhaps with an invalidate still
+     * unconfirmed) is not retired here: an unconfirmed retire would hold the page, and H3 does not map a held page, so
+     * the fault would fail; H3 answers it instead, mapping the page where it is. A device page of this block (_SAME) is
+     * not copied: its own mapping (a video PTE, perhaps with an invalidate still unconfirmed) is written again below,
+     * as fill_dst_pfn's same_devmem case leaves the page where it is (uvm_hmm.c:2141-2149 [OGKM 615]); H3's
+     * hmm_range_fault would move it back to system memory instead. Another block's that is not confirmed is held (not
+     * -EBUSY: a kept tree's never confirms). */
     /* HMM H4f-3b: a page the policy keeps in system memory is not copied; H3 maps it where it is */
-    if ((what == NV_RS_HMM_MIGRATE_COPY && test_bit(page, block->mapped)) ||
-        (what == NV_RS_HMM_MIGRATE_COPY && !d->api && nv_rs_uvm_hmm_policy_keeps_cpu(d)) ||
+    if ((what == NV_RS_HMM_MIGRATE_COPY && !d->api &&
+         (test_bit(page, block->mapped) || nv_rs_uvm_hmm_policy_keeps_cpu(d))) ||
         !nv_rs_uvm_hmm_retire_others(block, d->addr)) {
         nv_rs_hmm_unlock();
         mutex_unlock(&nv_rs_uvm_lock);
         nv_rs_rmapi_node_unlock();
         goto drop;
     }
-    if (block->stale_dma[page] || block->stale_pfn[page]) {
-        if (!nv_rs_uvm_hmm_tlb_invalidate(block->gpu_id)) {
-            nv_rs_hmm_unlock();
-            mutex_unlock(&nv_rs_uvm_lock);
-            nv_rs_rmapi_node_unlock();
-            d->err = -EBUSY;
-            goto drop;
-        }
-        nv_rs_uvm_hmm_stale_drop(block, page);
+    err = 0;
+    if (what == NV_RS_HMM_MIGRATE_COPY && test_bit(page, block->mapped)) {
+        /* UVM_MIGRATE: the GPU maps the system page already (an accessed-by mapping, or H3's after a fault), so no
+         * later fault would move it. Unmapped before the copy, as stock's (uvm_va_block_make_resident_copy). Not
+         * confirmed, the page is held where it is and the call fails */
+        if (!nv_rs_uvm_hmm_retire(block, page, page))
+            err = -EIO;
+    } else if (block->stale_dma[page] || block->stale_pfn[page]) {
+        if (nv_rs_uvm_hmm_tlb_invalidate(block->gpu_id))
+            nv_rs_uvm_hmm_stale_drop(block, page);
+        else
+            err = -EBUSY;
     }
     nv_rs_hmm_unlock();
+    if (err) {
+        mutex_unlock(&nv_rs_uvm_lock);
+        nv_rs_rmapi_node_unlock();
+        d->err = err;
+        goto drop;
+    }
     err = what == NV_RS_HMM_MIGRATE_COPY ? nv_rs_uvm_hmm_copy(d->gpu_id, vid, true, src, false, PAGE_SIZE) : 0;
     if (err) {
         /* a UVM_MIGRATE whose copy failed fails, the page left in system memory: a timeout also withdrew the GPU's
@@ -3983,7 +3997,7 @@ static u32 nv_rs_uvm_errno_status(int err)
  * stock's uvm_va_block_populate_pages_gpu fails the call instead. -EBUSY: a lock was busy and the page did not move;
  * on the last try it is made resident on the CPU instead (or, without a device page, left). -ENOMEM: the page moved,
  * its GPU PTE could not be written. -ETIMEDOUT or -EIO: its copy timed out or failed, the page in system memory; -EIO
- * also when it moved but the GPU may still translate it through a mapping not confirmed gone.
+ * also when it moved, or stayed, and the GPU may still translate it through a mapping not confirmed gone.
  * NV_RS_UVM_HMM_MIGRATE_GONE: the destination tree or GPU went since the ioctl's checks, and the page did not move;
  * -EIO also when the GPU's pageable fault service was withdrawn by its broken channel since then.
  * Takes the mmap_lock for read, with no other lock held; the caller retains the mm. */

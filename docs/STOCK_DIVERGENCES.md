@@ -2335,8 +2335,10 @@ See the [V100-SXM2 field report](FIELD-REPORT-v100-sxm2-dbi.md) for measurements
      - a page that `uvm_hmm_must_use_sysmem` keeps in system memory (not anonymous, for example a readable
        file-backed mapping; COW-shared after `fork()`; `VM_IO`, `VM_PFNMAP`, `VM_MIXEDMAP`, hugetlb or DAX), as
        stock's;
-     - a system page the destination GPU maps already (H3), and a page another GPU's or file's mapping of which could
-       not be confirmed gone: stock unmaps them and moves the page;
+     - a page another GPU's or file's mapping of which could not be confirmed gone: stock unmaps it and moves the page.
+       The destination GPU's own mapping of a system page (an accessed-by mapping or one after a fault) is unmapped and
+       the page moved, as stock's; when that unmap is not confirmed, the page stays held in system memory and the call
+       fails with `NV_ERR_RC_ERROR`, as does every later one for that page;
      - a page whose migration found the RM API node lock or `nv_rs_uvm_lock` busy 100 times, each after the
        `mmap_lock` went and 1 ms passed: stock waits for its locks. The HMM block mutex
        (`nv_rs_uvm_hmm_block_mutex`) is not tried: the ioctl waits for it, as stock for its block lock.
