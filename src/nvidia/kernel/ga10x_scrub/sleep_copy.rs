@@ -463,6 +463,14 @@ fn take_reserved(gpu_id: u32) -> Option<Saved> {
     unsafe { &mut *RESERVED.0.get() }.take(gpu_id)
 }
 
+/// Lets the programs of a GPU go on that was not saved. The teardown that follows can still copy pages out of its video
+/// memory.
+fn go_on(g: &mut Ga10xGpu) {
+    crate::uvm_kchan::wake(g.gpu_id);
+    crate::uvm_r620::wake(g);
+    let _ = g.pause_user_channels(false);
+}
+
 /// Pauses the programs, saves the used video memory and lets GSP-RM save itself. After an error the GPU has to be torn
 /// down, which ends the programs.
 #[inline(never)]
@@ -488,21 +496,23 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
         return Err(ENOMEM); // the programs took more after the reservation than it allows for
     }
     g.pause_user_channels(true)?;
+    crate::uvm_r620::sleep(g);
     if let Err(e) = g.sleep_register_now(&mut request) {
-        let _ = g.pause_user_channels(false);
+        go_on(g);
         return Err(e);
     }
     let pte_clears = pte_clears(g.gpu_id);
     if pte_clears & 1 != 0 {
         // a PTE is being cleared right now: the copy could miss it, and the count would not change again
-        let _ = g.pause_user_channels(false);
+        go_on(g);
         return Err(ga10x_gsp::EBUSY);
     }
+    crate::uvm_kchan::sleep(g.gpu_id);
     let saved = copy_runs(g, used.runs(), &client, true).and_then(|()| copy(g, floor, &area, true));
     if let Err(e) = saved {
         client.abandon(g.gpu_id);
         area.abandon(g.gpu_id);
-        let _ = g.pause_user_channels(false);
+        go_on(g);
         return Err(e);
     }
     let stopped = crate::ga10x_events::sleep(g, true)
@@ -522,7 +532,7 @@ fn save(g: &mut Ga10xGpu) -> Result<Saved, i32> {
         // Without them the GPU is no use to the programs, whose channels stay off: `nv_rs_ga10x_sleep_end` tells that it
         // needs a restart.
         if channels.and(events).is_ok() {
-            let _ = g.pause_user_channels(false);
+            go_on(g);
         }
         return Err(e);
     }
@@ -588,6 +598,7 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
         saved.client.abandon(g.gpu_id);
         return Err(e);
     }
+    crate::uvm_kchan::wake(g.gpu_id);
     let t3 = ga10x_gsp::now_ns();
     ga10x_gsp::note(
         g.pci,
@@ -601,6 +612,7 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
         return Err(crate::pci::ESTALE); // a restored table may map a page that the kernel has taken back
     }
     crate::ga10x::zero_heap_after_sleep(g);
+    crate::uvm_r620::wake(g);
     g.pause_user_channels(false)
 }
 
