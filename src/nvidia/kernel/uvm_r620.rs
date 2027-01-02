@@ -779,7 +779,8 @@ fn takes_pass(st: &SlotState, vram: bool) -> bool {
 /// buffer is flushed and no pass touches the GPU until [`wake`]. The deferred pages go with the flushed faults: the
 /// programs' channels fault again when they run on. The buffer stays registered: GSP-RM disables it when it saves
 /// itself and enables it again when it resumes (`kgmmuStateUnload_IMPL`, `kgmmuStateLoad_IMPL`), because its client
-/// does not know that the state was lost. The caller holds the RM API node lock.
+/// does not know that the state was lost. Nothing happens when the GPU sleeps already. The caller holds the RM API node
+/// lock.
 #[inline(never)]
 pub(crate) fn sleep(g: &Ga10xGpu) {
     let lock = FaultService::lock();
@@ -787,6 +788,9 @@ pub(crate) fn sleep(g: &Ga10xGpu) {
         return;
     };
     let st = state(&lock, slot);
+    if st.asleep {
+        return;
+    }
     if !st.svc.is_null() {
         // SAFETY: a published slot's `svc` is its live `Service`, a heap allocation of its own, reached only under the
         // fault service mutex held here.

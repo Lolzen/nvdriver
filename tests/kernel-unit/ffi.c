@@ -1518,7 +1518,10 @@ void nv_rs_gsp_radix3_free(void *handle)
     test_gsp_free_record("nv_rs_gsp_radix3_free", &test_gsp_radix3_frees, handle);
 }
 UNEXPECTED_KERNEL_CALL(u64, nv_rs_gsp_radix3_page, const void *, size_t)
-UNEXPECTED_KERNEL_CALL(void, nv_rs_rmapi_pause_user_mappings, u32, bool)
+/* the GPU whose programs have no mappings, 0 for none */
+static u32 test_user_mappings_paused;
+void nv_rs_rmapi_pause_user_mappings(u32 gpu_id, bool pause) { test_user_mappings_paused = pause ? gpu_id : 0; }
+u32 nv_rs_test_user_mappings_paused(void) { return test_user_mappings_paused; }
 /* A sleep buffer is its size only: chunks of 2 MiB at made-up bus addresses. */
 int nv_rs_sleep_buffer_alloc(void *pci, u64 bytes, void **out)
 {

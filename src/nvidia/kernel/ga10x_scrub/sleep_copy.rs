@@ -145,7 +145,7 @@ struct UsedPages {
     heap: Extent,
     /// [`page_set`], allocated whole ahead of the save.
     pages: AutoKernelVec<u64>,
-    /// For a [`BackingSet`], allocated with it.
+    /// For a [`BackingSet`], allocated with it; after the save the room of [`Self::index`].
     seen: AutoKernelVec<backing_set::Entry>,
 }
 
@@ -193,6 +193,19 @@ impl UsedPages {
             let last = (self.heap.base + last * PAGE + (PAGE - 1)).min(self.heap.last);
             Some(Extent { base: self.heap.base + first * PAGE, last })
         })
+    }
+
+    /// Makes [`Self::offset_of`] work, until the next [`Self::fill`]. The index takes the place of `seen`, which only
+    /// `fill` needs, so this allocates nothing: with one word for 16 MiB there is more than enough room.
+    fn index(&mut self) {
+        page_set::fill_index(self.pages.0.as_slice(), self.seen.0.as_mut_slice().as_flattened_mut());
+    }
+
+    /// Where `vram` lies in a buffer that holds [`Self::runs`] one after the other. `None` when it is not in use.
+    fn offset_of(&self, vram: u64) -> Option<u64> {
+        let at = vram.checked_sub(self.heap.base)?;
+        let before = page_set::rank(self.pages.0.as_slice(), self.seen.0.as_slice().as_flattened(), at / PAGE)?;
+        Some(before * PAGE + at % PAGE)
     }
 }
 
@@ -512,7 +525,8 @@ fn hmm_wakes(g: &Ga10xGpu) -> bool {
 /// them. The programs' channels are off, so [`sleep`] refuses the GPU until its teardown, and it has only one. The
 /// caller holds the RM API node's lock.
 #[inline(never)]
-fn leave(gpu_id: u32, saved: Saved, reading: bool) {
+fn leave(gpu_id: u32, mut saved: Saved, reading: bool) {
+    saved.used.index(); // the teardown asks for its HMM pages one by one
     // SAFETY: the caller's lock.
     unsafe { &mut *LEFT.0.get() }.put(Left { gpu_id, reading, saved });
 }
@@ -534,28 +548,17 @@ pub(crate) fn saved_page(gpu_id: u32, vram: u64) -> *const c_void {
     // SAFETY: the caller's lock. A copy that did not end only reads the memory, as the caller does.
     let left = unsafe { &mut *LEFT.0.get() }.get(gpu_id);
     left.and_then(|saved| {
-        let at = offset_in(saved.used.runs(), vram)?;
+        let at = saved.used.offset_of(vram)?;
         saved.client.page(at).ok()
     })
     .map_or(core::ptr::null(), |words| words.as_ptr().cast())
 }
 
-/// Where `vram` lies in a buffer that holds `runs` one after the other.
-fn offset_in(runs: impl Iterator<Item = Extent>, vram: u64) -> Option<u64> {
-    let mut before = 0u64;
-    for run in runs {
-        if run.base <= vram && vram <= run.last {
-            return before.checked_add(vram - run.base);
-        }
-        before = before.checked_add(run.last - run.base + 1)?;
-    }
-    None
-}
-
 /// The end of a [`save`] that failed, however far it got, on a GPU that still works. Its programs go on, in case the
 /// teardown that follows is refused, and the teardown can copy pages out of its video memory. Only with `reachable`,
 /// the result of [`hmm_wakes`]: otherwise the GPU may still use pages that the kernel took back, and a fault on a held
-/// page fails, so the programs' channels are off until the teardown.
+/// page fails, so the programs' channels and the service of their faults are off until the teardown, however far the
+/// save got and whatever still runs.
 pub(crate) fn go_on(g: &mut Ga10xGpu, reachable: bool) {
     crate::uvm_kchan::wake(g.gpu_id);
     if reachable {
@@ -567,8 +570,9 @@ pub(crate) fn go_on(g: &mut Ga10xGpu, reachable: bool) {
     }
     ga10x_gsp::error(g.pci, b"sleep: no TLB invalidate after it, the programs' channels are off\0", 0, 0, 0, 0);
     if !g.user_channels_off {
-        let _ = g.pause_user_channels(true); // the save did not get that far
+        g.stop_user_channels(); // the save did not get that far, or its pause was undone
     }
+    crate::uvm_r620::sleep(g);
 }
 
 /// Pauses the programs, saves the used video memory and lets GSP-RM save itself. After an error the GPU has to be torn
@@ -884,14 +888,32 @@ mod tests {
     }
 
     #[test]
-    fn a_page_lies_after_the_runs_before_its_own() {
-        let runs = [(0x10_0000, 0x10_2fff), (0x20_0000, 0x20_0fff), (0x40_0000, 0x5f_ffff)];
-        let at = |vram| offset_in(runs.iter().map(|&(base, last)| Extent { base, last }), vram);
+    fn a_page_lies_after_the_used_pages_before_it() {
+        let heap = Extent { base: 0x10_0000, last: 0x5f_ffff };
+        let (mut pages, mut seen) = (AutoKernelVec::new(), AutoKernelVec::new());
+        let words = page_set::words(heap.last - heap.base + 1) as usize;
+        // SAFETY: zeroed integers are valid and need no drop.
+        assert!(unsafe { pages.0.reallocate_zeroed_with(words, |_, _| Some(words)) });
+        // SAFETY: as above.
+        assert!(unsafe { seen.0.reallocate_zeroed_with(8, |_, _| Some(8)) });
+        for (base, last) in [(0x10_0000, 0x10_2fff), (0x20_0000, 0x20_0fff), (0x40_0000, 0x5f_ffff)] {
+            let page = |vram| (vram - heap.base) / PAGE;
+            assert!(page_set::insert(pages.0.as_mut_slice(), page(base), page(last)));
+        }
+        let mut used = UsedPages { heap, pages, seen };
+        used.index();
+        let at = |vram| used.offset_of(vram);
         assert_eq!(at(0x10_0000), Some(0));
         assert_eq!(at(0x10_2000), Some(0x2000));
         assert_eq!(at(0x20_0000), Some(0x3000));
         assert_eq!(at(0x40_0000), Some(0x4000));
         assert_eq!(at(0x5f_f000), Some(0x20_3000));
+        // where the runs lie one after the other, as the save wrote them
+        let mut before = 0;
+        for run in used.runs() {
+            assert_eq!(at(run.base), Some(before));
+            before += run.last - run.base + 1;
+        }
         // free memory was not saved
         assert_eq!([at(0xf_f000), at(0x10_3000), at(0x20_1000), at(0x60_0000)], [None; 4]);
         // nothing is left of a sleep that did not fail

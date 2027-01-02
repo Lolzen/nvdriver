@@ -3433,7 +3433,8 @@ See the [V100-SXM2 field report](FIELD-REPORT-v100-sxm2-dbi.md) for measurements
   invalidate. When a sleep or a restore fails so that the GPU can no longer copy, the pages that HMM moved to its video
   memory come back from the saved copy before the GPU is torn down, unless the GPU no longer confirms a TLB invalidate
   (SD-114). A GPU whose sleep fails while it still works lets the programs go on until it is torn down, or for good when
-  that is refused; without a confirmed TLB invalidate their channels stay off. On resume or restore the driver opens
+  that is refused; without a confirmed TLB invalidate their channels are stopped at once, as stock does, and stay off,
+  and their faults are not serviced. On resume or restore the driver opens
   the entry gate (SD-39) before user tasks run again.
   If hibernation stops after the snapshot, the saved GPU stays off until the post-hibernation notifier runs.
   User tasks can already be running then, so calls to other GPUs can wait at the same gate while the notifier

@@ -5345,7 +5345,6 @@ impl Ga10xGpu {
     /// Channels of the kernel side go on.
     #[inline(never)]
     pub(crate) fn pause_user_channels(&mut self, pause: bool) -> Result<(), i32> {
-        let (client, subdevice) = (self.mem.info.client, self.mem.info.subdevice);
         let t0 = ga10x_gsp::now_ns();
         if pause {
             // SAFETY: only changes the mappings of the programs' files; the RM API lock is held.
@@ -5358,11 +5357,11 @@ impl Ga10xGpu {
             }
         }
         self.user_channels_off = true;
-        let status = self.rm_control(client, subdevice, 0x2080_1117, &mut [u8::from(pause)]);
+        let status = self.disable_user_channels(pause);
         // A doorbell is lost while the channels are off, so the mappings return only when they are on again. A pause that
         // failed may have stopped some.
         let running = if pause {
-            status != Ok(0) && self.rm_control(client, subdevice, 0x2080_1117, &mut [0]) == Ok(0)
+            status != Ok(0) && self.disable_user_channels(false) == Ok(0)
         } else {
             status == Ok(0)
         };
@@ -5380,6 +5379,31 @@ impl Ga10xGpu {
             0,
         );
         if status? == 0 { Ok(()) } else { Err(EIO) }
+    }
+
+    /// `NV2080_CTRL_CMD_FIFO_DISABLE_USERMODE_CHANNELS`: the RM status.
+    fn disable_user_channels(&mut self, off: bool) -> Result<u32, i32> {
+        self.rm_control(self.mem.info.client, self.mem.info.subdevice, 0x2080_1117, &mut [u8::from(off)])
+    }
+
+    /// Stops the programs' channels of a GPU that may still use memory it no longer has, until its teardown: at once,
+    /// as stock does at every system sleep (`nv_preempt_user_channels` in `kernel-open/nvidia/nv.c`).
+    /// [`Self::pause_user_channels`] gives up on a busy GR0 and lets the programs go on after a refusal. A kernel that
+    /// this interrupts may never end. Whatever GSP-RM answers, the programs reach the GPU no more, and it counts as
+    /// stopped: after a second refusal only the teardown ends what still runs.
+    #[inline(never)]
+    pub(crate) fn stop_user_channels(&mut self) {
+        // SAFETY: only changes the mappings of the programs' files; the RM API lock is held.
+        unsafe { nv_rs_rmapi_pause_user_mappings(self.gpu_id, true) };
+        self.user_channels_off = true;
+        if self.disable_user_channels(true) == Ok(0) {
+            return;
+        }
+        let again = self.disable_user_channels(true);
+        if again != Ok(0) {
+            let status = again.map_or_else(|e| e as u64, u64::from);
+            ga10x_gsp::error(self.pci, b"sleep: user channels not stopped (status or errno)\0", status, 0, 0, 0);
+        }
     }
 
     /// Allocates what GSP-RM saves itself into, and what [`Self::sleep_register`] needs.
@@ -10702,6 +10726,9 @@ mod tests {
 
     #[test]
     fn sleep_save_and_restore_fence_lockless_irq_readers_and_block_failed_restore() {
+        unsafe extern "C" {
+            fn nv_rs_test_user_mappings_paused() -> u32;
+        }
         let _guard = test_quarantine_lock();
         reset_slots_for_test();
         let gpu_id = 0x0007_0204u32;
@@ -10789,6 +10816,14 @@ mod tests {
                 let g = get(gpu_id).unwrap();
                 // So do those of a GPU that did not confirm the TLB invalidate after it.
                 crate::ga10x_scrub::sleep_copy::go_on(g, false);
+                // SAFETY: the fixture only returns what it recorded.
+                assert_eq!(unsafe { nv_rs_test_user_mappings_paused() }, 0, "they were off already");
+                assert!(core::mem::take(&mut g.user_channels_off));
+                // Where the save did not stop them they are stopped now: also when GSP-RM does not answer, as here, the
+                // programs do not get their mappings back.
+                crate::ga10x_scrub::sleep_copy::go_on(g, false);
+                // SAFETY: as above.
+                assert_eq!(unsafe { nv_rs_test_user_mappings_paused() }, gpu_id);
                 assert!(core::mem::take(&mut g.user_channels_off));
 
                 // A timeout whose event pass found the slot asleep asks for another one at the restore.
