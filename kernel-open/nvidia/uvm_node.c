@@ -3019,7 +3019,7 @@ static void nv_rs_uvm_hmm_cpu_forget(struct nv_rs_uvm_handle *va, u64 addr)
  * instead (block_select_processor_residency, uvm_va_block.c:11283-11433 [OGKM 615]): the CPU preferred, or the page
  * known in system memory with the GPU in accessed_by. A page of UVM_MIGRATE is not asked: its destination is the
  * caller's (uvm_hmm_va_block_migrate_locked reads no policy). No thrashing pin, and the CPU residency is learnt on the
- * fault path and at accessed-by mappings only (stock divergence SD-279). Under nv_rs_uvm_lock, the RM API node lock
+ * fault path and at accessed-by mappings only (stock divergence SD-5625). Under nv_rs_uvm_lock, the RM API node lock
  * and nv_rs_hmm_lock; policy_lock is a leaf under them. */
 static bool nv_rs_uvm_hmm_policy_keeps_cpu(const struct nv_rs_uvm_deferred *d)
 {
@@ -4199,7 +4199,7 @@ unlock:
  * read-only where the CPU's PTE is. A VMA HMM does not manage is skipped; it stops when the tree goes, a fatal signal
  * is pending, the mm file is closing or the entry gate is closing (as nv_rs_uvm_hmm_migrate_stop), and leaves a block
  * an invalidation keeps changing after NV_RS_UVM_HMM_MIGRATE_TRIES snapshots. What is not mapped is mapped at the GPU's
- * fault (stock divergence SD-279). With none of our locks held; the caller retains the mm. */
+ * fault (stock divergence SD-5625). With none of our locks held; the caller retains the mm. */
 static void nv_rs_uvm_hmm_map_accessed(struct nv_rs_uvm_handle *handle, struct mm_struct *mm,
                                        struct nv_rs_uvm_hmm_accessed *w, u32 processor, u64 first, u64 last,
                                        int which)
@@ -4462,7 +4462,7 @@ static int nv_rs_uvm_hmm_policy_cover(struct nv_rs_uvm_handle *handle, struct mm
  * VA space's mm. A mapping whose retirement is not confirmed is held, as for every retire (nv_rs_uvm_hmm_retire). Read
  * duplication, which would keep them, is never set on HMM. With the RM API node lock, nv_rs_uvm_lock (the block list)
  * and nv_rs_hmm_lock, taken here in that order; the caller holds policy_mutex and neither lock nor the mmap_lock, so
- * this runs after the set, not under one lock with it as stock's (stock divergence SD-279). */
+ * this runs after the set, not under one lock with it as stock's (stock divergence SD-5625). */
 static void nv_rs_uvm_hmm_unmap_remote(struct nv_rs_uvm_handle *handle, struct mm_struct *mm, u32 processor,
                                        const u64 (*ranges)[2], size_t n)
 {
@@ -4505,7 +4505,7 @@ static void nv_rs_uvm_hmm_unmap_remote(struct nv_rs_uvm_handle *handle, struct m
  * the processor checks the ioctl made (call->status), then, for a preferred location, that the caller is in the mm
  * (uvm_api_set_preferred_location's current->mm check: NV_ERR_NOT_SUPPORTED), then read duplication, which HMM does
  * not do (uvm_hmm_set_read_duplication: NV_OK), and the change in the file's table (uvm_hmm_set_preferred_location,
- * uvm_hmm_set_accessed_by), NV_ERR_NO_MEMORY when there is no room (stock divergence SD-279). The policy acts on a GPU
+ * uvm_hmm_set_accessed_by), NV_ERR_NO_MEMORY when there is no room (stock divergence SD-5625). The policy acts on a GPU
  * fault's residency (H4f-3b, nv_rs_uvm_hmm_policy_keeps_cpu), and at set time after the mmap_lock (the RM API lock
  * comes before it): an accessed-by GPU is mapped to the span's pages in system memory (H4f-3c-2,
  * uvm_hmm_set_accessed_by), and where a preferred location set changes it, an old preferred GPU in its own accessed-by

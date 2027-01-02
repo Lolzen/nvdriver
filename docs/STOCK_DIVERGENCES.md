@@ -1291,7 +1291,7 @@ Existing entries keep their original numbers.
   comment `stock divergence SD-4864`.
 - **Status:** open, on by default on both 580 and 615+/620 GSP-RM transports.
 
-### SD-279: pageable memory's policy acts after its locks, maps no other GPU after a fault, has room for 64 spans
+### SD-5625: pageable memory's policy acts after its locks, maps no other GPU after a fault, has room for 64 spans
 - **Stock:** for a range that no VA range covers (`UVM_API_RANGE_TYPE_CDMM`, `uvm_policy.c:60-104`,
   open-gpu-kernel-modules 615.71.09), `UVM_SET_PREFERRED_LOCATION` and `UVM_SET_ACCESSED_BY` split the HMM blocks'
   policy at the range's ends (`uvm_hmm_set_preferred_location`, `uvm_hmm.c:1122-1198`; `uvm_hmm_set_accessed_by`,
@@ -1339,7 +1339,7 @@ Existing entries keep their original numbers.
   a preferred GPU keeps reading a page from system memory, or a program that advises many disjoint ranges gets
   `cudaErrorMemoryAllocation`.
 - **Code:** `src/nvidia/src/uvm/hmm_policy.rs` (`HmmPolicies`), `src/nvidia/src/uvm/va_space.rs` (`pageable_span`,
-  `defer_policy`), `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_hmm_policy_api`, comment `stock divergence SD-279`),
+  `defer_policy`), `kernel-open/nvidia/uvm_node.c` (`nv_rs_uvm_hmm_policy_api`, comment `stock divergence SD-5625`),
   `kernel-open/nvidia/hmm_adapter.c` (`nv_rs_hmm_policy_invalidate`); the residency in `hmm_policy.rs`
   (`select_residency`) and `uvm_node.c` (`nv_rs_uvm_hmm_policy_keeps_cpu`, `cpu_resident`); the remote unmap in
   `hmm_policy.rs` (`preferred_changes`) and `uvm_node.c` (`nv_rs_uvm_hmm_unmap_remote`); the accessed-by mappings in
