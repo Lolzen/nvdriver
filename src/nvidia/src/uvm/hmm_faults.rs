@@ -238,7 +238,8 @@ impl DeferredPages {
     ///   reach its cancel. The entry goes at the end of the pass in which a cancel completed ([`Self::cancelled`],
     ///   [`Self::pass_ended`]). A read on a page that failed for a write is [`Serviced::Deferred`], to be decided on
     ///   its own once the write's cancel released the entry. An unconfirmed failure is [`Serviced::Deferred`] and
-    ///   wanted for confirmation ([`Self::next_denied`]);
+    ///   wanted for confirmation ([`Self::next_denied`]), and its entry stays although a cancel of another fault on
+    ///   the page completed before;
     /// - otherwise [`Serviced::Deferred`], the page queued (once; a write fault on a page queued for a read makes it a
     ///   write) in a free entry or, with every entry taken, in the place of another ([`Self::slot_for`]). A confirmed
     ///   failure is never taken: the cancels of its faults, which a precise cancel refetches, depend on it. Without an
@@ -266,6 +267,9 @@ impl DeferredPages {
                             // decided under locks the driver has dropped since: it confirms the failure under them
                             // first, so a mapping or permission change in between does not cancel the fault
                             e.wanted = true;
+                            // a completed cancel did not cover this fault (another engine's, left by a pass that
+                            // ended early or at its work limit): the answer stays for the cancel that will
+                            e.cancelled = false;
                             return Serviced::Deferred;
                         }
                         // a failed write's cancel names writes and atomics only
