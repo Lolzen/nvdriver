@@ -185,6 +185,16 @@ MOCK_HEADERS: dict[str, str] = {
         static inline void bitmap_zero(unsigned long *dst, unsigned int nbits) {
             memset(dst, 0, BITS_TO_LONGS(nbits) * sizeof(unsigned long));
         }
+        static inline void bitmap_fill(unsigned long *dst, unsigned int nbits) {
+            memset(dst, 0xff, BITS_TO_LONGS(nbits) * sizeof(unsigned long));
+        }
+        static inline bool bitmap_andnot(unsigned long *dst, const unsigned long *a, const unsigned long *b,
+                                         unsigned int nbits) {
+            unsigned long any = 0;
+            for (unsigned int i = 0; i < BITS_TO_LONGS(nbits); i++)
+                any |= dst[i] = a[i] & ~b[i];
+            return any != 0;
+        }
         static inline bool bitmap_empty(const unsigned long *src, unsigned int nbits) {
             unsigned int words = BITS_TO_LONGS(nbits);
             for (unsigned int i = 0; i < words; i++) {
