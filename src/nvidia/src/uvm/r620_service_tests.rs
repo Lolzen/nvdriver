@@ -2574,6 +2574,18 @@ fn a_cancelled_failed_page_stays_failed_after_a_pass_that_ended_early() {
 /// The first complete pass releases them.
 #[test]
 fn a_pass_at_its_batch_limit_keeps_the_failed_answers() {
+    pass_at_its_batch_limit(false);
+}
+
+/// The driver dropped the locks of the confirmation after that pass: the next one only defers the other engine's fault,
+/// is complete, and must not release the failed answer the fault waits for. Confirmed again, it is cancelled without
+/// another resolution.
+#[test]
+fn a_fault_deferred_after_the_batch_limit_keeps_the_failed_answer() {
+    pass_at_its_batch_limit(true);
+}
+
+fn pass_at_its_batch_limit(disarm: bool) {
     // one failed page and one fault in each of 25 VA spaces: a batch each, 20 of them in the first pass
     const TOTAL: u64 = 25;
     let at = |i: u64| {
@@ -2617,6 +2629,18 @@ fn a_pass_at_its_batch_limit_keeps_the_failed_answers() {
         ..first
     };
     h.gpu.fault(second, 0);
+    if disarm {
+        h.gpu.hmm.as_mut().unwrap().disarm();
+        let p = h.pass();
+        assert!(p.complete() && p.deferred);
+        assert_eq!(h.gpu.cancelled.len(), 20, "cancelled while unconfirmed");
+        let hmm = h.gpu.hmm.as_mut().unwrap();
+        let key = hmm_key(at(u64::from(first.id) - 1).1, first.addr);
+        assert_eq!(hmm.state(&key), Some(State::Failed));
+        while let Some((key, _)) = hmm.next_denied() {
+            assert!(hmm.recheck(key, false));
+        }
+    }
     let p2 = h.pass();
     assert!(p2.complete() && !p2.deferred);
     assert!(h.gpu.cancelled.iter().any(|(p, _)| p.id == 100));
