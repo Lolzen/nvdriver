@@ -24,7 +24,7 @@ timeline
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 28.12.** Nur #2975 ist noch offen (Abschnitt 1). S3 für AD10x (#3712) und Stage 2 für alle
+> **Stand 02.01.** Offen ist nur #5617, der Nachfolger von #2975 (Abschnitt 1). S3 für AD10x (#3712) und Stage 2 für alle
 > Treiberprofile (#3833) sind in master. Stage 1 und S3 sind auf der
 > RTX 4090 mit dem alten Stand von `staging` bestanden, vom neuen erst Compute 615-2 (eigene Datei: `staging.md`). Es
 > fehlen derselbe Lauf mit einem reinen master-Build (**M4**) und Stage 2 mit Desktop (**E10**).
@@ -49,7 +49,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | PR | Inhalt | Es fehlt |
 |---|---|---|
-| #2975 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175) | Freigabe von JoshyDo (Änderungswunsch 6514536578 ist umgesetzt); CodeRabbit hat freigegeben |
+| #5617 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175); Nachfolger von #2975, ein Commit auf master cc6892d7 | Reviews |
 
 </div>
 <div class="spalte">
@@ -58,9 +58,9 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | # | Inhalt | Branch | Wann |
 |---|---|---|---|
-| 1 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | `review/uvm-hmm-pageable-policy` | zuerst nach #2975; Branch enthält #2975 schon, Gate grün |
-| 2 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | nach #2975, baut darauf auf |
-| 3 | S3 mit HMM | `review/uvm-hmm-saved-sleep` | nach #2975, Gate grün |
+| 1 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | `review/uvm-hmm-pageable-policy` | zuerst nach #5617; auf den neuen master heben |
+| 2 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | nach #5617, baut darauf auf |
+| 3 | S3 mit HMM | `review/uvm-hmm-saved-sleep` | nach #5617, auf den neuen master heben |
 | 4 | HMM-Migration in Blöcken | `review/uvm-hmm-migrate-blocks` | nach 1 und 2, braucht beide; Gate grün |
 
 </div>
@@ -115,7 +115,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 ### Suspend/S3
 
 - **Bestanden auf der 4090** (`staging`): mit CUDA-Programm, mit HMM, mit Desktop, auch in der angemeldeten Sitzung.
-- **In master:** GSP-RM 615 sichert sich selbst (#3594), S3 für AD10x (#3712). **Offen:** der HMM-Teil (nach #2975).
+- **In master:** GSP-RM 615 sichert sich selbst (#3594), S3 für AD10x (#3712). **Offen:** der HMM-Teil (nach #5617).
 - **Offen:** ein Lauf mit Hibernation.
 
 ### Compute 615-2

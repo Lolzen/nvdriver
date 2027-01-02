@@ -1,26 +1,40 @@
 ---
 title: "nvdriver: Branch staging"
-subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 28.12.2026"
+subtitle: "Arbeitsstand, solange die PRs offen sind · Stand 02.01.2027"
 ---
 
 `staging` (Fork Lolzen/nvdriver) ist upstream-master plus alles, was fertig ist. Der Branch ist selbst kein PR. Er steht
-auf **2a1e95f7**, am 28.12. von Grund auf neu gebaut, Basis ist master 7b50e31f. Build-Gate, Kernel-Units und QEMU-Gäste
-sind grün. Auf Hardware lief dieser Stand noch nicht; vom Vorgänger lief nur Compute 615-2 (mit 89160e02). Der Hauptplan
-ist `nvdriver-plan-stage2.md`.
+auf **549d5595**, am 02.01. von Grund auf neu gebaut, Basis ist master cc6892d7. Build-Gate, Kernel-Units, QEMU-Gäste und
+der Build mit den GPL-Schaltern sind grün. Auf Hardware lief dieser Stand noch nicht; vom Vorgänger 2a1e95f7 liefen
+`nv615`, `nvtneu` und `nvts3`, die Auswertung steht aus. Der Hauptplan ist `nvdriver-plan-stage2.md`.
 
-Archiviert: `staging-62e07a23` (Stand a0500138) und `staging-4b7278a5` (vor dem 28.12.).
+Archiviert: `staging-62e07a23` (Stand a0500138), `staging-4b7278a5` (vor dem 28.12.) und `staging-7b50e31f` (2a1e95f7 plus
+die neuen Punkte, Stand 7338ffed).
+
+**GPL-Schalter:** master baut seit Januar ohne alles, was der Kernel nur GPL-Modulen gibt: kein HMM, kein
+`/dev/nvidia-uvm-tools`, kein hwmon, kein dma-buf, kein Runtime-PM. Wer das braucht, baut mit
+`make modules KCFLAGS="-DNV_RS_GPL_HMM=1 -DNV_RS_GPL_MM_REF=1 …"`; `nvbuild`, `nvstaging` und `nv615` tun das.
 
 ## 1. Inhalt
 
-In dieser Reihenfolge zusammengeführt. Jeder Branch hat für sich ein grünes Gate und enthält #2975.
+Der alte `staging` wurde als Ganzes auf den neuen #2975-Branch gemergt. Die Themen-Branches selbst stehen noch auf dem
+alten master und werden gehoben, wenn ihr PR dran ist.
 
 | Thema | Branch | Stand | PR |
 |---|---|---|---|
-| Mode 3 ohne `nv_rs_uvm_lock` | `pr/uvm-r620-mode3-lock` | b54272e0 | #2975, offen |
-| Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | a95041b3 | nach #2975 |
-| H4f-3: Policy für Pageable-Speicher | `review/uvm-hmm-pageable-policy` | 198116f4 | nach #2975 |
-| S3 mit HMM | `review/uvm-hmm-saved-sleep` | df977dfe | nach #2975 |
-| HMM-Migration in Blöcken | `review/uvm-hmm-migrate-blocks` | 3b97feda | nach dem Follow-up und H4f-3, braucht beide |
+| Mode 3 ohne `nv_rs_uvm_lock`, neu auf master | `review/uvm-r620-mode3-pass` | 94a008a0 | #5617, offen; ersetzt #2975 |
+| Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | 998b14b5 | nach #5617 |
+| H4f-3: Policy für Pageable-Speicher | `review/uvm-hmm-pageable-policy` | 198116f4 | nach #5617 |
+| S3 mit HMM | `review/uvm-hmm-saved-sleep` | df977dfe | nach #5617 |
+| HMM-Migration in Blöcken | `review/uvm-hmm-migrate-blocks` | 3b97feda | nach dem Follow-up und H4f-3 |
+| HMM wie Stock: Seiten bleiben, `UVM_MIGRATE` in Blöcken (SD-172, SD-279) | `review/uvm-hmm-stock-residency` | 9caedc46 | zuletzt |
+| Reload: Module erst einbauen, wenn sie laufen | `pr/reload-core-target` | 3c6e2309 | jederzeit |
+| Kompression mit 615 (SD-109), auch über S3 | `review/ga10x-compression-615`, `-sleep` | a3a2b9f9, b0d6e878 | nach der Messung |
+| Speichergrenzen je cgroup (`0x3d0f`) | `review/memacct` | 16355733 | jederzeit |
+| `/dev/nvidia-caps` schon beim Boot (für `0xc640`) | `review/boot-caps-nodes` | 1fc96d25 | jederzeit |
+| I2C-Objekt in GSP-RM (`0x402c`) | `review/i2c-gsp` | 8e4270aa | jederzeit |
+| `/dev/nvidia-uvm-tools` (SD-252) | `review/uvm-tools-node` | aa901b5c | jederzeit |
+| RC-Watchdog (SD-196) | `review/rc-watchdog` | 908e33d6 | jederzeit; der Fix der Sperre im Worker (40b07454) gehört dazu |
 
 Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 
@@ -28,28 +42,11 @@ Nicht enthalten: `wip-tools` (nvsuite, nvdiag, Aliase) und `general/plan`.
 
 | Punkt | Stand |
 |---|---|
-| Neuen Stand auf der RTX 4090 testen (CUDA, HMM, S3) | offen |
+| Neuen Stand auf der RTX 4090 testen | offen: `nv615`, `nvtpunkte` (die neuen Punkte), `nvtneu`, `nvts3`, nach einem Start in Stage 1 `nvd39` |
 | HMM-Migration in Blöcken | auf `staging`, Gates grün, Wirkung nicht gemessen. Vorher, Test 26 mit Migration: Stock 2,3 s, wir 3,7 s; 16 MiB auf der CPU zurücklesen: 17 ms gegen 71 ms |
 | S3 mit HMM als eigener PR | erst nach #2975. Grenze: Holt der Kernel während des Schlafs eine Seite zurück, deren Seitentabelle im Videospeicher liegt, enden die Programme |
 | Dokumentierte und undokumentierte Abweichungen von Stock prüfen | offen, unabhängig von den PRs (Hauptplan, Abschnitt 6) |
 | Stage-2-Desktop (E10) | braucht die Karte |
-
-### Fertig, noch nicht auf `staging`
-
-Jeder Branch hat für sich ein grünes Gate. Auf Hardware lief davon noch nichts.
-
-| Thema | Branch | Stand | PR |
-|---|---|---|---|
-| Follow-up zu #2975: Wartezeit nach Zeit, letzte Prüfung ohne Warten auf Datenträger, Test mit dem echten `nv_rs_uvm_hmm_cleared` | `pr/uvm-hmm-deferred-fairness` | 998b14b5 | nach #2975 |
-| HMM wie Stock: Seiten bleiben, wo sie sind, `UVM_MIGRATE` in Blöcken (SD-172, SD-279) | `review/uvm-hmm-stock-residency` | 9caedc46 | zuletzt, nach den anderen HMM-PRs |
-| Reload: neue Module erst einbauen, wenn sie laufen, und für die GPU, die nvidia_rs betreibt | `pr/reload-core-target` | 3c6e2309 | jederzeit |
-| Kompression mit 615 (SD-109) | `review/ga10x-compression-615` | a3a2b9f9 | nach der Messung `nvtneu` |
-| Kompression über S3 | `review/ga10x-compression-sleep` | b0d6e878 | mit der Kompression |
-| Speichergrenzen je cgroup (`0x3d0f`) | `review/memacct` | 16355733 | jederzeit |
-| `/dev/nvidia-caps` schon beim Boot (für `0xc640`) | `review/boot-caps-nodes` | 1fc96d25 | jederzeit |
-| I2C-Objekt in GSP-RM (`0x402c`) | `review/i2c-gsp` | 8e4270aa | jederzeit |
-| `/dev/nvidia-uvm-tools` (SD-252) | `review/uvm-tools-node` | aa901b5c | jederzeit |
-| RC-Watchdog (SD-196) | `review/rc-watchdog` | 908e33d6 | jederzeit |
 
 ## 3. Erledigt
 
@@ -107,6 +104,11 @@ Jeder Branch hat für sich ein grünes Gate. Auf Hardware lief davon noch nichts
 | H4f-3: Zielbaum | `UVM_MIGRATE` nimmt auch eine GPU mit zurückgezogenem Fault-Service (scheitert dann), ein Accessed-By-Mapping nicht |
 | H4f-3: `UVM_MIGRATE` in `va_space.rs` | Prüfungen einzeln lassen, damit der Status stimmt; die Policy-Ioctls nehmen `pageable_span` |
 | H4f-3: `nv_rs_uvm_hmm_migrate_api` | Accessed-By-Mappings erst nach der Fehlerbehandlung |
+| #2975 und master: `State::Cancelling` | entfällt; die fehlgeschlagene Antwort bleibt bis zum Ende des Durchgangs, in dem ihr Cancel fertig war |
+| Watchdog-Kanal: RM-Handle | `0xc1e0_f008`; `0xc1e0_f007` hat der D2H-Kanal von master |
+| Speichergrenzen: `server.rs` | die festen Antworten von master auf `0x3d0e`/`0x3d0f` entfallen |
+| Reload-Skript | `nvidia_rs_dma_retention.ko` wird mit dem Modulpaar vorbereitet und veröffentlicht |
+| `Bound::control` | am Limit von 1024 Byte Stack: neue Arme in eigene Funktionen (`#[inline(never)]`) |
 | H4f-3: Retire-Funktionen | CPU-Invalidation über `retire_unmap`/`retire_release`, Policy über `retire_mask` |
 
 </div>
@@ -116,7 +118,7 @@ Jeder Branch hat für sich ein grünes Gate. Auf Hardware lief davon noch nichts
   Cherry-Pick. Der Neuaufbau ersetzt `staging` erst, wenn der alte Stand als `staging-<master-Hash>` gesichert ist.
 - Vor dem Vorspulen laufen auf einem eigenen `review/`-Branch Build-Gate, Unit-Tests und die QEMU-Gäste ohne und mit `--iommu`.
 - Neue Arbeit entsteht auf einem eigenen Branch, damit sie später ein einzelner PR werden kann.
-- Beim Neuaufbau kommen die Branches aus Abschnitt 1 und aus „Fertig, noch nicht auf `staging`“ dazu.
+- Beim Neuaufbau kommen die Branches aus Abschnitt 1 dazu.
 - H4f-3 als PR, sobald #2975 gemergt ist: master mergen, Konflikte in `uvm_node.c`, `hmm_adapter.c` und im Makefile wie auf
   `staging` lösen, `test_hmm_adapter.py` anpassen, Gate. Es darf keine Änderung unter `reports/` dabei sein.
 
