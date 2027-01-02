@@ -750,7 +750,7 @@ static void nv_rs_rc_watchdog_work_fn(struct work_struct *work)
 
     nv_rs_rmapi_lock_acquire();
     enabled = nv_rs_rmapi_state && nv_rs_rc_watchdog_tick();
-    mutex_unlock(&nv_rs_rmapi_lock);
+    nv_rs_rmapi_node_unlock();
     if (enabled)
         nv_rs_rc_watchdog_schedule();
 }

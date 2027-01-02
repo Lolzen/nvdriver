@@ -15,9 +15,10 @@
 # fault service only its documented modes), so the load cannot fail on them: the trace switches leave the release,
 # the GPU path and the hardware the script prepared alone, the UVM pair (uvm_kchan=1 uvm_r620_faults=2, or 3 for
 # faults on pageable memory as well) only adds the UVM kernel channel and the replayable fault service after GSP-RM is
-# up, and uvm_hmm_migration=1 moves the pages such a fault hits to video memory. Each switch must be a parameter of the
-# nvidia_rs.ko being loaded; uvm_r620_faults=2 or 3 needs uvm_kchan=1 and uvm_hmm_migration=1 needs uvm_r620_faults=3,
-# as the last word of each name leaves them.
+# up, uvm_hmm_migration=1 moves the pages such a fault hits to video memory, and ga10x_raw_compr=1 lets video memory
+# keep the compression a program asks for. Each switch must be a parameter of the nvidia_rs.ko being loaded;
+# uvm_r620_faults=2 or 3 needs uvm_kchan=1 and uvm_hmm_migration=1 needs uvm_r620_faults=3, as the last word of each
+# name leaves them.
 # Anything else is refused before anything is torn down.
 # NV_RS_PCI_TARGET names the GPU (nv_rs_reload_target: by default the one nvidia_rs drives now, else the boot hook's).
 # The boot entries load the installed nvidia_rs.ko and bridge: this run's replace them only once the kernel has loaded
@@ -303,7 +304,7 @@ read -r -a RELEASE_ARGS <<< "$(nv_rs_release_args "${NV_RS_FORM}" "${DRIVER_VER}
 # uvm_r620_faults only 0 (off), 2 (register and service) or 3 (service pageable memory too), the modes ga10x_adapter.c
 # documents.
 RS_EXTRA_ALLOWED=('gsp_route_trace=[01YNyn]' 'open_trace=[01YNyn]' 'uvm_kchan=[01YNyn]' 'uvm_r620_faults=[023]'
-    'uvm_hmm_migration=[01YNyn]')
+    'uvm_hmm_migration=[01YNyn]' 'ga10x_raw_compr=[01YNyn]')
 # The parameters the nvidia_rs.ko about to be loaded declares: a switch it does not know would be ignored by the load.
 RS_KO_PARAMS="$(modinfo -F parm "${RS_KO}" 2>/dev/null | cut -d: -f1 || true)"
 # The value each switch ends up with: the kernel applies module parameters in order, so the last word of a name wins.

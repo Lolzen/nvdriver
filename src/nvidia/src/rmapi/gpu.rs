@@ -16641,6 +16641,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
 
     /// `cliresCtrlCmdOsUnixMemacctGetImpl`. The 580 interface has no such control; R620 userspace asks it all the
     /// same and gets the answer of a kernel without the controller, as the limits have no control there either.
+    #[inline(never)]
     fn memacct_get_impl(&self, params: &mut [u8]) -> NvStatus {
         if params.len() < 4 {
             return status::INVALID_PARAM_STRUCT;
@@ -16656,6 +16657,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
     }
 
     /// `cliresCtrlCmdOsUnixMemacctSetLimits`, then `memacctSetLimits`.
+    #[inline(never)]
     fn memacct_set_limits(&mut self, params: &[u8]) -> NvStatus {
         if params.len() < memacct::SET_LIMITS_PARAMS {
             return status::INVALID_PARAM_STRUCT;
@@ -16681,6 +16683,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
     }
 
     /// `cliresCtrlCmdOsUnixMemacctGetLimits`: a GPU without limits for the group is left out.
+    #[inline(never)]
     fn memacct_get_limits(&self, params: &mut [u8]) -> NvStatus {
         if params.len() < memacct::GET_LIMITS_PARAMS {
             return status::INVALID_PARAM_STRUCT;
@@ -17572,6 +17575,49 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         // `_gpuP2PCacheAttrib` stays NV_MEMORY_UNCACHED from `memdescCreate`
         put(params, 28, 2);
         crate::le::idx::put_u64(params, 40, segment);
+        status::OK
+    }
+
+    /// The `count` entries of `memCtrlCmdGetSurfaceInfoLvm_IMPL`. Not part of `control`, whose stack frame is at the
+    /// limit of the kernel object.
+    #[inline(never)]
+    fn surface_info_lvm(&mut self, object: &ObjectRef, count: usize) -> NvStatus {
+        let Some(mem) = self.classes.memory.find(object.client, object.handle) else {
+            return status::OBJECT_NOT_FOUND;
+        };
+        // both follow the granted `COMPR_REQUIRED`
+        let compressed = self.compressed_video(&mem);
+        let coverage = match mem.backing {
+            // 64 KiB units of the contiguous segment, which is one 4 KiB page of discontiguous memory
+            Backing::Video { scatter_id: 0, .. } if compressed => (mem.size >> 16) as u32,
+            _ => 0,
+        };
+        let mut i = 0;
+        while i < count {
+            let idx = get(self.nested, i * 8);
+            let val = match idx {
+                1 => u32::from(compressed) << 1, // ATTRS: `ATTRS_COMPR`, never `ATTRS_ZCULL`
+                2 => mem.size as u32,
+                3 => (mem.size >> 32) as u32,
+                5 => coverage, // COMPR_COVERAGE
+                7 => {
+                    let pages = mem.size >> 12;
+                    if pages > u32::MAX as u64 {
+                        return status::OUT_OF_RANGE;
+                    }
+                    pages as u32
+                }
+                8 => 0, // ATTRS2
+                9 => match mem.backing {
+                    Backing::Video { .. } => 2, // ADDR_SPACE_FBMEM
+                    Backing::System { .. } | Backing::UserPages { .. } => 1, // ADDR_SPACE_SYSMEM
+                    _ => 0,
+                },
+                _ => return status::INVALID_ARGUMENT,
+            };
+            put(self.nested, i * 8 + 4, val);
+            i += 1;
+        }
         status::OK
     }
 
@@ -20149,43 +20195,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             if self.nested.len() < count * 8 {
                 return status::INVALID_ARGUMENT;
             }
-            let Some(mem) = self.classes.memory.find(object.client, object.handle) else {
-                return status::OBJECT_NOT_FOUND;
-            };
-            // `memCtrlCmdGetSurfaceInfoLvm_IMPL`: both follow the granted `COMPR_REQUIRED`
-            let compressed = self.compressed_video(&mem);
-            let coverage = match mem.backing {
-                // 64 KiB units of the contiguous segment, which is one 4 KiB page of discontiguous memory
-                Backing::Video { scatter_id: 0, .. } if compressed => (mem.size >> 16) as u32,
-                _ => 0,
-            };
-            let mut i = 0;
-            while i < count {
-                let idx = get(self.nested, i * 8);
-                let val = match idx {
-                    1 => u32::from(compressed) << 1, // ATTRS: `ATTRS_COMPR`, never `ATTRS_ZCULL`
-                    2 => mem.size as u32,
-                    3 => (mem.size >> 32) as u32,
-                    5 => coverage, // COMPR_COVERAGE
-                    7 => {
-                        let pages = mem.size >> 12;
-                        if pages > u32::MAX as u64 {
-                            return status::OUT_OF_RANGE;
-                        }
-                        pages as u32
-                    }
-                    8 => 0, // ATTRS2
-                    9 => match mem.backing {
-                        Backing::Video { .. } => 2, // ADDR_SPACE_FBMEM
-                        Backing::System { .. } | Backing::UserPages { .. } => 1, // ADDR_SPACE_SYSMEM
-                        _ => 0,
-                    },
-                    _ => return status::INVALID_ARGUMENT,
-                };
-                put(self.nested, i * 8 + 4, val);
-                i += 1;
-            }
-            return status::OK;
+            return self.surface_info_lvm(object, count);
         }
         if method.id == memory::CMD_MEM_PAGE_SIZE {
             // `_nv043651rm`: returns the memory descriptor's page size (u64).
