@@ -10778,6 +10778,19 @@ mod tests {
                 assert!(!nv_rs_ga10x_asleep(gpu_id) && !nv_rs_ga10x_not_back(gpu_id));
                 assert_eq!(with_active_events_irq(gpu_id, |_| 9u32), Some(9));
 
+                // A save that stops early leaves the channels on.
+                let save = |g: &mut Ga10xGpu| crate::ga10x_scrub::sleep_copy::sleep(g, false);
+                assert!(!get(gpu_id).unwrap().user_channels_off);
+                assert_ne!(run_sleep_save(gpu_id, save), 0);
+                assert!(!get(gpu_id).unwrap().user_channels_off);
+                // Channels that an earlier sleep left off stay off: the GPU waits for its teardown.
+                get(gpu_id).unwrap().user_channels_off = true;
+                assert_eq!(run_sleep_save(gpu_id, save), EINVAL);
+                let g = get(gpu_id).unwrap();
+                // So do those of a GPU that did not confirm the TLB invalidate after it.
+                crate::ga10x_scrub::sleep_copy::go_on(g, false);
+                assert!(core::mem::take(&mut g.user_channels_off));
+
                 // A timeout whose event pass found the slot asleep asks for another one at the restore.
                 let asked = crate::ga10x_gsp::test_event_passes_asked;
                 assert_eq!(run_sleep_save(gpu_id, |_| 0), 0);
