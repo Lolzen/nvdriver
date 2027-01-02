@@ -1310,8 +1310,9 @@ Existing entries keep their original numbers.
   from it (H4f-3b, `select_residency`). A set preferred GPU's mappings of system pages go where the set changed it
   (H4f-3c-1, `nv_rs_uvm_hmm_unmap_remote`). Accessed-by GPUs are mapped to pages in system memory (H4f-3c-2,
   `nv_rs_uvm_hmm_map_accessed`): a GPU set accessed-by to the span's pages the VA space knows there and the span's
-  first page in each block, an old preferred GPU in its own accessed-by where the preferred location changes, and the
-  span's accessed-by GPUs other than a preferred GPU after a `UVM_MIGRATE` to the CPU. These differences remain:
+  first page in each block and VMA, an old preferred GPU in its own accessed-by where the preferred location changes,
+  and the span's accessed-by GPUs other than a preferred GPU after a `UVM_MIGRATE` to the CPU. These differences
+  remain:
   1. The set-time and migration effects run after the policy is set (or the pages moved) and the mmap_lock is
      dropped, a block at a time, where stock does both under the VA space lock: a fault of the preferred GPU already
      past its residency choice can still map a system page after its unmap, which then stays mapped until its next

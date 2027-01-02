@@ -54,6 +54,13 @@ fn the_cpu_with_a_node_is_another_preferred_location() {
     assert_eq!(p.policy_at(s).preferred_nid(), 0);
     assert_eq!(p.policy_at(e).preferred_nid(), -1);
     assert_eq!(p.len(), 2);
+    // the largest node a caller can name comes back as it was set
+    p.set_preferred_location(s, e, Some(ProcessorId::Cpu), i32::MAX)
+        .unwrap();
+    assert_eq!(p.policy_at(s).preferred_nid(), i32::MAX);
+    assert!(p
+        .policy_at(s)
+        .preferred_equal(Some(ProcessorId::Cpu), i32::MAX));
 }
 
 #[test]

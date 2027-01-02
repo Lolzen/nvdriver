@@ -4,6 +4,8 @@ The uvm_node.c functions run on the host against a fixture with two GPUs, each w
 
 - after a UVM_MIGRATE to the CPU every accessed-by GPU is mapped to the pages no GPU mapped before it: the first one's
   new mappings do not keep the second from getting its own (stock fills caller_page_mask once, uvm_migrate.c:105-127);
+- the walk stops at the end of a VMA, also inside a block, and maps nothing in one HMM does not take;
+- a page that a range owns by then is left out, and a GPU whose tree went gets nothing more;
 - a page whose DMA mapping fails is not written to the page table: address 0 would be taken for an address;
 - nv_rs_uvm_hmm_unmap_remote reports a retirement that was not confirmed, and still tries the other blocks.
 """
@@ -66,6 +68,7 @@ struct list_head { struct list_head *next, *prev; };
 #define DECLARE_BITMAP(name, bits) unsigned long name[(bits) / 64]
 static bool test_bit(u64 i, const unsigned long *map) { return map[i / 64] >> (i % 64) & 1; }
 static void set_bit(u64 i, unsigned long *map) { map[i / 64] |= 1ul << (i % 64); }
+static void clear_bit(u64 i, unsigned long *map) { map[i / 64] &= ~(1ul << (i % 64)); }
 static void bitmap_zero(unsigned long *map, unsigned bits) { memset(map, 0, bits / 8); }
 static void bitmap_fill(unsigned long *map, unsigned bits) { memset(map, 0xff, bits / 8); }
 static bool bitmap_empty(const unsigned long *map, unsigned bits)
@@ -136,12 +139,14 @@ static bool nv_rs_gate_closing(void) { return false; }
 """
 
 MOCKS = r"""
-/* the memory: one VMA; page n has the hmm pfn PFN + n and the dma address DMA + n pages */
+/* the memory: one VMA, or two around the page `hole`, which HMM does not take; page n has the hmm pfn PFN + n and the
+ * dma address DMA + n pages */
 #define VMA_START 0x40000000ull
 #define VMA_END 0x40800000ull
 #define PFN 0x1000ull
 #define DMA 0x900000000ull
 static u64 page_of(u64 addr) { return (addr - VMA_START) >> PAGE_SHIFT; }
+static u64 hole = ~0ull;
 
 static u64 policy_entry[3];
 static size_t nv_rs_uvm_hmm_policy_accessed(const void *table, u64 base, u64 length, u64 (*out)[3], size_t cap)
@@ -164,11 +169,11 @@ static int nv_rs_hmm_vma_check(struct mm_struct *mm, u64 addr, u64 *vm_start, u6
                                bool *io_pfnmap)
 {
     (void)mm;
-    *vm_start = VMA_START;
-    *vm_end = VMA_END;
+    *vm_start = hole != ~0ull && page_of(addr) > hole ? VMA_START + (hole + 1) * PAGE_SIZE : VMA_START;
+    *vm_end = hole != ~0ull && page_of(addr) < hole ? VMA_START + hole * PAGE_SIZE : VMA_END;
     *writable = true;
     *io_pfnmap = false;
-    return addr >= VMA_START && addr < VMA_END ? 0 : -EFAULT;
+    return addr >= VMA_START && addr < VMA_END && page_of(addr) != hole ? 0 : -EFAULT;
 }
 
 static struct nv_rs_uvm_handle handle;
@@ -186,6 +191,7 @@ static int nv_rs_hmm_range_snapshot(struct nv_rs_hmm_notifier *notifier, u64 sta
                                     unsigned long *seq)
 {
     (void)notifier;
+    assert(hole < page_of(start) || hole >= page_of(start) + npages);
     for (u64 i = 0; i < npages; i++)
         pfns[i] = PFN + page_of(start) + i;
     *seq = 1;
@@ -200,10 +206,15 @@ static bool nv_rs_hmm_read_retry(struct nv_rs_hmm_notifier *notifier, unsigned l
     return false;
 }
 static bool nv_rs_uvm_hmm_cpu_known(struct nv_rs_uvm_handle *va, u64 addr) { (void)va; (void)addr; abort(); }
+/* a range owns the page `owned`; the trees are gone from the page `gone` on */
+static u64 owned = ~0ull, gone = ~0ull;
 static u32 nv_rs_uvm_hmm_migrated_check(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address)
 {
-    (void)file; (void)gpu_id; (void)va_space; (void)tree_gen; (void)address;
-    return NV_RS_HMM_TARGET_LIVE;
+    (void)file; (void)gpu_id; (void)va_space; (void)tree_gen;
+    assert(uvm_locked && !hmm_locked);
+    if (page_of(address) >= gone)
+        return NV_RS_HMM_TARGET_GONE;
+    return page_of(address) == owned ? NV_RS_HMM_TARGET_NOT_PAGEABLE : NV_RS_HMM_TARGET_LIVE;
 }
 static void nv_rs_uvm_hmm_migrated_prepare(void *file, u32 gpu_id, u64 va_space, u64 tree_gen, u64 address)
 {
@@ -230,7 +241,7 @@ static u32 nv_rs_uvm_hmm_migrated_map(void *file, u32 gpu_id, u64 va_space, u64 
                                       bool video, bool writable, struct nv_rs_hmm_pte_slot *slot)
 {
     (void)file; (void)tree_gen; (void)writable; (void)slot;
-    assert(hmm_locked && !video && va_space == gpu_id);
+    assert(hmm_locked && !video && va_space == gpu_id && page_of(address) != owned);
     assert(vid == DMA + (page_of(address) << PAGE_SHIFT));
     maps++;
     return NV_RS_HMM_MAPPED;
@@ -279,7 +290,7 @@ static void reset(void)
     handle.hmm_blocks.prev = at;
     handle.mm_alive = true;
     handle.policy = &handle;
-    unmappable = ~0ull;
+    unmappable = hole = owned = gone = ~0ull;
     maps = dma_unmaps = retires = retired_pages = 0;
 }
 
@@ -321,6 +332,36 @@ int main(void)
         assert(mapped(g, 1) && !mapped(g, 2) && mapped(g, 3) && !blocks[g][0].dma[2] && !blocks[g][0].pfn[2]);
     assert(maps == 4 && !dma_unmaps);
 
+    /* two VMAs in one block: each is walked for itself, and what lies between them is left out */
+    reset();
+    hole = 3;
+    migrated(1, 5);
+    for (unsigned g = 0; g < 2; g++) {
+        for (u64 p = 0; p < 7; p++)
+            assert(mapped(g, p) == (p >= 1 && p < 6 && p != hole));
+    }
+    assert(maps == 8);
+
+    /* a page that a range owns by now is not touched, whether it is the first of the walk or not */
+    for (u64 at = 1; at < 4; at++) {
+        reset();
+        owned = at;
+        migrated(1, 3);
+        for (unsigned g = 0; g < 2; g++) {
+            for (u64 p = 1; p < 4; p++)
+                assert(mapped(g, p) == (p != at) && test_bit(p, blocks[g][0].cpu_resident) == (p != at));
+        }
+        assert(maps == 4);
+    }
+
+    /* the trees went: the block where that shows gets nothing, its earlier pages neither */
+    reset();
+    gone = 513;
+    migrated(510, 5);
+    for (unsigned g = 0; g < 2; g++)
+        assert(mapped(g, 510) && mapped(g, 511) && !mapped(g, 512) && !mapped(g, 513) && !mapped(g, 514));
+    assert(maps == 4);
+
     /* the remote unmap of GPU 1: its pages with a dma address, in every block; an unconfirmed one is reported */
     reset();
     migrated(510, 4);
@@ -352,6 +393,7 @@ DEFINES = (
     "NV_RS_HMM_WRITTEN",
     "NV_RS_HMM_NO_PTE",
     "NV_RS_HMM_TARGET_LIVE",
+    "NV_RS_HMM_TARGET_NOT_PAGEABLE",
     "NV_RS_HMM_TARGET_GONE",
     "NV_RS_HMM_TARGET_WITHDRAWN",
     "NV_RS_HMM_POLICY_SPANS",

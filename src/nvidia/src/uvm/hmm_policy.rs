@@ -26,7 +26,7 @@ pub const POLICY_SPANS: usize = 64;
 pub struct HmmPolicy {
     /// 0: none (`UVM_ID_INVALID`), 1: the CPU, 2 + n: GPU n.
     preferred: u32,
-    /// `preferred_nid + 1`, so that 0 is `NUMA_NO_NODE`.
+    /// `preferred_nid + 1` (wrapping), so that 0 is `NUMA_NO_NODE`.
     nid: i32,
     /// Bit 0: the CPU, bit 1 + n: GPU n.
     accessed_by: u64,
@@ -40,7 +40,7 @@ impl HmmPolicy {
 
     /// `policy->preferred_nid` (`NUMA_NO_NODE` is -1).
     pub const fn preferred_nid(&self) -> i32 {
-        self.nid - 1
+        self.nid.wrapping_sub(1)
     }
 
     /// Whether `processor` is in `policy->accessed_by`.
@@ -57,7 +57,7 @@ impl HmmPolicy {
 
     fn set_preferred(&mut self, location: Option<ProcessorId>, nid: i32) {
         self.preferred = processor_code(location);
-        self.nid = nid.saturating_add(1);
+        self.nid = nid.wrapping_add(1);
     }
 
     fn set_accessed_by(&mut self, processor: ProcessorId, set: bool) {
