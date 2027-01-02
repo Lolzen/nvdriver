@@ -9975,7 +9975,7 @@ const CLASS_SUBDEVICE_INFOROM: u32 = 0x90e7;
 /// `NV40_I2C` (`I2cApi`, `RS_FLAGS_ALLOC_RPC_TO_PHYS_RM` in the 580.178.04 and 615.71.09 resource_list.h; no
 /// parameters, `i2capiConstruct_IMPL` is empty). Its controls (`0x402c_xxxx`) are ROUTE_TO_PHYSICAL (flags `0x48`). The
 /// two transactions that name a caller's buffer (`0x402c_0102`, `0x402c_0105`) are not forwarded: stock divergence
-/// SD-294.
+/// SD-5671.
 const CLASS_NV40_I2C: u32 = nv_rs_core::rmapi::gpu::CLASS_NV40_I2C;
 
 /// The subdevice API objects GSP-RM makes itself, which 0x2b and 0x28 both allocate: NV2081_BINAPI,

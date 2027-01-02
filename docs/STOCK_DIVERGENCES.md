@@ -4838,7 +4838,7 @@ See the [V100-SXM2 field report](FIELD-REPORT-v100-sxm2-dbi.md) for measurements
   comment `stock divergence SD-4347`).
 - **Status:** open.
 
-### SD-294: I2C transactions of `NV40_I2C` are refused on GSP-RM GPUs
+### SD-5671: I2C transactions of `NV40_I2C` are refused on GSP-RM GPUs
 
 - **Stock:** all controls of `NV40_I2C` (`0x402c`) are ROUTE_TO_PHYSICAL. The two that name a caller's buffer,
   `NV402C_CTRL_CMD_I2C_INDEXED` and `NV402C_CTRL_CMD_I2C_TRANSACTION`, go to GSP-RM serialized (FINN), with the buffer
@@ -4850,7 +4850,7 @@ See the [V100-SXM2 field report](FIELD-REPORT-v100-sxm2-dbi.md) for measurements
 - **Stock's likely reason:** not applicable.
 - **Suspect it when:** a tool that reads or writes the GPU's I2C buses through the driver fails with an invalid
   argument.
-- **Code:** `src/nvidia/kernel/gsp_route.rs` (`CLASS_NV40_I2C`), comment `stock divergence SD-294`;
+- **Code:** `src/nvidia/kernel/gsp_route.rs` (`CLASS_NV40_I2C`), comment `stock divergence SD-5671`;
   `src/nvidia/src/gpu/gsp_pointer_controls.rs`.
 - **Status:** open.
 
