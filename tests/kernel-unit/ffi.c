@@ -1393,7 +1393,9 @@ bool nv_rs_uvm_hmm_range_taken(u32 gpu_id, u64 va_space, u64 start, u64 end)
 void nv_rs_uvm_hmm_tree_lost(u32 gpu_id, u64 va_space) { (void)gpu_id; (void)va_space; }
 void nv_rs_uvm_hmm_gpu_quiesced(u32 gpu_id) { (void)gpu_id; }
 void nv_rs_uvm_gpu_unpublished(u32 gpu_id) { (void)gpu_id; }
-bool nv_rs_uvm_hmm_gpu_awake(u32 gpu_id) { (void)gpu_id; return true; }
+static bool hmm_gpu_not_awake;
+void nv_rs_test_hmm_gpu_awake(bool confirmed) { hmm_gpu_not_awake = !confirmed; }
+bool nv_rs_uvm_hmm_gpu_awake(u32 gpu_id) { (void)gpu_id; return !hmm_gpu_not_awake; }
 static u32 uvm_drains_scheduled;
 void nv_rs_uvm_schedule_deferred_drain(void) { uvm_drains_scheduled++; }
 u32 nv_rs_test_uvm_drains_scheduled(void) { return uvm_drains_scheduled; }

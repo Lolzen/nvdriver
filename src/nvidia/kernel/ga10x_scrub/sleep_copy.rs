@@ -524,6 +524,7 @@ fn hmm_wakes(g: &Ga10xGpu) -> bool {
 /// copy the pages back that HMM moved to its video memory, and nothing can change them there either: [`saved_page`] has
 /// them, also for the CPU until then. The programs' channels are off, or the GPU itself is ([`give_up`]), so no other
 /// [`sleep`] of it comes before its teardown, and it has only one. The caller holds the RM API node's lock.
+/// Part of stock divergence SD-190, as [`go_on`].
 #[inline(never)]
 fn leave(gpu_id: u32, mut saved: Saved, reading: bool) {
     saved.used.index(); // the teardown asks for its HMM pages one by one
@@ -558,7 +559,7 @@ pub(crate) fn saved_page(gpu_id: u32, vram: u64) -> *const c_void {
 /// teardown that follows is refused, and the teardown can copy pages out of its video memory. Only with `reachable`,
 /// the result of [`hmm_wakes`]: otherwise the GPU may still use pages that the kernel took back, and a fault on a held
 /// page fails, so the programs' channels and the service of their faults are off until the teardown, however far the
-/// save got and whatever still runs.
+/// save got and whatever still runs (stock divergence SD-190).
 pub(crate) fn go_on(g: &mut Ga10xGpu, reachable: bool) {
     crate::uvm_kchan::wake(g.gpu_id);
     if reachable {
@@ -690,8 +691,8 @@ fn restore_kernel_side(g: &mut Ga10xGpu, area: &mut SleepBuffer) -> Result<u64, 
 
 /// Boots GSP-RM from where it saved itself, puts the used video memory back and lets the programs go on. The kernel
 /// side's area returns through the BAR0 window first: the page tables of BAR1 and the copy engine's channel are in it.
-/// `slot` holds what was saved, and after an error still does unless the GPU has it again. `reading` is set when a copy
-/// may still read it then.
+/// `slot` holds what was saved, and after an error still does unless [`go_on_restored`] took it. `reading` is set when
+/// a copy may still read it then.
 #[inline(never)]
 fn restore(g: &mut Ga10xGpu, slot: &mut Option<Saved>, reading: &mut bool) -> Result<(), i32> {
     let saved = slot.as_mut().ok_or(EINVAL)?;
@@ -706,10 +707,6 @@ fn restore(g: &mut Ga10xGpu, slot: &mut Option<Saved>, reading: &mut bool) -> Re
         *reading = true;
         return Err(e);
     }
-    let pte_clears_before = saved.pte_clears;
-    // from here on the GPU copies its memory itself, and the saved copy would become stale; freed at the end
-    let _returned = slot.take();
-    crate::uvm_kchan::wake(g.gpu_id);
     let t3 = ga10x_gsp::now_ns();
     ga10x_gsp::note(
         g.pci,
@@ -719,45 +716,61 @@ fn restore(g: &mut Ga10xGpu, slot: &mut Option<Saved>, reading: &mut bool) -> Re
         (t2 - t1) / 1000,
         (t3 - t2) / 1000,
     );
-    if pte_clears_before != pte_clears(g.gpu_id) {
+    go_on_restored(g, slot)
+}
+
+/// The end of [`restore`]: the GPU has its memory back. Until every check has passed nothing that could change that
+/// memory runs, neither the UVM kernel channel nor the fault service nor the programs, so after an error `slot` still
+/// holds the same data for the teardown. Then the saved copy is let go, as it would become stale. When the programs'
+/// channels do not start again some may have run, and only the GPU has the data: the UVM kernel channel stays awake to
+/// copy it back in the teardown, while the channels are stopped for good and the fault service pauses.
+#[inline(never)]
+fn go_on_restored(g: &mut Ga10xGpu, slot: &mut Option<Saved>) -> Result<(), i32> {
+    if slot.as_ref().ok_or(EINVAL)?.pte_clears != pte_clears(g.gpu_id) {
         return Err(crate::pci::ESTALE); // a restored table may map a page that the kernel has taken back
     }
     crate::ga10x::zero_heap_after_sleep(g);
     if !hmm_wakes(g) {
         return Err(EIO);
     }
+    let _returned = slot.take(); // freed at the end
+    crate::uvm_kchan::wake(g.gpu_id);
     crate::uvm_r620::wake(g);
-    g.pause_user_channels(false)
+    let on = g.pause_user_channels(false);
+    if on.is_err() {
+        g.stop_user_channels();
+        crate::uvm_r620::sleep(g);
+    }
+    on
 }
 
 fn pte_clears(gpu_id: u32) -> u64 {
     crate::ga10x::vid_pte_clears(gpu_id).load(core::sync::atomic::Ordering::SeqCst)
 }
 
-/// Before a system sleep: [`save`], kept for [`wake`]. Returns 0 or a negative errno. The caller holds the RM API node's
-/// lock.
-pub(crate) fn sleep(g: &mut Ga10xGpu, hibernate: bool) -> i32 {
+/// Whether [`sleep`] is not possible now: one GPU sleeps at a time, and one whose channels are still off after a sleep
+/// that failed waits for its teardown. The caller holds the RM API node's lock.
+pub(crate) fn refused(g: &Ga10xGpu) -> bool {
     // SAFETY: the caller's lock.
-    let slot = unsafe { &mut *ASLEEP.0.get() };
-    // still off after a sleep that failed: the GPU waits for its teardown
-    let off = g.user_channels_off;
+    g.user_channels_off || unsafe { &*ASLEEP.0.get() }.is_some()
+}
+
+/// Before a system sleep: [`save`], kept for [`wake`], of a GPU that is not [`refused`]. Returns 0 or a negative errno.
+/// The caller holds the RM API node's lock.
+pub(crate) fn sleep(g: &mut Ga10xGpu, hibernate: bool) -> i32 {
     let t0 = ga10x_gsp::now_ns();
-    let saved = if slot.is_some() || off {
-        Err(EINVAL) // one GPU at a time
-    } else {
-        g.sleep_kind(hibernate);
-        save(g)
-    };
-    match saved {
+    g.sleep_kind(hibernate);
+    match save(g) {
         Ok(saved) => {
-            *slot = Some((g.gpu_id, saved));
+            // SAFETY: the caller's lock.
+            unsafe { *ASLEEP.0.get() = Some((g.gpu_id, saved)) };
             ga10x_gsp::note(g.pci, b"sleep: saved (us)\0", (ga10x_gsp::now_ns() - t0) / 1000, 0, 0, 0);
             0
         }
         Err(e) => {
             ga10x_gsp::error(g.pci, b"sleep: video memory not saved (errno)\0", e as u64, 0, 0, 0);
             // SAFETY: the caller's lock.
-            if !off && unsafe { &mut *LEFT.0.get() }.get(g.gpu_id).is_none() {
+            if unsafe { &mut *LEFT.0.get() }.get(g.gpu_id).is_none() {
                 let reachable = hmm_wakes(g);
                 go_on(g, reachable);
             }
@@ -943,22 +956,94 @@ mod tests {
         assert_eq!(left.get(2).copied(), Some(20));
     }
 
+    fn saved_nothing(pte_clears: u64) -> Saved {
+        let buffer = || SleepBuffer { handle: core::ptr::null_mut(), bytes: 0 };
+        let heap = Extent { base: 0, last: PAGE - 1 };
+        let used = UsedPages { heap, pages: AutoKernelVec::new(), seen: AutoKernelVec::new() };
+        Saved { client: buffer(), used, area: buffer(), request: ga10x_gsp::HeapRequest::for_test(), pte_clears }
+    }
+
+    unsafe extern "C" {
+        /// What the next `nv_rs_uvm_hmm_gpu_awake` calls return.
+        fn nv_rs_test_hmm_gpu_awake(confirmed: bool);
+        fn nv_rs_rmapi_pause_user_mappings(gpu_id: u32, pause: bool);
+        fn nv_rs_test_user_mappings_paused() -> u32;
+        fn fixture_gsp_regs(on: bool);
+    }
+
+    /// Runs `body` with a GPU that serves pageable faults; `body` looks it up for each step.
+    fn with_hmm_gpu(gpu_id: u32, body: impl FnOnce()) {
+        use crate::uvm_r620::tests::{serve_pageable_faults, with_published_buffer};
+        crate::ga10x_objects::tests::with_ram_backed_test_pool(gpu_id, 0x8a0_0000, 64, false, || {
+            with_published_buffer(gpu_id, || {
+                serve_pageable_faults(gpu_id);
+                body();
+            });
+        });
+    }
+
+    /// A GPU that is refused because another one sleeps stays as it was, also when it would not confirm a TLB
+    /// invalidate.
+    #[test]
+    fn a_refused_sleep_leaves_the_programs_alone() {
+        const GPU: u32 = 0x0007_0096;
+        with_hmm_gpu(GPU, || {
+            // SAFETY: the unit tests run one after the other, in place of the lock.
+            unsafe { *ASLEEP.0.get() = Some((GPU + 1, saved_nothing(0))) };
+            // SAFETY: the fixture only notes the answer.
+            unsafe { nv_rs_test_hmm_gpu_awake(false) };
+            assert_eq!(crate::ga10x::sleep_save(GPU, false), EINVAL);
+            // SAFETY: as above.
+            unsafe { nv_rs_test_hmm_gpu_awake(true) };
+            discard(GPU + 1);
+            assert!(!crate::ga10x::get(GPU).unwrap().user_channels_off);
+            assert!(!crate::uvm_r620::tests::sleeps(GPU));
+        });
+    }
+
+    /// The saved copy stays, and the fault service sleeps, until only the programs' channels can still fail.
+    #[test]
+    fn a_restore_that_fails_keeps_the_saved_copy_until_the_programs_may_have_run() {
+        use crate::uvm_r620::{self, tests::sleeps};
+        const GPU: u32 = 0x0007_0098;
+        with_hmm_gpu(GPU, || {
+            let g = || crate::ga10x::get(GPU).unwrap();
+            uvm_r620::sleep(g());
+            let cleared = pte_clears(GPU);
+            let mut slot = Some(saved_nothing(cleared + 1));
+            assert_eq!(go_on_restored(g(), &mut slot), Err(crate::pci::ESTALE));
+            assert!(slot.is_some() && sleeps(GPU), "a page was taken back meanwhile");
+            slot = Some(saved_nothing(cleared));
+            // SAFETY: the fixture only notes the answer.
+            unsafe { nv_rs_test_hmm_gpu_awake(false) };
+            assert_eq!(go_on_restored(g(), &mut slot), Err(EIO));
+            // SAFETY: as above.
+            unsafe { nv_rs_test_hmm_gpu_awake(true) };
+            assert!(slot.is_some() && sleeps(GPU), "no TLB invalidate");
+            // SAFETY: the test GPU has no PCI device; its registers are the fixture's until they are switched off.
+            unsafe { fixture_gsp_regs(true) };
+            let on = go_on_restored(g(), &mut slot);
+            // SAFETY: as above.
+            unsafe { fixture_gsp_regs(false) };
+            assert!(on.is_err() && slot.is_none(), "GSP-RM does not answer here");
+            assert!(sleeps(GPU) && g().user_channels_off, "the programs are stopped");
+            // SAFETY: the fixture only notes which GPU's mappings are paused.
+            unsafe {
+                assert_eq!(nv_rs_test_user_mappings_paused(), GPU);
+                nv_rs_rmapi_pause_user_mappings(GPU, false);
+            }
+        });
+    }
+
     /// A GPU that does not power on, or is removed while it sleeps, never gets its memory back: what was saved of it
     /// stays for the teardown when HMM may have pages there, and is freed otherwise.
     #[test]
     fn a_saved_state_given_up_stays_for_the_teardown_of_a_gpu_with_hmm() {
         use crate::uvm_r620;
         const GPU: u32 = 0x0007_0095;
-        crate::ga10x_objects::tests::with_ram_backed_test_gpu(GPU, 0x8a0_0000, 64, false, |g| {
-            let buffer = || SleepBuffer { handle: core::ptr::null_mut(), bytes: 0 };
-            let fall_asleep = || {
-                let heap = Extent { base: 0, last: PAGE - 1 };
-                let used = UsedPages { heap, pages: AutoKernelVec::new(), seen: AutoKernelVec::new() };
-                let request = ga10x_gsp::HeapRequest::for_test();
-                let saved = Saved { client: buffer(), used, area: buffer(), request, pte_clears: 0 };
-                // SAFETY: the unit tests run one after the other, in place of the lock.
-                unsafe { *ASLEEP.0.get() = Some((GPU, saved)) };
-            };
+        crate::ga10x_objects::tests::with_ram_backed_test_pool(GPU, 0x8a0_0000, 64, false, || {
+            // SAFETY: the unit tests run one after the other, in place of the lock.
+            let fall_asleep = || unsafe { *ASLEEP.0.get() = Some((GPU, saved_nothing(0))) };
             // SAFETY: as above.
             let kept = || unsafe { &mut *LEFT.0.get() }.take(GPU).is_some_and(|left| !left.reading);
             fall_asleep();
@@ -966,7 +1051,7 @@ mod tests {
             assert!(another_sleeps(GPU + 1) && !kept(), "another GPU's state");
             discard(GPU);
             assert!(!another_sleeps(GPU + 1) && !kept(), "no HMM: freed");
-            uvm_r620::tests::with_published_buffer(g, || {
+            uvm_r620::tests::with_published_buffer(GPU, || {
                 uvm_r620::tests::serve_pageable_faults(GPU);
                 fall_asleep();
                 discard(GPU);

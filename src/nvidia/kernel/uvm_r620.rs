@@ -779,8 +779,9 @@ fn takes_pass(st: &SlotState, vram: bool) -> bool {
 /// buffer is flushed and no pass touches the GPU until [`wake`]. The deferred pages go with the flushed faults: the
 /// programs' channels fault again when they run on. The buffer stays registered: GSP-RM disables it when it saves
 /// itself and enables it again when it resumes (`kgmmuStateUnload_IMPL`, `kgmmuStateLoad_IMPL`), because its client
-/// does not know that the state was lost. Nothing happens when the GPU sleeps already. The caller holds the RM API node
-/// lock.
+/// does not know that the state was lost. A flush that fails does not stop the sleep, as in `uvm_suspend`, which
+/// ignores its status (uvm_global.c:330): the channels that faulted are stopped, and [`wake`] makes up for it. Nothing
+/// happens when the GPU sleeps already. The caller holds the RM API node lock.
 #[inline(never)]
 pub(crate) fn sleep(g: &Ga10xGpu) {
     let lock = FaultService::lock();
@@ -802,7 +803,8 @@ pub(crate) fn sleep(g: &Ga10xGpu) {
 }
 
 /// After it (`uvm_resume`: `fault_buffer_reinit_replayable_faults`), before the programs' channels run: GET and PUT are
-/// read back, prefetch faults enabled, and the passes go on. The caller holds the RM API node lock.
+/// read back, prefetch faults enabled, and the passes go on. A flush that [`sleep`] still owes is done first, when the
+/// UVM kernel channel is awake. The caller holds the RM API node lock.
 #[inline(never)]
 pub(crate) fn wake(g: &Ga10xGpu) {
     let lock = FaultService::lock();
@@ -817,7 +819,10 @@ pub(crate) fn wake(g: &Ga10xGpu) {
     let svc = unsafe { &mut *st.svc };
     let mut hw = Hw::new(st, g.gpu_id, Some(&g.mem));
     let (get, put) = (hw.read_get(), hw.read_put());
-    let started = rs::start(&mut hw, &lock.token(), &mut svc.st);
+    let started = rs::resume(&mut hw, &lock.token(), &mut svc.st);
+    if svc.st.flush_owed {
+        flush_buffer(&lock, st, g.gpu_id, &g.mem, svc);
+    }
     ga10x_gsp::note(
         g.pci,
         b"uvm r620: goes on after the sleep (GET, PUT, prefetch on)\0",
@@ -1135,12 +1140,12 @@ pub(crate) mod tests {
         drop(unsafe { Heap::from_raw(svc) });
     }
 
-    /// Runs `body` while `g` has its fault buffer published without the pageable-fault service, as after its UVM
+    /// Runs `body` while `gpu_id` has its fault buffer published without the pageable-fault service, as after its UVM
     /// kernel channel broke.
-    pub(crate) fn with_published_buffer(g: &Ga10xGpu, body: impl FnOnce()) {
+    pub(crate) fn with_published_buffer(gpu_id: u32, body: impl FnOnce()) {
         // SAFETY: ServiceState, Work and InstanceTable are valid all-zero (as in `link`).
         let svc = Heap::into_raw(unsafe { Heap::<Service>::zeroed() }.unwrap());
-        let slot = publish(g, svc);
+        let slot = publish(crate::ga10x::get(gpu_id).unwrap(), svc);
         body();
         withdraw(slot);
     }
@@ -1149,6 +1154,11 @@ pub(crate) mod tests {
     /// withdrawal.
     pub(crate) fn serve_pageable_faults(gpu_id: u32) {
         hmm_on(slot_of(gpu_id).unwrap());
+    }
+
+    /// Whether the fault service of `gpu_id`, whose buffer is published, is paused ([`sleep`]).
+    pub(crate) fn sleeps(gpu_id: u32) -> bool {
+        state(&FaultService::lock(), slot_of(gpu_id).unwrap()).asleep
     }
 
     /// A channel that reuses the handles of a GR channel UVM still retains replaces its entry: the flush that the old

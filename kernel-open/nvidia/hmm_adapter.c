@@ -645,7 +645,7 @@ static bool nv_rs_hmm_cpu_fault_retire(struct page *page, unsigned long addr)
 /* The device page at `offset` of devmem copied back to dpage, which *dev maps at dma, under the RM API node lock. After
  * a sleep that failed the UVM kernel channel refuses every copy (-EIO), or the GPU is still off or gone (-ENODEV), and
  * the page comes from the system memory that the sleep saved it to: the GPU gives dpage back first (*dev is NULL then),
- * so that the unmap does not discard what the CPU wrote. 0 or nv_rs_uvm_hmm_copy's error. */
+ * so that the unmap does not discard what the CPU wrote (stock divergence SD-190). 0 or nv_rs_uvm_hmm_copy's error. */
 static int nv_rs_hmm_devmem_copy_back(struct nv_rs_hmm_devmem *devmem, u64 offset, struct page *dpage, void **dev,
                                       u64 dma)
 {

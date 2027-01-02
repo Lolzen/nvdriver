@@ -7519,6 +7519,19 @@ fn run_sleep_save(gpu_id: u32, save_fn: impl FnOnce(&mut Ga10xGpu) -> i32) -> i3
     rc
 }
 
+/// [`nv_rs_ga10x_sleep_save`] under the RM API node lock. A GPU that cannot sleep now is refused before its slot is
+/// `SLEEPING`: nothing missed it then, so nothing has to be made up for, and it stays as it was.
+pub(crate) fn sleep_save(gpu_id: u32, hibernate: bool) -> i32 {
+    use crate::ga10x_scrub::sleep_copy;
+    if let Some(g) = get(gpu_id)
+        && sleep_copy::refused(g)
+    {
+        ga10x_gsp::error(g.pci, b"sleep: another GPU sleeps, or this one waits for its teardown\0", 0, 0, 0, 0);
+        return EINVAL;
+    }
+    run_sleep_save(gpu_id, |g| sleep_copy::sleep(g, hibernate))
+}
+
 /// Runs `wake_fn` while `gpu_id`'s slot stays `SLEEPING` (invisible to `with_active_events_irq`
 /// and `get`), then transitions `SLEEPING -> ACTIVE` only after `wake_fn` completes. When
 /// `wake_fn` fails (including `powered == false` on remove), marks `g.events().set_sleep_quiesced(true)`
@@ -7561,7 +7574,7 @@ fn run_sleep_restore(gpu_id: u32, wake_fn: impl FnOnce(&mut Ga10xGpu) -> i32) ->
 #[unsafe(no_mangle)]
 pub extern "C" fn nv_rs_ga10x_sleep_save(gpu_id: u32, hibernate: bool) -> i32 {
     let _guard = crate::gsp_quarantine::NodeLockGuard::acquire();
-    run_sleep_save(gpu_id, |g| crate::ga10x_scrub::sleep_copy::sleep(g, hibernate))
+    sleep_save(gpu_id, hibernate)
 }
 
 /// After the sleep: 0 when the programs go on, 1 when `gpu_id` was not saved, else a negative errno: the GPU has to be
@@ -10806,13 +10819,12 @@ mod tests {
                 assert_eq!(with_active_events_irq(gpu_id, |_| 9u32), Some(9));
 
                 // A save that stops early leaves the channels on.
-                let save = |g: &mut Ga10xGpu| crate::ga10x_scrub::sleep_copy::sleep(g, false);
                 assert!(!get(gpu_id).unwrap().user_channels_off);
-                assert_ne!(run_sleep_save(gpu_id, save), 0);
+                assert_ne!(sleep_save(gpu_id, false), 0);
                 assert!(!get(gpu_id).unwrap().user_channels_off);
                 // Channels that an earlier sleep left off stay off: the GPU waits for its teardown.
                 get(gpu_id).unwrap().user_channels_off = true;
-                assert_eq!(run_sleep_save(gpu_id, save), EINVAL);
+                assert_eq!(sleep_save(gpu_id, false), EINVAL);
                 let g = get(gpu_id).unwrap();
                 // So do those of a GPU that did not confirm the TLB invalidate after it.
                 crate::ga10x_scrub::sleep_copy::go_on(g, false);
