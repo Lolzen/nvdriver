@@ -17,22 +17,23 @@ die neuen Punkte, Stand 7338ffed).
 
 ## 1. Inhalt
 
-Der alte `staging` wurde als Ganzes auf den neuen #2975-Branch gemergt. Die Themen-Branches selbst stehen noch auf dem
-alten master und werden gehoben, wenn ihr PR dran ist.
+Der alte `staging` wurde als Ganzes auf den neuen #2975-Branch gemergt. Die Themen-Branches ohne
+PR stehen noch auf dem alten master und werden gehoben, wenn ihr PR dran ist. Die Review-Fixes der offenen PRs sind noch
+nicht in `staging`.
 
 | Thema | Branch | Stand | PR |
 |---|---|---|---|
-| Mode 3 ohne `nv_rs_uvm_lock`, neu auf master | `review/uvm-r620-mode3-pass` | 7b8a9637 | #5617, offen; ersetzt #2975 |
-| Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | 998b14b5 | nach #5617 |
-| H4f-3: Policy für Pageable-Speicher | `review/uvm-hmm-pageable-policy` | 198116f4 | nach #5617 |
-| S3 mit HMM | `review/uvm-hmm-saved-sleep` | df977dfe | nach #5617 |
+| Mode 3 ohne `nv_rs_uvm_lock`, neu auf master | `review/uvm-r620-mode3-pass` | in master | #5617, gemergt; ersetzt #2975 |
+| Follow-up zu #2975 und #3047, schneller Fault-Takt | `review/uvm-hmm-deferred-fairness` | a8bd072d | nach #5625 und #5627 |
+| H4f-3: Policy für Pageable-Speicher | `review/uvm-hmm-pageable-policy` | a7143718 | #5625, in der Merge-Queue |
+| S3 mit HMM | `review/uvm-hmm-saved-sleep` | 7dcc7138 | #5627, offen |
 | HMM-Migration in Blöcken | `review/uvm-hmm-migrate-blocks` | 3b97feda | nach dem Follow-up und H4f-3 |
 | HMM wie Stock: Seiten bleiben, `UVM_MIGRATE` in Blöcken (SD-172, SD-279) | `review/uvm-hmm-stock-residency` | 9caedc46 | zuletzt |
 | Reload: Module erst einbauen, wenn sie laufen | `pr/reload-core-target` | 3c6e2309 | jederzeit |
 | Kompression mit 615 (SD-109), auch über S3 | `review/ga10x-compression-615`, `-sleep` | a3a2b9f9, b0d6e878 | nach der Messung |
 | Speichergrenzen je cgroup (`0x3d0f`) | `review/memacct` | 16355733 | jederzeit |
-| `/dev/nvidia-caps` schon beim Boot (für `0xc640`) | `review/boot-caps-nodes` | 1fc96d25 | jederzeit |
-| I2C-Objekt in GSP-RM (`0x402c`) | `review/i2c-gsp` | 8e4270aa | jederzeit |
+| `/dev/nvidia-caps` schon beim Boot (für `0xc640`) | `review/boot-caps-nodes` | 0c34436d | #5673, offen |
+| I2C-Objekt in GSP-RM (`0x402c`) | `review/i2c-gsp` | 11066681 | #5671, offen |
 | `/dev/nvidia-uvm-tools` (SD-252) | `review/uvm-tools-node` | aa901b5c | jederzeit |
 | RC-Watchdog (SD-196) | `review/rc-watchdog` | 908e33d6 | jederzeit; der Fix der Sperre im Worker (40b07454) gehört dazu |
 

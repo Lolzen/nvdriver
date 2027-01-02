@@ -24,7 +24,7 @@ timeline
         M8 Stage 2 belegt : nvt29, nvsuite : Daily Driver
 ```
 
-> **Stand 02.01.** Offen ist nur #5617, der Nachfolger von #2975 (Abschnitt 1). S3 für AD10x (#3712) und Stage 2 für alle
+> **Stand 02.01.** #5617, der Nachfolger von #2975, ist gemergt. Offen sind #5625, #5627, #5671 und #5673 (Abschnitt 1). S3 für AD10x (#3712) und Stage 2 für alle
 > Treiberprofile (#3833) sind in master. Stage 1 und S3 sind auf der
 > RTX 4090 mit dem alten Stand von `staging` bestanden, vom neuen erst Compute 615-2 (eigene Datei: `staging.md`). Es
 > fehlen derselbe Lauf mit einem reinen master-Build (**M4**) und Stage 2 mit Desktop (**E10**).
@@ -49,7 +49,10 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | PR | Inhalt | Es fehlt |
 |---|---|---|
-| #5617 | Mode 3 beantwortet pageable Faults ohne `nv_rs_uvm_lock` (SD-175); Nachfolger von #2975, ein Commit auf master cc6892d7 | Reviews |
+| #5625 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | nur noch die Merge-Queue |
+| #5627 | S3 mit HMM | Reviews; danach master mergen, sobald #5625 drin ist |
+| #5671 | I2C-Objekt (`0x402c`) in GSP-RM | Reviews |
+| #5673 | `/dev/nvidia-caps` schon beim Boot (für `0xc640`) | Reviews |
 
 </div>
 <div class="spalte">
@@ -58,10 +61,8 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | # | Inhalt | Branch | Wann |
 |---|---|---|---|
-| 1 | H4f-3: `cudaMemAdvise` auf `malloc()`-Speicher | `review/uvm-hmm-pageable-policy` | zuerst nach #5617; auf den neuen master heben |
-| 2 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `pr/uvm-hmm-deferred-fairness` | nach #5617, baut darauf auf |
-| 3 | S3 mit HMM | `review/uvm-hmm-saved-sleep` | nach #5617, auf den neuen master heben |
-| 4 | HMM-Migration in Blöcken | `review/uvm-hmm-migrate-blocks` | nach 1 und 2, braucht beide; Gate grün |
+| 1 | Follow-up zu #2975 und #3047, schneller Fault-Takt | `review/uvm-hmm-deferred-fairness` | nach #5625 und #5627; auf den neuen master heben |
+| 2 | HMM-Migration in Blöcken | `review/uvm-hmm-migrate-blocks` | nach 1 und #5625, braucht beide |
 
 </div>
 </div>
@@ -73,7 +74,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 
 | Bereich | PRs |
 |---|---|
-| Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017, #3150, #3741, #3832 |
+| Fault-Service, UVM | #2714, #2974, #2986, #2987, #2994, #3017, #3150, #3741, #3832, #5617 |
 | HMM | #2243, #2364, #2517, #2537, #2704, #2978, #3047, #3709 |
 | 615, Compute-Reste, S3, Doku, Tests | #3538, #3594, #3817, #3574, #3712, #3836 |
 | RC-Notifier, PRIME-Export, nvkms 615/621, Desktop-Skripte | #3151, #3537, #3536, #3833 |
@@ -115,7 +116,7 @@ Der Wert einer Phase ist das gewichtete Mittel ihrer Punkte (`uebersicht.py`).
 ### Suspend/S3
 
 - **Bestanden auf der 4090** (`staging`): mit CUDA-Programm, mit HMM, mit Desktop, auch in der angemeldeten Sitzung.
-- **In master:** GSP-RM 615 sichert sich selbst (#3594), S3 für AD10x (#3712). **Offen:** der HMM-Teil (nach #5617).
+- **In master:** GSP-RM 615 sichert sich selbst (#3594), S3 für AD10x (#3712). **Offen:** der HMM-Teil (#5627).
 - **Offen:** ein Lauf mit Hibernation.
 
 ### Compute 615-2
@@ -194,8 +195,8 @@ Diese Arbeit hängt an keinem PR und keinem Meilenstein und kann jederzeit begin
 | Punkt | Stock | nvdriver |
 |---|---|---|
 | `0x3d0f`, Speicher je cgroup | 1, danach `0x3d0e` mit 0x56 | fertig: `review/memacct` |
-| Klasse `0xc640` (SMC-Monitor) | legt `nvidia-smi -q` an | fertig: `review/boot-caps-nodes` |
-| Klasse `0x402c` (I2C) | Objekt auch in GSP-RM | fertig: `review/i2c-gsp` |
+| Klasse `0xc640` (SMC-Monitor) | legt `nvidia-smi -q` an | #5673, offen |
+| Klasse `0x402c` (I2C) | Objekt auch in GSP-RM | #5671, offen |
 | `0x0202`, `0x0205`: `gpuFlags` | 9 | erst 8, dann 9 (Bit 0: in Benutzung); bei Stock lief der Desktop, nachmessen |
 | `nvidia-smi -q`: BAR1 belegt | 524 MiB mit Desktop | auf der Karte wie Stock bis auf rund 5 MiB eigene Abbildungen (SD-161) |
 | S3 mit mehreren GPUs (#3712) | sichert jede | sichert eine; mit `s2idle_keep_gpu=1` kann eine GPU, die an bleibt, den Platz belegen |
