@@ -101,6 +101,9 @@ unsafe extern "C" {
     fn nv_rs_rmapi_pause_user_mappings(gpu_id: u32, pause: bool);
     /// `uvm_node.c`: waits for an HMM invalidation still using the GPU's record, after it left its slot.
     fn nv_rs_uvm_gpu_unpublished(gpu_id: u32);
+    /// `uvm_node.c`: the HMM pages go whose PTEs were cleared while the GPU slept. False without a confirmed TLB
+    /// invalidate.
+    fn nv_rs_uvm_hmm_gpu_awake(gpu_id: u32) -> bool;
     /// `uvm_node.c`: the GPU's DMA is confirmed stopped; the HMM pages held for its lost page trees go.
     fn nv_rs_uvm_hmm_gpu_quiesced(gpu_id: u32);
     fn nv_rs_acpi_request_dnotifier(pci: *mut c_void);
@@ -7232,22 +7235,34 @@ pub(crate) fn first_gpu_id() -> Option<u32> {
         .min()
 }
 
-/// The GPU whose end HMM can still reach (bit 32 set, its `gpu_id` below), else 0: set before its slot leaves `ACTIVE`
-/// ([`hmm_end_begins`]) and cleared once `nv_rs_uvm_vid_area_ending` retired its HMM mappings and moved its device
-/// pages back ([`vid_area_ending`]). Written under the RM API node lock, by the teardown that holds it.
-static HMM_AREA_ENDING: AtomicU64 = AtomicU64::new(0);
+/// The GPU that HMM can reach though its slot is not `ACTIVE` (bit 32 set, its `gpu_id` below), else 0. For its end:
+/// set before the slot leaves `ACTIVE` ([`hmm_end_begins`]) and cleared once `nv_rs_uvm_vid_area_ending` retired its
+/// HMM mappings and moved its device pages back ([`vid_area_ending`]). After a sleep: set once the GPU works again
+/// ([`hmm_wakes`]) and cleared after the slot is `ACTIVE`. Written under the RM API node lock, which the teardown and
+/// the sleep hold.
+static HMM_REACHABLE: AtomicU64 = AtomicU64::new(0);
 
 /// `gpu_id`'s end is about to mark its slot `ENDING`: [`get_hmm`] keeps returning the GPU across the mark, so an HMM
 /// invalidation never finds it unreachable while it may still hold translations HMM wrote (the callback goes on
 /// trying while it is reachable, `nv_rs_uvm_hmm_gpu_flushable`). The caller holds the RM API node lock, and clears it
 /// with [`vid_area_ending`], or with [`hmm_end_abandoned`] when the slot did not become `ENDING`.
 fn hmm_end_begins(gpu_id: u32) {
-    HMM_AREA_ENDING.store((1 << 32) | u64::from(gpu_id), Ordering::Release);
+    HMM_REACHABLE.store((1 << 32) | u64::from(gpu_id), Ordering::Release);
 }
 
 /// [`hmm_end_begins`] for a slot that did not leave `ACTIVE`.
 fn hmm_end_abandoned() {
-    HMM_AREA_ENDING.store(0, Ordering::Release);
+    HMM_REACHABLE.store(0, Ordering::Release);
+}
+
+/// The GPU of a sleep works again, its slot still `SLEEPING` (restored, or not saved after all), and its programs'
+/// channels do not run yet. HMM reaches it from here on, until the slot is `ACTIVE`. An invalidation that found no GPU
+/// meanwhile cleared its PTE and kept its page held: one confirmed TLB invalidate lets those pages go, because a GPU
+/// fault on a held page is not answered. False when it was not confirmed. The caller holds the RM API node lock.
+pub(crate) fn hmm_wakes(gpu_id: u32) -> bool {
+    HMM_REACHABLE.store((1 << 32) | u64::from(gpu_id), Ordering::Release);
+    // SAFETY: under the RM API node lock, as the caller holds.
+    unsafe { nv_rs_uvm_hmm_gpu_awake(gpu_id) }
 }
 
 /// `nv_rs_uvm_vid_area_ending(gpu_id)` for a slot just marked `ENDING`, with [`get_hmm`] still returning its GPU
@@ -7257,28 +7272,32 @@ fn hmm_end_abandoned() {
 fn vid_area_ending(gpu_id: u32) {
     // SAFETY: under the RM API node lock, as the caller holds.
     unsafe { nv_rs_uvm_vid_area_ending(gpu_id) };
-    HMM_AREA_ENDING.store(0, Ordering::Release);
+    HMM_REACHABLE.store(0, Ordering::Release);
 }
 
 /// The GA10x GPU `gpu_id` for HMM's copies and TLB invalidates (`hmm_push`, `nv_rs_uvm_hmm_tlb_invalidate`): as
 /// [`get`], and also while its teardown evicts its device pages ([`vid_area_ending`]), as stock's
-/// `uvm_hmm_unregister_gpu` copies them back before the GPU goes. Its `Ga10xGpu` is dropped only after that, and an
-/// invalidation that got it is waited for first (`nv_rs_uvm_gpu_unpublished`). Not a GPU whose hardware is gone
+/// `uvm_hmm_unregister_gpu` copies them back before the GPU goes, and at the end of a sleep ([`hmm_wakes`]). Its
+/// `Ga10xGpu` is dropped only after that, and an invalidation that got it is waited for first
+/// (`nv_rs_uvm_gpu_unpublished`). Not a GPU whose hardware is gone
 /// (`hw_gone`: removed, or its DMA revoked by a lost suspend or AER, whose teardown is skipped): no register access or
 /// copy is made on it, and its device pages cannot be copied back.
 pub(crate) fn get_hmm(gpu_id: u32) -> Option<&'static mut Ga10xGpu> {
     if let Some(g) = get(gpu_id) {
         return Some(g);
     }
-    if HMM_AREA_ENDING.load(Ordering::Acquire) != (1 << 32) | u64::from(gpu_id) {
-        return None;
+    if HMM_REACHABLE.load(Ordering::Acquire) != (1 << 32) | u64::from(gpu_id) {
+        // the end of a sleep makes the slot `ACTIVE` before it clears the mark: it may have done both since
+        return get(gpu_id);
     }
     for s in SLOTS.iter() {
-        if s.state.load(Ordering::Acquire) == ENDING && s.gpu_id.load(Ordering::Relaxed) == gpu_id {
+        if matches!(s.state.load(Ordering::Acquire), ACTIVE | ENDING | SLEEPING)
+            && s.gpu_id.load(Ordering::Relaxed) == gpu_id
+        {
             let p = s.gpu.load(Ordering::Relaxed);
             if !p.is_null() {
                 // SAFETY: the slot's `Ga10xGpu`, which teardown drops only after `vid_area_ending` returned and
-                // `nv_rs_uvm_gpu_unpublished` waited for the invalidations that got it.
+                // `nv_rs_uvm_gpu_unpublished` waited for the invalidations that got it; a sleep does not drop it.
                 let g = unsafe { &mut *p };
                 return (!g.mem.hw_gone()).then_some(g);
             }
@@ -7470,6 +7489,7 @@ fn run_sleep_save(gpu_id: u32, save_fn: impl FnOnce(&mut Ga10xGpu) -> i32) -> i3
     let rc = save_fn(g);
     if rc != 0 {
         s.state.store(ACTIVE, Ordering::SeqCst);
+        HMM_REACHABLE.store(0, Ordering::Release);
     }
     rc
 }
@@ -7504,6 +7524,7 @@ fn run_sleep_restore(gpu_id: u32, wake_fn: impl FnOnce(&mut Ga10xGpu) -> i32) ->
             unsafe { (*g.gsp).ask_timeout_events() };
         }
         s.state.store(ACTIVE, Ordering::SeqCst);
+        HMM_REACHABLE.store(0, Ordering::Release);
         return rc;
     }
     1
@@ -10686,9 +10707,11 @@ mod tests {
                     assert!(nv_rs_ga10x_asleep(gpu_id));
                     assert!(with_active_events_irq(gpu_id, |_| 1u32).is_none());
                     assert_eq!(rearm_vblank_intr_irqsafe(gpu_id, 0), ENODEV);
+                    assert!(get_hmm(gpu_id).is_none() && hmm_wakes(gpu_id) && get_hmm(gpu_id).is_some());
                     ga10x_gsp::EBUSY
                 });
                 assert_eq!(rc_fail, ga10x_gsp::EBUSY);
+                assert_eq!(HMM_REACHABLE.load(Ordering::SeqCst), 0);
                 assert!(!nv_rs_ga10x_asleep(gpu_id));
                 assert_eq!(with_active_events_irq(gpu_id, |_| 7u32), Some(7));
 
@@ -10731,13 +10754,18 @@ mod tests {
                 assert!(with_active_events_irq(gpu_id, |_| 1u32).is_none());
 
                 // Successful sleep_restore keeps slot SLEEPING during wake_fn, then re-publishes ACTIVE.
+                // HMM reaches the GPU from hmm_wakes on; get() only once the slot is ACTIVE.
                 let rc_ok = run_sleep_restore(gpu_id, |g| {
                     assert!(nv_rs_ga10x_asleep(gpu_id));
                     assert!(with_active_events_irq(gpu_id, |_| 1u32).is_none());
                     g.events().set_sleep_quiesced(false);
+                    assert!(get_hmm(gpu_id).is_none() && hmm_wakes(gpu_id) && get_hmm(gpu_id).is_some());
+                    assert!(get(gpu_id).is_none() && get_hmm(gpu_id + 1).is_none());
                     0
                 });
                 assert_eq!(rc_ok, 0);
+                assert_eq!(HMM_REACHABLE.load(Ordering::SeqCst), 0);
+                assert!(get_hmm(gpu_id).is_some());
                 assert!(!nv_rs_ga10x_asleep(gpu_id) && !nv_rs_ga10x_not_back(gpu_id));
                 assert_eq!(with_active_events_irq(gpu_id, |_| 9u32), Some(9));
 

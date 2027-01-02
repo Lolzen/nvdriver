@@ -463,9 +463,15 @@ fn take_reserved(gpu_id: u32) -> Option<Saved> {
     unsafe { &mut *RESERVED.0.get() }.take(gpu_id)
 }
 
+/// Before the programs of a GPU with pageable faults go on: [`crate::ga10x::hmm_wakes`]. False when it failed.
+fn hmm_wakes(g: &Ga10xGpu) -> bool {
+    !crate::uvm_r620::gpu_hmm(g.gpu_id) || crate::ga10x::hmm_wakes(g.gpu_id)
+}
+
 /// Lets the programs of a GPU go on that was not saved. The teardown that follows can still copy pages out of its video
 /// memory.
 fn go_on(g: &mut Ga10xGpu) {
+    hmm_wakes(g);
     crate::uvm_kchan::wake(g.gpu_id);
     crate::uvm_r620::wake(g);
     let _ = g.pause_user_channels(false);
@@ -612,6 +618,9 @@ fn restore(g: &mut Ga10xGpu, mut saved: Saved) -> Result<(), i32> {
         return Err(crate::pci::ESTALE); // a restored table may map a page that the kernel has taken back
     }
     crate::ga10x::zero_heap_after_sleep(g);
+    if !hmm_wakes(g) {
+        return Err(EIO);
+    }
     crate::uvm_r620::wake(g);
     g.pause_user_channels(false)
 }
