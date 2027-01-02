@@ -3436,8 +3436,9 @@ See the [V100-SXM2 field report](FIELD-REPORT-v100-sxm2-dbi.md) for measurements
   confirms a TLB invalidate (SD-114). A GPU that does not power on, or is removed while it sleeps, keeps that copy
   until its teardown too; without the replayable fault service it is freed at once. A GPU whose sleep fails while it
   still works lets the programs go on until it is torn down, or for good when that is refused; without a confirmed TLB
-  invalidate their channels are stopped at once, as stock does, and stay off, and their faults are not serviced. On
-  resume or restore the driver opens the entry gate (SD-39) before user tasks run again.
+  invalidate their channels are stopped at once, as stock does, and stay off, and their faults are not serviced. The
+  driver's own copy channel stays on there, because then only the GPU has the pages that HMM moved to it. On resume or
+  restore the driver opens the entry gate (SD-39) before user tasks run again.
   If hibernation stops after the snapshot, the saved GPU stays off until the post-hibernation notifier runs.
   User tasks can already be running then, so calls to other GPUs can wait at the same gate while the notifier
   tries to power on the saved GPU. After two failed attempts the driver gives up the programs' state and opens

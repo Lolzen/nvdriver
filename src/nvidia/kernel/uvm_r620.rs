@@ -265,6 +265,12 @@ pub(crate) fn service_lost(gpu_id: u32) -> bool {
     slot_of(gpu_id).is_some_and(|s| s.lost.load(Ordering::Acquire))
 }
 
+/// Whether HMM may hold pages for the GPU `gpu_id`, or have moved some to its video memory: it services pageable
+/// faults, or did until it lost the service, which releases none of them ([`kchan_broken`]).
+pub(crate) fn may_have_hmm_pages(gpu_id: u32) -> bool {
+    gpu_hmm(gpu_id) || service_lost(gpu_id)
+}
+
 /// Whether a GPU services faults on pageable addresses ([`HMM_SERVICERS`]).
 pub(crate) fn hmm_ready() -> bool {
     HMM_SERVICERS.load(Ordering::Acquire) != 0

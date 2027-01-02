@@ -487,8 +487,15 @@ pub(crate) fn tear_down(g: &mut Ga10xGpu) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Runs `body` while `gpu_id` has a channel that says it takes pushes, without anything to push to (`EIO`).
+    pub(crate) fn with_ready_port(gpu_id: u32, body: impl FnOnce()) {
+        claim_port(gpu_id).expect("a free port").port.ready.store(true, Ordering::Release);
+        body();
+        retire_port(gpu_id);
+    }
 
     /// A port is claimed once per GPU, takes pushes only while published, and is free again once retired.
     #[test]

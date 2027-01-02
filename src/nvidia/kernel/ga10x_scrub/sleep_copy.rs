@@ -515,9 +515,9 @@ fn take_reserved(gpu_id: u32) -> Option<Saved> {
     unsafe { &mut *RESERVED.0.get() }.take(gpu_id)
 }
 
-/// Before the programs of a GPU with pageable faults go on: [`crate::ga10x::hmm_wakes`]. False when it failed.
+/// Before the programs of a GPU that HMM may hold pages for go on: [`crate::ga10x::hmm_wakes`]. False when it failed.
 fn hmm_wakes(g: &Ga10xGpu) -> bool {
-    !crate::uvm_r620::gpu_hmm(g.gpu_id) || crate::ga10x::hmm_wakes(g.gpu_id)
+    !crate::uvm_r620::may_have_hmm_pages(g.gpu_id) || crate::ga10x::hmm_wakes(g.gpu_id)
 }
 
 /// Keeps `saved` for the teardown that follows a failed sleep. The UVM kernel channel still sleeps, so the GPU cannot
@@ -560,6 +560,10 @@ pub(crate) fn saved_page(gpu_id: u32, vram: u64) -> *const c_void {
 /// the result of [`hmm_wakes`]: otherwise the GPU may still use pages that the kernel took back, and a fault on a held
 /// page fails, so the programs' channels and the service of their faults are off until the teardown, however far the
 /// save got and whatever still runs (stock divergence SD-190).
+///
+/// The UVM kernel channel wakes in both cases: nothing else has the pages that HMM moved to the video memory, as what
+/// the save copied is gone. It copies by physical address, so no stale translation matters to it, and a page goes back
+/// only after its own TLB invalidate was confirmed: until then it is held, and the kernel does not migrate it.
 pub(crate) fn go_on(g: &mut Ga10xGpu, reachable: bool) {
     crate::uvm_kchan::wake(g.gpu_id);
     if reachable {
@@ -795,7 +799,7 @@ fn take_asleep(gpu_id: u32) -> Option<Saved> {
 /// nothing else has their data, so it is [`leave`]t for the teardown. The caller holds the RM API node's lock.
 #[inline(never)]
 fn give_up(gpu_id: u32, saved: Saved) {
-    if crate::uvm_r620::gpu_hmm(gpu_id) || crate::uvm_r620::service_lost(gpu_id) {
+    if crate::uvm_r620::may_have_hmm_pages(gpu_id) {
         leave(gpu_id, saved, false);
     }
 }
@@ -1001,6 +1005,29 @@ mod tests {
         });
     }
 
+    /// After a save that failed only the GPU has its HMM pages: the channel that copies them back for the teardown
+    /// runs, also when the programs and the service of their faults must not.
+    #[test]
+    fn a_failed_save_leaves_the_kernel_channel_on_for_the_teardown() {
+        use crate::{uvm_kchan, uvm_r620};
+        const GPU: u32 = 0x0007_0099;
+        for reachable in [true, false] {
+            with_hmm_gpu(GPU, || {
+                uvm_kchan::tests::with_ready_port(GPU, || {
+                    let g = || crate::ga10x::get(GPU).unwrap();
+                    uvm_kchan::sleep(GPU);
+                    assert!(!uvm_kchan::ready_gpu(GPU));
+                    go_on(g(), reachable);
+                    assert!(uvm_kchan::ready_gpu(GPU));
+                    assert_eq!(uvm_r620::tests::sleeps(GPU), !reachable);
+                    assert_eq!(core::mem::take(&mut g().user_channels_off), !reachable);
+                    // SAFETY: the fixture only notes which GPU's mappings are paused.
+                    unsafe { nv_rs_rmapi_pause_user_mappings(GPU, false) };
+                });
+            });
+        }
+    }
+
     /// The saved copy stays, and the fault service sleeps, until only the programs' channels can still fail.
     #[test]
     fn a_restore_that_fails_keeps_the_saved_copy_until_the_programs_may_have_run() {
@@ -1017,9 +1044,13 @@ mod tests {
             // SAFETY: the fixture only notes the answer.
             unsafe { nv_rs_test_hmm_gpu_awake(false) };
             assert_eq!(go_on_restored(g(), &mut slot), Err(EIO));
+            assert!(slot.is_some() && sleeps(GPU), "no TLB invalidate");
+            uvm_r620::kchan_broken(GPU);
+            assert!(!uvm_r620::gpu_hmm(GPU) && uvm_r620::service_lost(GPU));
+            assert_eq!(go_on_restored(g(), &mut slot), Err(EIO), "pages held since before the service was lost");
             // SAFETY: as above.
             unsafe { nv_rs_test_hmm_gpu_awake(true) };
-            assert!(slot.is_some() && sleeps(GPU), "no TLB invalidate");
+            assert!(slot.is_some() && sleeps(GPU));
             // SAFETY: the test GPU has no PCI device; its registers are the fixture's until they are switched off.
             unsafe { fixture_gsp_regs(true) };
             let on = go_on_restored(g(), &mut slot);
