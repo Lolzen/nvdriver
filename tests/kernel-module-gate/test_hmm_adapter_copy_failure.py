@@ -386,7 +386,7 @@ int main(void)
         CHECK(installs == 1 && installed[0]->data[0] == 'A', "the next access does not install the data");
     }
     {
-        const int script[] = { -EIO, -EIO, -EIO, -EIO };
+        const int script[] = { -EIO, -EIO, -EIO, -EIO }, off[] = { -ENODEV };
 
         reset("after a failed sleep the pages come from the memory it saved", 3, script, 4);
         saved_from = 0;
@@ -395,6 +395,11 @@ int main(void)
         CHECK(!dma_mapped && !cleared, "a DMA mapping left or a page zeroed");
 
         reset("so does a page that the CPU reads before the GPU ends", 2, script, 4);
+        saved_from = 0;
+        CHECK(cpu_fault(1) == 0 && installs == 1 && installed[0]->data[0] == 'B', "the access has not its data");
+        CHECK(!dma_mapped, "a DMA mapping left");
+
+        reset("so does a page that the CPU reads while the GPU is still off", 2, off, 1);
         saved_from = 0;
         CHECK(cpu_fault(1) == 0 && installs == 1 && installed[0]->data[0] == 'B', "the access has not its data");
         CHECK(!dma_mapped, "a DMA mapping left");
